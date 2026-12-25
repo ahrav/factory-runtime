@@ -463,7 +463,12 @@ pub fn plan(
         }
         for report in seen.reports {
             match report {
-                Ok(report) => reports.push(report),
+                Ok(report) => {
+                    if report["faults"]["joins"].is_array() {
+                        unread = " and one where the record of a join does not read";
+                    }
+                    reports.push(report);
+                }
                 Err(_) => unread = " and one whose report does not read",
             }
         }
@@ -572,8 +577,12 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             };
             let (host, age) = (host_of(report), age(report));
             let reads = report.get("head").is_some();
-            let one_of_all =
-                everyone && reads && has_kit(report, kit) && age.is_some_and(|a| a < LASTS);
+            // An unreadable join record counts as a match for every kit because its kit is unknown.
+            let unread = report["faults"]["joins"][1].as_str();
+            let one_of_all = everyone
+                && reads
+                && (has_kit(report, kit) || unread.is_some())
+                && age.is_some_and(|a| a < LASTS);
             if !absent.remove(host) && !one_of_all {
                 continue;
             }
@@ -595,6 +604,8 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             } else if age.is_none_or(|age| age >= crate::pass::QUIET) {
                 let at = report["at"].as_str().unwrap_or_default();
                 waits.push(format!("{host}: no report since {at}"));
+            } else if let Some(why) = unread {
+                waits.push(format!("{host}: the record of a join does not read: {why}"));
             } else if trials.is_empty() {
                 waits.push(format!("{host}: no word on this release yet"));
             } else if let Some(trial) = open {

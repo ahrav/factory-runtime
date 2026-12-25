@@ -5849,3 +5849,101 @@ fn a_freeze_whose_pass_was_killed_ahead_of_the_serial_is_lifted_by_no_older_head
     assert_eq!(fs::read_to_string(&seen).unwrap(), "8");
     assert_eq!(fleet.work(1, 1), "release 4 x");
 }
+
+#[test]
+fn a_host_where_the_record_of_a_join_does_not_read_holds_the_stage() {
+    let fleet = pages(&[&["one", "two"], &["three"]]);
+    let round = || {
+        for n in [1, 2] {
+            fleet.pass(n);
+        }
+    };
+    let ship = |text: &str, stages: &str| {
+        let out = fleet.ship_page(text, &["--stages", stages, "--rest", "60"]);
+        assert!(out.status.success(), "{out:?}");
+    };
+    ship("first", "h1 / *");
+    round();
+    fleet.age(1, 61);
+    let record = fleet.host.dir.join("store-1/joins/two.page.json");
+    let kept = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(
+        said.contains("waits at h1: h1: the record of a join does not read: "),
+        "{said}"
+    );
+    fs::write(&record, &kept).unwrap();
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 goes on to *"));
+    // The same at the stage of every host, where no other campaign of the host has the kit.
+    round();
+    fleet.age(2, 61);
+    fleet.pass(2);
+    let last = fleet.host.dir.join("store-1/joins/one.page.json");
+    let one = fs::read(&last).unwrap();
+    fs::write(&last, "{").unwrap();
+    fs::write(&record, "{").unwrap();
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(
+        said.contains("h1: the record of a join does not read: "),
+        "{said}"
+    );
+    // The host counts among those that need a stage.
+    let out = fleet.ship_page("second", &[]);
+    assert!(
+        text(&out.stderr).contains("one where the record of a join does not read"),
+        "{out:?}"
+    );
+    fs::write(&last, one).unwrap();
+    fs::write(&record, kept).unwrap();
+    round();
+    assert!(fleet.advance().contains("page release 1 stands"));
+}
+
+/// A campaign whose own change a release holds. The campaign runs that release on trial, whose check can be cut.
+fn trial_of_a_held_change() -> Whole {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.host.config(0, 0);
+    fs::write(whole.at("a"), "mine").unwrap();
+    let first = whole.revise();
+    let tree = whole.host.dir.join("held-change");
+    let [gate, held] = ["gate", "held"].map(|name| whole.host.path(name));
+    script(
+        &tree.join(".kit/checks/reads"),
+        &format!("[ ! -e {gate} ] || {{ while [ -e {gate} ]; do : >{held}; sleep 0.01; done; rm {held}; exit 1; }}"),
+    );
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "mine"), ("b", "2")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    whole.ship_tree(&tree, &[&first]);
+    whole
+}
+
+/// Rejects a pass that drops the tree to go back to while the record of the join does not read.
+#[test]
+fn one_pass_with_an_unread_join_loses_neither_the_way_back_nor_a_failed_trial() {
+    let whole = trial_of_a_held_change();
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+    fs::write(whole.at("ops/state/failed"), "").unwrap();
+    assert!(whole.host.pass().contains("failed its trial here"));
+    fs::remove_file(whole.at("ops/state/failed")).unwrap();
+    let record = whole.host.dir.join("store/joins/whole.camp.json");
+    let kept = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    whole.host.top(&["pass"], 0);
+    fs::write(&record, kept).unwrap();
+    assert!(whole.host.pass().contains("failed its trial here"));
+    assert!(whole
+        .publish(&["advance"])
+        .contains("release 2 is stopped: made-host: "));
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+}

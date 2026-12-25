@@ -781,10 +781,15 @@ pub fn pass(top: &Top) -> Res<()> {
     state.faults.retain(|part, _| {
         !part.contains('/') || parts.contains(part.rsplit(' ').next().unwrap_or(part))
     });
+    // A part missing from `parts` keeps its `sent`, `judged`, `before`, and `trials` entries while its laid file exists.
+    let stands = |part: &String| {
+        let names = part.split_once('/');
+        names.is_some_and(|(campaign, kit)| top.laid(campaign, kit).exists())
+    };
     state.held.retain(|part, _| parts.contains(part));
-    state.sent.retain(|part, _| parts.contains(part));
-    state.judged.retain(|part, _| parts.contains(part));
-    state.before.retain(|part, _| parts.contains(part));
+    state.sent.retain(|part, _| stands(part));
+    state.judged.retain(|part, _| stands(part));
+    state.before.retain(|part, _| stands(part));
     let force = Force::of(top, &config);
     let frozen = force.frozen.as_ref();
     let mut newest = Newest::new();
@@ -829,7 +834,9 @@ pub fn pass(top: &Top) -> Res<()> {
             let staged = staged(&join.kit).filter(|staged| staged.lists(&config.host))?;
             Some((part_of(join), look.at(join, staged)))
         });
-        state.trials = trials.collect();
+        let trials: Vec<_> = trials.collect();
+        (state.trials).retain(|part, _| stands(part) && !parts.contains(part));
+        state.trials.extend(trials);
     }
     files::save(&top.at("state.json"), &state)?;
     let told = tell(top, &config, &mut state);
