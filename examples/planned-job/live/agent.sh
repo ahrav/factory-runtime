@@ -84,19 +84,23 @@ last() {
 }
 
 # A busy provider is no answer: the same session goes on behind a pause, up to four times. ENDED tells
-# it from a stop, by the output of the session so far, and only its word `transient` goes on.
-code=0 tries=0
-client -- "$prompt" >"$dir/output.log" 2>&1 || code=$?
+# it from a stop, by the output of the session so far, and only its word `transient` goes on. The output of each run is
+# printed as the run ends, so that hold.sh finds it also where this script is killed in a pause.
+tries=0
+set -- -- "$prompt"
 while :; do
+    code=0
+    client "$@" >"$dir/run.log" 2>&1 || code=$?
     error=$(last | jq -r '.error // empty')
-    [ -z "$error" ] || { [ "$code" -ne 0 ] || code=1; printf '\n%s\n' "$error" >>"$dir/output.log"; }
+    [ -z "$error" ] || { [ "$code" -ne 0 ] || code=1; printf '\n%s\n' "$error" >>"$dir/run.log"; }
+    tee -a "$dir/output.log" <"$dir/run.log"
     [ "$code" -ne 0 ] && [ "$tries" -lt 4 ] || break
     [ "$("$ENDED" end --root "$job/holds" "$dir/output.log")" = transient ] || break
-    tries=$((tries + 1)) code=0
+    tries=$((tries + 1))
     sleep $((tries * ${PAUSE_SECONDS:-60}))
-    client --continue -- "The provider was busy. Go on from where you stopped." >>"$dir/output.log" 2>&1 || code=$?
+    set -- --continue -- "The provider was busy. Go on from where you stopped."
 done
-cat "$dir/output.log"
+rm "$dir/run.log"
 jq -n --argjson last "$(last)" --arg ended "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson status "$code" --argjson tries "$tries" \
     '{ended: $ended, status: $status, waits: $tries} + $last' >"$dir/end.json"
 exit "$code"

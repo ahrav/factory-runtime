@@ -75,9 +75,10 @@ families=$(jq --arg own "$(family "$AGENT")" '[.panel.seats[].family | select(. 
 
 cat >"$job/driver" <<PROGRAM
 #!/bin/sh
-# Runs the plan to its end, as lay.sh wrote it. It holds the descriptor 9 of its starter.
+# Runs the plan to its end, as lay.sh wrote it. It holds the descriptor 9 of its starter. Each start
+# leaves a line in driver.starts: the time, the bytes of the plan's log, the process and its start.
 cd '$job/repo'
-echo "\$(date -u +%Y-%m-%dT%H:%M:%SZ) \$\$ \$(sed 's/.*) //' /proc/\$\$/stat | cut -d' ' -f20)" >>'$job/driver.starts'
+echo "\$(date -u +%Y-%m-%dT%H:%M:%SZ) \$(cat planning/events.jsonl 2>/dev/null | wc -c) \$\$ \$(sed 's/.*) //' /proc/\$\$/stat | cut -d' ' -f20)" >>'$job/driver.starts'
 exec env -i HOME='$job/home' PATH='$AGENT_PATH' TMPDIR='$job/tmp' $AGENT_ENV \\
     $DRIVE planning --request '$job/request.md' --authority '$job/authority.json' \\
     --agent "sh '$here/agent.sh' '$job' step" --as '$(family "$AGENT"),$(model "$AGENT")' \\
@@ -86,13 +87,17 @@ exec env -i HOME='$job/home' PATH='$AGENT_PATH' TMPDIR='$job/tmp' $AGENT_ENV \\
 PROGRAM
 cat >"$job/state" <<PROGRAM
 #!/bin/sh
-# The plan's next step, as lay.sh wrote it. A job whose spend reached its limit, whose spend
-# cannot be read, or whose provider ended a session of the plan has no work that an agent can do.
+# The plan's next step, as lay.sh wrote it. No work is left that an agent can do where the spend
+# reached its limit or cannot be read, where the provider ended a session of the plan, and where three
+# drivers in a row added nothing to the plan's log: a fourth would only repeat what failed.
 cd '$job/repo'
 stopped() { printf '{"action": "stopped", "node": null, "why": "%s"}\n' "\$1"; exit 0; }
 spent=\$(sh '$here/spent.sh' '$job') || stopped 'the spend cannot be read'
 awk -v s="\$spent" -v l='$LIMIT_USD' 'BEGIN { exit !(s < l) }' || stopped 'the spend reached the limit'
 [ ! -e planning/.drive/held.json ] || stopped 'the provider ended a session of the plan'
+size=\$(cat planning/events.jsonl 2>/dev/null | wc -c)
+idle=\$(tail -n 3 '$job/driver.starts' 2>/dev/null | awk -v s="\$size" '\$2 == s { n++ } END { print n + 0 }')
+[ "\$idle" -lt 3 ] || stopped 'three drivers in a row added nothing to the plan'
 [ -s planning/events.jsonl ] || { echo '{"action": "size", "node": null, "why": "the plan holds no node"}'; exit 0; }
 exec $PLAN next planning
 PROGRAM

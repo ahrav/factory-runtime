@@ -6,12 +6,12 @@
 #
 # Run it with factory-runtime on the PATH, and TEMPORAL_ADDRESS and TEMPORAL_NAMESPACE naming the
 # server of a worker that runs ../apply.sh and ../verify.sh. Each ask has an id of its own, and its
-# request, instructions, attempts and result stand under JOB/runtime. The duty's owner is this program: it answers its
-# instruction at once. The clock starts no driver; the applier alone does. While a ticket of the plan is out it runs
-# ticket.sh beside the asks.
+# request, instructions, attempts and result stand under JOB/runtime. This program answers for the
+# duty's owner at once. It starts no driver: the applier alone does. Beside each ask it runs ticket.sh,
+# for the plan's pieces that are out as tickets.
 #
-# It ends at 0 where the plan is closed, at 3 where only stops are left or the spend reached its
-# limit, and at 1 behind three failed asks in a row. A plan that waits for a ticket is asked for again.
+# It ends at 0 where the plan is closed, at 3 where only stops are left, the spend reached its limit, or
+# a ticket did not land within LANDING_SECONDS, and at 1 behind three failed asks in a row.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 job=$(cd "$1" && pwd -P)
@@ -36,7 +36,7 @@ ask() {
     wait "$request"
 }
 
-failed=0
+failed=0 waiting=
 n=$(find . -maxdepth 1 -name '*.json' | wc -l)
 while :; do
     n=$((n + 1))
@@ -50,6 +50,11 @@ while :; do
         case $driver:$plan in
         none:done) exit 0 ;;
         none:stopped | none:stuck) exit 3 ;;
+        none:wait)
+            waiting=${waiting:-$(date +%s)}
+            [ $(($(date +%s) - waiting)) -lt "$LANDING_SECONDS" ] || { say "a ticket did not land in time"; exit 3; }
+            ;;
+        *) waiting= ;;
         esac
     else
         failed=$((failed + 1))

@@ -4,19 +4,22 @@
 #   ticket.sh JOB
 #
 # A piece that the plan released as a ticket is built outside the driver. For each such piece that
-# waits for its result, one call does the next thing that is left:
+# waits for its result, one call does the next thing that is left, in the directory
+# tickets/<n>-<revision of the release>:
 #
 # 1. It starts one session of agent.sh on the ticket's text, in a clone at the plan's base, on the
-#    branch campaign/ticket-<n>, and lays the committed branch into JOB/published.git. The branch goes
-#    on to the code host by the operator's hand, for the job's agents hold no credential of it:
-#    tickets/<n>/ready names the head.
-# 2. Once the branch LANDS_ON of the repository holds that head, it runs LANDED_CHECK, and the
-#    check of each row of the plan's scope that names the piece, in a clean clone at the landed commit.
-#    It then writes the plan's `result` event with the revision at which the piece was released,
-#    through the plan's own program, which refuses one of an older revision.
+#    branch campaign/ticket-<n>-<revision>, and lays the committed branch into JOB/published.git. The
+#    branch goes on to the code host by the operator, since the job's agents hold no credential of
+#    it. The file `ready` names its head.
+# 2. Once the branch LANDS_ON of the repository holds that head, it runs LANDED_CHECK, and the check
+#    of each row of the plan's scope that names the piece, in a clean clone at the landed commit. It
+#    then writes the plan's `result` event with the revision of the release, through the plan's own
+#    program, which refuses one of an older revision.
 #
-# A head that lands by a squash reads as not landed: tickets/<n>/landed can then name the commit by
-# hand. A failed check returns a failed result, by which the piece comes back to the plan.
+# A head that lands by a squash reads as not landed: the file `landed` beside `ready` can then name
+# the commit by hand. A failed check returns a failed result, and so does a second session that
+# leaves nothing committed: the piece then comes back to the plan. A session that its provider ended
+# is recorded as a stop of the piece.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 job=$(cd "$1" && pwd -P)
@@ -24,30 +27,47 @@ job=$(cd "$1" && pwd -P)
 . "$job/settings"
 planning=$job/repo/planning
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+apply() { (cd "$job/repo" && $PLAN apply planning "$dir/result.json") >"$dir/apply.log" 2>&1; }
 
-# Builds the ticket $2 of the piece $1 by one session.
+# Records that the ticket $2 of the piece $1 was not built: the event is $4 with the fields $5.
+unbuilt() {
+    jq -n --arg id "ticket-$2-r$3-$4" --arg node "$1" --arg type "$4" --argjson fields "$5" \
+        '{id: $id, type: $type, node: $node, session: "ticket-return"} + $fields' >"$dir/result.json"
+    if apply; then now >"$dir/returned"; fi
+    echo "$(now) ticket $2: not built, recorded as $4: $(tail -n 1 "$dir/apply.log")"
+}
+
+# Builds the ticket $2 of the piece $1 by one session, from the text $3, released at the revision $4.
 build() {
-    dir=$job/tickets/$2
     mkdir -p "$dir"
     [ -d "$dir/repo" ] || {
         git clone -q "$job/repo" "$dir/repo"
         git -C "$dir/repo" remote set-url origin "$REPOSITORY"
         git -C "$dir/repo" fetch -q origin "+refs/heads/$LANDS_ON:refs/remotes/origin/$LANDS_ON"
-        git -C "$dir/repo" checkout -q -b "campaign/ticket-$2" "$COMMIT"
+        git -C "$dir/repo" checkout -q -b "campaign/ticket-$2-$4" "$COMMIT"
         git -C "$dir/repo" config user.name 'planned job'
         git -C "$dir/repo" config user.email 'planned-job@example.invalid'
         git -C "$dir/repo" config commit.gpgsign false
     }
     cp "$planning/$3" "$dir/ticket.md"
+    code=0
     # shellcheck disable=SC2086 # AGENT_ENV is a list of assignments.
     (cd "$dir/repo" && env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV PLANNING_ACTION=ticket \
-        PLANNING_NODE="$1" TICKET_BRIEF="$dir/ticket.md" sh "$here/agent.sh" "$job" ticket) >"$dir/build.log" 2>&1 || {
-        echo "$(now) ticket $2: its session ended above status 0: $(tail -n 1 "$dir/build.log")"
-        return 0
-    }
-    head=$(git -C "$dir/repo" rev-parse "campaign/ticket-$2")
-    [ "$head" != "$COMMIT" ] || { echo "$(now) ticket $2: its session committed nothing"; return 0; }
-    git -C "$dir/repo" push -q "$job/published.git" "campaign/ticket-$2"
+        PLANNING_NODE="$1" TICKET_BRIEF="$dir/ticket.md" sh "$here/agent.sh" "$job" ticket) >"$dir/build.log" 2>&1 || code=$?
+    head=$(git -C "$dir/repo" rev-parse "campaign/ticket-$2-$4")
+    if [ "$code" -eq 77 ]; then
+        fields=$(jq -n --arg reason "$(tail -n 1 "$dir/build.log")" '{reason: $reason, needs: "Change the work, and remove its hold."}')
+        unbuilt "$1" "$2" "$4" stopped "$fields"
+        return
+    fi
+    if [ "$code" -ne 0 ] || [ "$head" = "$COMMIT" ]; then
+        echo "$(now) ticket $2: its session ended at status $code with the head $head" | tee -a "$dir/failed"
+        [ "$(wc -l <"$dir/failed")" -ge 2 ] || return 0
+        fields=$(jq -n --argjson revision "$4" '{passed: false, revision: $revision, note: "Two sessions left the ticket unbuilt."}')
+        unbuilt "$1" "$2" "$4" result "$fields"
+        return
+    fi
+    git -C "$dir/repo" push -q "$job/published.git" "campaign/ticket-$2-$4"
     echo "$head" >"$dir/ready"
     echo "$(now) ticket $2: built at $head and laid into published.git; its landing on $LANDS_ON is awaited"
 }
@@ -63,7 +83,6 @@ check() {
 
 # Returns the ticket $2 of the piece $1 to the plan where its head has landed.
 give_back() {
-    dir=$job/tickets/$2
     head=$(cat "$dir/ready")
     git -C "$dir/repo" fetch -q origin "+refs/heads/$LANDS_ON:refs/remotes/origin/$LANDS_ON"
     if [ ! -s "$dir/landed" ]; then
@@ -78,7 +97,7 @@ give_back() {
     git -C "$dir/landed-tree" fetch -q "$dir/repo" "refs/remotes/origin/$LANDS_ON"
     git -C "$dir/landed-tree" checkout -q --detach "$landed"
     git -C "$job/repo" fetch -q "$dir/repo" "refs/remotes/origin/$LANDS_ON:refs/remotes/origin/$LANDS_ON"
-    evidence=evidence/ticket-$2
+    evidence=evidence/ticket-$2-$4
     mkdir -p "$planning/$evidence"
     passed=true
     code=$(check "$evidence/landed-check.log" "$LANDED_CHECK")
@@ -103,10 +122,10 @@ give_back() {
     jq -s --arg id "ticket-$2-landed-$(git -C "$dir/repo" rev-parse --short=12 "$landed")" --arg node "$1" --arg commit "$landed" \
         --argjson passed "$passed" --argjson revision "$4" --argjson lines "$lines" --arg base "$LANDS_ON" \
         --arg note "ticket.sh read the head $head on $LANDS_ON at $landed. Its check there is $evidence/landed-check.log: $LANDED_CHECK" \
-        '{id: $id, type: "result", node: $node, session: "ticket.sh", passed: $passed, revision: $revision, commit: $commit, note: $note,
+        '{id: $id, type: "result", node: $node, session: "ticket-return", passed: $passed, revision: $revision, commit: $commit, note: $note,
           landing: {lines: $lines, scope: "added and removed lines, tests and Markdown left out", base: $base}, evidence: .}' \
         "$dir/evidence.jsonl" >"$dir/result.json"
-    if (cd "$job/repo" && $PLAN apply planning "$dir/result.json") >"$dir/apply.log" 2>&1; then
+    if apply; then
         now >"$dir/returned"
         echo "$(now) ticket $2: landed at $landed and returned to the plan, passed $passed"
     else
@@ -120,9 +139,11 @@ for slice in "$planning"/slices/*.json; do
     [ "$(jq -r .state "$planning/nodes/$node.json")" = released ] || continue
     ref=$(jq -r .sent.ref "$slice")
     number=$(basename "$ref" .md)
-    if [ ! -s "$job/tickets/$number/ready" ]; then
-        build "$node" "$number" "$ref"
+    revision=$(jq -r .revision "$slice")
+    dir=$job/tickets/$number-$revision
+    if [ -s "$dir/ready" ]; then
+        give_back "$node" "$number" "$ref" "$revision"
     else
-        give_back "$node" "$number" "$ref" "$(jq -r .revision "$slice")"
+        build "$node" "$number" "$ref" "$revision"
     fi
 done

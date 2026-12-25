@@ -59,5 +59,8 @@ its cause is gone.
 A lost host needs no act of its own. The kernel frees the driver's lock with the driver, the plan's
 records hold all of its state, and the next driver goes on from the last recorded event.
 
+The directory [live](live/README.md) runs one real request with live agents this way, and checks its
+records.
+
 `tests/planned_job.rs` runs both scripts, and `tests/stack/planned_job.rs` runs three updates of one
 duty on the local stack: a silent owner, a worker that ends, and a plan that closes.

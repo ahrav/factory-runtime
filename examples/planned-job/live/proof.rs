@@ -376,7 +376,6 @@ impl Job {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            let dir = self.root.join("tickets").join(&number);
             let read = || -> Told {
                 let back = self.events[at..]
                     .iter()
@@ -387,9 +386,11 @@ impl Job {
                     back["revision"] == slice["revision"],
                     "its result answers another revision",
                 )?;
+                let name = format!("{number}-{}", back["revision"]);
+                let dir = self.root.join("tickets").join(&name);
                 let sent = json(&dir.join("result.json"))?;
                 need(
-                    sent["id"] == back["id"] && back["session"] == "ticket.sh",
+                    sent["id"] == back["id"] && back["session"] == "ticket-return",
                     "its result was not written by ticket.sh",
                 )?;
                 let commit = text(&back["commit"]);
@@ -407,7 +408,7 @@ impl Job {
                 )?;
                 need(
                     !head.trim().is_empty()
-                        && git(&clone, &["rev-parse", &format!("campaign/ticket-{number}")])
+                        && git(&clone, &["rev-parse", &format!("campaign/ticket-{name}")])
                             .as_deref()
                             == Some(head.trim()),
                     "its built head is not its branch",
@@ -677,7 +678,7 @@ impl Job {
             self.sessions.iter().any(Session::live),
             "no session was a model's",
         )?;
-        Ok(format!("{} events ask no person; {} commands of {} sessions write to none; each session had a closed input", self.events.len(), self.sessions.iter().map(|s| s.commands.len()).sum::<usize>(), self.sessions.len()))
+        Ok(format!("{} events ask no person, and none of the {} shell commands of {} sessions is one of the listed ways to write to one", self.events.len(), self.sessions.iter().map(|s| s.commands.len()).sum::<usize>(), self.sessions.len()))
     }
 }
 
@@ -841,9 +842,9 @@ mod tests {
         job.git("repo", &["add", "-A"]);
         job.git("repo", &["commit", "-q", "-m", "one"]);
         let commit = job.git("repo", &["rev-parse", "HEAD"]);
-        job.git("", &["clone", "-q", "repo", "tickets/7/repo"]);
-        job.git("tickets/7/repo", &["branch", "campaign/ticket-7"]);
-        job.write("tickets/7/ready", &format!("{commit}\n"));
+        job.git("", &["clone", "-q", "repo", "tickets/7-2/repo"]);
+        job.git("tickets/7-2/repo", &["branch", "campaign/ticket-7-2"]);
+        job.write("tickets/7-2/ready", &format!("{commit}\n"));
         job.write("settings", "LANDS_ON=main\n");
         job.write("request.md", "Make it hold.\n");
         job.write("repo/planning/request.md", "Make it hold.\n");
@@ -869,8 +870,8 @@ mod tests {
             "{}\n",
             json!({"id": "e1", "type": "enrolled", "node": "root"})
         );
-        let back = json!({"id": "t7", "type": "result", "node": "fix", "session": "ticket.sh", "passed": true, "revision": 2, "commit": commit});
-        job.write("tickets/7/result.json", &back.to_string());
+        let back = json!({"id": "t7", "type": "result", "node": "fix", "session": "ticket-return", "passed": true, "revision": 2, "commit": commit});
+        job.write("tickets/7-2/result.json", &back.to_string());
         let rest = [
             json!({"id": "e2", "type": "released", "node": "fix", "slice": {"sent": {"kind": "ticket", "ref": "out/tickets/7.md"}}}),
             back,
@@ -898,7 +899,7 @@ mod tests {
             "steps": 1, "log_bytes": first.len(), "log_sha256": sha256(first.as_bytes()), "sessions": ["s2"]}).to_string());
         job.write(
             "driver.starts",
-            "2026-01-01T00:00:00Z 41 7\n2026-01-01T00:00:20Z 52 9\n",
+            "2026-01-01T00:00:00Z 0 41 7\n2026-01-01T00:00:20Z 60 52 9\n",
         );
         job.write("repo/planning/.drive/step-001.md", "");
         job.write("repo/planning/.drive/step-002.md", "");
@@ -940,7 +941,7 @@ mod tests {
             ("a-ticket-by-hand", "yynyyyy", &|j| {
                 j.replace(
                     events,
-                    "\"session\":\"ticket.sh\"",
+                    "\"session\":\"ticket-return\"",
                     "\"session\":\"step-4\"",
                 )
             }),
@@ -949,15 +950,15 @@ mod tests {
             }),
             ("a-ticket-that-never-landed", "yynyyyy", &|j| {
                 j.git(
-                    "tickets/7/repo",
+                    "tickets/7-2/repo",
                     &["commit", "-q", "--allow-empty", "-m", "two"],
                 );
                 let other = j.git(
-                    "tickets/7/repo",
+                    "tickets/7-2/repo",
                     &["commit-tree", "HEAD^{tree}", "-m", "other"],
                 );
                 j.git(
-                    "tickets/7/repo",
+                    "tickets/7-2/repo",
                     &["update-ref", "refs/remotes/origin/main", &other],
                 );
             }),

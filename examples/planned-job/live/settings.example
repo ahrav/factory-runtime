@@ -45,9 +45,11 @@ AGENT_ENV='LANG=C.UTF-8'
 READ='/tools /home/me/.rustup'
 WRITE=''
 
-# The ticket: the branch on which its landing is read, and the check that the landed commit passes.
+# The ticket: the branch on which its landing is read, the check that the landed commit passes, and
+# how long the clock waits for a landing while nothing else is left.
 LANDS_ON=main
 LANDED_CHECK='cargo test --offline --locked'
+LANDING_SECONDS=86400
 
 # The clock and the duty: seconds between two asks, and the two names that hold the duty.
 INTERVAL=300

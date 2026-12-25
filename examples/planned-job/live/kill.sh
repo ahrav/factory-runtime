@@ -3,10 +3,11 @@
 #
 #   kill.sh JOB ACTION ROLE
 #
-# It waits for the step ACTION of the plan, such as `campaign`, and in it for a session of ROLE, such as
-# `worker`, that has a reply of its model on record and no end. Then it writes JOB/kills/<n>.json, with the driver's process, the plan's log by
-# its length and digest, and the open sessions, and sends SIGKILL to the driver alone. The sessions
-# are left as they are, as behind a crash of the driver. It starts nothing: the runtime does.
+# It waits for the step ACTION of the plan, such as `campaign`, and in it for a session of ROLE, such
+# as `worker`, that has a reply of its model on record and no end. Then it writes JOB/kills/<n>.json,
+# with the driver's process, the plan's log by its length and digest, and the open sessions, and sends
+# SIGKILL to the driver alone. The sessions are left as they are, as behind a crash of the driver. It
+# starts nothing: the runtime does.
 set -eu
 job=$(cd "$1" && pwd -P) action=$2 role=$3
 drive=$job/repo/planning/.drive
@@ -14,7 +15,7 @@ drive=$job/repo/planning/.drive
 # The driver's process where it runs, by its number and its start.
 driver() {
     [ -s "$job/driver.starts" ] || return 1
-    read -r _ pid start <<LINE
+    read -r _ _ pid start <<LINE
 $(tail -n 1 "$job/driver.starts")
 LINE
     [ "$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$start" ]
