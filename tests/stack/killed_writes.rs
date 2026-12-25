@@ -6,7 +6,8 @@
 //! The second worker starts once the first has the write, so the kill falls on the write's one
 //! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
 //! application, a read or no activity: they pass a laying and a reply that the engine holds as
-//! started for 60 seconds. One case more holds a living worker at a look-up of its laying's paths.
+//! started for 60 seconds. Three cases more hold a living worker at a look-up of its laying's
+//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them.
 
 use super::driver::history;
 use super::signals::attempt;
@@ -213,9 +214,50 @@ async fn a_laying_whose_paths_are_slow_to_look_up_keeps_its_first_attempt() {
     };
     assert_eq!((first.attempt, first.last_failure), (1, None));
 }
+
 /// How long the look-up of a laying's paths is held in the case of a write that ends inside the
 /// first interval of its heartbeats, which is a second.
 const INSIDE_THE_INTERVAL: &str = "400ms";
+
+/// How long it is held in the case of a write that runs past two intervals of its heartbeats: it
+/// ends inside the heartbeat timeout of 3 seconds, so the engine ends no attempt of a worker
+/// that sends no heartbeat, and the readings alone tell of one.
+const PAST_TWO_INTERVALS: &str = "2600ms";
+
+/// What each description of the update `id` showed of its laying, open on a living worker whose
+/// look-up of the target's path takes `held`: how far behind the attempt's start the last
+/// heartbeat stood that the engine had recorded, both of them times of the engine's clock, or
+/// `None` where it had recorded none. A description is read each [`POLL`] until the instruction
+/// stands.
+async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duration>> {
+    let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    case.start_held("/^readlink", &case.path("dashboard"), held);
+    let (duty, _) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let nanos = |seconds: i64, nanos: i32| i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
+    let mut shown = Vec::new();
+    while !case.path(&format!("assignments/ada/{id}.md")).exists() {
+        assert!(started.elapsed() < duty, "the laying did not end in time");
+        let described = handle.describe(WorkflowDescribeOptions::default()).await;
+        let pending = described.map(|d| d.raw_description.pending_activities);
+        for open in pending.unwrap_or_default() {
+            let laying = open.activity_type.as_ref();
+            let laying = laying.is_some_and(|kind| kind.name == assign);
+            if laying && open.state() == PendingActivityState::Started {
+                let start = open.last_started_time.expect("a started attempt's start");
+                let start = nanos(start.seconds, start.nanos);
+                shown.push(open.last_heartbeat_time.map(|beat| {
+                    let behind = u64::try_from(nanos(beat.seconds, beat.nanos) - start);
+                    Duration::from_nanos(behind.expect("a heartbeat behind its attempt's start"))
+                }));
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    shown
+}
 
 /// A laying whose look-up of the target's path takes [`INSIDE_THE_INTERVAL`] stands open that long
 /// with no heartbeat that the engine recorded, and the instruction is laid: the engine counts the
@@ -226,28 +268,30 @@ const INSIDE_THE_INTERVAL: &str = "400ms";
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_laying_that_ends_inside_its_first_interval_sends_no_heartbeat() {
-    let id = "short-laying";
-    let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
-    case.start_held("/^readlink", &case.path("dashboard"), INSIDE_THE_INTERVAL);
-    let (duty, _) = case.deadlines();
-    let (_request, started, _) = case.request();
-    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
-    let assign = ActivityDefinition::name(&Activities::assign);
-    let mut met = 0;
-    while !case.path(&format!("assignments/ada/{id}.md")).exists() {
-        assert!(started.elapsed() < duty, "the laying did not end in time");
-        let described = handle.describe(WorkflowDescribeOptions::default()).await;
-        let pending = described.map(|d| d.raw_description.pending_activities);
-        for open in pending.unwrap_or_default() {
-            let laying = open.activity_type.as_ref();
-            let laying = laying.is_some_and(|kind| kind.name == assign);
-            if laying && open.state() == PendingActivityState::Started {
-                met += 1;
-                let beat = open.last_heartbeat_time;
-                assert_eq!(beat, None, "a heartbeat inside the first interval");
-            }
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    assert!(met > 0, "no reading met the laying open");
+    let shown = heartbeats_of_a_held_laying("short-laying", INSIDE_THE_INTERVAL).await;
+    assert!(!shown.is_empty(), "no reading met the laying open");
+    let beat = shown.iter().flatten().next();
+    assert_eq!(beat, None, "a heartbeat inside the first interval");
+}
+
+/// A laying whose look-up of the target's path takes [`PAST_TWO_INTERVALS`] on a living worker
+/// heartbeats each second behind its first one: of the whole seconds of its attempt, counted
+/// from 0 at the attempt's start, the engine records a heartbeat inside the second and inside
+/// each one behind it that the laying stood open in, the third among them, and none inside the
+/// first. Rejects a first heartbeat that never comes or comes later than a second behind the
+/// start, which a write that ends inside the timeout would hide, heartbeats that end behind the
+/// first, and a heartbeat at the attempt's start.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_past_two_intervals_heartbeats_in_each_second_behind_its_first() {
+    let shown = heartbeats_of_a_held_laying("long-laying", PAST_TWO_INTERVALS).await;
+    let beats = shown.iter().flatten().map(Duration::as_secs);
+    let seconds: std::collections::BTreeSet<u64> = beats.collect();
+    let last = seconds.last().copied().unwrap_or_default();
+    assert!(
+        last >= 2,
+        "the attempt's seconds with a heartbeat: {seconds:?}"
+    );
+    let each = seconds.iter().copied().eq(1..=last);
+    assert!(each, "the attempt's seconds with a heartbeat: {seconds:?}");
 }
