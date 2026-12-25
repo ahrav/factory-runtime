@@ -5693,6 +5693,101 @@ fn a_release_stopped_ahead_of_its_lay_is_laid_at_no_word_of_the_driver() {
     assert_eq!([whole.read("a"), whole.read("b")], ["3", "mine"], "{said}");
 }
 
+/// Rejects a pass that takes a stop which it could not write for none.
+#[test]
+fn a_release_whose_stop_cannot_be_written_is_not_laid() {
+    let whole = driven();
+    // The release holds the campaign's own files and one more.
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.publish(&["sign"]);
+    whole.ship(&[lead, tick, ("a", "1")]);
+    assert!(whole.host.pass().contains("the driver has given no word"));
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let checks = whole.host.dir.join("store/checks/whole/camp");
+    fs::set_permissions(&checks, Permissions::from_mode(0o500)).unwrap();
+    let said = whole.go();
+    fs::set_permissions(&checks, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(whole.read("a"), "absent", "{said}");
+    assert!(
+        said.contains("in stop of whole/camp: ")
+            && said.contains("lays nothing new of the kit until the stop is kept"),
+        "{said}"
+    );
+    let said = whole.go();
+    assert!(!said.contains("fault"), "{said}");
+    assert_eq!(whole.read("a"), "absent", "{said}");
+}
+
+/// The new program failed its first pass and waits for its next try when the stop comes.
+#[test]
+fn a_program_of_the_store_whose_stop_cannot_be_written_does_not_come_into_use() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    let pass = || host.pass();
+    ship_self(&host, |p| File::append(p, b"one"));
+    pass();
+    publish(&["sign", "kit-store"]);
+    let first = program(&host);
+    ship_self(&host, |p| File::append(p, b"two"));
+    pass();
+    let second = program(&host);
+    assert_ne!(second, first);
+    let digest = second.ancestors().nth(2).unwrap().file_name().unwrap();
+    let failed = json!({digest.to_str().unwrap(): [ago(0), 1]});
+    fs::remove_file(host.dir.join("store/program")).unwrap();
+    std::os::unix::fs::symlink(&first, host.dir.join("store/program")).unwrap();
+    let state = host.dir.join("store/state.json");
+    change(&state, |state| state["failed"] = failed.clone());
+    pass();
+    assert_eq!(program(&host), first);
+    publish(&["stop", "kit-store", "a doubt"]);
+    let checks = host.dir.join("store/checks/this-host/kit-store");
+    fs::set_permissions(&checks, Permissions::from_mode(0o500)).unwrap();
+    change(&state, |state| {
+        for (_, failed) in state["failed"].as_object_mut().unwrap() {
+            failed[0] = ago(60).into();
+        }
+    });
+    let said = pass();
+    fs::set_permissions(&checks, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(program(&host), first, "{said}");
+    assert!(said.contains("in stop of this-host/kit-store: "), "{said}");
+}
+
+/// The second release has the tree of the first and one more check. Rejects a base that is chosen by its digest.
+#[test]
+fn a_revision_behind_a_stop_is_one_of_the_release_that_is_laid_also_where_both_share_a_tree() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.publish(&["sign"]);
+    let tree = whole.made(&[lead, tick, ("a", "1")]);
+    let ship = |checks: &str| {
+        whole.publish(&["ship", "camp", "v1", tree.to_str().unwrap(), checks]);
+    };
+    ship("reads");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let before = fs::read(&record).unwrap();
+    script(&whole.host.dir.join("more"), "exit 0");
+    whole.renew(&[("checks", json!({"reads": null, "more": "more"}))]);
+    ship("reads,more");
+    whole.host.pass();
+    // A kill behind the checks leaves the record of the first release.
+    fs::write(&record, before).unwrap();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    whole.host.pass();
+    assert_eq!(json_at(&record)["generation"], 1000);
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    let said = whole.host.pass();
+    assert!(said.contains("It is a revision of release 1"), "{said}");
+    assert_eq!(json_at(&record)["generation"], 2001, "{said}");
+}
+
 #[test]
 fn a_stop_lets_a_campaign_that_still_waits_have_the_release_that_stood() {
     let whole = driven();
