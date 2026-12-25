@@ -10,13 +10,21 @@
 # 1. It starts one session of agent.sh on the ticket's text, in a clone at the plan's base, on the
 #    branch campaign/ticket-<n>-<revision>, and lays the committed branch into JOB/published.git. The
 #    branch goes on to the code host by the operator, since the job's agents hold no credential of
-#    it. The file `ready` names its head.
+#    it. The file `ready` names its head, and pull-request.md holds the session's report. The session states
+#    in the file `gates` how each review ended that the repository asks for. One that it left blocked, or no
+#    statement at all, stands in `blocked`, ahead of the report, and in the note of the result.
 # 2. Once the branch LANDS_ON of the repository holds that head, it runs LANDED_CHECK, and the check
-#    of each row of the plan's scope that names the piece, in a clean clone at the landed commit. It
+#    of each row of the plan's scope that names the piece, in a clean clone at the landed commit: the one by
+#    which that branch's own line first held the head, so the merge where it came by one. It
 #    then writes the plan's `result` event with the revision of the release, through the plan's own
-#    program, which refuses one of an older revision.
+#    program, which refuses one of an older revision. A row's check can be a procedure in words, and the plan
+#    does not say which. Where its text starts no program, the row stays open in the plan, with its name in
+#    the note, and the result neither credits it nor fails by it.
 # 3. Where LANDING_SECONDS pass behind `ready` with no landing, it records a stop of the piece in the
 #    plan. The rest of the plan goes on, and a later landing takes a `refined` event of the piece.
+#
+# All of this runs in the box of box.sh, since the checks, the hooks of the clones and the files that they
+# write are an agent's. Ahead of it, outside, it reads LANDS_ON into JOB/landing.git, which no agent can write.
 #
 # It ends a session at STEP_SECONDS, and where the spend reached the limit or cannot be read, since the
 # driver watches the plan's own steps alone.
@@ -32,6 +40,15 @@ job=$(cd "$1" && pwd -P)
 . "$job/settings"
 planning=$job/repo/planning
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+if [ -z "${JOB_BOX:-}" ]; then
+    git --git-dir="$job/landing.git" fetch -q "$REPOSITORY" "+refs/heads/$LANDS_ON:refs/heads/$LANDS_ON" || {
+        echo "$(now) $LANDS_ON of the repository could not be read, so the tickets wait for the next call"
+        exit 0
+    }
+    code=0
+    sh "$here/box.sh" "$job" sh "$here/ticket.sh" "$job" || code=$?
+    exit "$code"
+fi
 apply() { (cd "$job/repo" && $PLAN apply planning "$dir/result.json") >"$dir/apply.log" 2>&1; }
 
 # Records how the ticket $2 of the piece $1 ended short of a landing: the event is $4 with the fields $5.
@@ -78,7 +95,7 @@ build() {
     mkdir -p "$dir"
     [ -d "$dir/repo" ] || {
         git clone -q "$job/repo" "$dir/repo"
-        git -C "$dir/repo" remote set-url origin "$REPOSITORY"
+        git -C "$dir/repo" remote set-url origin "$job/landing.git"
         git -C "$dir/repo" fetch -q origin "+refs/heads/$LANDS_ON:refs/remotes/origin/$LANDS_ON"
         git -C "$dir/repo" checkout -q -b "campaign/ticket-$2-$4" "$COMMIT"
         git -C "$dir/repo" config user.name 'planned job'
@@ -86,9 +103,11 @@ build() {
         git -C "$dir/repo" config commit.gpgsign false
     }
     cp "$planning/$3" "$dir/ticket.md"
+    rm -f "$dir/gates" "$dir/blocked"
     # shellcheck disable=SC2086 # AGENT_ENV is a list of assignments.
-    code=$(cd "$dir/repo" && watched env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV PLANNING_ACTION=ticket \
-        PLANNING_NODE="$1" TICKET_BRIEF="$dir/ticket.md" sh "$here/agent.sh" "$job" ticket)
+    code=$(cd "$dir/repo" && watched env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV JOB_BOX="$JOB_BOX" \
+        PLANNING_ACTION=ticket PLANNING_NODE="$1" TICKET_BRIEF="$dir/ticket.md" TICKET_GATES="$dir/gates" \
+        sh "$here/box.sh" "$job" sh "$here/agent.sh" "$job" ticket)
     head=$(git -C "$dir/repo" rev-parse "campaign/ticket-$2-$4")
     if [ "$code" -eq 77 ]; then
         fields=$(jq -n --arg reason "$(tail -n 1 "$dir/build.log")" '{reason: $reason, needs: "Change the work, and remove its hold."}')
@@ -97,7 +116,7 @@ build() {
     fi
     if [ "$code" -eq 69 ]; then
         fields=$(jq -n --arg reason "$(tail -n 1 "$dir/build.log")" \
-            '{reason: $reason, needs: "Give the host its credentials again, and set the piece again with a refined event."}')
+            '{reason: $reason, needs: "Let the host reach its models again, and set the piece again with a refined event."}')
         unlanded "$1" "$2" "$4" stopped "$fields"
         return
     fi
@@ -109,16 +128,38 @@ build() {
         return
     fi
     git -C "$dir/repo" push -q "$job/published.git" "campaign/ticket-$2-$4"
-    echo "$head" >"$dir/ready"
+    if [ -s "$dir/gates" ]; then
+        grep -v -e '^passed ' -e '^none$' -e '^[[:space:]]*$' "$dir/gates" >"$dir/blocked" || true
+    else
+        echo 'blocked: the session stated no result of a review gate' >"$dir/blocked"
+    fi
+    {
+        [ ! -s "$dir/blocked" ] || { printf '## Review gates that did not pass\n\n'; sed 's/^/- /' "$dir/blocked"; echo; }
+        cat "$dir/build.log"
+    } >"$dir/pull-request.md"
     date -u -d "+$LANDING_SECONDS seconds" +%Y-%m-%dT%H:%M:%SZ >"$dir/land-by"
-    echo "$(now) ticket $2: built at $head and laid into published.git as campaign/ticket-$2-$4; it lands on $LANDS_ON by $(cat "$dir/land-by"), or its piece stops"
+    echo "$head" >"$dir/ready"
+    gates=
+    [ ! -s "$dir/blocked" ] || gates=", with a review gate that did not pass ($(paste -sd';' "$dir/blocked"))"
+    echo "$(now) ticket $2: built at $head$gates and laid into published.git as campaign/ticket-$2-$4; it lands on $LANDS_ON by $(cat "$dir/land-by"), or its piece stops"
 }
+
+# Runs its first argument as a check where that is a command: the shell can read it, and its first word is
+# a program, a word of the shell, or has a sign that the shell works out. Else it ends at 127 and runs nothing.
+STARTED='sh -n -c "$1" || exit 127
+word=$(printf "%s\n" "$1" | awk "NF { print \$1; exit }")
+if printf "%s\n" "$word" | grep -q "^[A-Za-z0-9_./-]*[,.:;]*$" && ! command -v -- "$word" >/dev/null; then
+    echo "no command: $1"
+    exit 127
+fi
+exec sh -c "$1"'
 
 # Runs the check $2 at the landed commit and keeps its output as $1. Prints its status.
 check() {
     code=0
     # shellcheck disable=SC2086
-    (cd "$dir/landed-tree" && env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV sh -c "$2") \
+    (cd "$dir/landed-tree" && env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV JOB_BOX="$JOB_BOX" \
+        sh -c "$STARTED" sh "$2") \
         >"$planning/$1" 2>&1 </dev/null || code=$?
     echo "$code"
 }
@@ -136,9 +177,10 @@ give_back() {
             unlanded "$1" "$2" "$4" stopped "$fields"
             return
         fi
-        # The commit of LANDS_ON's own line that brought the head in.
-        git -C "$dir/repo" rev-list --first-parent --ancestry-path "$head..origin/$LANDS_ON" | tail -n 1 >"$dir/landed"
-        [ -s "$dir/landed" ] || echo "$head" >"$dir/landed"
+        # The commit of LANDS_ON's own line that brought the head in: the oldest one there that is the head
+        # or stands above it.
+        { echo "$head"; git -C "$dir/repo" rev-list --ancestry-path "$head..origin/$LANDS_ON"; } >"$dir/above"
+        git -C "$dir/repo" rev-list --first-parent "origin/$LANDS_ON" | grep -Fxf "$dir/above" | tail -n 1 >"$dir/landed"
     fi
     landed=$(cat "$dir/landed")
     rm -rf "$dir/landed-tree"
@@ -162,21 +204,24 @@ give_back() {
         code=$(check "$log" "$(printf '%s' "$row" | jq -r .command)")
         printf '%s' "$row" | jq -c --arg commit "$landed" --argjson code "$code" --arg output "$log" \
             --arg digest "sha256:$(sha256sum "$planning/$log" | cut -d' ' -f1)" \
-            '. + {commit: $commit, outcome: (if $code == 0 then "passed" else "failed" end), exit: $code, output: $output, output_digest: $digest}' \
-            >>"$dir/evidence.jsonl"
+            '. + {commit: $commit, outcome: (if $code == 0 then "passed" elif $code == 126 or $code == 127 then "open" else "failed" end),
+              exit: $code, output: $output, output_digest: $digest}' >>"$dir/evidence.jsonl"
     done
     ! grep -q '"outcome":"failed"' "$dir/evidence.jsonl" || passed=false
+    left=$(jq -sr '[.[] | select(.outcome == "open") | .bar] | if . == [] then "" else " Open, since its check started no program: " + join(", ") + "." end' "$dir/evidence.jsonl")
+    [ ! -s "$dir/blocked" ] || left="$left A review gate did not pass at the build: $(paste -sd';' "$dir/blocked")."
     lines=$(git -C "$dir/repo" diff --numstat "$(git -C "$dir/repo" merge-base "$COMMIT" "$head")" "$head" -- . ':(exclude,glob)**/tests/**' ':(exclude)*.md' |
         awk '{ n += $1 + $2 } END { print n + 0 }')
     jq -s --arg id "ticket-$2-landed-$(git -C "$dir/repo" rev-parse --short=12 "$landed")" --arg node "$1" --arg commit "$landed" \
         --argjson passed "$passed" --argjson revision "$4" --argjson lines "$lines" --arg base "$LANDS_ON" \
-        --arg note "ticket.sh read the head $head on $LANDS_ON at $landed. Its check there is $evidence/landed-check.log: $LANDED_CHECK" \
+        --arg note "ticket.sh read the head $head on $LANDS_ON at $landed. Its check there is $evidence/landed-check.log: $LANDED_CHECK.$left" \
         '{id: $id, type: "result", node: $node, session: "ticket-return", passed: $passed, revision: $revision, commit: $commit, note: $note,
-          landing: {lines: $lines, scope: "added and removed lines, tests and Markdown left out", base: $base}, evidence: .}' \
+          landing: {lines: $lines, scope: "added and removed lines, tests and Markdown left out", base: $base},
+          evidence: map(select(.outcome != "open"))}' \
         "$dir/evidence.jsonl" >"$dir/result.json"
     if apply; then
         now >"$dir/returned"
-        echo "$(now) ticket $2: landed at $landed and returned to the plan, passed $passed"
+        echo "$(now) ticket $2: landed at $landed and returned to the plan, passed $passed.$left"
     else
         echo "$(now) ticket $2: landed at $landed, and the plan refused its result: $(tail -n 1 "$dir/apply.log")"
     fi

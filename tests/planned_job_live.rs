@@ -13,10 +13,13 @@ use std::process::{Command, Output};
 
 /// The client: it takes the next line of the file `script`, which is the word its reply ends with, and
 /// writes one reply of 0.50 USD into its session's directory. It keeps its words in `asked`. At the word
-/// `dear` its reply costs 5 USD, and it goes on for a minute.
+/// `dear` its reply costs 5 USD, and it goes on for a minute. Where the file `act` stands, it runs that first, as
+/// the agent's own commands. It lists the models `ma`, `mb`, `mc` and `mw`.
 const CLIENT: &str = r#"#!/bin/sh
 top=$(dirname "$0")
+case $* in *--list-models*) printf 'made ma\nmade mb\nmade mc\nmade mw\n'; exit ;; esac
 echo "$*" >>"$top/asked"
+if [ -f "$top/act" ]; then sh "$top/act"; fi
 while [ "$1" != --session-dir ]; do shift || exit 2; done
 end=$(sed -n 1p "$top/script"); sed -i 1d "$top/script"
 case $end in fine | dear) error=null ;; *) error="\"$end\"" ;; esac
@@ -24,6 +27,21 @@ case $end in fine | dear) error=null ;; *) error="\"$end\"" ;; esac
 printf '{"type":"message","message":{"role":"assistant","errorMessage":%s,"usage":{"input":1,"cost":{"total":%s}}}}\n' \
     "$error" "$usd" >>"$2/made.jsonl"
 [ "$end" != dear ] || sleep 60
+"#;
+
+/// The sandbox: it takes the words of `bwrap` that box.sh uses, sets the variables and runs the command.
+const BWRAP: &str = r#"#!/bin/sh
+echo "$*" >>"$(dirname "$0")/boxes"
+while :; do
+    case $1 in
+    --setenv) export "$2=$3"; shift 3 ;;
+    --bind | --ro-bind) shift 3 ;;
+    --dev | --proc | --tmpfs) shift 2 ;;
+    --chdir) cd "$2"; shift 2 ;;
+    --die-with-parent) shift ;;
+    *) exec "$@" ;;
+    esac
+done
 "#;
 
 /// The hold: it runs its command. The reader of ends takes the last line that is not blank as the word, up
@@ -42,7 +60,12 @@ impl Job {
         let dir = TempDir::new();
         let top = dir.programs("job");
         let job = Job { _dir: dir, top };
-        for (name, text) in [("client-program", CLIENT), ("hold", HOLD), ("ended", ENDED)] {
+        for (name, text) in [
+            ("client-program", CLIENT),
+            ("hold", HOLD),
+            ("ended", ENDED),
+            ("bwrap", BWRAP),
+        ] {
             job.write(name, text);
             fs::set_permissions(job.top.join(name), fs::Permissions::from_mode(0o755))
                 .expect("its mode");
@@ -56,10 +79,16 @@ impl Job {
             &format!(
                 "LIMIT_USD=10\nRESERVE_USD=2\nCLIENT={at}/client-program\nHOLD={at}/hold\nENDED={at}/ended\nPROVIDER=made\n\
                  AGENT='fa ma high'\nWORKER='fa mw high'\nPAUSE_SECONDS=0\n\
-                 NO_CREDENTIALS='no credentials'\nOUTAGE_SECONDS=600\n"
+                 NO_MODEL='no credentials'\nOUTAGE_SECONDS=600\nREAD=''\nWRITE=''\nPLAN='sh {at}/plan'\n"
             ),
         );
         job.write("brief.md", "Do it.\n");
+        // The plan's program keeps the last event it was given.
+        job.write(
+            "plan",
+            "#!/bin/sh\ncp \"$3\" \"$(dirname \"$0\")/applied\"\n",
+        );
+        fs::create_dir(job.top.join("repo")).expect("the plan's repository");
         job
     }
 
@@ -71,19 +100,28 @@ impl Job {
         fs::read_to_string(self.top.join(name)).unwrap_or_default()
     }
 
-    /// Runs one script of the live job on this one. JOB_BOX says that the box stands already, so the
-    /// case needs no sandbox.
+    /// Runs one script of the live job on this one, with the made sandbox ahead of the host's.
     fn run(&self, script: &str, words: &[&str]) -> Output {
         Command::new("sh")
             .arg(tree().join("examples/planned-job/live").join(script))
             .arg(&self.top)
             .args(words)
-            .env("JOB_BOX", "1")
+            .env("PATH", self.path())
             .env("PLANNING_ACTION", "decide")
             .env("PLANNING_NODE", "root")
             .env("PLANNING_BRIEF", self.top.join("brief.md"))
             .output()
             .expect("the script starts")
+    }
+
+    fn path(&self) -> String {
+        let host = std::env::var("PATH").expect("a PATH");
+        format!("{}:{host}", self.top.display())
+    }
+
+    /// Adds lines to the job's settings. A later line of one name holds.
+    fn set(&self, lines: &str) {
+        self.write("settings", &(self.read("settings") + lines));
     }
 
     fn spent(&self) -> (bool, String) {
@@ -177,11 +215,11 @@ fn a_busy_provider_is_asked_again_in_the_same_session_and_a_stop_is_not() {
     assert_eq!(job.end()["error"], "stop");
 }
 
-/// A host that gives no credentials is waited for in the same session, longer than a busy provider is, and
+/// A model that no call reaches is waited for in the same session, longer than a busy provider is, and
 /// the log holds where the outage began and ended. Rejects a start that fails its step at the first such call, and one
 /// that counts the outage among the four waits for a busy provider.
 #[test]
-fn a_call_without_credentials_waits_and_goes_on_in_the_same_session() {
+fn a_call_without_model_waits_and_goes_on_in_the_same_session() {
     let job = Job::new();
     job.write(
         "script",
@@ -194,16 +232,16 @@ fn a_call_without_credentials_waits_and_goes_on_in_the_same_session() {
     assert_eq!(asked.len(), 8);
     assert!(asked[1..7]
         .iter()
-        .all(|line| line.contains("--continue") && line.contains("no credentials for the model")));
+        .all(|line| line.contains("--continue") && line.contains("No model was reached.")));
     assert!(asked[7].contains("The provider was busy."));
     let end = job.end();
     assert_eq!((&end["status"], &end["waits"]), (&0.into(), &7.into()));
-    assert!(end["without_credentials"].is_u64(), "{end}");
+    assert!(end["without_model"].is_u64(), "{end}");
     let log = job.read("outages.log");
     let log: Vec<&str> = log.lines().collect();
     assert_eq!(log.len(), 2, "{log:?}");
-    assert!(log[0].ends_with(": no credentials for the model: other: no credentials"));
-    assert!(log[1].contains(": the model answers again; there were no credentials from 20"));
+    assert!(log[0].ends_with(": no model was reached: other: no credentials"));
+    assert!(log[1].contains(": a model answers again; none was reached from 20"));
 }
 
 /// An outage has an end: behind OUTAGE_SECONDS the session ends at its own status, with the outage's minutes as the
@@ -219,7 +257,7 @@ fn an_outage_past_its_time_ends_the_session() {
     let said = String::from_utf8_lossy(&done.stdout).to_string();
     let said = said.lines().last().expect("a last line");
     assert!(
-        said.starts_with("agent.sh: no credentials for the model from 20")
+        said.starts_with("agent.sh: no model was reached from 20")
             && said.ends_with(", so this session ends: other: no credentials"),
         "{said}"
     );
@@ -227,7 +265,7 @@ fn an_outage_past_its_time_ends_the_session() {
     assert_eq!(job.read("outages.log").lines().count(), 2);
     let end = job.end();
     assert_eq!(end["status"], 69);
-    assert!(end["without_credentials"].as_u64() >= Some(2), "{end}");
+    assert!(end["without_model"].as_u64() >= Some(2), "{end}");
 }
 
 /// A stop of a provider stays a stop where its text also speaks of credentials, and another failure is no outage.
@@ -310,8 +348,7 @@ fn git(dir: &Path, words: &[&str]) -> String {
 }
 
 impl Job {
-    /// A job whose plan has the piece `piece` out as the ticket 7 at revision 2. The plan's program keeps
-    /// the last event it was given as `applied`.
+    /// A job whose plan has the piece `piece` out as the ticket 7 at revision 2.
     fn with_ticket() -> Job {
         let job = Job::new();
         let repo = job.top.join("repo");
@@ -331,22 +368,19 @@ impl Job {
             ],
         );
         git(&job.top, &["init", "-q", "--bare", "published.git"]);
+        git(&job.top, &["clone", "-q", "--bare", "repo", "landing.git"]);
         job.write("repo/planning/nodes/piece.json", r#"{"state": "released"}"#);
         job.write(
             "repo/planning/slices/piece.json",
             r#"{"revision": 2, "sent": {"kind": "ticket", "ref": "tickets/7.md"}}"#,
         );
         job.write("repo/planning/tickets/7.md", "Repair it.\n");
-        job.write(
-            "plan",
-            "#!/bin/sh\ncp \"$3\" \"$(dirname \"$0\")/applied\"\n",
-        );
         let at = job.top.display();
         let commit = git(&repo, &["rev-parse", "HEAD"]);
         let settings = job.read("settings")
             + &format!(
                 "REPOSITORY={at}/repo\nCOMMIT={commit}\nLANDS_ON=main\nLANDED_CHECK=true\nLANDING_SECONDS=60\nSTEP_SECONDS=600\n\
-                 PLAN='sh {at}/plan'\nAGENT_PATH=\"$PATH\"\nAGENT_ENV='JOB_BOX=1'\nLOOK_SECONDS=1\nSPENT_SECONDS=0\nGRACE_SECONDS=1\n"
+                 AGENT_PATH=\"$PATH\"\nAGENT_ENV='LANG=C'\nLOOK_SECONDS=1\nSPENT_SECONDS=0\nGRACE_SECONDS=1\n"
             );
         job.write("settings", &settings);
         job
@@ -432,7 +466,7 @@ fn a_tickets_session_ends_once_the_spend_reaches_the_limit() {
 /// An outage that outlasts its time is a stop of the ticket's piece at once, with the outage in its reason.
 /// Rejects a second session that waits again, and a failed result, which would count as a fault of the work.
 #[test]
-fn a_ticket_without_credentials_becomes_a_stop_of_its_piece() {
+fn a_ticket_without_model_becomes_a_stop_of_its_piece() {
     let job = Job::with_ticket();
     job.write("script", "other: no credentials\nfine\n");
     let settings = job.read("settings") + "OUTAGE_SECONDS=0\n";
@@ -445,9 +479,385 @@ fn a_ticket_without_credentials_becomes_a_stop_of_its_piece() {
     );
     let reason = event["reason"].as_str().expect("a reason");
     assert!(
-        reason.starts_with("agent.sh: no credentials for the model from 20"),
+        reason.starts_with("agent.sh: no model was reached from 20"),
         "{reason}"
     );
     assert_eq!(job.read("asked").lines().count(), 1);
     assert!(job.top.join("tickets/7-2/returned").exists());
+}
+
+/// A client that an agent started by itself stands in the bill as it runs: at the client's own place, and at the one
+/// that agent.sh gives it. Rejects a meter that reads the sessions of agent.sh alone.
+#[test]
+fn the_meter_counts_a_client_that_an_agent_started_by_itself() {
+    let job = Job::new();
+    job.session("a", &reply("0.25"));
+    job.session("a/strays/--work--", &reply("1.5"));
+    job.session("../client/sessions/--work--", &reply("2.0"));
+    assert_eq!(job.spent(), (true, "5.7500".to_string()));
+}
+
+/// A stop of a provider in such a client ends the session with that stop as the last line, where the hold reads
+/// it, also where the session itself ended well. Rejects a start by which the work goes on behind that stop.
+#[test]
+fn a_stop_in_a_client_of_the_agents_own_reaches_the_hold() {
+    let stray = |end: &str| {
+        let job = Job::new();
+        job.write("script", "fine\n");
+        job.write(
+            "act",
+            &format!(
+                "mkdir -p \"$PI_CODING_AGENT_SESSION_DIR/w\"\n\
+                 echo '{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"errorMessage\":\"{end}\"}}}}' >\"$PI_CODING_AGENT_SESSION_DIR/w/r.jsonl\"\n"
+            ),
+        );
+        let done = job.run("agent.sh", &["step"]);
+        let said = String::from_utf8_lossy(&done.stdout).trim_end().to_string();
+        (done.status.code(), said)
+    };
+    let (code, said) = stray("stop: a filter ended it");
+    assert_eq!(code, Some(1));
+    assert!(said.ends_with("\nstop: a filter ended it"), "{said}");
+    assert_eq!(stray("other: the disk is full").0, Some(0));
+}
+
+/// An agent starts another one through agent.sh, under the hold, the limit and the meter, with tools that change
+/// nothing. Rejects a way that leaves the reader's session without a record or lets it start at the limit.
+#[test]
+fn an_agent_starts_a_fresh_reader_through_the_hold_and_the_limit() {
+    let job = Job::new();
+    job.write("script", "fine\nfine\n");
+    assert!(job.run("agent.sh", &["step"]).status.success());
+    let told = job.read("asked");
+    let way = format!(
+        "sh '{}/examples/planned-job/live/agent.sh' '{}' fresh FILE",
+        tree().display(),
+        job.top.display()
+    );
+    assert!(told.contains(&way), "{told}");
+
+    let brief = job.top.join("brief.md");
+    let brief = brief.to_string_lossy();
+    assert!(job.run("agent.sh", &["fresh", &brief]).status.success());
+    let asked = job.read("asked");
+    let asked = asked.lines().last().expect("the reader's words");
+    assert!(
+        asked.contains("--tools read,grep,find,ls --") && asked.contains("--model made/mw"),
+        "{asked}"
+    );
+    job.set("LIMIT_USD=3\n");
+    let refused = job.run("agent.sh", &["fresh", &brief]);
+    assert_eq!(refused.status.code(), Some(75));
+}
+
+/// A step that reached no model says so in the plan's log, which the driver compares to tell a session that
+/// changed nothing. Rejects one that leaves the log as it was, by which two outages stop a piece, and an event of a
+/// session that reached its model.
+#[test]
+fn a_step_that_reached_no_model_leaves_an_event_that_changes_nothing() {
+    let job = Job::new();
+    job.set("OUTAGE_SECONDS=0\n");
+    job.write("script", "other: no credentials\nother: the disk is full\n");
+    let done = job.run("agent.sh", &["step"]);
+    assert_eq!(done.status.code(), Some(69));
+    let event = read_json(&job.top.join("applied"));
+    assert_eq!(
+        (&event["type"], &event["node"], &event["changes"]),
+        (&"refined".into(), &"root".into(), &serde_json::json!({}))
+    );
+    let note = event["note"].as_str().expect("a note");
+    assert!(
+        note.contains("no model was reached from 20") && note.contains("`decide root`"),
+        "{note}"
+    );
+    fs::remove_file(job.top.join("applied")).expect("the event");
+    assert_eq!(job.run("agent.sh", &["step"]).status.code(), Some(1));
+    assert!(!job.top.join("applied").exists());
+}
+
+/// The words of lay.sh on a panel whose first two seats vote, by the names of their families and of the arbiter's,
+/// and the job that it laid.
+fn laid(families: [&str; 3], settings: &str) -> (Job, String) {
+    let job = Job::with_ticket();
+    let at = job.top.display();
+    let [a, b, c] = families;
+    let base = job.read("settings");
+    job.write(
+        "new-settings",
+        &format!(
+            "{base}REQUEST={at}/brief.md\nMODELS={at}/brief.md\nLIMIT_FROM=made\nAUDITORS=2\nROUNDS=3\nSEAT_SECONDS=60\nOUTAGE_SECONDS=60\nDRIVE=true\n\
+             PANEL='a1 {a} ma high\nb1 {b} mb high\nc1 {c} mc high'\n{settings}"
+        ),
+    );
+    let done = Command::new("sh")
+        .arg(tree().join("examples/planned-job/live/lay.sh"))
+        .args([job.top.join("new-settings"), job.top.join("laid")])
+        .output()
+        .expect("the script starts");
+    let said = String::from_utf8_lossy(&done.stderr).to_string();
+    assert_eq!(done.status.success(), said.is_empty(), "{done:?}");
+    (job, said)
+}
+
+/// The arbiter settles a split between two votes, so it is of neither family. A host without a third one says so.
+/// Rejects a launcher that seats an arbiter beside a vote of its own family without a word.
+#[test]
+fn an_arbiter_of_a_voting_family_takes_a_reason() {
+    let (job, said) = laid(["fb", "fc", "fd"], "");
+    assert_eq!(said, "");
+    assert!(job.top.join("laid/landing.git/HEAD").exists());
+    let (_job, said) = laid(["fb", "fc", "fb"], "");
+    assert!(
+        said.contains("the arbiter c1 is of the family fb, which votes already"),
+        "{said}"
+    );
+    let (job, said) = laid(
+        ["fb", "fc", "fb"],
+        "ARBITER_SHARES='the client reaches no third family'\n",
+    );
+    assert_eq!(said, "");
+    assert!(job.read("laid/settings").contains("ARBITER_SHARES="));
+}
+
+/// A job whose repository asks for a review by a skill is laid where that skill stands.
+#[test]
+fn no_job_is_laid_without_a_file_that_its_gates_need() {
+    let (_job, said) = laid(["fb", "fc", "fd"], "NEEDS=/nowhere/fresh-review/SKILL.md\n");
+    assert!(
+        said.contains("/nowhere/fresh-review/SKILL.md is absent or empty"),
+        "{said}"
+    );
+}
+
+impl Job {
+    /// The branch of the ticket 7 with one commit, built and in time to land. Its head.
+    fn built(&self) -> String {
+        let dir = self.top.join("tickets/7-2");
+        fs::create_dir(&dir).expect("the ticket's directory");
+        let clone = dir.join("repo");
+        git(
+            &self.top,
+            &["clone", "-q", "repo", &clone.to_string_lossy()],
+        );
+        let landing = self.top.join("landing.git");
+        git(
+            &clone,
+            &["remote", "set-url", "origin", &landing.to_string_lossy()],
+        );
+        git(&clone, &["checkout", "-q", "-b", "campaign/ticket-7-2"]);
+        git(
+            &clone,
+            &["commit", "-q", "--allow-empty", "-m", "Repair it"],
+        );
+        let head = git(&clone, &["rev-parse", "HEAD"]);
+        self.write("tickets/7-2/ready", &format!("{head}\n"));
+        self.write("tickets/7-2/land-by", "2999-01-01T00:00:00Z\n");
+        head
+    }
+
+    /// Lands the ticket's branch by the words of `git merge`, and gives the commit that `main` then holds.
+    fn land(&self, words: &[&str]) -> String {
+        let repo = self.top.join("repo");
+        git(
+            &repo,
+            &["fetch", "-q", "../tickets/7-2/repo", "campaign/ticket-7-2"],
+        );
+        let merge = [&["merge", "-q"], words, &["FETCH_HEAD"]].concat();
+        git(&repo, &merge);
+        git(&repo, &["rev-parse", "HEAD"])
+    }
+
+    /// The plan's scope: one row for each check, by its bar.
+    fn rows(&self, checks: &[(&str, &str)]) {
+        let bars: Vec<_> = checks
+            .iter()
+            .map(|(bar, check)| {
+                serde_json::json!({"revision": 1, "bar": {"id": bar, "kind": "failing-check", "check": check}})
+            })
+            .collect();
+        let closure: Vec<_> = checks
+            .iter()
+            .map(|(bar, _)| serde_json::json!({"obligation": bar, "bar": bar, "target": "the tree", "work_item": "piece"}))
+            .collect();
+        fs::create_dir_all(self.top.join("repo/planning/scope")).expect("the scopes");
+        self.write(
+            "repo/planning/scope/root.json",
+            &serde_json::json!({"node": "root", "closure": closure, "disciplines": bars})
+                .to_string(),
+        );
+    }
+
+    fn evidence(&self, name: &str) -> String {
+        self.read(&format!("repo/planning/evidence/ticket-7-2/{name}.log"))
+    }
+
+    fn commit(&self, message: &str) {
+        let repo = self.top.join("repo");
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+    }
+}
+
+/// The landed commit is the one by which `main` first held the head: the merge where it came by one, also under later
+/// merges, and the head itself where `main` moved on to it. Rejects a return that checks the branch's own head behind a merge,
+/// and one that takes a later commit.
+#[test]
+fn a_landing_is_checked_at_the_commit_that_brought_it_in() {
+    for merged in [true, false] {
+        let job = Job::with_ticket();
+        job.set("LANDED_CHECK='git rev-parse HEAD'\n");
+        job.rows(&[]);
+        let head = job.built();
+        let landed = if merged {
+            job.commit("Another change");
+            let merge = job.land(&["--no-ff", "-m", "Land it"]);
+            assert_ne!(merge, head);
+            merge
+        } else {
+            job.land(&["--ff-only"])
+        };
+        job.commit("A later change");
+        let repo = job.top.join("repo");
+        git(&repo, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+        job.commit("A side");
+        git(&repo, &["checkout", "-q", "main"]);
+        git(
+            &repo,
+            &["merge", "-q", "--no-ff", "-m", "A later merge", "side"],
+        );
+
+        job.ticket();
+        let event = read_json(&job.top.join("applied"));
+        assert_eq!(event["commit"], landed.as_str(), "merged: {merged}");
+        assert_eq!(job.evidence("landed-check").trim(), landed);
+    }
+}
+
+/// The checks that a plan names are an agent's words, and so is the landed tree that LANDED_CHECK runs in. They run in
+/// the box, as does a hook that the ticket's session left in its clone. Rejects a return that runs one of them as the login
+/// itself.
+#[test]
+fn what_an_agent_wrote_runs_in_the_box() {
+    let job = Job::with_ticket();
+    let mark = "echo \"box ${JOB_BOX:-none}\"";
+    job.set(&format!("LANDED_CHECK='{mark}'\n"));
+    job.rows(&[("a", mark)]);
+    job.built();
+    job.land(&["--ff-only"]);
+    job.ticket();
+    assert_eq!(job.evidence("landed-check"), "box 1\n");
+    assert_eq!(job.evidence("a"), "box 1\n");
+
+    let job = Job::with_ticket();
+    job.write("script", "fine\n");
+    let hooked = job.top.join("hooked");
+    job.write(
+        "act",
+        &format!(
+            "git -c user.name=made -c user.email=made@example.invalid commit -q --allow-empty -m 'Repair it'\n\
+             printf '#!/bin/sh\\necho \"box ${{JOB_BOX:-none}}\" >{}\\n' >.git/hooks/pre-push\nchmod 755 .git/hooks/pre-push\n",
+            hooked.display()
+        ),
+    );
+    job.ticket();
+    assert!(job.top.join("tickets/7-2/ready").exists());
+    assert_eq!(job.read("hooked"), "box 1\n");
+}
+
+/// A row whose check is a procedure in words comes back open: no verdict, no evidence, its name in the note. A
+/// check that ran and failed still fails the piece. Rejects a return that reads status 127 of the shell as a failed test, and
+/// one that drops such a row without a word.
+#[test]
+fn a_check_that_is_a_procedure_comes_back_open() {
+    let words = "On the closing tree run check.sh, which passes; touch ran";
+    for (last, passed) in [("true", true), ("false", false)] {
+        let job = Job::with_ticket();
+        job.rows(&[("a", "test -d ."), ("b", words), ("c", last)]);
+        job.built();
+        job.land(&["--ff-only"]);
+        let said = job.ticket();
+        let event = read_json(&job.top.join("applied"));
+        assert_eq!(event["passed"], passed);
+        let bars: Vec<_> = event["evidence"]
+            .as_array()
+            .expect("the evidence")
+            .iter()
+            .map(|row| {
+                (
+                    row["bar"].as_str().unwrap(),
+                    row["outcome"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        let third = if passed { "passed" } else { "failed" };
+        assert_eq!(bars, [("a", "passed"), ("c", third)]);
+        let note = event["note"].as_str().expect("a note");
+        let open = "Open, since its check started no program: b.";
+        assert!(note.contains(open) && said.contains(open), "{note}\n{said}");
+        assert!(!job.top.join("tickets/7-2/landed-tree/ran").exists());
+    }
+}
+
+/// A review gate that did not pass goes with the branch: into the log, ahead of the text for the pull request, and into
+/// the plan's note. A session that says nothing of its gates counts as blocked. Rejects a return that reads the exit status alone.
+#[test]
+fn a_blocked_review_gate_goes_with_the_branch() {
+    let build = |gates: &str| {
+        let job = Job::with_ticket();
+        job.write("script", "fine\n");
+        job.write(
+            "act",
+            &format!("git -c user.name=made -c user.email=made@example.invalid commit -q --allow-empty -m 'Repair it'\n{gates}"),
+        );
+        let said = job.ticket();
+        assert!(job.read("asked").contains("tickets/7-2/gates"));
+        (job, said)
+    };
+    let (job, said) = build(
+        "printf 'passed a-review\\nblocked b-review: its skill is absent\\n' >\"$TICKET_GATES\"\n",
+    );
+    assert!(
+        said.contains(
+            "with a review gate that did not pass (blocked b-review: its skill is absent)"
+        ),
+        "{said}"
+    );
+    assert!(job.read("tickets/7-2/pull-request.md").starts_with(
+        "## Review gates that did not pass\n\n- blocked b-review: its skill is absent\n"
+    ));
+    job.rows(&[]);
+    job.land(&["--ff-only"]);
+    job.ticket();
+    let event = read_json(&job.top.join("applied"));
+    let note = event["note"].as_str().expect("a note");
+    assert!(
+        note.ends_with(
+            "A review gate did not pass at the build: blocked b-review: its skill is absent."
+        ),
+        "{note}"
+    );
+
+    let (_job, said) = build("");
+    assert!(
+        said.contains("the session stated no result of a review gate"),
+        "{said}"
+    );
+    for gates in ["passed a-review", "none"] {
+        let (job, said) = build(&format!("echo '{gates}' >\"$TICKET_GATES\"\n"));
+        assert!(!said.contains("did not pass"), "{said}");
+        assert!(!job
+            .read("tickets/7-2/pull-request.md")
+            .contains("## Review gates"));
+    }
+}
+
+/// Where the repository cannot be read, no ticket is judged: a landing that nobody saw is no missing one.
+#[test]
+fn a_repository_that_cannot_be_read_ends_no_ticket() {
+    let job = Job::with_ticket();
+    job.built();
+    job.write("tickets/7-2/land-by", "2026-12-25T00:00:00Z\n");
+    job.set("REPOSITORY=/nowhere\n");
+    let said = job.ticket();
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(!job.top.join("applied").exists());
 }

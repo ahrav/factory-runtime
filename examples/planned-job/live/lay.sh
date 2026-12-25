@@ -4,8 +4,9 @@
 #   lay.sh SETTINGS JOB
 #
 # JOB gets the two programs that ../README.md asks for, `driver` and `state`, with the request, the
-# authority file, a clone of the repository at its commit, and the directories in which the job
-# keeps its records. JOB must not stand yet: a job has one request and one authority for its life.
+# authority file, a clone of the repository at its commit, landing.git, by which ticket.sh reads what
+# landed, and the directories in which the job keeps its records. JOB must not stand yet: a job has one
+# request and one authority for its life.
 # It refuses a call from inside a job, so that no agent of a job writes the authority of another.
 set -eu
 
@@ -19,7 +20,8 @@ case $2 in /*) job=$2 ;; *) job=$PWD/$2 ;; esac
 [ ! -e "$job" ] || fail "$job stands already; a new job takes a new directory"
 # shellcheck disable=SC1090 # The settings are the caller's.
 . "$settings"
-for file in "$REQUEST" "$HOLD" "$ENDED" "$CLIENT" "$MODELS"; do
+# shellcheck disable=SC2086 # NEEDS is a list of files.
+for file in "$REQUEST" "$HOLD" "$ENDED" "$CLIENT" "$MODELS" ${NEEDS:-}; do
     [ -s "$file" ] || fail "$file is absent or empty"
 done
 awk -v l="$LIMIT_USD" -v r="$RESERVE_USD" 'BEGIN { exit !(l > r && r > 0) }' ||
@@ -61,6 +63,7 @@ git -C "$job/repo" config user.email 'planned-job@example.invalid'
 git -C "$job/repo" config commit.gpgsign false
 echo 'planning/' >>"$job/repo/.git/info/exclude"
 git init -q --bare "$job/published.git"
+git clone -q --bare --single-branch --branch "$LANDS_ON" "$REPOSITORY" "$job/landing.git"
 
 printf '%s\n' "$PANEL" | jq -R -n --arg run "$here/agent.sh" --arg job "$job" --arg from "$LIMIT_FROM" \
     --argjson limit "$LIMIT_USD" --argjson auditors "$AUDITORS" --argjson rounds "$ROUNDS" \
@@ -76,6 +79,12 @@ outside=$(jq --arg own "$(family "$AGENT")" '[.panel.seats[] | select(.family !=
 families=$(jq --arg own "$(family "$AGENT")" '[.panel.seats[].family | select(. != $own)] | unique | length' "$job/authority.json")
 [ "$outside" -gt "$AUDITORS" ] && [ "$families" -ge 2 ] ||
     fail "the panel seats $outside outside the family $(family "$AGENT"), of $families families; it takes $AUDITORS votes and an arbiter, of two families"
+
+# The panel's votes come from its first AUDITORS seats outside AGENT's family, and the next seat settles a split.
+shared=$(jq -r --arg own "$(family "$AGENT")" --argjson votes "$AUDITORS" '[.panel.seats[] | select(.family != $own)]
+    | .[$votes] as $last | .[0:$votes] | map(select(.family == $last.family)) | if . == [] then empty else "\($last.id) is of the family \($last.family)" end' "$job/authority.json")
+[ -z "$shared" ] || [ -n "${ARBITER_SHARES:-}" ] ||
+    fail "the arbiter $shared, which votes already: seat a third family there, or say in ARBITER_SHARES why the host has none"
 
 cat >"$job/driver" <<PROGRAM
 #!/bin/sh

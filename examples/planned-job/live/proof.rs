@@ -50,6 +50,8 @@ struct Job {
     authority: Value,
     events: Vec<Value>,
     sessions: Vec<Session>,
+    /// The clients that an agent started by itself, past `agent.sh`: nobody asked them for a record.
+    strays: Vec<Session>,
 }
 
 fn json(path: &Path) -> Result<Value, String> {
@@ -69,6 +71,16 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The client's records in `dir` and below it, by name.
+fn records(dir: &Path) -> Vec<PathBuf> {
+    let (dirs, files): (Vec<_>, Vec<_>) = entries(dir).into_iter().partition(|path| path.is_dir());
+    let below = dirs.iter().flat_map(|dir| records(dir));
+    let own = files
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
+    own.chain(below).collect()
+}
+
 fn lines(path: &Path) -> Vec<Value> {
     let text = fs::read_to_string(path).unwrap_or_default();
     text.lines()
@@ -85,7 +97,9 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
+    // An agent wrote these repositories: a missing object must start no fetch by a command of their settings.
     let done = Command::new("git")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -115,17 +129,27 @@ fn need(holds: bool, otherwise: impl Into<String>) -> Result<(), String> {
 
 fn session(dir: &Path) -> Option<Session> {
     let start = json(&dir.join("start.json")).ok()?;
+    let own: Vec<PathBuf> = entries(dir)
+        .into_iter()
+        .filter(|path| path.is_file() && path.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    Some(told(dir, start, &own))
+}
+
+/// What the client's records of one session say.
+fn told(named: &Path, start: Value, records: &[PathBuf]) -> Session {
     let mut made = Session {
-        name: dir.file_name()?.to_string_lossy().into_owned(),
+        name: named
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         start,
         client: None,
         replies: Vec::new(),
         commands: Vec::new(),
     };
-    for record in entries(dir)
-        .iter()
-        .filter(|path| path.extension().is_some_and(|e| e == "jsonl"))
-    {
+    for record in records {
         for entry in lines(record) {
             if entry["type"] == "session" {
                 made.client = entry.get("version").map(Value::to_string);
@@ -139,14 +163,22 @@ fn session(dir: &Path) -> Option<Session> {
             }
         }
     }
-    Some(made)
+    made
 }
 
 impl Job {
     fn read(root: &Path) -> Result<Job, String> {
         let root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
         let planning = root.join("repo/planning");
+        let mut strays = records(&root.join("client/sessions"));
+        for dir in entries(&root.join("sessions")) {
+            strays.extend(records(&dir.join("strays")));
+        }
         Ok(Job {
+            strays: strays
+                .iter()
+                .map(|record| told(record, Value::Null, std::slice::from_ref(record)))
+                .collect(),
             authority: json(&root.join("authority.json"))?,
             events: lines(&planning.join("events.jsonl")),
             sessions: entries(&root.join("sessions"))
@@ -194,7 +226,7 @@ impl Job {
 
     fn spent(&self) -> Result<f64, String> {
         let mut sum = 0.0;
-        for session in &self.sessions {
+        for session in self.sessions.iter().chain(&self.strays) {
             for reply in &session.replies {
                 let usage = &reply["usage"];
                 let tokens: u64 = ["input", "output", "cacheRead", "cacheWrite"]
@@ -258,7 +290,9 @@ impl Job {
             node["state"] == "done",
             format!("the root `{root}` reads `{}`", text(&node["state"])),
         )?;
+        // The job's `state` reads the meter, which would add a line to its log.
         let state = Command::new(self.root.join("state"))
+            .env("METER_UNKEPT", "1")
             .stderr(Stdio::null())
             .output()
             .map_err(|e| format!("state: {e}"))?;
@@ -376,16 +410,16 @@ impl Job {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            // What the plan holds of the piece until it is released again.
+            let behind = &self.events[at + 1..];
+            let next = behind
+                .iter()
+                .position(|e| e["type"] == "released" && e["node"] == node);
             let read = || -> Told {
-                let back = self.events[at..]
+                let back = behind[..next.unwrap_or(behind.len())]
                     .iter()
-                    .find(|e| e["type"] == "result" && e["node"] == node && e["passed"] == true);
+                    .find(|e| e["type"] == "result" && e["node"] == node);
                 let back = back.ok_or("its result never came back")?;
-                let slice = json(&self.planning.join(format!("slices/{node}.json")))?;
-                need(
-                    back["revision"] == slice["revision"],
-                    "its result answers another revision",
-                )?;
                 let name = format!("{number}-{}", back["revision"]);
                 let dir = self.root.join("tickets").join(&name);
                 let sent = json(&dir.join("result.json"))?;
@@ -393,27 +427,35 @@ impl Job {
                     sent["id"] == back["id"] && back["session"] == "ticket-return",
                     "its result was not written by ticket.sh",
                 )?;
+                let pass = behind
+                    .iter()
+                    .rfind(|e| e["type"] == "result" && e["node"] == node)
+                    .filter(|e| e["passed"] == true)
+                    .ok_or("its last result is no pass")?;
                 let commit = text(&back["commit"]);
                 let settings = fs::read_to_string(self.root.join("settings")).unwrap_or_default();
-                let branch = settings
-                    .lines()
-                    .find_map(|line| line.strip_prefix("LANDS_ON="))
-                    .unwrap_or("main");
+                let set = |name: &str| {
+                    settings
+                        .lines()
+                        .find_map(|line| line.strip_prefix(name))
+                        .map(|value| value.trim_matches('\''))
+                };
+                let branch = set("LANDS_ON=").unwrap_or("main");
                 let clone = dir.join("repo");
-                let line = format!("origin/{branch}");
+                let landing = self.root.join("landing.git");
                 let head = fs::read_to_string(dir.join("ready")).unwrap_or_default();
+                let head = head.trim();
                 need(
-                    git(&clone, &["merge-base", "--is-ancestor", commit, &line]).is_some(),
-                    format!("{commit} is not on {line}"),
+                    git(&landing, &["merge-base", "--is-ancestor", commit, branch]).is_some(),
+                    format!("{commit} is not on {branch}"),
                 )?;
                 need(
-                    !head.trim().is_empty()
+                    !head.is_empty()
                         && git(&clone, &["rev-parse", &format!("campaign/ticket-{name}")])
                             .as_deref()
-                            == Some(head.trim()),
+                            == Some(head),
                     "its built head is not its branch",
                 )?;
-                let remote = git(&clone, &["remote", "get-url", "origin"]).unwrap_or_default();
                 let built = self
                     .sessions
                     .iter()
@@ -422,7 +464,12 @@ impl Job {
                     })
                     .count();
                 need(built > 0, "no session with a model's reply built it")?;
-                Ok(format!("ticket {number} of `{node}`: head {}, landed {commit} on {branch} of {remote}, returned as `{}`; fetch that branch to see it", head.trim(), text(&back["id"])))
+                let ended = if pass["id"] == back["id"] {
+                    "which passed".to_string()
+                } else {
+                    format!("which read passed {}; it passed later as `{}`, written by the session `{}`", back["passed"], text(&pass["id"]), text(&pass["session"]))
+                };
+                Ok(format!("ticket {number} of `{node}`: head {head}, landed {commit} on {branch} of {}, returned as `{}`, {ended}; fetch that branch to see it", set("REPOSITORY=").unwrap_or("the repository"), text(&back["id"])))
             };
             match read() {
                 Ok(told) => return Ok(told),
@@ -628,8 +675,9 @@ impl Job {
             "no session was a model's",
         )?;
         Ok(format!(
-            "{spent:.2} USD of {cap}, added up over {} sessions; the meter was read {} times",
+            "{spent:.2} USD of {cap}, added up over {} sessions and {} that an agent started past agent.sh; the meter was read {} times",
             self.sessions.len(),
+            self.strays.len(),
             read.len()
         ))
     }
@@ -640,6 +688,8 @@ impl Job {
             "the authority is not unattended",
         )?;
         let people = ["owner", "requester", "user", "human", "person"];
+        // A decision whose source is a person is an ask while it is open. The word that settles it says who answered.
+        let mut asks: Vec<(&str, &str, &str)> = Vec::new();
         for event in &self.events {
             let id = text(&event["id"]);
             for asked in list(&event["questions"])
@@ -652,13 +702,28 @@ impl Job {
                     format!("event `{id}` asked `{to}`"),
                 )?;
             }
-            let source = text(&event["decision"]["source"]);
+            let decision = &event["decision"];
+            let source = text(&decision["source"]);
+            let of_person = source.starts_with("authority:");
+            let open = decision["status"] == "open";
             need(
-                !source.starts_with("authority:"),
+                !of_person || open,
                 format!("event `{id}` rests on a person's word: {source}"),
             )?;
+            if decision.is_object() {
+                let key = (text(&event["node"]), text(&decision["id"]));
+                asks.retain(|(node, named, _)| (*node, *named) != key);
+                if of_person {
+                    asks.push((key.0, key.1, id));
+                }
+            }
         }
-        for session in &self.sessions {
+        if let Some((_, named, id)) = asks.first() {
+            return Err(format!(
+                "decision `{named}` of event `{id}` still waits for a person"
+            ));
+        }
+        for session in self.sessions.iter().chain(&self.strays) {
             for command in &session.commands {
                 let sends = [
                     "gh issue comment",
@@ -678,7 +743,7 @@ impl Job {
             self.sessions.iter().any(Session::live),
             "no session was a model's",
         )?;
-        Ok(format!("{} events ask no person, and none of the {} shell commands of {} sessions is one of the listed ways to write to one", self.events.len(), self.sessions.iter().map(|s| s.commands.len()).sum::<usize>(), self.sessions.len()))
+        Ok(format!("{} events ask no person, and none of the {} shell commands of {} sessions is one of the listed ways to write to one", self.events.len(), self.sessions.iter().chain(&self.strays).map(|s| s.commands.len()).sum::<usize>(), self.sessions.len() + self.strays.len()))
     }
 }
 
@@ -808,6 +873,19 @@ mod tests {
             );
         }
 
+        fn append(&self, name: &str, text: &str) {
+            let held = fs::read_to_string(self.0.join(name)).expect("read a file of the job");
+            self.write(name, &(held + text));
+        }
+
+        /// The record of a client that no `agent.sh` started: one command and 1.00 USD.
+        fn stray(&self, dir: &str, command: &str) {
+            let reply = json!({"type": "message", "message": {"role": "assistant", "model": "ma",
+                "content": [{"type": "toolCall", "name": "bash", "arguments": {"command": command}}],
+                "usage": {"input": 5, "output": 7, "cost": {"total": 1.0}}}});
+            self.write(&format!("{dir}/r.jsonl"), &format!("{reply}\n"));
+        }
+
         /// The words of the seven points, in their order.
         fn read(&self) -> String {
             let job = Job::read(&self.0).expect("the job reads");
@@ -821,6 +899,29 @@ mod tests {
             let text = fs::read_to_string(self.0.join(name)).expect("read a file of the job");
             assert!(text.contains(from), "{name} holds no {from}");
             self.write(name, &text.replace(from, to));
+        }
+    }
+
+    /// The piece's own return failed. A step released the piece again, and its result passed or not.
+    fn later_pass(job: &Made, passed: bool) {
+        let events = "repo/planning/events.jsonl";
+        job.replace(
+            events,
+            "\"passed\":true,\"revision\":2",
+            "\"passed\":false,\"revision\":2",
+        );
+        let again = json!({"id": "e4", "type": "released", "node": "fix", "slice": {"sent": {"kind": "brief", "ref": "a brief"}}});
+        let result = json!({"id": "e5", "type": "result", "node": "fix", "session": "step-4", "passed": passed, "revision": 4});
+        job.append(events, &format!("{again}\n{result}\n"));
+    }
+
+    /// A decision that was open at a person's name, and the source and the status of its answer.
+    fn asked(job: &Made, answer: Option<(&str, &str)>) {
+        let records = [Some(("authority:requester", "open")), answer];
+        for (n, (source, status)) in records.into_iter().flatten().enumerate() {
+            let event = json!({"id": format!("d{n}"), "type": "decision-recorded", "node": "root",
+                "decision": {"id": "how-long", "source": source, "status": status}});
+            job.append("repo/planning/events.jsonl", &format!("{event}\n"));
         }
     }
 
@@ -843,6 +944,7 @@ mod tests {
         job.git("repo", &["commit", "-q", "-m", "one"]);
         let commit = job.git("repo", &["rev-parse", "HEAD"]);
         job.git("", &["clone", "-q", "repo", "tickets/7-2/repo"]);
+        job.git("", &["clone", "-q", "--bare", "repo", "landing.git"]);
         job.git("tickets/7-2/repo", &["branch", "campaign/ticket-7-2"]);
         job.write("tickets/7-2/ready", &format!("{commit}\n"));
         job.write("settings", "LANDS_ON=main\n");
@@ -861,7 +963,6 @@ mod tests {
         job.write("repo/planning/evidence/a.log", "ok\n");
         job.write("repo/planning/closing.json", "ok\n");
         job.write("repo/planning/nodes/root.json", r#"{"state": "done"}"#);
-        job.write("repo/planning/slices/fix.json", r#"{"revision": 2}"#);
         job.write("repo/planning/handoffs/suite.json", &json!({"trail": [
             {"stage": "frozen", "contract": "campaign-test", "commit": commit, "approval": {"path": "panel/pd-a.json"}},
             {"stage": "running", "run": "work"},
@@ -922,7 +1023,7 @@ mod tests {
         assert_eq!(made("whole").read(), "yyyyyyy");
         let events = "repo/planning/events.jsonl";
         type Break<'a> = (&'a str, &'a str, &'a dyn Fn(&Made));
-        let breaks: [Break; 17] = [
+        let breaks: [Break; 25] = [
             ("another-request", "nyyyyyy", &|j| {
                 j.write("request.md", "Make it fast.\n")
             }),
@@ -946,7 +1047,21 @@ mod tests {
                 )
             }),
             ("a-stale-ticket", "yynyyyy", &|j| {
-                j.write("repo/planning/slices/fix.json", r#"{"revision": 3}"#)
+                j.replace(events, "\"revision\":2", "\"revision\":3")
+            }),
+            // The ticket's own result fails, and a step of the plan closes the piece behind it.
+            ("a-failed-return-and-a-later-pass", "yyyyyyy", &|j| {
+                later_pass(j, true)
+            }),
+            ("a-failed-return-alone", "yynyyyy", &|j| {
+                j.replace(
+                    events,
+                    "\"passed\":true,\"revision\":2",
+                    "\"passed\":false,\"revision\":2",
+                )
+            }),
+            ("a-later-result-that-failed", "yynyyyy", &|j| {
+                later_pass(j, false)
             }),
             ("a-ticket-that-never-landed", "yynyyyy", &|j| {
                 j.git(
@@ -954,13 +1069,10 @@ mod tests {
                     &["commit", "-q", "--allow-empty", "-m", "two"],
                 );
                 let other = j.git(
-                    "tickets/7-2/repo",
-                    &["commit-tree", "HEAD^{tree}", "-m", "other"],
+                    "landing.git",
+                    &["commit-tree", "main^{tree}", "-m", "other"],
                 );
-                j.git(
-                    "tickets/7-2/repo",
-                    &["update-ref", "refs/remotes/origin/main", &other],
-                );
+                j.git("landing.git", &["update-ref", "refs/heads/main", &other]);
             }),
             ("one-family", "yyynyyy", &|j| {
                 j.replace("repo/planning/panel/pd-a.json", "\"fc\"", "\"fa\"")
@@ -992,6 +1104,22 @@ mod tests {
             }),
             ("a-message", "yyyyyyn", &|j| {
                 j.replace("sessions/s1/r.jsonl", "\"ls\"", "\"gh pr comment 7\"")
+            }),
+            // 1.00 USD in a client that the session s5 started by itself: 2.25 of 2.
+            ("a-client-past-the-meter", "yyyyyny", &|j| {
+                j.stray("sessions/s5/strays", "ls")
+            }),
+            ("a-message-of-such-a-client", "yyyyynn", &|j| {
+                j.stray("client/sessions/--work--", "sendmail ada")
+            }),
+            ("an-ask-that-a-panel-answered", "yyyyyyy", &|j| {
+                asked(j, Some(("panel:pd-a", "settled")))
+            }),
+            ("an-ask-that-a-person-answered", "yyyyyyn", &|j| {
+                asked(j, Some(("authority:requester", "settled")))
+            }),
+            ("an-ask-that-nobody-answered", "yyyyyyn", &|j| {
+                asked(j, None)
             }),
         ];
         for (name, expected, breaks) in breaks {

@@ -30,9 +30,12 @@ MODELS=/tools/models.json
 PROVIDER=amazon-bedrock
 AGENT='family-a model-a high'
 WORKER='family-a model-a high'
+# That arbiter is of a third family. Where the client reaches none, ARBITER_SHARES says why, and the
+# arbiter shares a family with one of the votes that it settles.
 PANEL='b1 family-b model-b high
 c1 family-c model-c high
-b2 family-b model-d high'
+d1 family-d model-d high'
+ARBITER_SHARES=''
 AUDITORS=2
 ROUNDS=5
 SEAT_SECONDS=900
@@ -45,6 +48,9 @@ STEP_SECONDS=14400
 # is old. Leave the cache out where the helper makes its own.
 AGENT_PATH=/tools/bin:/usr/bin:/bin
 AGENT_ENV='LANG=C.UTF-8'
+# NEEDS names the files without which the job is not laid: the skill of each review that the repository's
+# instructions ask for ahead of a pull request, under a directory of READ.
+NEEDS='/tools/skills/fresh-review/SKILL.md'
 READ='/tools /home/me/.rustup'
 WRITE=''
 HIDE=''
@@ -55,9 +61,9 @@ LANDS_ON=main
 LANDED_CHECK='cargo test --offline --locked'
 LANDING_SECONDS=86400
 
-# An outage of the model's credentials: the client's errors that say so, as an extended regular expression, and
-# how long one session waits for them. It stands below STEP_SECONDS, which counts the wait as well.
-NO_CREDENTIALS='Could not load credentials|security token included in the request is (expired|invalid)'
+# An outage: the client's errors that say that a call reached no model, as an extended regular expression, and
+# how long one session waits for a model. It stands below STEP_SECONDS, which counts the wait as well.
+NO_MODEL='Could not load credentials|security token included in the request is (expired|invalid)|fetch failed|socket hang up|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT'
 OUTAGE_SECONDS=7200
 
 # The clock and the duty: seconds between two asks, and the two names that hold the duty.
