@@ -2001,7 +2001,7 @@ where every other job passed. `.github/merge.sh NUMBER` merges a pull request wh
 other check on its exact head are green at that moment, and refuses any other.
 
 A new version of a crate waits seven days from its publication (`.github/crate-age.sh`), and
-`Cargo.lock` is held to the RustSec advisories each day and at each change of it
+`Cargo.lock` is held to the RustSec advisories twice a day and at each change of it
 (`.github/advisories.sh`).
 
 Among the plain tests, the walk of the update's two functions holds the model of the two
