@@ -924,7 +924,15 @@ fn freeze_one(
     kits: &[&str],
     scratch: &Path,
 ) -> Res<String> {
-    let (head, over) = current(channel, key, scratch)?;
+    // If `shown` fails and `saved` supplies a head, the freeze path returns the read error only after saving the
+    // updated head with `head.serial` incremented.
+    let (head, over) = match shown(channel, scratch) {
+        Ok(_) => current(channel, key, scratch).map(|(head, over)| (head, Ok(over)))?,
+        Err(why) => match saved(channel, key)? {
+            None => return Err(why),
+            head => (head, Err(why)),
+        },
+    };
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
     if let Some(kit) = kits.iter().find(|kit| !head.kits.contains_key(**kit)) {
         return Err(format!("its head names no kit {kit}"));
@@ -954,6 +962,14 @@ fn freeze_one(
             let word = frozen.sentence();
             head.frozen = Some(frozen);
             word
+        }
+    };
+    let over = match over {
+        Ok(over) => over,
+        Err(why) => {
+            head.serial += 1;
+            files::save(&copies_at(channel, key)?[0], &head)?;
+            return Err(why);
         }
     };
     sign(channel, key, &mut head, over, scratch)?;
