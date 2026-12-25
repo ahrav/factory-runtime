@@ -764,8 +764,9 @@ async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
 /// started, the reply ends at once at that result and removes its own hold, and the result stays
 /// as it stands; `request` ends at status 3 and names that request's id, the reply's own cause and
 /// the record; the update fails marked
-/// as one that no retry runs again, with the reply's failure as its cause. The worker says each of
-/// the 3 applications in one line with no number, and the reply in one, tried no more (issue
+/// as one that no retry runs again, with the reply's failure as its cause. The worker says its one
+/// application in one line with no number, each of the 3 reads behind it, which start no verifier
+/// beside that entry (issue #295), in one as well, and the reply in one, tried no more (issue
 /// #156). Rejects the other
 /// id's result tried again, behind which the reply rides out the request's deadline and the
 /// case's wait for `request` ends at that deadline, an update failed as the reply's failure,
@@ -803,14 +804,19 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
     assert_eq!(said(&case, "applications.log"), "", "an applier started");
-    // Its start, each application with the read behind it, and the reply.
-    let lines = case.worker_log(1 + 3 * 2 + 1, until).await;
+    // Its start, the application, the reads behind it, which leave no further one, and the reply.
+    let lines = case.worker_log(1 + 1 + 3 + 1, until).await;
     let applied = format!(
         "factory-runtime: request {id}: apply failed: {path}: an entry stands at the result's \
          path, so this update lays, applies and writes nothing there; the attempt left no \
          directory\n"
     );
-    assert_eq!(lines.matches(&applied).count(), 3, "{lines}");
+    assert_eq!(lines.matches(&applied).count(), 1, "{lines}");
+    let read = format!(
+        "factory-runtime: request {id}: verify failed: an entry stood at the result's path ahead of \
+         the verify command's start; the attempt left no directory\n"
+    );
+    assert_eq!(lines.matches(&read).count(), 3, "{lines}");
     let replied = format!(
         "factory-runtime: request {id}: reply failed at attempt 1, tried no more: {path}: another \
          file stands there already and stays\n"
@@ -1053,6 +1059,56 @@ async fn a_later_request_reads_a_result_past_its_bound_as_no_result() {
     assert_eq!(fs::read_to_string(&path).expect("read the entry"), past);
 }
 
+/// A making behind its update's end: once an entry stands at an update's result path, no
+/// application of it starts its command. `runs` beside the result takes no name from ahead of the
+/// request on, so the application's one attempt makes its files again each second and starts no
+/// applier; the request's deadline, 8 seconds, closes the update, whose close's install is refused
+/// as well, with `failed` at `application` and the effect `unread`, and `request` ends at status 1.
+/// In that moment `runs` takes names again. No applier starts then or in the three seconds behind
+/// it, and the target is unchanged. The owner answers half a second behind the request's start, so
+/// that the application's makings fall some half second off the reply, and the first of them that
+/// finds `runs` open has an engine's word from ahead of the update's end. Rejects a riding-out that
+/// asks the engine's word alone, which starts the applier behind a result that states `failed`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_runs_directory_that_opens_as_request_ends_starts_no_applier_behind_the_updates_end() {
+    let id = "opened-at-the-end";
+    let case = counting(id, 4, 8).await;
+    let runs = case.path("runs");
+    fs::create_dir(&runs).expect("make the runs directory");
+    let closed = Mode::set(runs.clone(), 0o555);
+    if takes_a_name(&runs) {
+        eprintln!("runs takes a name under mode 555 here: case passed over");
+        return;
+    }
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline + REPLY_MARGIN;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    tokio::time::sleep_until((started + Duration::from_millis(500)).into()).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+    closed.to(0o755);
+
+    let told = told_by(&case, "request");
+    assert_eq!(status.code(), Some(1), "request said {told:?}");
+    assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    assert_eq!(result.effect, Some(Effect::Unread), "{told}");
+    assert_eq!(said(&case, "applications.log"), "", "ahead of the end");
+    // Three makings' time behind the update's end: the attempt's allowance stands 45 seconds on.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        said(&case, "applications.log"),
+        "",
+        "an applier started behind the update's end, and the target reads {:?}",
+        case.dashboard()
+    );
+    assert_eq!(case.dashboard(), DASHBOARD);
+}
+
 /// Starts `request` of the case's file as the process `name` in a further namespace, with no
 /// worker there yet, and returns both once the server took its start.
 async fn request_beside(case: &Case, id: &str, name: &str, until: Instant) -> (Process, String) {
@@ -1135,13 +1191,13 @@ async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     assert_eq!(status.code(), Some(1), "request said {told:?}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     let line = format!(
-        "{id}: failed at assignment; result {}\n",
+        "{id}: ended: failed at assignment; read the result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), format!("request {line}"));
     let unclosed = format!(
-        "\nfactory-runtime: request {id}: the engine had not closed the update inside the wait of \
-         15 seconds; its reply has completed there, so the status is its result's, and \
+        "\nfactory-runtime: request {id}: ended: the engine had not closed the update inside the \
+         wait of 15 seconds; its reply has completed there, so the status is its result's, and \
          `factory-runtime record --request {id} --out <file>` shows how it stands\n"
     );
     assert!(told.ends_with(&unclosed), "{told}");

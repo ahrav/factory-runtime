@@ -387,9 +387,9 @@ impl Request {
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
     /// result of one link. Where the names are one without regard to case a failed lookup, a
-    /// parent that is no directory, or a directory whose rule cannot be read is the error, but for
-    /// a result's directory plainly absent; under any name a lookup that fails otherwise than by
-    /// [`none_at`] is.
+    /// parent that is no directory, or a directory whose rule cannot be read is the error, which
+    /// names that directory, but for a result's directory plainly absent; under any name a lookup
+    /// that fails otherwise than by [`none_at`] is.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         self.is_result_by(path, folds)
     }
@@ -400,13 +400,17 @@ impl Request {
         path: &Path,
         folds: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<bool> {
+        // Two directories are looked up here, so the error says whose lookup failed.
+        let id = |dir: &Path| {
+            identity(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
+        };
         let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
         let same = path.file_name() == self.result.file_name();
         let near = Self::one_name(path, &self.result, true);
         let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
-        let shared = identity(dir).and_then(|out| match identity(self.beside()) {
+        let shared = id(dir).and_then(|out| match id(self.beside()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
         });

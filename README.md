@@ -163,7 +163,8 @@ repair of that loss, and
 `tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
 race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
 engine, so one that has started no script can start it behind its update's end, inside its own 60
-seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+seconds, where the look at the result's path lets it ("Attempts, the close and a rerun"). A worker
+that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -269,7 +270,11 @@ another reads the target and verifies it, and
 `request` ends at status 0 once `result.json` reads `completed` with the verifier's evidence, and
 at status 1 where it reads `failed` with the failed stage; a failed result says what
 the target holds in its `effect` alone, which a failed application or verification states,
-below. It ends at status 3, no outcome of its run, where the update ended with no result of its
+below. A line at status 1 of `request`, `answer`, `transfer` or `record` that names the request
+opens with one of six words, `stale`, `early`, `same`, `ended`, `unknown` and `invalid`, by which a
+script tells what comes next, and ends with that next step; part 6 of
+[the contract](docs/contract/v0.md) states the words and the two lines that take none. `request`
+ends at status 3, no outcome of its run, where the update ended with no result of its
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where its wait saw no end of the update, and where the wait got no word of
 the update from the server: with no result of its `id` at the path, it then says where the result
@@ -279,7 +284,10 @@ the most: where the reply has completed there, it ends at the status that the re
 and says on standard error that the engine had not closed the update inside the wait, or gave the
 wait no word of its end; where it has not, or the read gives no word in that time, it ends at status
 3 and says that the result is not taken as this run's, since the same file started in another
-namespace writes at the same path. A termination behind that wait changes nothing of the status that
+namespace writes at the same path. The server bounds how many such waits of one namespace each of
+its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
+`request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
+it, and its update goes on. A termination behind that wait changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
@@ -363,9 +371,20 @@ fails among them; a further try of it writes the hold's own line again and syncs
 no line that stood behind a failed sync as made. A fault beside an entry that stands at the
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
-that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
-second, and more where that answer is late, behind its update's end, and a result that reads
-`unread` covers it. The last of
+that its last heartbeat's answer brought, one heartbeat a second. At the stage's entry and ahead of
+each further making or take it also looks for an entry at the result's path, by name with no link
+followed, and once one stands there, the update's own result or another's entry, the attempt starts
+no command and fails. So a command starts behind its update's end only where its making had passed
+that look when the result was linked, or where no entry stands at the path of the ended update, as
+behind a termination or where its result was moved away, and then the engine's word alone stops it,
+about a second behind the end, and later where that answer is late or, as "The worker and its stop"
+has it, where the worker of the activities has failed. Where the update closed (below), the close's
+install, where it returned, has the target refuse a late install or application, as an applier
+refuses a lower version; a late read, which states no version, changes nothing and counts for
+nothing. Where that install did not return, a result that states the target reads `unread`, a
+failure at
+`assignment` states nothing of the target, and a duty that `resume` took up ends with no result
+where no install of its version returned ("The resume of a checkpoint"). The last of
 these checks stands ahead of the making of the attempt's files, with the syncs ahead of the
 command's start, so a making that takes long can
 start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
@@ -872,7 +891,13 @@ while a failed one waits for its retry; at status 1 as well where no open update
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
-another error. A sent update is then taken when a worker returns, unless the server lost it,
+another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
+record once, which costs a worker a replay of the update's history: over a version whose installs
+are spent the line says so and names the way on, a transfer to another name and one from that name
+back; where the record still names that holder at that version, that nothing is to do; and where
+no record was read, or the record reads another holder or version by then, the line says so and
+its next step is the record. A sent update is then taken when a worker returns, unless the
+server lost it,
 and the same command again returns its outcome; `record` shows the version only where it was
 taken. **The count of a duty's moves.** The engine's bounds limit how often one duty
 moves. Each step's input carries the request's text, and the engine ends an update, with no reply,
@@ -960,7 +985,8 @@ delivered answer or transfer, or a laid instruction, completes nothing by itself
 status 0 says that the server took the answer, and `record` shows under `answers` that it
 counted, or why it was refused while that entry is among the last 3 refused of its group
 ("The record"), unless the read-out left the entry out under its cap. `answer` refuses
-a name of more than 200 bytes, the bound of a holder's name, ahead of its connection. It judges
+a name of more than 200 bytes, the bound of a holder's name, one outside a holder's form of ASCII
+letters, digits, `-` and `_`, and the version 0, each ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
@@ -1128,8 +1154,9 @@ namespace by another status than `NotFound`, it ends at status 3 with that failu
 line; where no worker answers the query within its call timeout of 15 seconds it ends at
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
-request's does, it ends at status 1 behind that question with the line `no record of request
-<id>: <the refusal>; the same command again is refused alike`; in each case it writes nothing.
+request's does, it ends at status 1 behind that question with the line `request <id>: invalid: no
+record came: <the refusal>; the same command again is refused alike`; in each case it writes
+nothing.
 Behind the query, whatever it gave, it asks the engine once, within
 a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
 for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
@@ -1183,8 +1210,9 @@ paths are checked, and no other request is looked up, so an `--out` in directori
 another request's result stands beside is not told. Where `record` cannot tell whether `--out`
 lies in those directories, as where its directory has no absolute path, or lies outside them and
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
-it ends at status 1 ahead of any staging with `<out>: not compared with the directories the runtime
-writes beside the result of request <id>: <error>; no record was written` and creates nothing.
+it ends at status 1 ahead of any staging with `request <id>: invalid: <out>: not compared with the
+directories the runtime writes beside its result: <error>, and no record was written; choose a
+separate output file` and creates nothing.
 Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
 passes, its last name as given, and the names alone where the directories do not stand yet; as in
 `request`'s check, each of the three names in any ASCII letter case.
@@ -1207,7 +1235,8 @@ Where `--out` ends in the result's name, or in one equal
 to it without regard to case, and it cannot compare the two, as where a parent of either path is
 no directory or its lookup fails, or, for a name that differs by case alone, where the file system
 does not tell whether the directory folds case, it ends at status 1 with `<out>: not compared with
-the result: <error>` and writes nothing, but for a result's directory that plainly does not stand
+the result: <error>`, which names the directory whose lookup failed, and writes nothing, but for a
+result's directory that plainly does not stand
 yet: its first component that does not resolve is no entry at all, with no `..` behind it. Under any
 other name it ends so where a lookup of either directory fails for another cause than that nothing
 stands there, as in a directory that gives no search right. A clear
@@ -1379,7 +1408,10 @@ are spent.
 An update that waits for its next attempt behind
 a failed install, application or read is at none, and the refusal names that wait and its due
 moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
-uses, twice, so a worker of the namespace runs while the export does, also for a closed update.
+uses, twice, so an export needs a running worker of the namespace, also for a closed update. Where
+no worker answers either read within its call timeout of 15 seconds, it ends at status 3 with
+`record`'s line, which says that a running worker returns the record, and leaves nothing new at
+`--to`.
 It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
@@ -2108,8 +2140,8 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
-checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
+on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 

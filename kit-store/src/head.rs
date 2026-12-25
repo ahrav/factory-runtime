@@ -3,7 +3,7 @@
 //! nothing without a valid one. The publisher moves a release on once every host of its stage has used
 //! it in ordinary work, and takes it back where one of them has not.
 
-use crate::channel::{turn, Channel, Release, When};
+use crate::channel::{turn, Channel, Parcel, Release, When};
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::trial::{Trial, Verdict};
@@ -238,15 +238,16 @@ pub struct Force {
 
 impl Force {
     pub fn of(top: &Top, config: &Config) -> Force {
-        let head = of(top, config);
+        let mut verified = None;
+        let head = of(top, config, &mut verified);
         Force {
             head,
-            frozen: frozen(top),
+            frozen: verified.or_else(|| frozen(top)),
         }
     }
 }
 
-fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
+fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<Head>> {
     let least = seen(top, config)?;
     let Some((head, _)) = read(&config.channel, &top.scratch())? else {
         return match least {
@@ -268,6 +269,8 @@ fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
             head.serial, head.expires
         ));
     }
+    // `verified` holds the freeze for this pass even if a save below fails.
+    verified.clone_from(&head.frozen);
     let held = head.frozen.clone().map(|frozen| Held {
         serial: head.serial,
         frozen,
@@ -421,6 +424,12 @@ pub fn handed(
     Ok((head.map(|head| Head { serial, ..head }), over))
 }
 
+/// A call can save the publisher's copy of `head` and end before the channel shows it.
+pub fn shows(channel: &Channel, head: &Head, scratch: &Path) -> bool {
+    let shown = read(channel, scratch).ok().flatten();
+    shown.is_some_and(|(shown, _)| shown.serial == head.serial)
+}
+
 /// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
 /// call goes on from here where this one ends before the channel has it.
 pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch: &Path) -> Res<()> {
@@ -484,8 +493,8 @@ pub struct Plan {
 struct Seen {
     head: Option<Head>,
     reports: Vec<Res<Value>>,
-    /// Multi-channel calls map each kit to its last stopped release's digest.
-    stopped: BTreeMap<String, String>,
+    /// `judge` uses these parcels to match releases across channels.
+    parcels: BTreeMap<(String, u64), Parcel>,
     removed: BTreeSet<String>,
 }
 
@@ -503,7 +512,7 @@ fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     Ok(Seen {
         head,
         reports,
-        stopped: BTreeMap::new(),
+        parcels: BTreeMap::new(),
         removed,
     })
 }
@@ -513,10 +522,13 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
         let mut seen = look(channel, scratch)?;
         let kits = seen.head.iter().flat_map(|head| &head.kits);
         for (kit, row) in kits.filter(|_| channels.len() > 1) {
-            if let Some(back) = &row.back {
-                let object = format!("releases/{}", back.of);
+            let staged = row.staged.as_ref().map(|staged| staged.release.generation);
+            let stands = row.stands.as_ref().map(|named| named.generation);
+            let stopped = row.back.as_ref().map(|back| back.of);
+            for n in [staged, stands, stopped].into_iter().flatten() {
+                let object = format!("releases/{n}");
                 if let Ok(Some((parcel, _))) = channel.parcel(kit, &object, scratch) {
-                    seen.stopped.insert(kit.clone(), parcel.release.digest);
+                    seen.parcels.insert((kit.clone(), n), parcel);
                 }
             }
         }
@@ -653,7 +665,8 @@ pub fn age(report: &Value) -> Option<Duration> {
 
 /// What the hosts of STAGED say of it, in every channel that has it on trial. ALL is each host with the kit whose
 /// store reads a head and that has reported within the life of one.
-fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
+/// `at` indexes the channel in `all` that supplied `staged`.
+fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     let everyone = staged.hosts.contains(ALL);
     let mut absent: BTreeSet<&str> = staged.hosts.iter().map(String::as_str).collect();
     absent.remove(ALL);
@@ -662,21 +675,29 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
         .filter_map(|seen| seen.as_ref().err().cloned())
         .collect();
     let mut found = false;
-    for seen in all.iter().flatten() {
-        absent.retain(|host| !seen.removed.contains(*host));
+    let own = staged.release.generation;
+    let parcel = |n: usize, release: u64| {
+        let seen = all[n].as_ref().ok()?;
+        seen.parcels.get(&(kit.to_owned(), release))
+    };
+    for (n, seen) in all.iter().enumerate() {
+        let Ok(seen) = seen else { continue };
         let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
-        // Each channel counts its releases by itself, and the tree is the same.
-        let digest = &staged.release.digest;
+        // Each channel counts its releases by itself, so two channels compare what they shipped.
+        let same = |release: u64| match (parcel(at, own), parcel(n, release)) {
+            _ if n == at => release == own,
+            (Some(mine), Some(other)) => mine.release.same_shipment(&other.release),
+            _ => false,
+        };
         let here = row.and_then(|row| row.staged.as_ref());
-        let here = here.filter(|here| here.release.digest == *digest);
+        let here = here.filter(|here| same(here.release.generation));
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
-            let stopped = seen.stopped.get(kit) == Some(digest);
-            let back = row.back.as_ref().filter(|_| stopped);
+            let back = row.back.as_ref().filter(|back| same(back.of));
             if let Some(back) = back.filter(|back| back.at >= staged.since) {
                 return Stage::Failed(back.why.clone());
             }
-            if row.stands.as_ref().is_some_and(|s| s.digest == *digest) {
+            if row.stands.as_ref().is_some_and(|s| same(s.generation)) {
                 found = true;
                 for report in seen.reports.iter().flatten() {
                     absent.remove(host_of(report));
@@ -732,8 +753,11 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             }
         }
     }
+    let left = absent.len();
+    absent.retain(|host| !all.iter().flatten().any(|s| s.removed.contains(*host)));
+    let settled = absent.len() < left && !staged.then.is_empty() && !everyone;
     waits.extend(absent.iter().map(|host| format!("{host}: no report")));
-    if !found && absent.is_empty() {
+    if !found && !settled && absent.is_empty() {
         waits.push(format!("no host with {kit} has reported"));
     }
     if waits.is_empty() {
@@ -761,8 +785,9 @@ pub fn advance(
     let _turn = turn(key)?;
     let all = look_at_all(channels, scratch);
     let (mut said, mut faults) = (Vec::new(), Vec::new());
-    for channel in channels {
-        if let Err(why) = step(channel, key, &all, &mut said, &mut faults, scratch) {
+    for (at, channel) in channels.iter().enumerate() {
+        let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
+        if let Err(why) = step(channel, key, judged, &mut said, &mut faults, scratch) {
             faults.push(format!("{}: {why}", channel.source));
         }
     }
@@ -773,7 +798,7 @@ pub fn advance(
 fn step(
     channel: &Channel,
     key: &Path,
-    all: &[Res<Seen>],
+    judged: impl Fn(&str, &Staged) -> Stage,
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
     scratch: &Path,
@@ -788,7 +813,7 @@ fn step(
         };
         let name = format!("{kit} release {}", staged.release.generation);
         let mut new = row.clone();
-        let moved = match judge(all, kit, staged) {
+        let moved = match judged(kit, staged) {
             Stage::Waits(waits) => {
                 let hosts = names(&staged.hosts);
                 said.push(format!("{name} waits at {hosts}: {}", waits.join("; ")));
@@ -813,10 +838,8 @@ fn step(
             Err(why) => faults.push(format!("{name}: {why}")),
         }
     }
-    let shown = read(channel, scratch).ok().flatten();
-    let shown = shown.map(|(shown, _)| shown.serial);
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
-    if changed || shown != Some(head.serial) || old.is_none_or(|old| old >= RENEW) {
+    if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
         let (source, serial) = (&channel.source, head.serial);
         said.push(format!("{source}: head {serial} is signed"));
@@ -887,7 +910,8 @@ fn freeze_one(
     }
     let word = match why {
         None => match head.frozen.take() {
-            None => return Ok("no freeze stands".into()),
+            None if shows(channel, &head, scratch) => return Ok("no freeze stands".into()),
+            None => "lifted".into(),
             Some(frozen) => format!("lifted, {}", frozen.sentence()),
         },
         Some(why) => {
@@ -942,7 +966,11 @@ fn stop_one(channel: &Channel, key: &Path, kit: &str, why: &str, scratch: &Path)
     let (head, over) = current(channel, key, scratch)?;
     let mut head = head.unwrap_or_default();
     let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
-        return Ok(false);
+        let stopped = head.kits.get(kit).is_some_and(|row| row.back.is_some());
+        if !stopped || shows(channel, &head, scratch) {
+            return Ok(false);
+        }
+        return sign(channel, key, &mut head, over, scratch).map(|()| true);
     };
     stop_row(channel, key, kit, row, why, scratch)?;
     sign(channel, key, &mut head, over, scratch)?;
@@ -987,7 +1015,7 @@ fn stop_row(
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
     let mut said = Vec::new();
-    for (channel, seen) in channels.iter().zip(&all) {
+    for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
         let head = match seen.as_ref().map(|seen| &seen.head) {
             Err(why) => {
@@ -1035,7 +1063,7 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             let Some(staged) = &row.staged else { continue };
             let release = staged.release.generation;
             let then: Vec<_> = staged.then.iter().map(names).collect();
-            let what = match judge(&all, kit, staged) {
+            let what = match judge(&all, at, kit, staged) {
                 Stage::Passed => "it has passed there and goes on".to_owned(),
                 Stage::Failed(why) => format!("it failed at {why}"),
                 Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),

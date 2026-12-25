@@ -4,7 +4,7 @@
 //! there. Only the holder of the private key can make a release that a host takes.
 
 use crate::files::{self, At, Res};
-use crate::head::{self, Named, Plan, Staged, ALL};
+use crate::head::{self, Head, Named, Plan, Staged, ALL};
 use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
@@ -51,6 +51,14 @@ pub struct Release {
     pub digest: String,
     pub ready_at: String,
     pub checks: BTreeSet<String>,
+}
+
+impl Release {
+    pub fn same_shipment(&self, other: &Release) -> bool {
+        self.digest == other.digest
+            && self.contract == other.contract
+            && self.checks == other.checks
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -524,7 +532,8 @@ impl Channel {
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
             if same && !stopped && !widens && holds.is_subset(&parcel.holds) {
                 // A host takes a kit only where the signed head names it.
-                if let Some(head) = head.as_mut().filter(|_| !named) {
+                let shown = |head: &Head| named && head::shows(self, head, scratch);
+                if let Some(head) = head.as_mut().filter(|head| !shown(head)) {
                     head::sign(self, key, head, over, scratch)?;
                 }
                 return Ok((last.clone(), false));

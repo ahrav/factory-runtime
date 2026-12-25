@@ -143,8 +143,25 @@ fn goes(
     let back = files::optional::<u64>(&back).ok().flatten();
     own || match back {
         Some(back) if to <= back => to == back,
-        _ => !frozen.is_some_and(|frozen| frozen.covers(&key.kit)),
+        _ => {
+            let base = |generation| base_of(top, key, generation).ok();
+            let from = from.and_then(base);
+            let own = from.is_some() && from == base(to);
+            own || !frozen.is_some_and(|frozen| frozen.covers(&key.kit))
+        }
     }
+}
+
+fn bases(top: &Top, key: &Subscription) -> Res<BTreeMap<u64, u64>> {
+    let file = top.checks(&key.campaign, &key.kit).join("bases");
+    Ok(files::optional(&file)?.unwrap_or_default())
+}
+
+/// When `generation / STEP` differs from the revision's base release number, `bases` maps `generation` to that base
+/// release number.
+pub fn base_of(top: &Top, key: &Subscription, generation: u64) -> Res<u64> {
+    let base = bases(top, key)?.get(&generation).copied();
+    Ok(base.unwrap_or(generation / STEP))
 }
 
 // Keeps the campaign's directory at the release that passed.
@@ -536,6 +553,14 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
     let place = top.checks(&join.campaign, &join.kit).join("spared");
     files::save(&place, &(generation, spared))?;
+    let release = base_of(top, &key, base.generation)?;
+    let mut bases = bases(top, &key)?;
+    if release == generation / STEP {
+        bases.remove(&generation);
+    } else {
+        bases.insert(generation, release);
+    }
+    files::save(&place.with_file_name("bases"), &bases)?;
     // A campaign revision can carry a later release's number while the campaign still runs its base.
     let laid = lay::record(top, join)?.is_some_and(|held| held.digest == base.digest);
     if laid && generation / STEP != base.generation / STEP {

@@ -5,7 +5,7 @@ use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{key_of, observed, older, part_of, State, STEP};
+use crate::pass::{base_of, key_of, observed, older, part_of, State, STEP};
 use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,12 @@ impl Look<'_> {
             let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
             return Err(waits(why.map_or("it has not arrived", String::as_str)));
         };
+        let base = base_of(self.top, &key_of(join), seen.desired).map_err(waits)?;
+        if base != release {
+            return Err(waits(format!(
+                "the campaign runs its own revision of release {base}"
+            )));
+        }
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
