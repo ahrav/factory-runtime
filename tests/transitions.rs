@@ -5972,3 +5972,61 @@ fn a_closing_state_with_no_closes_version_is_refused_by_its_own_rule() {
         the duty is not closed";
     assert_eq!(refused.to_string(), line);
 }
+
+/// Group 8, three rules that ask of the other entries and that no text of the kept file reaches,
+/// each on the read-out of a course with one fact changed by hand. A further application under
+/// version 2 behind one of unknown end is refused, since the return of version 2's own install
+/// fences nothing of version 2. A refusal at the target under version 2 with version 3 behind it is
+/// refused, since a refusal ends the duty. An answer read 1 second behind the duty's deadline and
+/// ahead of the handoff is refused at `versions` while version 2 waits for its install, since a
+/// transfer's version, unlike a resume's, holds no deadline back. Rejects a fence that counts the
+/// entry's own version, a refusal that looks at no entry behind it, and a wait that holds of any
+/// version's install.
+#[test]
+fn a_text_that_breaks_one_rule_on_the_other_entries_is_refused_by_it() {
+    let run = |tasks: Vec<(Event, u64)>| {
+        let step = |record, (event, seconds)| record::task(record, vec![event], at(seconds));
+        tasks.into_iter().fold(accepted(), step).read_out()
+    };
+    let returned = |number| installed(number, Acted::Completed(application()));
+    let again = run(vec![
+        (transfer(SUCCESSOR, 1), 1),
+        (returned(1), 2),
+        (answer(SUCCESSOR), 3),
+        (
+            Event::Applied {
+                number: 2,
+                ended: Acted::Failed(None),
+            },
+            4,
+        ),
+        (verified(3, reads()[2].clone()), 6),
+    ]);
+    let failed = "\"outcome\": \"failed\"";
+    let unknown = format!("\"outcome\": \"unknown\",\n      \"reason\": \"{LOST}\"");
+    let moved = run(vec![
+        (transfer(STRANGER, 1), 1),
+        (installed(1, Acted::Failed(None)), 2),
+        (transfer(SUCCESSOR, 2), 2),
+        (returned(2), 3),
+    ]);
+    let refusal = failed.replace("failed", "refused");
+    let handed = run(vec![
+        (transfer(STRANGER, 1), 17),
+        (nobody(NO_ANSWER), 18),
+        (returned(1), 19),
+        (Event::Due(Deadline::Duty), 20),
+    ]);
+    let to = |text: &str, from, to| text.replace(&rfc3339(at(from)), &rfc3339(at(to)));
+    let late = to(&to(&to(&handed, 19, 23), 20, 23), 18, 21);
+    for (text, broken, field) in [
+        (&again, again.replacen(failed, &unknown, 1), "actions"),
+        (&moved, moved.replacen(failed, &refusal, 1), "actions"),
+        (&handed, late, "versions"),
+    ] {
+        Record::read_in(text).expect("the course's own read-out reads in");
+        assert_ne!(*text, broken, "nothing changed");
+        let refused = Record::read_in(&broken).expect_err(&broken);
+        assert_eq!(refused.field(), Some(field), "{refused}\n{broken}");
+    }
+}
