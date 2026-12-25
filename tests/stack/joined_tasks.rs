@@ -131,10 +131,10 @@ impl Course {
     }
 
     /// The history as the server holds it. A failed task of it fails the case as the one reader
-    /// of failed tasks rules, with the cause and the engine's message: every one but the last
-    /// task that the server refused once, whose next try ended the run or can still end it ahead
-    /// of the case's bound. One that timed out does not: with no worker the server drops a
-    /// transfer's task behind 5 seconds and writes the next into the history.
+    /// of failed tasks rules, with the cause and the engine's message: every one but the tries of
+    /// the last task that the server refused, where the task behind them ended the run or can
+    /// still end it ahead of the case's bound. One that timed out does not: with no worker the
+    /// server drops a transfer's task behind 5 seconds and writes the next into the history.
     async fn history(&self) -> Vec<HistoryEvent> {
         let events = self.case.history(self.id).await;
         if let Err(failed) = failed_tasks(&events, false, self.until) {
@@ -704,7 +704,11 @@ async fn completes_behind_the_hold(met: &mut Met, refused: Option<&[EventType]>)
     println!("{}: from the reply's end on: {rows:#?}", course.id);
     // The one reader of failed tasks passes over that task alone and names what stands behind it.
     let passed = failed_tasks(&events, true, Instant::now());
-    assert_eq!(passed, Ok(refused.map(<[_]>::to_vec)), "{rows:#?}");
+    assert_eq!(
+        passed,
+        Ok(refused.into_iter().map(<[_]>::to_vec).collect()),
+        "{rows:#?}"
+    );
     let mut by_hand = Vec::new();
     if let Some(behind) = refused {
         by_hand.push(EventType::WorkflowTaskFailed);
@@ -764,8 +768,8 @@ async fn completes_behind_the_hold(met: &mut Met, refused: Option<&[EventType]>)
 /// fails a case whose bound has come and none ahead of it. Once that try has ended the run, the
 /// file's own rule for an update that completes, `completes_by`, holds as in each case that
 /// closes by it: no task of the update failed. Rejects a reader of failed tasks that fails on
-/// every one, which the hosted run met, and one that passes over a refused task while its next
-/// try has ended no run.
+/// every one, which the hosted run met, and one that passes over a refused try while the task
+/// behind it has ended no run.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_end_left_to_run_that_meets_the_last_task_fails_no_task() {
@@ -775,7 +779,7 @@ async fn an_end_left_to_run_that_meets_the_last_task_fails_no_task() {
     let refused = |failed: &String| failed.contains("WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND");
     let named = at_the_bound.as_ref().is_err_and(refused);
     assert!(named, "an open run behind a refused task: {at_the_bound:?}");
-    assert_eq!(failed_tasks(&open, false, met.course.until), Ok(None));
+    assert_eq!(failed_tasks(&open, false, met.course.until), Ok(vec![]));
     met.hold.open();
     met.course.completes_by("kai").await;
 }
