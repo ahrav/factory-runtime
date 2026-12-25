@@ -46,7 +46,6 @@
 //! end at status 0 of its fourth case's worker, that case's wait for an instruction by 20, its
 //! wait for its relay's count of the refused polls by 120, an update's end by up to 60, and the
 //! end of its fifth case's worker, whose polls are refused then, by 80.
-//! Each case of `stack/namespace_check.rs` bounds its worker's end by 30 seconds from its start.
 //! Those of `stack/healed_link.rs` are the same 5 and 13 seconds and the 8 seconds for which its
 //! second case holds an applier; each of its cases bounds its wait for its relay's count by the
 //! same 120 seconds; its first case bounds its waits ahead of the refusal by 40 seconds, for
@@ -54,6 +53,7 @@
 //! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
 //! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
 //! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
+//! Each case of `stack/namespace_check.rs` bounds its worker's end by 30 seconds from its start.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a

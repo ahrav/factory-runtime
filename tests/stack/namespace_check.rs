@@ -2,14 +2,15 @@
 //! worker's start: two cases, each on a relay of its own. A worker asks the server for its
 //! namespace on its first connection, and then opens one connection for each of its rooms past the
 //! first and, last, one for its activities. On each of them the library asks for the namespace
-//! itself, as its worker is made and, where that answer was a refusal, once more as its run
-//! starts, and a run whose question is refused fails ahead of its first poll. The relay hands the
-//! first connection on whole, so the server confirms the namespace there, and answers the
-//! library's question on one further connection as a server answers for a namespace that it does
-//! not hold. An update is open ahead of the worker's start, so a room that passed its check has a
-//! task to take as the stop comes. Every expectation is read from the worker's status and its
-//! lines, written out here, and from the update's status at the server. The cases show a refusal
-//! that comes at once, and none that the server holds back while the other rooms serve.
+//! itself: a task that it starts with its worker and the check at the start of the worker's run
+//! share one answer of the server, a refusal is kept for neither, and a run whose own question is
+//! refused fails ahead of its first poll. The relay hands the first connection on whole, so the
+//! server confirms the namespace there, and answers the library's question on one further
+//! connection as a server answers for a namespace that it does not hold. An update is open ahead
+//! of the worker's start, so a room that passed its check has a task to take as the stop comes.
+//! Every expectation is read from the worker's status and its lines, written out here, and from
+//! the update's status at the server. The cases show a refusal that comes at once, and none that
+//! the server holds back while the other rooms serve.
 
 use super::failed_room::relayed;
 use super::*;
@@ -118,7 +119,8 @@ fn refuse(
         call = frame(client)?;
     }
     answers.lock().expect("the client's half").1 = true;
-    // A server that has ended the connection by itself is no fault here.
+    // At this point a link that the server has ended already is no fault; ahead of it, a frame
+    // that the relay could not hand on ends the relay with no answer of its own.
     let _ = server.shutdown(Shutdown::Both);
     loop {
         let answer = match call[3..5] {
@@ -149,12 +151,12 @@ fn stopped(namespace: &str) -> String {
 
 /// Starts the update `id` and then a worker whose connection `nth` the relay refuses the
 /// namespace, and holds the worker's end: by itself, inside 30 seconds of its start, at status 1,
-/// behind two lines and no other, the line of its start, which the confirmation on its first
-/// connection lets it say, and the library's line of the refusal. The update stands open behind
-/// that end, for a worker started anew.
+/// behind two lines of its standard error and no other, the line of its start, which the
+/// confirmation on its first connection lets it say, and the library's line of the refusal, its
+/// standard output empty. The update stands open behind that end, for a worker started anew.
 async fn ends_by_the_refusal(id: &str, nth: usize) {
-    let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
-    let text = fs::read_to_string(case.path("request.json")).expect("read the request");
+    let text = request(id, 100, 200);
+    let case = Case::without_worker(Some(&text), None).await;
     case.start_carried(id, &text).await;
     let relay = relay(nth, &case.namespace);
     let mut worker = relayed(&case, "worker", relay);
@@ -163,6 +165,7 @@ async fn ends_by_the_refusal(id: &str, nth: usize) {
     assert_eq!(ended.code(), Some(1), "{said}");
     let serves = serves(&case).replace(&address(), &relay.to_string());
     assert_eq!(said, format!("{serves}{}", stopped(&case.namespace)));
+    assert_eq!(case.out("worker"), "");
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Running);
 }
 
