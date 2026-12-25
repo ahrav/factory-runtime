@@ -82,7 +82,9 @@ directory of its own under the scratch directory of `./check.sh`, which the tear
 A run that ends with no line, by a fault that names an update, first prints on the error stream the
 last 20 lines of each `output.log` of that update's attempts, and of those at most the file's last
 4,096 bytes, or the last 4,096 bytes of its last line where that line alone is longer, since the
-worker's lines name those files and the directory is removed with the run.
+worker's lines name those files and the directory is removed with the run; the files are read in the
+directory that the run named for the update, as "What a run reads" says of each result, target and
+instruction, and where that directory resolves elsewhere one line says so in their place.
 Behind each worker's end the teardown stops every process of the run that outlived it, with the
 group each leads:
 the run reaps the orphans of its processes, so each script of an ended worker, and each process

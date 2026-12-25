@@ -31,8 +31,8 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, Cpu, End, Meter, Stack};
 use crate::record::{
-    accepted_late, in_place, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
-    WORKER_OWN_CPU_MS,
+    accepted_late, in_place, line, oracle, plain, unmoved, untimed, Fault, Kind, Run, Times,
+    Update, Window, WORKER_OWN_CPU_MS,
 };
 use crate::rules::{
     drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
@@ -961,16 +961,26 @@ const OUTPUT_BYTES: usize = 4096;
 /// holds more than [`OUTPUT_BYTES`] gives its own last bytes, up to that bound. A fault of an update
 /// begins `update <id>: `. The worker keeps that update's attempts below `<id>/runs/<id>`, as
 /// `<stage>/attempt-<n>/output.log`; every regular file of the name below it counts, no link is
-/// followed, and the files stand in the order of their paths. What does not read gives one line
-/// with the reason, and what does not stand gives none.
+/// followed, and the files stand in the order of their paths. Where a link took the place of
+/// `<id>/runs/<id>` or of a directory above it, by [`unmoved`], nothing below it is read, and one
+/// line names the place it leads to. What does not read gives one line with the reason, and what
+/// does not stand gives none.
 pub fn outputs(work: &Path, fault: &Fault) -> String {
     use std::io::{Error, ErrorKind, Read};
     let named = fault.0.strip_prefix("update ");
     let Some((id, _)) = named.and_then(|named| named.split_once(": ")) else {
         return String::new();
     };
+    let part = |path: &Path| format!("workload: update {id}: {}", shown(&path.to_string_lossy()));
+    let unread = |e: Error| format!(" was not read: {}\n", shown(&e.to_string()));
+    let attempts = Path::new(id).join("runs").join(id);
+    match unmoved(&work.join(&attempts)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return String::new(),
+        Err(e) => return part(&attempts) + &unread(e),
+        Ok(()) => {}
+    }
     let mut parts = BTreeMap::new();
-    let mut found = vec![Path::new(id).join("runs").join(id)];
+    let mut found = vec![attempts];
     while let Some(path) = found.pop() {
         let at = work.join(&path);
         let mut read = || {
@@ -989,7 +999,7 @@ pub fn outputs(work: &Path, fault: &Fault) -> String {
             Ok::<_, Error>(bytes)
         };
         let read = read();
-        let mut part = format!("workload: update {id}: {}", shown(&path.to_string_lossy()));
+        let mut part = part(&path);
         match read {
             Ok(Some(bytes)) => {
                 let lines = || bytes.split_inclusive(|byte| *byte == b'\n');
@@ -1014,7 +1024,7 @@ pub fn outputs(work: &Path, fault: &Fault) -> String {
             }
             Ok(None) => continue,
             Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => part += &format!(" was not read: {e}\n"),
+            Err(e) => part += &unread(e),
         }
         parts.insert(path, part);
     }

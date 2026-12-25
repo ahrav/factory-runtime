@@ -593,6 +593,47 @@ workload: update u-1: u-1/runs/u-1/verify/attempt-3/output.log, its last 1 of 1 
     assert_eq!(shown("the worker ended, exit status: 1"), "");
 }
 
+/// The logs of an update's attempts are read in the directory that the run named for them. Where a
+/// link took the place of the update's directory, of `runs` or of `runs/<id>`, each leading to a
+/// directory outside the run with an `output.log` of its own, one line written by hand names both
+/// places and no line of that file is printed; with no link the file's end is. Rejects a build that
+/// asks the names at `runs/<id>` and below alone, which prints the outside file's line for the
+/// first two.
+#[test]
+fn the_logs_of_an_update_whose_directory_a_link_replaced_are_not_read() {
+    let (dir, outside) = (TempDir::new(), TempDir::new());
+    let (run, other) = (dir.path().display(), outside.path().display());
+    for (id, replaced) in [
+        ("u-1", Some("u-1")),
+        ("u-2", Some("u-2/runs")),
+        ("u-3", Some("u-3/runs/u-3")),
+        ("u-4", None),
+    ] {
+        for (at, text) in [(&dir, "of the run\n"), (&outside, "of a file outside\n")] {
+            let attempt = format!("{id}/runs/{id}/apply/attempt-1");
+            fs::create_dir_all(at.path().join(&attempt)).expect("make the attempt");
+            at.write(&format!("{attempt}/output.log"), text);
+        }
+        let due = match replaced {
+            Some(name) => {
+                let link = dir.path().join(name);
+                fs::remove_dir_all(&link).expect("the directory goes");
+                std::os::unix::fs::symlink(outside.path().join(name), link).expect("a link");
+                format!(
+                    "workload: update {id}: {id}/runs/{id} was not read: its directory \
+                     {run}/{id}/runs/{id} resolves to {other}/{id}/runs/{id}\n"
+                )
+            }
+            None => format!(
+                "workload: update {id}: {id}/runs/{id}/apply/attempt-1/output.log, its last 1 of 1 \
+                 lines:\n    of the run\n"
+            ),
+        };
+        let fault = Fault(format!("update {id}: it did not complete"));
+        assert_eq!(drive::outputs(dir.path(), &fault), due);
+    }
+}
+
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open, each
 /// with a task a second ahead of the kill: one has its next task 0.2 seconds behind the kill and its
 /// result half a second behind, the other its next task 0.3 seconds behind and its result 1.5
