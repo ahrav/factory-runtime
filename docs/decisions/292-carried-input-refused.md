@@ -8,7 +8,8 @@ later build that cuts an update's history hands its record on so. This build
 fixes the member alone: it takes no cut, writes no such object and reads no
 further into one. The reader looks for `carried` ahead of `record`. An object
 that gives one member twice is refused for that ahead of the mark, as in each
-other form.
+other form. This change lands on `main` behind the tag `v0.2.0` and stands in no
+release, and `v0.2.0` does not know the member.
 
 The workflow takes its input raw, as the allocation's does, so no input fails
 its creation, a payload that the library takes as a reference to its external
