@@ -310,15 +310,14 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
-**The time.** The owner's answer to its first instruction counts only where the worker reads it
-ahead of the duty's deadline, which
-the factory's profile sets in seconds from the moment the server accepts the request (part 3); the
-waits of the factory's schedule come off that time (part 4). Behind that deadline a duty with no
-answer that counted goes to the successor, whose answer counts only where the worker reads it ahead
-of the request's deadline, and at that deadline an update that nobody answered fails. A delivered
-instruction stays in its place as it came, and nothing but a further instruction comes there, so a
-place shows the same
-files for a duty that waits for its answer, for one that went on and for an update that has ended.
+**The time.** The owner's answer counts against the `- answer by: ` of its instruction, the duty's
+deadline (part 3); the successor's instruction names the update's end alone. A worker's task reads
+the answer ahead of that moment or the answer counts for nothing, so the wait for the next `bring`
+of the factory's schedule comes off the holder's time (part 4). A delivered instruction stays in its
+place as it came, and nothing but a further instruction comes there, so a place shows the same files
+for a duty that waits for its answer, for one that went on and for an update that has ended. No file
+there says that a moment has passed: the holder holds the instruction's moments against its own
+clock.
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the instruction's line
 under `The answer:`, with no blank ahead of it, one line feed behind it and
@@ -369,8 +368,9 @@ An answer to an instruction that went stale is brought where its instruction was
 the update is open the server takes it at status 0, and it counts for nothing. The line of `bring`
 says so where a higher version stood laid for the request when the run began (part 4). In every
 other case the line reads as any other answer's, as where the duty had moved and nothing of the new
-version was laid yet. That the server took an answer is no verdict on it: the update's record tells
-whether an answer was refused (part 7 says when a read of it is unsafe), and the result of an update
+version was laid yet. That the server took an answer is no verdict on it: the update's record lists
+each answer that counted and the last few that it refused in a holder's name, each with its reason
+(part 7 says when a read of it is unsafe), and the result of an update
 that has ended names whose answer counted and no answer that was refused.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
