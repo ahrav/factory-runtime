@@ -1140,7 +1140,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
     let earlier = held
         .refusal
         .take()
-        .filter(|r| r.generation == generation && r.waits == waits);
+        .filter(|r| r.generation == generation && r.waits == waits && r.at >= join.since);
     let (since, attempts) = earlier.map_or((now.clone(), 0), |r| (r.since, r.attempts));
     held.refusal = Some(Refusal {
         generation,

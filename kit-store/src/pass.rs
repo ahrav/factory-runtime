@@ -836,7 +836,7 @@ fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<(
         let verifier = top.verifier(&key.campaign, &key.kit);
         let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, may) {
+        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, &join.since, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }

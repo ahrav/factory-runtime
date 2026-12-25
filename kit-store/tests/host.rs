@@ -5732,6 +5732,60 @@ fn a_repaired_join_clears_what_its_earlier_form_refused() {
     assert!(Path::new(&store).exists());
 }
 
+/// Rejects a count of failures that goes on from the earlier form of a join.
+#[test]
+fn a_repaired_join_counts_its_failures_anew() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let strict = whole.host.dir.join("strict");
+    script(&strict, "! grep -q two \"$TREE/LEAD.md\"");
+    whole.renew(&[("checks", json!({"reads": "strict"}))]);
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    whole.host.pass();
+    change(
+        &whole.host.dir.join("store/joins/whole.camp.json"),
+        |laid| laid["join"]["since"] = ago(180).into(),
+    );
+    let selection = "store/store/whole.camp/subscriptions/whole/camp/selection.json";
+    change(&whole.host.dir.join(selection), |held| {
+        held["failure"]["at"] = ago(120).into()
+    });
+    assert!(whole.host.pass().contains("release 2 failed 2 times"));
+    // The first try under the repaired join is cut.
+    let once = whole.host.path("once");
+    script(
+        &strict,
+        &format!(
+            "[ -e {once} ] || {{ : > {once}; read -r _ _ _ pass _ </proc/$PPID/stat; kill -9 $pass; exit 1; }}"
+        ),
+    );
+    let file = whole.host.path("whole.json");
+    let store = whole.host.path("store");
+    let words = ["--top", &store, "--host", "made-host", "join", &file];
+    let cut = whole.host.command().args(words).status().unwrap();
+    assert_eq!(cut.signal(), Some(9));
+    let said = whole.host.ok(&["status", &store]);
+    assert!(said.contains("no end is on record (try 1)"), "{said}");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2\n"), "{said}");
+    // The same for a lay that failed.
+    let after = |text: &str| {
+        script(&whole.host.dir.join("after"), text);
+        whole.host.top(&["join", &file], 0);
+        whole.host.pass();
+        let record = fs::read(whole.host.dir.join("store/lays/whole.camp.json")).unwrap();
+        let held: Value = serde_json::from_slice(&record).unwrap();
+        held["refusal"]["attempts"].clone()
+    };
+    after("exit 3");
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    whole.host.pass();
+    assert_eq!(after("exit 4"), 1);
+}
+
 #[test]
 fn a_joins_scripts_have_a_place_of_their_own_that_goes_behind_them() {
     let whole = counted();
