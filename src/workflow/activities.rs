@@ -100,11 +100,14 @@ pub(super) mod tokio {
 }
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
-/// at its start, the default where it was given none.
+/// at its start, behind the path it was given, where it was given one.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
-    holders: Holders,
+    holders: Option<(PathBuf, Holders)>,
+    /// Each install, application and read holds a clone from its begin to its end, by which
+    /// [`Activities::begun`] counts them.
+    begun: Arc<()>,
 }
 
 /// The input of [`Activities::assign`]: the request's file, the name of the duty's holder with
@@ -136,14 +139,49 @@ pub struct Reply {
 
 impl Activities {
     /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
-    /// it read.
-    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+    /// it read, behind the path it was given.
+    pub fn new(
+        apply: Vec<String>,
+        verify: Vec<String>,
+        holders: Option<(PathBuf, Holders)>,
+    ) -> Self {
         Activities {
             apply,
             verify,
             holders,
+            begun: Arc::default(),
         }
     }
+
+    /// How many installs, applications and reads have begun and not ended, at each call of what
+    /// this returns.
+    pub fn begun(&self) -> impl Fn() -> usize {
+        let begun = Arc::downgrade(&self.begun);
+        move || begun.strong_count().saturating_sub(1)
+    }
+}
+
+/// The holding of the address of `scope` and `responsibility` by the worker's holders file, or the
+/// reason of the resolution that found none: whether the worker was given a file, and which.
+fn holding(
+    holders: Option<&(PathBuf, Holders)>,
+    scope: &str,
+    responsibility: &str,
+) -> Result<Holding, String> {
+    let Some((file, holders)) = holders else {
+        return Err(format!(
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope {scope}, responsibility {responsibility}"
+        ));
+    };
+    let found = holders.holding(scope, responsibility).cloned();
+    found.ok_or_else(|| {
+        format!(
+            "the holders file {} names no holder of scope {scope} and responsibility \
+             {responsibility}",
+            file.display()
+        )
+    })
 }
 
 #[activities]
@@ -161,12 +199,7 @@ impl Activities {
         own_write(&ctx, "resolve", || {
             let request = Request::parse(file).map_err(classified)?;
             let (scope, responsibility) = (request.scope(), request.responsibility());
-            let found = self.holders.holding(scope, responsibility).cloned();
-            found.ok_or_else(|| {
-                let missing = format!(
-                    "the worker's holders file names no holder of scope {scope} and \
-                     responsibility {responsibility}"
-                );
+            holding(self.holders.as_ref(), scope, responsibility).map_err(|missing| {
                 ActivityError::application(ApplicationFailure::non_retryable(missing))
             })
         })
@@ -191,6 +224,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, INSTALL, input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
@@ -215,6 +249,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, APPLY, input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
@@ -235,6 +270,7 @@ impl Activities {
         ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, VERIFY, file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
@@ -253,20 +289,15 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
-    /// [`written`].
+    /// Retries with the same `Reply` write the same result to the same path, by [`replying`], with its
+    /// heartbeats counted from ahead of its look-ups, as [`written`] has it of a laying.
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        own_write(&ctx, "reply", || {
-            written(&ctx, reply.file, |request| {
-                let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-                replied(request, &result)
-            })
-        })
+        own_write(&ctx, "reply", || heartbeating(&ctx, || replying(reply)))
     }
 }
 
-/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
+/// Admits `file` and runs `write`, a laying's steps, on its request, with its heartbeats counted
 /// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
 fn written(
     ctx: &ActivityContext,
@@ -390,6 +421,17 @@ fn assigned(
     former.map_or(Ok(()), |former| {
         give_notice(request, former, version, terms).map_err(classified)
     })
+}
+
+/// The whole work of a reply: it reads its request as [`admit`] does, but for one thing. The reply
+/// writes nothing at the `target` and is tried again with no bound, so a failed lookup on the
+/// `target`'s path, which would leave the update open with no result, is no refusal, by
+/// [`Request::check_paths_of_a_reply`]. Then it makes the result and takes the steps of [`replied`].
+fn replying(reply: Reply) -> Result<(), ActivityError> {
+    let request = Request::parse(reply.file).map_err(classified)?;
+    request.check_paths_of_a_reply().map_err(classified)?;
+    let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+    replied(&request, &result)
 }
 
 /// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
@@ -520,18 +562,26 @@ fn held_by(request: &Request) -> ActivityError {
 }
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
-/// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs or its write is under way and ends it where the worker
-/// stops or dies.
+/// every [`HEARTBEAT_INTERVAL`] until `work` returns, the first one an interval behind the
+/// hand-over of the attempt's work to its thread, which [`deadline`] counts from as well (off an
+/// activity's thread, behind this call), or at once where more has passed, behind a thread that
+/// started late or an admission that took long, at its own
+/// start: the engine counts a heartbeat timeout from the attempt's start until it records a
+/// heartbeat, so a heartbeat at the start would tell it nothing that the start has not told it,
+/// at the price of one more write of the update's state to the engine's database. The engine so
+/// sees the attempt alive while its process runs or its write is under way and ends it where the
+/// worker stops or dies, and work that ends inside an interval of its hand-over sends none.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
     let ctx = ctx.clone();
+    let handed = tokio::task::handed().unwrap_or_else(Instant::now);
     std::thread::scope(|scope| {
-        scope.spawn(move || loop {
-            let _ = runtime.block_on(ctx.record_heartbeat(()));
-            if stop.recv_timeout(HEARTBEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
-                return;
+        scope.spawn(move || {
+            let mut wait = HEARTBEAT_INTERVAL.saturating_sub(handed.elapsed());
+            while stop.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = runtime.block_on(ctx.record_heartbeat(()));
+                wait = HEARTBEAT_INTERVAL;
             }
         });
         let out = work();
@@ -1138,8 +1188,9 @@ fn items(mut lines: impl BufRead) -> std::io::Result<(Option<String>, Option<Str
     ))
 }
 
-/// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
-/// its paths to the runtime's directories by [`Request::check_paths`].
+/// Each activity but the resolution of an address and the reply reads the file it is handed by the
+/// one reader, [`Request::parse`], then holds its paths to the runtime's directories by
+/// [`Request::check_paths`]; [`replying`] does the reply's.
 fn admit(file: RequestFile) -> Result<Request, FormatError> {
     let request = Request::parse(file)?;
     request.check_paths()?;
@@ -1230,8 +1281,8 @@ fn lay(
 }
 
 /// The turn of the writes under a name's directory `owner`: its lock, held until the handle goes.
-fn turn(owner: &Path) -> Result<fs::File, FormatError> {
-    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| dir));
+fn turn(owner: &Path) -> Result<hold::Turn, FormatError> {
+    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| hold::Turn(dir)));
     turn.map_err(|e| FormatError::io(owner, e))
 }
 
@@ -1955,6 +2006,30 @@ mod tests {
             assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The reason of a resolution that found no holder says whether the worker was given a holders
+    /// file, and which, each text by hand from the contract's part 6; an address that the file
+    /// names gives its holding. Rejects one text for both, under which a worker started without
+    /// its file reads as one whose file lacks the address.
+    #[test]
+    fn a_failed_resolution_says_whether_the_worker_had_a_holders_file() {
+        let text = r#"{"version": 0, "holders": [{"scope": "reports", "responsibility": "board",
+            "owner": "noor", "successor": "rue"}]}"#;
+        let read = Holders::parse(text.as_bytes()).unwrap();
+        let given = (PathBuf::from("conf/holders.json"), read);
+        let missing = |given, responsibility| holding(given, "reports", responsibility);
+        assert_eq!(
+            missing(None, "board").unwrap_err(),
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope reports, responsibility board"
+        );
+        assert_eq!(
+            missing(Some(&given), "monthly-board").unwrap_err(),
+            "the holders file conf/holders.json names no holder of scope reports and \
+             responsibility monthly-board"
+        );
+        assert_eq!(missing(Some(&given), "board").unwrap().owner, "noor");
     }
 
     /// The worker's line for a failed attempt, each written by hand (issue #156). A laying's
@@ -3765,6 +3840,61 @@ error 17); the attempt left no directory
         assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
+    /// A second handle of the open file that this process holds open at the directory `dir`, a
+    /// turn's, as a child that another thread starts holds one until it runs its own program.
+    fn second_handle(dir: &Path) -> std::os::fd::OwnedFd {
+        use std::os::fd::BorrowedFd;
+        let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let turn = handles
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == dir))
+            .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
+            .next()
+            .expect("the turn's handle");
+        // SAFETY: the turn that a caller asks for ends on this thread, behind this call.
+        let turn = unsafe { BorrowedFd::borrow_raw(turn) };
+        turn.try_clone_to_owned().unwrap()
+    }
+
+    /// A laying ends its turn while a second handle of the turn's open file lives, as a child
+    /// that another thread starts holds one until it runs its own program: behind a laying that
+    /// links, one that replaces a lower version and one that is refused, the next taker's lock
+    /// succeeds at once, and it is refused while a laying syncs its staged file. Rejects a turn
+    /// that ends by its descriptor's close alone, whose lock stands for as long as the second
+    /// handle lives, and one that ends ahead of the publication.
+    #[test]
+    fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let fixture = order::Fixture::new("second-handle");
+        let dir = &fixture.0;
+        let path = dir.join("update-7.md");
+        let text = |n| format!("# Assignment\n\n- authority: {n}\n");
+        let own = |bytes: &[u8]| {
+            let version = [1, 2].into_iter().find(|n| bytes == text(*n).as_bytes());
+            version.map(Own::Instruction)
+        };
+        let ends = [1, 2, 1].map(|version| {
+            let second = std::cell::OnceCell::new();
+            let held = std::rc::Rc::new(std::cell::OnceCell::new());
+            let (at_sync, probed) = (held.clone(), dir.clone());
+            recorder::at_next_call(move || {
+                let refused = fs::File::open(probed).unwrap().try_lock().is_err();
+                at_sync.set(refused).unwrap();
+            });
+            // The mode is asked for under the turn, so the laying's own handle is open here.
+            let mode = || {
+                second.set(second_handle(dir)).unwrap();
+                0o600
+            };
+            let laid = super::lay(&path, &text(version), version, &own, &mode).is_ok();
+            let probe = fs::File::open(dir).unwrap();
+            let next = probe.try_lock().map_err(|e| e.to_string());
+            probe.unlock().unwrap();
+            assert!(second.get().is_some(), "no second handle was made");
+            (laid, held.get().copied(), next)
+        });
+        let written = (true, Some(true), Ok(()));
+        assert_eq!(ends, [written.clone(), written, (false, None, Ok(()))]);
+    }
+
     /// A notice takes its turn among the layings of the former holder's name: while another holds
     /// the lock of that holder's directory, the instruction of version 1 stays at its path, and
     /// once the lock is released the notice of version 2 takes its place. Rejects a notice with no
@@ -3792,6 +3922,30 @@ error 17); the attempt left no directory
         assert_eq!(early, first, "the notice did not wait for its turn");
         given.unwrap();
         assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
+    }
+
+    /// A notice ends its turn while a second handle of the turn's open file lives, as a laying
+    /// does: behind the notice the next taker's lock succeeds at once, and it is refused while the
+    /// notice syncs its staged file. Rejects a turn that ends by its descriptor's close alone, and
+    /// one that ends ahead of the replacement.
+    #[test]
+    fn a_notice_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let dir = hold_dir("notice-second-handle");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let owner = request.instruction("ada").parent().unwrap().to_path_buf();
+        let held = std::rc::Rc::new(std::cell::OnceCell::new());
+        let (at_sync, probed) = (held.clone(), owner.clone());
+        recorder::at_next_call(move || {
+            let refused = fs::File::open(&probed).unwrap().try_lock().is_err();
+            at_sync.set((refused, second_handle(&probed))).unwrap();
+        });
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
+        let next = fs::File::open(&owner).unwrap().try_lock();
+        let next = next.map_err(|e| e.to_string());
+        fs::remove_dir_all(&dir).unwrap();
+        let (refused, _second) = held.get().expect("the notice synced no staged file");
+        assert_eq!((*refused, next), (true, Ok(())));
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,
@@ -3938,6 +4092,66 @@ error 17); the attempt left no directory
         assert!(
             written && !standing,
             "result {written}, hold standing {standing}"
+        );
+    }
+
+    /// The reply writes nothing at the `target`, so no failed lookup on the target's path holds a
+    /// result back. While `locked` gives no search right, the reply over the target `locked/board`
+    /// writes its result, and `admit`, by which an install, an application and a read take their
+    /// request, ends over the same file with the lookup's error, which names the target. A result in
+    /// `locked/out` holds its reply, which is tried again and writes nothing, also where the target
+    /// is that directory itself, so that both lookups fail at one path. A target in `runs` is refused
+    /// to the reply for good. Rejects a reply that a directory it never writes in holds back with no
+    /// bound (issue #286), an exception told by the path that the error names or made for every
+    /// failed lookup, and a reply that checks no path. The part under the closed directory passes
+    /// over itself for a user that searches every directory, as root.
+    #[test]
+    fn a_failed_lookup_on_the_target_holds_every_action_and_no_reply() {
+        use std::io::ErrorKind::PermissionDenied;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = hold_dir("reply-unseen");
+        let locked = dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let mode = |bits| fs::set_permissions(&locked, fs::Permissions::from_mode(bits)).unwrap();
+        let of = |target: &str, result: &str| {
+            let carried = serde_json::to_value(request_in(&dir, result).file()).unwrap();
+            let text = carried["text"].as_str().unwrap();
+            let target = format!(r#""target": "{target}""#);
+            let text = text.replacen(r#""target": "board""#, &target, 1);
+            fs::write(dir.join("request.json"), text).unwrap();
+            Request::read(&dir.join("request.json")).unwrap()
+        };
+        let reply = |request: &Request| {
+            let ended = replying(Reply {
+                file: request.file().clone(),
+                answered_by: Some("ada".into()),
+                ended: Ok("/evidence.md".into()),
+            });
+            ended.map_err(handed)
+        };
+        let unseen = of("locked/board", "result.json");
+        let both = of("locked/out", "locked/out/result.json");
+        let inside = of("runs/x", "other.json");
+        mode(0o600);
+        let shut = fs::metadata(locked.join("board")).is_err_and(|e| e.kind() == PermissionDenied);
+        let acted = admit(unseen.file().clone()).map(drop);
+        let replies = [&unseen, &both].map(reply);
+        mode(0o700);
+        let refused = reply(&inside);
+        let written = UpdateResult::read(unseen.result()).map_err(|e| e.to_string());
+        let held_back = !both.result().exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, Ok(completed()), "{replies:?}");
+        assert_eq!(refused, Err(false), "a target in runs");
+        if !shut {
+            return eprintln!("this user searches every directory: that part passed over");
+        }
+        assert_eq!(replies, [Ok(()), Err(true)]);
+        assert!(held_back, "a result was written in the closed directory");
+        assert!(
+            matches!(&acted, Err(FormatError::Io { path, source })
+                if *path == locked.join("board") && source.kind() == PermissionDenied),
+            "{acted:?}"
         );
     }
 

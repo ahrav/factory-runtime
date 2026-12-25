@@ -33,7 +33,10 @@
 //! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
 //! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
-//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
+//! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start,
+//! and its case of an unanswered question two commands by 35 seconds, 5 past the 30 of their calls.
+//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, or a read's look-up or thread
+//! for 2.3 with its verifier for 1, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
 //! The made delays of `stack/failed_room.rs` are the constants it names, the 5 seconds for which
 //! its fourth case watches its worker and the 13 behind which that case stops it among them, and
@@ -60,6 +63,8 @@
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
+//! The case of two passed duties in `stack/engine.rs` keeps its second duty's worker away until one
+//! second behind that duty's deadline, a made delay.
 
 mod common;
 #[path = "support/installation.rs"]
@@ -72,6 +77,8 @@ mod address;
 mod allocation;
 #[path = "stack/cancel.rs"]
 mod cancel;
+#[path = "stack/cancelled_laying.rs"]
+mod cancelled_laying;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]
@@ -118,6 +125,8 @@ mod record;
 mod refusal;
 #[path = "stack/refused_writes.rs"]
 mod refused_writes;
+#[path = "stack/resumed_answer.rs"]
+mod resumed_answer;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/stopped_holder.rs"]
@@ -146,6 +155,9 @@ mod rehearsal;
 #[path = "stack/schedules.rs"]
 mod schedules;
 
+#[path = "stack/carried.rs"]
+mod carried;
+
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
@@ -155,7 +167,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use common::{example, recorded, signal_started, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
-use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
+use factory_runtime::workflow::{request_input, Activities, TargetUpdate, TASK_QUEUE};
 use rustix::fs::OFlags;
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
@@ -415,7 +427,7 @@ impl Case {
         .expect("the carried form decodes");
         let options = WorkflowStartOptions::new(TASK_QUEUE, id).build();
         self.client
-            .start_workflow(TargetUpdate::run, Input::Request(file.clone()), options)
+            .start_workflow(TargetUpdate::run, request_input(&file), options)
             .await
             .expect("the server takes the update");
         file
@@ -710,13 +722,15 @@ fn runs_in_the_record(id: &str) -> String {
 }
 
 /// The worker's line at its start, on its standard error, in the case's namespace, with the build
-/// it is, its working directory and its two commands as it starts them, each with the paths of an
-/// attempt's instruction and evidence behind its words (part 5 of the contract).
+/// it is, its working directory, its two commands as it starts them, each with the paths of an
+/// attempt's instruction and evidence behind its words (part 5 of the contract), and that it was
+/// given no holders file, by [`UNHELD`].
 fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
          SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by \
-         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`\n",
+         `sh {} <instruction> <evidence>` and verifies by \
+         `sh verify.sh <instruction> <evidence>`{UNHELD}",
         case.namespace,
         address(),
         version(),
@@ -724,6 +738,9 @@ fn serves(case: &Case) -> String {
         case.applier
     )
 }
+
+/// The end of that line for a worker given no holders file.
+const UNHELD: &str = ", and was given no holders file, so it resolves no address\n";
 
 /// The version of the build under test: the package's, with the commit that the environment of
 /// this test's build named, which is the binary's as well.
@@ -734,10 +751,19 @@ fn version() -> String {
     }
 }
 
-/// The worker's line at the signal that stops it, on its standard error.
+/// The worker's line at the signal that stops it, on its standard error, where it runs a command.
 const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
                      poll standing at the signal still hands it, and waits for the commands it \
                      runs, each of which it stops at its attempt's limit of 60 seconds\n";
+
+/// That line where it runs none.
+const STOPS_IDLE: &str = "factory-runtime: the worker stops: it runs no command now, takes no new \
+                          task but one that a poll standing at the signal still hands it, and \
+                          ends once the server has ended its polls\n";
+
+/// The last line of a worker that ends at status 0.
+const HAS_ENDED: &str = "factory-runtime: the worker has ended, at status 0: its polls are ended \
+                         and each command it started has ended\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
@@ -1521,7 +1547,8 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
 /// the program and the reason, and the worker says each in one line by that directory's number;
 /// each read behind it finds the change absent, and the update fails at its application. The
 /// lines are written by hand. Rejects a worker that says nothing of an attempt that its own code
-/// ended outside the command's run, as one whose program cannot start.
+/// ended outside the command's run, as one whose program cannot start, and one that starts with
+/// no word of that program.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
@@ -1565,7 +1592,13 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
         )
     });
     let serves = serves(&case).replace("`sh apply.sh ", &format!("`{program} "));
-    assert_eq!(case.worker_log(7, until).await, serves + &lines.concat());
+    let absent = format!(
+        "factory-runtime: the worker cannot start the program `{program}` of --apply: it finds no \
+         file at that path that it may execute; it serves on, and each run of that command fails \
+         until one stands\n"
+    );
+    let said = serves + &absent + &lines.concat();
+    assert_eq!(case.worker_log(8, until).await, said);
 }
 
 /// An application whose request the worker's reader refuses, here since the directory that the
@@ -1787,7 +1820,10 @@ exec sh apply.sh \"$1\" \"$2\"
 /// `id` while its applier waits at its gate, which the case opens once it has read what the worker
 /// says at the signal. The worker ends at status 0 behind the application, with the
 /// target changed, and a second worker carries the update to `completed` on the one
-/// application.
+/// application. That worker, whose read has ended, is then stopped, and each worker's log holds
+/// three lines, by hand from the contract's part 6: the start's, the stop's form for what it ran
+/// and the last one. Rejects a clean end with no line, and a stop behind a command's end that
+/// says that the worker waits for it.
 async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     let mut case = Case::new(Some(&request(id, 20, 120)), Some(GATED_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -1839,8 +1875,9 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
         format!("{DASHBOARD}{}\n", line(id)),
         "the worker ended ahead of its application"
     );
-    // The stopped worker said its two lines and no other.
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    // The stopped worker said its three lines and no other.
+    let first = format!("{}{STOPS}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first);
     // The engine holds no open application behind the worker's end and ahead of the second
     // worker's start, so it took the first one's report. Rejects a worker that ends at status 0
     // with its application unreported, over which the second reads the change and completes.
@@ -1866,10 +1903,20 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let mut second = case.worker.take().expect("the second worker");
+    second.signal(signal);
+    let ended = second.wait(until).await;
+    assert_eq!(
+        ended.code(),
+        Some(0),
+        "the second worker ended with {ended}"
+    );
+    let second = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first + &second);
 }
 
-/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops, ends
-/// at status 0 and says no other line. Rejects a worker that leaves SIGINT at its default,
+/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops and runs
+/// no command, ends at status 0 and says so, and says no other line. Rejects a worker that leaves SIGINT at its default,
 /// which ends it by the signal with no line and loses the outcome of a command it runs, and one
 /// that takes SIGINT and runs on, which fails this case at its 30 seconds, a working value.
 #[tokio::test]
@@ -1887,7 +1934,8 @@ async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
     let ended = worker.wait(until).await;
 
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), said);
     assert_eq!(case.out("worker"), "");
 }
 
@@ -2330,25 +2378,70 @@ fn readme_script_in(namespace: &str) -> String {
     script.join("\n") + "\n"
 }
 
-/// The processes that work in `demo`, each with its command line, its words apart by a NUL. The
+/// The processes that work in `demo`, each with its command line, its words apart by a NUL, and
+/// with its start as `start_of` reads it ahead of the directory and the command line. The
 /// kernel names a process's directory by its path without symbolic links, as `demo` is named,
 /// and names none for a process that has ended.
-fn working_in(demo: &Path) -> Vec<(Pid, String)> {
+fn working_in(
+    demo: &Path,
+    mut start_of: impl FnMut(Pid) -> Option<String>,
+) -> Vec<(Pid, String, String)> {
     let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
     let found = entries.filter_map(|entry| {
         let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
+        let start = start_of(pid)?;
         let cwd = fs::read_link(entry.path().join("cwd")).ok()?;
         let line = fs::read(entry.path().join("cmdline")).ok()?;
-        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned()))
+        (cwd == demo).then(|| (pid, String::from_utf8_lossy(&line).into_owned(), start))
     });
     found.collect()
 }
 
-/// The example's worker in `demo`, found by its directory and its subcommand, and its start.
-fn worker_in(demo: &Path) -> Option<(Pid, String)> {
-    let mut working = working_in(demo).into_iter();
-    let (pid, _) = working.find(|(_, line)| line.split('\0').nth(1) == Some("worker"))?;
-    Some((pid, start_of(pid)?))
+/// The example's worker in `demo`, found by its directory and its subcommand, and its start,
+/// where `start_of` reads the same start behind the two as ahead of them: a number that went
+/// to a process of another start during the lookup names no worker.
+fn worker_in(
+    demo: &Path,
+    mut start_of: impl FnMut(Pid) -> Option<String>,
+) -> Option<(Pid, String)> {
+    let mut working = working_in(demo, &mut start_of).into_iter();
+    let (pid, _, start) = working.find(|(_, line, _)| line.split('\0').nth(1) == Some("worker"))?;
+    (start_of(pid).as_ref() == Some(&start)).then_some((pid, start))
+}
+
+/// A number whose start reads otherwise behind the lookup's look at its process than ahead of it
+/// names no worker, one of one start names it, and one whose process ends at the first read
+/// names none; rejects a lookup that reads the start once, or first reads it behind its look.
+#[test]
+fn a_number_whose_start_changes_during_the_lookup_names_no_worker() {
+    let dir = TempDir::new();
+    let demo = &dir.path().canonicalize().expect("the copy's path");
+    dir.write("worker", "echo\nread line\n");
+    let mut shell = Command::new("sh");
+    shell.arg("worker").current_dir(demo).stdin(Stdio::piped());
+    let mut worker = shell.stdout(Stdio::piped()).spawn().expect("sh runs");
+    let pid = Pid::from_child(&worker);
+    // The shell prints behind its exec alone, so its command line stands for every lookup.
+    let mut output = worker.stdout.take().expect("its output");
+    let printed = std::io::Read::read_exact(&mut output, &mut [0]);
+    let mut reads = 0;
+    let changed = worker_in(demo, |asked| {
+        reads += u32::from(asked == pid);
+        Some(reads.to_string())
+    });
+    let stood = worker_in(demo, |_| Some("7".to_owned()));
+    let ended = worker_in(demo, |asked| {
+        if asked == pid {
+            let _ = worker.kill().and_then(|()| worker.wait());
+        }
+        Some("7".to_owned())
+    });
+    let _ = worker.kill();
+    let _ = worker.wait();
+    printed.expect("the shell's line");
+    assert_eq!(changed, None, "a number of two starts named a worker");
+    assert_eq!(stood, Some((pid, "7".to_owned())));
+    assert_eq!(ended, None, "a process ended at the first read was named");
 }
 
 /// A number that names a process of another start is sent nothing; rejects a stop by number.
@@ -2479,7 +2572,7 @@ async fn run_readme_script(
         if !acted {
             let laid = made_in(&tmp)
                 .filter(|demo| demo.join("assignments/ada/dashboard-update-1.md").exists());
-            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo)) {
+            if let Some((worker, start)) = laid.and_then(|demo| worker_in(&demo, start_of)) {
                 let _ = match once {
                     Once::Term => kill_process(shell, Signal::TERM),
                     _ => signal_started(worker, &start, Signal::KILL),
@@ -2499,10 +2592,10 @@ async fn run_readme_script(
     let demo = made_in(&tmp).unwrap_or_else(|| panic!("the script made no copy: {said}"));
     // The shell stays unreaped, and its group unkilled, while the script's processes end.
     let stopped_by = Instant::now() + STOPPED;
-    let mut left = working_in(&demo);
+    let mut left = working_in(&demo, start_of);
     while !left.is_empty() && Instant::now() < stopped_by {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        left = working_in(&demo);
+        left = working_in(&demo, start_of);
     }
     let stopped = STOPPED - stopped_by.saturating_duration_since(Instant::now());
     let status = leader.end().expect("the shell's status");
@@ -2539,7 +2632,8 @@ async fn run_readme_script(
 ///
 /// The repository's top is a stand-in: the shipped example, the built binary at `target/debug`,
 /// and a `cargo` on the `PATH` that builds nothing and writes down its first word and what the
-/// variable held, since the binary under test is built. In
+/// variable held, since the binary under test is built, and rejects a script that asks it for
+/// other than a `build --target-dir target`. In
 /// the fifth run the stand-in's binary ends its `worker` at once and is the built binary in
 /// every other command.
 #[tokio::test]
@@ -2557,7 +2651,9 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     }
     let binary = root.join("target/debug/factory-runtime");
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory-runtime"), &binary).expect("the binary");
-    let given = "#!/bin/sh\necho \"$1 ${FACTORY_RUNTIME_COMMIT-unset}\" >>\"$0.given\"\n";
+    let given = "#!/bin/sh\necho \"$1 ${FACTORY_RUNTIME_COMMIT-unset}\" >>\"$0.given\"\n\
+                 [ \"$#:$*\" = '3:build --target-dir target' ] && exit\n\
+                 echo \"cargo $*: asked for no build into ./target\" >&2\nexit 1\n";
     let cargo = dir.write("bin/cargo", given);
     let runs = |file: &Path| {
         fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("its mode");

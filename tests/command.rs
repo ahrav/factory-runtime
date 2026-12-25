@@ -48,14 +48,17 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second and a heartbeat timeout, counted from the last heartbeat that the engine
-recorded, of 30 seconds for an application and of 3 for an install or a read,
+heartbeat each second, the first one interval behind the hand-over of the attempt's work, or at
+once where more has passed, and a heartbeat timeout, counted from the last
+heartbeat that the engine recorded or, with none recorded, from the attempt's start,
+of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
 and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
-so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+so an update over a target that shows a change up to about 3 seconds late completes on a later read
+where the request's deadline leaves time for it.
 Behind an application that failed or whose end the update did
 not see, the verifier reads the target once any install that is due has run and ahead of any further
 application, which runs only behind a read that found the change absent, and not at all behind an
@@ -80,7 +83,9 @@ same file starts nothing and says how the update stands. A request on a result's
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
-under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
+under runs/<id>/, and any instruction that a failed assignment laid under assignments/. Beside a
+completed result whose answered_by is another name than the request's owner, request says on
+standard error that the duty moved on, and names record, which shows each version's cause.
 answer: status 0 and its line say that the server took the answer, and not that the answer
 counts; the line names the server and the namespace that took it. Once a worker's task has read
 the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
@@ -188,6 +193,144 @@ fn request_refuses_a_target_in_a_directory_of_the_runtime() {
     ] {
         assert_refused_in_a_tree(&TempDir::new(), target, tree);
     }
+}
+
+/// With the result `out/result.json`, the request in `dir` with `target`, by the command: its
+/// status and what it printed, with the directory's own path as `<dir>`. No server is named, so a
+/// request whose paths pass ends at status 3 as well, with the line on `TEMPORAL_ADDRESS`.
+fn asked(dir: &TempDir, target: &str) -> (Option<i32>, String) {
+    let file = lay_with_target(dir, target);
+    let output = run(&["request", file.to_str().expect("a UTF-8 path")]);
+    let said = String::from_utf8_lossy(&output.stderr);
+    let beside = dir.path().canonicalize().expect("resolve the directory");
+    let beside = beside.to_str().expect("a UTF-8 path");
+    let line = said.lines().next().unwrap_or_default();
+    let line = line.replace(beside, "<dir>");
+    let line = line.replace(dir.path().to_str().expect("a UTF-8 path"), "<dir>");
+    (output.status.code(), line)
+}
+
+/// A `target` that leads into one of the three directories once the runtime, or a command's own
+/// write, makes what does not stand on it is refused at the door, with nothing started, by the
+/// field and its line, each written by hand (issue #286). Each row lays one link ahead of the
+/// request and names the wrong check it rejects:
+///
+/// - `link/x`, `link` leading to `out/runs`: the longest part that stands, with the rest as text;
+/// - `link/../runs/x`: the same, which drops `link/..` with no look at the link;
+/// - `gone/../link/x`: a walk that looks at no name behind one that does not stand;
+/// - `end`, itself a link to `out/runs/x`, and `log`, one to an attempt's `output.log`: a link's own
+///   name kept where nothing stands at its end;
+/// - `in/other/x`, `other` leading to another request's runs by a text of its own directory: that,
+///   and a link's text read against the request's directory;
+/// - `out/runs/old/entry`, a link that stands there to a file outside: the place alone at which the
+///   path ends, where a command that renames a file over its target replaces the entry in `runs`;
+/// - `gone/./../link/x`: a walk that counts the `.` as a second name that does not stand, so that
+///   the `..` leaves `gone` missing and `link` is not looked at;
+/// - `stands/./../link/x`, with `stands` a directory that stands: a walk that takes a path's names
+///   from its text split at the separator, which keeps the `.` and steps up from it alone, to
+///   `stands/link/x`;
+/// - `dot/x`, `dot` a link whose text is `./out/runs`: a comparison of the places as text;
+/// - `link/./x`: a `.` behind a link that leads to nothing yet, which changes no place.
+#[test]
+fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made() {
+    let log = "out/runs/dashboard-update-1/apply/attempt-1/output.log";
+    let rows = [
+        ("link", "out/runs", "link/x"),
+        ("link", "out/runs", "link/../runs/x"),
+        ("link", "out/runs", "gone/../link/x"),
+        ("end", "out/runs/x", "end"),
+        ("log", log, "log"),
+        ("in/other", "../out/runs/another/apply", "in/other/x"),
+        ("out/runs/old/entry", "../../../kept", "out/runs/old/entry"),
+        ("link", "out/runs", "gone/./../link/x"),
+        ("link", "out/runs", "stands/./../link/x"),
+        ("link", "out/runs", "link/./x"),
+        ("dot", "./out/runs", "dot/x"),
+    ];
+    let told = rows.map(|(link, to, target)| {
+        let dir = TempDir::new();
+        dir.write("kept", "kept\n");
+        let link = dir.path().join(link);
+        fs::create_dir_all(link.parent().expect("a directory")).expect("lay its directory");
+        std::os::unix::fs::symlink(to, link).expect("lay the link");
+        if target.starts_with("stands/") {
+            fs::create_dir(dir.path().join("stands")).expect("lay stands");
+        }
+        let (status, line) = asked(&dir, target);
+        (target, status, line)
+    });
+    let line = "factory-runtime: <dir>/request.json: field `target`: expected a path outside \
+                <dir>/out/runs in any letter case";
+    let refused = rows.map(|(_, _, target)| (target, Some(3), line.to_owned()));
+    assert_eq!(told, refused);
+}
+
+/// A `target` outside the three directories is taken as before, whatever on it does not stand:
+/// through names that do not stand, through a link to a directory that stands or to one that does
+/// not, and behind a `..` through a name that does not stand, with a `.` on the path or without.
+/// Rejects a check that refuses each link whose end does not stand, each `..` behind a name that
+/// does not, or each `.` (issue #286).
+#[test]
+fn a_target_outside_the_directories_of_the_runtime_is_taken_whatever_does_not_stand() {
+    let dir = TempDir::new();
+    fs::create_dir(dir.path().join("elsewhere")).expect("lay a directory");
+    for (link, to) in [("stands", "elsewhere"), ("ahead", "out/notes")] {
+        std::os::unix::fs::symlink(to, dir.path().join(link)).expect("lay the link");
+    }
+    for target in [
+        "deep/down/board",
+        "stands/board",
+        "ahead/board",
+        "ahead",
+        "gone/../stands/board",
+        "gone/../board",
+        "gone/./../board",
+        "stands/./board",
+    ] {
+        let request = Request::read(&lay_with_target(&dir, target)).expect("it reads");
+        let taken = request.check_paths();
+        assert!(taken.is_ok(), "{target}: {taken:?}");
+    }
+}
+
+/// Links that do not end are refused by the field, a `target`'s and a `result`'s directory's alike:
+/// two links that name each other, for a `result` also where its last `..` lies behind them, and a
+/// chain of 41 to a directory that does not stand, where one of 40 is taken, the kernel's own bound.
+/// Rejects a walk with no bound, which does not return, one whose bound is another, and a look at a
+/// `result`'s last `..` that gives the system's error for such links (issue #286).
+#[test]
+fn request_refuses_a_path_whose_links_do_not_end_by_its_field() {
+    let dir = TempDir::new();
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(to, dir.path().join(at)).expect("lay the link");
+    };
+    link("two", "one");
+    link("one", "two");
+    link("far", "link-1");
+    for n in 2..=41 {
+        link(&format!("link-{}", n - 1), &format!("link-{n}"));
+    }
+    let line = |field: &str| {
+        let line = format!("field `{field}`: expected a path whose links end");
+        (
+            Some(3),
+            format!("factory-runtime: <dir>/request.json: {line}"),
+        )
+    };
+    let of_result = |target: &str, result: &str| {
+        let text = fs::read_to_string(lay_with_target(&dir, target)).expect("read the request");
+        let text = text.replacen("out/result.json", result, 1);
+        Request::read(&dir.write("request.json", &text)).expect("it reads")
+    };
+    let told = ["one/x", "one", "link-41/x"].map(|target| asked(&dir, target));
+    let ends = of_result("link-40/x", "out/result.json").check_paths();
+    let results = ["one/result.json", "one/../result.json"]
+        .map(|result| of_result("board", result).check_paths());
+    assert_eq!(told, [(); 3].map(|()| line("target")));
+    assert!(ends.is_ok(), "40 links: {ends:?}");
+    let refused = "field `result`: expected a path whose links end";
+    let said = results.map(|told| told.map_err(|e| e.to_string()));
+    assert_eq!(said, [(); 2].map(|()| Err(refused.to_owned())));
 }
 
 /// In a directory that folds case, with `out` standing, `OUT` is the same directory: a `target` in
@@ -378,6 +521,57 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
             ),
         };
         assert_eq!(stderr, told, "linked: {linked}, {} bytes", standing.len());
+    }
+}
+
+/// A later `request` that finds its own completed result standing, with another name than the
+/// owner as its `answered_by`, says ahead of its refusal that the duty moved on, in the line of the
+/// wait's end, written here by hand, and ends at status 3 as it did: for the successor, for a
+/// name that a transfer gave the duty, and for a name with a line feed, which it prints escaped on
+/// its one line. Beside a completed result in the owner's name and a failed one in the
+/// successor's it writes the refusal alone. The words that the README counts the line by stand in
+/// the line and not in the usage. Rejects a later request that leaves the line to the wait's end,
+/// a line for each result that names the successor, one that names the successor whoever
+/// answered, and a name printed as the file holds it.
+#[test]
+fn a_later_request_says_that_the_duty_of_its_completed_result_moved_on() {
+    let completed = r#""completed", "evidence": "/runs/evidence.md""#;
+    let failed = r#""failed", "failed_stage": "application", "effect": "unread""#;
+    let counted = "so the duty moved on; ";
+    assert!(
+        !USAGE.contains(counted),
+        "the usage holds the counted words"
+    );
+    let cases = [
+        (completed, "lin", true),
+        (completed, "kai", true),
+        (completed, r"li\nn", true),
+        (completed, "ada", false),
+        (failed, "lin", false),
+    ];
+    for (outcome, by, says) in cases {
+        // The name with a line feed is written as JSON escapes it, which is how the line prints it.
+        let moved = format!(
+            "factory-runtime: request dashboard-update-1: {by}'s answer counted, and the \
+             request's owner is ada, {counted}`factory-runtime record --request \
+             dashboard-update-1 --out -` shows each version with its cause"
+        );
+        let says = says.then_some(moved.as_str());
+        let (dir, file) = request(r#""ada""#, r#""ada""#);
+        let result = format!(
+            r#"{{"version": 0, "id": "dashboard-update-1", "outcome": {outcome},
+            "answered_by": "{by}", "live_adoption": "pending"}}"#
+        );
+        dir.write("result.json", &result);
+        let output = run(&["request", &file]);
+        assert_eq!(output.status.code(), Some(3), "{result}");
+        assert!(output.stdout.is_empty(), "{result}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut lines = stderr.lines().rev();
+        let refusal = lines.next().expect("the refusal");
+        let stands = "a file stands at the result's path: the result of request dashboard-update-1";
+        assert!(refusal.contains(stands), "{stderr}");
+        assert_eq!(lines.collect::<Vec<_>>(), Vec::from_iter(says), "{result}");
     }
 }
 
@@ -958,10 +1152,7 @@ fn the_options_of_a_command_are_taken_in_either_order() {
 /// type inside another.
 #[test]
 fn no_connection_names_its_cause_and_the_server_the_commands_need() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
-        .to_string();
+    let address = nothing_listens().to_string();
     let output = command(&["answer", "--request", "an-id", "--as", "ada"])
         .env("TEMPORAL_ADDRESS", &address)
         .env("TEMPORAL_NAMESPACE", "default")
@@ -1344,11 +1535,11 @@ fn run_at(address: &str, args: &[&str]) -> Output {
         .expect("run the binary")
 }
 
-/// A local address where nothing listens.
+/// A local address where nothing listens: port 1, below the range from which the system gives a
+/// listener a free port, and where the cases take it that no program of the host listens. A port
+/// that a case binds and drops can go to another case's listener.
 fn nothing_listens() -> std::net::SocketAddr {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port")
+    ([127, 0, 0, 1], 1).into()
 }
 
 /// `transfer` at a local port where nothing listens ends at 3 and says that the transfer has no
@@ -1357,9 +1548,7 @@ fn nothing_listens() -> std::net::SocketAddr {
 /// well, where a print macro that panics there ends it at 101.
 #[test]
 fn a_transfer_with_no_connection_ends_at_3_with_no_outcome() {
-    let address = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a free port");
+    let address = nothing_listens();
     let mut transfer = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
     transfer
         .args(["transfer", "--request", "dashboard-update-1", "--to", "kai"])
@@ -1568,4 +1757,28 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
         }
     }
+}
+
+/// `record` and `allocation` each refuse, ahead of any connection, an `--out` in an export's staging
+/// directory, which goes with it where that export fails. Rejects a guard that looks at the last
+/// name alone, and one that a single command of the two has.
+#[test]
+fn an_out_in_a_staging_directory_is_refused_by_either_command() {
+    let (dir, address) = (TempDir::new(), nothing_listens().to_string());
+    fs::create_dir(dir.path().join(".x.export-1-2-3")).expect("lay a staging directory");
+    let out = dir.path().join(".x.export-1-2-3/out.json");
+    let line = format!(
+        "factory-runtime: {}: it lies in .x.export-1-2-3, an export's staging directory, which \
+         that export renames or removes; choose another directory\n",
+        out.display()
+    );
+    let ends = ["record --request an-id --out", "allocation --out"].map(|form| {
+        let args = form.split(' ').chain(out.to_str()).collect::<Vec<_>>();
+        let output = run_at(&address, &args);
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    });
+    assert_eq!(ends, [(Some(1), line.clone()), (Some(1), line)]);
 }

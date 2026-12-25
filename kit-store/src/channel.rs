@@ -12,7 +12,8 @@ use factory_runtime::deployment::{self, bundle};
 use factory_runtime::update::{check_id, rfc3339};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -28,7 +29,6 @@ const MOST: usize = 200;
 pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Channel {
     /// `s3://BUCKET/PREFIX` or an absolute directory.
     pub source: String,
@@ -43,9 +43,10 @@ pub struct Channel {
     pub least: Option<u64>,
 }
 
+const FIELDS: [&str; 4] = ["source", "aws", "key", "least"];
+
 /// The release as the store reads it.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Release {
     pub kit: String,
     pub contract: String,
@@ -53,6 +54,9 @@ pub struct Release {
     pub digest: String,
     pub ready_at: String,
     pub checks: BTreeSet<String>,
+    /// The fields of a later build. A release that is signed again keeps them.
+    #[serde(flatten)]
+    pub more: BTreeMap<String, Value>,
 }
 
 impl Release {
@@ -80,6 +84,8 @@ pub struct Parcel {
     /// The digests of the campaigns' own revisions whose changes this release holds.
     #[serde(default)]
     pub holds: BTreeSet<String>,
+    #[serde(flatten)]
+    more: BTreeMap<String, Value>,
 }
 
 /// The signature covers `body` byte for byte, so its text is kept as it was signed.
@@ -195,6 +201,15 @@ impl When {
 }
 
 impl Channel {
+    pub fn given(file: &Path) -> Res<Channel> {
+        let value: serde_json::Value = files::read(file)?;
+        let strange = |name: &&String| !FIELDS.contains(&name.as_str());
+        if let Some(name) = value.as_object().and_then(|all| all.keys().find(strange)) {
+            return Err(format!("{}: unknown field {name}", file.display()));
+        }
+        serde_json::from_value(value).at(file.display())
+    }
+
     pub fn check(&self) -> Res<()> {
         let place = self.source.starts_with("s3://") || self.source.starts_with('/');
         if !place || self.source.ends_with('/') {
@@ -480,7 +495,7 @@ impl Channel {
         wanted: Shipment<'_>,
         plan: &Plan,
         scratch: &Path,
-    ) -> Res<(Release, bool)> {
+    ) -> Res<(Release, String)> {
         let Shipment {
             kit,
             contract,
@@ -556,12 +571,16 @@ impl Channel {
             let widens = plan.urgent.is_some() && some;
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
             if same && !stopped && !widens && holds.is_subset(&parcel.holds) {
+                let word = match row.as_ref().and_then(|row| row.staged.as_ref()) {
+                    Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
+                    None => "already the newest".into(),
+                };
                 // A host takes a kit only where the signed head names it.
                 let shown = |head: &Head| named && head::shows(self, head, scratch);
                 if let Some(head) = head.as_mut().filter(|head| !shown(head)) {
                     head::sign(self, key, head, over, scratch)?;
                 }
-                return Ok((last.clone(), false));
+                return Ok((last.clone(), word));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {
                 return Err(format!(
@@ -578,6 +597,7 @@ impl Channel {
             digest,
             ready_at: rfc3339(SystemTime::now()),
             checks,
+            more: BTreeMap::new(),
         };
         // Every host would refuse what its store does not take, and a later release keeps these checks. A host
         // counts in larger numbers than the channel.
@@ -604,6 +624,7 @@ impl Channel {
             from: from.to_owned(),
             urgent: plan.urgent.clone(),
             holds,
+            more: BTreeMap::new(),
         };
         let file = self.number(key, &mut parcel, scratch)?;
         let release = parcel.release;
@@ -621,12 +642,12 @@ impl Channel {
             });
             let mut head = head.unwrap_or_default();
             head::sign(self, key, &mut head, over, scratch)?;
-            return Ok((release, true));
+            return Ok((release, format!("on trial at {}", head::names(hosts))));
         }
         let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.
         match self.newest(kit, scratch)? {
-            Some(seen) if seen.release == release => Ok((release, true)),
+            Some(seen) if seen.release == release => Ok((release, "shipped".into())),
             _ if !taken => Err(format!(
                 "{kit}: another call changed the newest release meanwhile. Ship this one again"
             )),

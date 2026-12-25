@@ -18,7 +18,9 @@ kit-store/on-host.sh HOST remove                                  # and the way 
 
 Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
-use stays, and where it lacks a program that the join now names, the campaign's own copy starts. A setup or a join that fails leaves the campaign's files as they
+use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
+file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
+under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
 the channel then says that its store was removed, and no stage waits for it.
@@ -50,10 +52,10 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `units` | A unit starts the named program of the release in place of its own. Its other words stay. |
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
-| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. |
-| `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. |
-| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
-| `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
+| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. |
+| `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
+| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
+| `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
@@ -108,8 +110,17 @@ One failure at one host stops the release: a refused check or contract, files th
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
 store that failed its first pass. The head then names the way back, and `fleet` the host and its reason. The hosts
 that took the release go back to the tree that they ran ahead of it, with what the campaign changed since. The
-other hosts see nothing of it. A kit's first release has nothing behind it, so its hosts keep it until the next one
+other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
+the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
+number. A kit's first release has nothing behind it, so its hosts keep it until the next one
 or a `leave`.
+
+No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
+either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
+it. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
+host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
+the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
+back. A revision that the campaign makes then is one of the release that its directory holds.
 
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
 `after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
@@ -250,6 +261,11 @@ comes from one sealed release.
 A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
+A file that others may not read (600, 640 or 000) is closed. Where the campaign closed it behind its lay, the store
+names it as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no
+revision, which holds the release's own file there. So a change that the campaign wants in the kit needs a file that
+others can read. A file that was closed ahead of the kit's first lay is read and keeps its mode.
+
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
 store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
 A file that the campaign has changed since that copy then stays and counts as its own change.
@@ -260,6 +276,11 @@ A file that the campaign has changed since that copy then stays and counts as it
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
 this by itself. A revision passes the checks that the join names and those that the tree in use has a test for, and
 the campaign stays on the last good one where it fails them.
+
+A host counts upward alone. So a revision of release 1 that the campaign makes while release 2 is refused is named
+"release 2 in this campaign's own revision 1", and `status` adds "It is a revision of release 1". A freeze lets it
+pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2 again,
+with the campaign's changes in it.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
@@ -320,6 +341,27 @@ campaign through the whole cycle on that host. It does so twice: by its own test
 program in use, whose starts and passes then go through the new build. It must also read the host's records
 as the program in use does. It then runs the next pass. If
 that pass fails, a second unit returns to the previous program and that build is not taken again.
+
+### Builds of different age
+
+Hosts run different builds of the store for days, so each build meets files that a later one wrote.
+
+- **A field that a build does not know** is no fault in the head, in the signed record of a release or of a change of the
+  key, in `config.json`, in a report or in `state.json`. The build passes over it. In `CHANNEL.json` it stays a fault,
+  since a person writes that file.
+- **A field that an earlier build must not pass over** comes with `needs`, the number of the head's form. A build that
+  reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
+  since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
+  Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+- **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
+  A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
+- **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
+  until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
+
+`VERSION` in `src/host.rs` orders the builds. Raise it with each build that ships. The program that `setup` laid stays
+until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
+earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a
+later build replaces one that cannot read the channel's head.
 
 ## Where it stands
 

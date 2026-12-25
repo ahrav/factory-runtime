@@ -532,18 +532,48 @@ async fn completed(case: &Case, id: &str, activities: usize, until: Instant) {
     }
 }
 
-/// Leaves `result` at the case's result path as a reply does whose sync behind its link failed: by
-/// the result's own writer, over the result's directory at mode 300, which takes the link and
-/// cannot be opened for its sync. The worker's own reply writes nothing there: its take of the hold
-/// syncs that directory first and is refused, as its line says, which this waits for (issue 190).
+/// Leaves `result` at the case's result path as a reply does whose sync behind its link failed:
+/// over the result's directory at mode 300, which takes the link and cannot be opened for its
+/// sync. It waits for the worker's line of that refused open, by which the worker's own reply ends
+/// in two courses. An attempt that comes to its take of the hold behind the change to mode 300 is
+/// refused there, since the take syncs that directory first (issue 190), and writes nothing: the
+/// result's own writer then writes `result` here. An attempt that took the hold ahead of the
+/// change and comes to its write behind it links its result and fails at the sync behind the link:
+/// that result, held equal to `result`, is the one left, and nothing is written here.
+///
+/// An attempt that begins under mode 300 leaves no result, which the second course would hide. So
+/// there the reply's result stands aside, at `set-aside.json` beside its path, until a further
+/// attempt has ended by that line and left none, and is then put back. No code of the worker looks
+/// for that name: a reply opens the names that its request gives and those that the runtime makes
+/// from them, and lists no directory.
 async fn leave_unsynced(case: &Case, result: &UpdateResult, until: Instant) {
     let refused = "the open for the sync failed";
-    while !case.log("worker").contains(refused) {
+    let refusals = || case.log("worker").matches(refused).count();
+    while refusals() == 0 {
         assert!(Instant::now() < until, "no reply was refused in time");
         tokio::time::sleep(POLL).await;
     }
     let path = case.path("result.json");
-    assert!(!path.exists(), "a refused reply wrote its result");
+    if path.exists() {
+        let standing = UpdateResult::read(&path).expect("the reply's result reads");
+        assert_eq!(&standing, result, "a refused reply wrote another result");
+        let aside = case.path("set-aside.json");
+        fs::rename(&path, &aside).expect("set the reply's result aside");
+        let said = refusals();
+        while refusals() == said {
+            assert!(
+                Instant::now() < until,
+                "no further reply was refused in time"
+            );
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(
+            !path.exists(),
+            "a reply refused at its take wrote its result"
+        );
+        fs::rename(&aside, &path).expect("put the reply's result back");
+        return;
+    }
     let failed = result.write(&path).expect_err("a directory with no sync");
     assert!(failed.to_string().contains(refused), "{failed}");
 }
@@ -551,7 +581,8 @@ async fn leave_unsynced(case: &Case, result: &UpdateResult, until: Instant) {
 /// Group 4, a sync that failed behind its link. The result's directory takes no name from the
 /// answer on, with `runs` made ahead as an earlier request leaves it, so the stages pass and the
 /// reply cannot stage its file; once the verification has ended, the directory takes names and
-/// cannot be read, so the reply is refused at its take of the hold, and the result that stands
+/// cannot be read, so the reply is refused at its take of the hold, or, where it took its hold
+/// ahead of that change, writes the same result and fails at its sync; and the result that stands
 /// there, `completed`, is one whose sync behind its link failed ([`leave_unsynced`]). A later
 /// `request` of the file says that the update is open and where its
 /// result stands, while the first one waits; with the directory readable the reply's next try
@@ -1160,7 +1191,7 @@ async fn completes_first(case: &mut Case, id: &str, request: &mut Process, until
 async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     let id = "killed-on-the-last-task";
     let mut case = Case::without_worker(Some(&request(id, 1, 3)), None).await;
-    case.start_held("/^unlink", &case.path("holds/result.json"), "7s");
+    case.start_held("/^unlink", Some(&case.path("holds/result.json")), "7s");
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline + REPLY_MARGIN;

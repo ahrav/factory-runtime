@@ -3,18 +3,23 @@
 use crate::attach::{self, Laid};
 use crate::channel::Channel;
 use crate::files::{self, At, Res};
+use crate::head;
+use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::{Keep, Subscription};
+use factory_runtime::update::rfc3339;
+use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
+pub const VERSION: &str = "0.2.0";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -96,6 +101,12 @@ pub struct Join {
     /// judges a release on trial in place of the store's own count of starts.
     #[serde(default)]
     pub used: Option<PathBuf>,
+    /// The digest of this file with its scripts, and the time since which it reads so. What an earlier form refused is
+    /// no word on a release any more.
+    #[serde(default)]
+    pub form: String,
+    #[serde(default)]
+    pub since: String,
 }
 
 const FIELDS: [&str; 14] = [
@@ -126,6 +137,12 @@ struct Asked {
 }
 
 impl Asked {
+    fn form(&self) -> Res<String> {
+        let scripts = (&self.after, &self.ready, &self.renew, &self.used);
+        let text = serde_json::to_vec(&(&self.join, &self.tests, scripts)).at("join")?;
+        sha256(&text[..]).map(|(_, sum)| sum).at("join")
+    }
+
     fn read(file: &Path) -> Res<Asked> {
         let value: serde_json::Value = files::read(file)?;
         let known = |name: &&String| !FIELDS.contains(&name.as_str());
@@ -456,10 +473,17 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
 /// the store's turn.
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
     let config = top.config()?;
-    let asked = Asked::read(file)?;
-    let join = &asked.join;
-    let record = top.laid(&join.campaign, &join.kit);
+    let mut asked = Asked::read(file)?;
+    let record = top.laid(&asked.join.campaign, &asked.join.kit);
     let before: Option<Laid> = files::optional(&record)?;
+    let form = asked.form()?;
+    let stood = before.as_ref().and_then(|laid| laid.join.as_ref());
+    asked.join.since = match stood.filter(|join| join.form == form) {
+        Some(join) => join.since.clone(),
+        None => rfc3339(SystemTime::now()),
+    };
+    asked.join.form = form;
+    let join = &asked.join;
     let mut laid = before.clone().unwrap_or_default();
     if let Some(earlier) = &laid.join {
         let lost =
@@ -484,7 +508,7 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
         .and_then(|()| attach::attach(top, &config, join, &mut laid))
         .and_then(|()| subscribe(top, &asked))
         .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
-            Some(dir) => fs::create_dir(dir).at(dir.display()),
+            Some(dir) => crate::lay::new_directory(CWD, dir.as_path()).at(dir.display()),
             None => Ok(()),
         });
     let Err(why) = done else {
@@ -542,7 +566,7 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     }
     let laid: Laid = files::read(&record)?;
     let kept = config.archive.as_ref().map(|dir| {
-        let stamp = factory_runtime::update::rfc3339(std::time::SystemTime::now());
+        let stamp = rfc3339(SystemTime::now());
         dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
     });
     let said = attach::give_back(top, &config, &laid, kept.as_deref())?;
@@ -675,12 +699,30 @@ fn units(top: &Top) -> Vec<(String, String)> {
     ]
 }
 
-fn starts(program: &Path) -> bool {
-    Command::new(program)
-        .arg("version")
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|out| out.status.success())
+fn numbers(version: &str) -> [u64; 3] {
+    let mut parts = version.trim().split('.');
+    [(); 3].map(|()| parts.next().and_then(|n| n.parse().ok()).unwrap_or(0))
+}
+
+/// A successful `program version` yields three numbers from stdout; missing or invalid components count as zero. A
+/// command error or unsuccessful exit yields `None`.
+pub fn version(program: &Path) -> Option<[u64; 3]> {
+    let mut asked = Command::new(program);
+    let out = asked.arg("version").stdin(Stdio::null()).output().ok()?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    out.status.success().then(|| numbers(&said))
+}
+
+/// `blind` returns `Ok(true)` when the installed program’s `serial` command exits with status 1 and `head::read` returns
+/// `Ok(Some(_))` for the same channel.
+fn blind(top: &Top, config: &Config) -> Res<bool> {
+    let file = top.scratch().join("channel.json");
+    files::save(&file, &config.channel)?;
+    let mut asked = Command::new(top.program());
+    let asked = asked.arg("serial").arg(&file).stdin(Stdio::null()).output();
+    let fails = asked.is_ok_and(|out| out.status.code() == Some(1));
+    let read = head::read(&config.channel, &top.scratch());
+    Ok(fails && read.is_ok_and(|head| head.is_some()))
 }
 
 /// Lays the store of this host, or renews one that stands, and enrolls each campaign of JOINS. It
@@ -735,7 +777,9 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     }
 
     files::save(&top.at("config.json"), config)?;
-    if !starts(&top.program()) {
+    let stands = version(&top.program());
+    let later = Some(numbers(VERSION)) > stands;
+    if stands.is_none() || (later && blind(top, config)?) {
         let me = fs::read("/proc/self/exe").at("the running program")?;
         let first = top.at("bin").join("kit-store-first");
         files::write(&first, &me, 0o700)?;
@@ -791,7 +835,7 @@ fn enroll_self(top: &Top) -> Res<()> {
 
 // A host may write its own report and no more, so this one takes the place of the last.
 fn part(top: &Top, config: &Config) -> Res<()> {
-    let now = factory_runtime::update::rfc3339(std::time::SystemTime::now());
+    let now = rfc3339(SystemTime::now());
     let file = top.at("tmp").join("removed.json");
     files::directory(&top.at("tmp"))?;
     let report = serde_json::json!({"host": config.host, "at": now, "removed": now});
