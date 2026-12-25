@@ -5,7 +5,25 @@ to another and back, and what must finish ahead of each move. It grants no use o
 [docs/ADOPTION.md](ADOPTION.md) says which evidence each use rests on, and a factory's own check
 decides each one.
 
-## Two builds serve one queue
+## Two builds in one namespace
+
+A move sets the workers of two builds in one namespace, one behind the other, and the engine's
+names decide which part of this section holds for the pair. A build behind the change of the
+engine's names (`docs/decisions/general-update-name.md`), this tree among them, and a build ahead
+of it, v0.1.0 among them, name two task queues for an update: "Two builds that name two queues"
+is for that pair, and holds the rule of every move, the names, the allocation and the read-outs
+of a closed duty. No task and no read of one build's update reaches a worker of the other there,
+so nothing under "Two builds that share one queue" comes about between v0.1.0 and this tree. Two
+builds on one side of that change name one queue: v0.1.0 and each build of `main` ahead of the
+change, or two builds behind it. The rule holds for such a pair as well, and "Two builds that
+share one queue" says what a crossing against it meets.
+
+### Two builds that name two queues
+
+Across the change of the names a worker polls the queue of its own build's names alone, so an
+update goes on only while a worker of a build of its own names runs; and across any other change
+the runtime promises to replay an update's history only on the build that wrote it (README,
+"Operating a worker", item 5).
 
 So the rule of every move: **every open update ends under the build that started it, ahead of
 the other build's first poll**, in the move and again in its rollback. A worker of the next
@@ -67,6 +85,19 @@ refuses a result's path of more than one line. For these `record` and `export` e
 at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
 those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
 move.
+
+Beside these, step 5 of "The order of a move" says what a client of one of the two builds reads of
+a result that the other's worker wrote, and which commands reach a worker of the other build; and
+the paragraph on the names above says what a command of one build gets for an update of the
+other's names.
+
+### Two builds that share one queue
+
+This part is for two builds that name one task queue for an update, and v0.1.0 and this tree are no
+such pair. Where a paragraph below sets v0.1.0 beside "a later build", "this build", "this one" or
+a build that it names by a change, that build is a build of `main` ahead of the change of the
+engine's names, none of them a release: a build behind that change takes no task of an update of
+v0.1.0, so none of these crossings comes about between the two, in either direction.
 
 Every worker of a namespace polls the one task queue of the workflow, and the worker names its
 build to the engine by the package's version, with the commit behind a `+` where the build was
@@ -272,12 +303,18 @@ directory, or its target in the `holds` beside its result, a later build's worke
 activity that writes by those paths, the laying and the reply among them, and the update ends with
 no result.
 
-A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
-build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
-worker answers, and `export` refuses that duty as a record that changed between its two reads
-where each build answers one of them; a duty held ahead of its answer reads in two texts as
-well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
-of an action that ended `unknown`, and v0.1.0 writes neither.
+A worker reads a duty out in the form of its own build, and it is handed the read where it polls
+the queue of the duty's own names alone. So while workers of v0.1.0 and of a later build of `main`
+ahead of the change of the engine's names serve one namespace, `record --out` gives one of two
+texts for one completed duty, by which worker answers, and `export` refuses that duty as a record
+that changed between its two reads where each build answers one of them; a duty held ahead of its
+answer reads in two texts as well, since a later build writes the `outcome` of each entry of
+`instructions` and the `reason` of an action that ended `unknown`, and v0.1.0 writes neither. While
+workers of v0.1.0 and of a build behind that change serve one namespace, a worker of the duty's own
+build answers each read, so `record --out` of either build gives one text for one duty, in the form
+of the build that ran it, and this build's `export` of a duty of v0.1.0 ends at status 1 at each
+repeat, with nothing written and the line that names the field `instructions` and
+``missing field `outcome` ``, as step 5 of "The order of a move" has it for a read-out.
 
 Of a closed duty that an earlier build ran, a worker of this build reads out more than that build
 did: each entry of `instructions` states its `outcome`, and a duty that closed behind a failed
@@ -424,7 +461,7 @@ From the present build to the next one:
    It prints one line for each open update of the namespace and a last line with their count, from
    the engine alone, with no worker and without the allocation. v0.1.0 and the first builds behind
    it have no such command: there the read is the engine's own list of that build's open updates, by
-   the names that "Two builds serve one queue" gives. One update that `updates` no longer lists is
+   the names that "Two builds in one namespace" gives. One update that `updates` no longer lists is
    read by its id at the engine under any build (README, "Operating a worker", item 7).
 
    `updates` finds work and proves no drain. A run of it with no last line is no whole look, and a
