@@ -18,8 +18,8 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 impl TempDir {
     pub fn new() -> Self {
-        let base =
-            std::path::absolute(std::env::temp_dir()).expect("an absolute temporary directory");
+        // Named as it resolves, as the workload's harness names a run's directory.
+        let base = fs::canonicalize(std::env::temp_dir()).expect("the temporary directory");
         // Cargo's directory is made ahead of the candidates, so its failure is no taken name.
         let twins = Path::new(env!("CARGO_TARGET_TMPDIR"));
         fs::create_dir_all(twins).expect("Cargo's directory for a test's files");
