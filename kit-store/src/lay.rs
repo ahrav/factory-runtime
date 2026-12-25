@@ -198,9 +198,29 @@ pub fn new_directory(at: impl AsFd, name: impl rustix::path::Arg + Copy) -> Resu
     fchmod(&dir, Mode::from_raw_mode(fstat(&dir)?.st_mode) | mode)
 }
 
+/// The campaign's file NAME in AT to read. One that is closed to others is an error, unless KNOWN says that it was so
+/// ahead of the lay. The name can lead to another file by the time of the open, so the open file is asked again.
+fn open_to_read(
+    at: impl AsFd,
+    name: impl rustix::path::Arg + Copy,
+    known: bool,
+) -> std::io::Result<File> {
+    let refused = |mode| closed(mode) && !known;
+    if !refused(statat(&at, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) {
+        let file = regular(at, name)?;
+        if !refused(file.metadata()?.permissions().mode()) {
+            return Ok(file);
+        }
+    }
+    Err(ErrorKind::PermissionDenied.into())
+}
+
 /// The file NAME in AT. None: absent, closed to this login, or no regular file.
 fn seen(at: impl AsFd, name: impl rustix::path::Arg) -> Option<Entry> {
-    let file = regular(at, name).ok()?;
+    entry(regular(at, name).ok()?)
+}
+
+fn entry(file: File) -> Option<Entry> {
     let mode = file.metadata().ok()?.permissions().mode();
     let (_, sum) = sha256(file).ok()?;
     // Any of the three bits makes a program, as in the digest of a tree.
@@ -214,10 +234,7 @@ fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Op
     if FileType::from_raw_mode(mode) != FileType::RegularFile {
         return None;
     }
-    let read = match closed(mode) && !known {
-        true => None,
-        false => seen(at, name),
-    };
+    let read = open_to_read(at, name, known).ok().and_then(entry);
     Some(read.unwrap_or_else(|| Entry(CLOSED.into(), mode & 0o111 != 0)))
 }
 
@@ -320,11 +337,8 @@ impl<'a> Spot<'a> {
     }
 
     fn bytes(&self, known: bool) -> std::io::Result<Vec<u8>> {
-        if closed(self.mode(self.name)?) && !known {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
         let mut bytes = Vec::new();
-        regular(&self.held, self.name)?.read_to_end(&mut bytes)?;
+        open_to_read(&self.held, self.name, known)?.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 

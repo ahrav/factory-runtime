@@ -5581,6 +5581,52 @@ fn a_file_that_the_campaign_closes_during_a_lay_is_not_opened_and_stays() {
     }
 }
 
+/// Two directories change places all the time, one with open files and one with closed ones of the same names. Rejects
+/// a look that asks the name for its mode and then reads what the name leads to.
+#[test]
+fn a_closed_file_that_takes_the_place_of_an_open_one_ahead_of_the_open_is_not_read() {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use std::sync::atomic::AtomicBool;
+    let whole = Whole::new();
+    let names: Vec<_> = (0..200).map(|n| format!("pages/{n}")).collect();
+    let mut files = vec![("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+    files.extend(names.iter().map(|name| (name.as_str(), "1")));
+    whole.ship(&files);
+    whole.host.pass();
+    let (pages, hidden) = (whole.at("pages"), whole.host.dir.join("hidden"));
+    fs::create_dir(&hidden).unwrap();
+    for n in 0..200 {
+        fs::write(hidden.join(n.to_string()), "a secret").unwrap();
+        fs::set_permissions(hidden.join(n.to_string()), Permissions::from_mode(0o600)).unwrap();
+    }
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let (done, sum) = (AtomicBool::new(false), sum_of("a secret"));
+    let read = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                renameat_with(CWD, &pages, CWD, &hidden, RenameFlags::EXCHANGE).unwrap();
+            }
+        });
+        let read = (0..20).any(|n| {
+            let copies = whole.host.path(&format!("copies-{n}"));
+            let store = whole.host.path("store");
+            let words = ["--top", &store, "changed", "whole", "camp", &copies];
+            // A file can be closed between the look and its copy, and then the call ends with that word.
+            whole.host.command().args(words).output().unwrap();
+            let secret = ["-rqs", "a secret", &copies];
+            fs::read_to_string(&record).unwrap().contains(&sum)
+                || Command::new("grep")
+                    .args(secret)
+                    .status()
+                    .unwrap()
+                    .success()
+        });
+        done.store(true, Ordering::Relaxed);
+        read
+    });
+    assert!(!read, "the store read a closed file");
+}
+
 #[test]
 fn closed_files_alone_make_no_revision_by_themselves() {
     let whole = Whole::new();

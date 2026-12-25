@@ -255,7 +255,7 @@ A file that the campaign has changed stays as it is, and `status` names it. Wher
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
 A file that others may not read (600, 640 or 000) is closed. Where the campaign closed it behind its lay, the store
-names it as changed, never opens it and puts nothing in its place. It is in no copy for the publisher and in no
+names it as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no
 revision, which holds the release's own file there. So a change that the campaign wants in the kit needs a file that
 others can read. A file that was closed ahead of the kit's first lay is read and keeps its mode.
 
