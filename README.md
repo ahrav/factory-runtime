@@ -158,18 +158,49 @@ as container PID 1, with the worker as its child; forward the stop to the worker
 ships no unit file. A room whose run fails stops the other rooms and the worker of the activities
 at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
 status 1 with the failure's line, and an application handed out in that moment can be lost as at a
-signal (below), its update then failed with no applier run. Where the worker of the activities fails
-itself, as over polls that the server refuses, by a status such as PERMISSION_DENIED, past the 60
-seconds for which the SDK sends each again, the process ends so behind that worker's open
-activities. Until then the rooms serve on, and what they schedule waits for another worker, but for
-an attempt that a poll out at the failure still takes, which nothing runs (issue 247 tracks the
-repair of that loss, and
-`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` in
-`tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
-race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
-engine, so one that has started no script can start it behind its update's end, inside its own 60
-seconds, where the look at the result's path lets it ("Attempts, the close and a rerun"). A worker
-that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+signal (below), its update then failed with no applier run. While it serves, the worker of the
+activities does not fail over polls for activities that the server refuses. By a status that
+the SDK does not mark, such as PERMISSION_DENIED, the SDK's client sends the poll again 10
+seconds behind each refusal that reaches it up to 60 seconds behind that poll's first, so a
+refusal at 59 seconds is followed by a send at 69; the first refusal later than those 60 goes
+to the SDK's poller, which keeps the error to itself and polls anew behind a pause of its own,
+at most 10 seconds with a spread of a fifth, for as long as the server refuses. By
+RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the SDK marks for its scaling of
+polls, the client sends no poll again, and the poller pauses and polls anew. An error that the
+client retries inside itself, such as UNAVAILABLE, reaches the poller at no time (below).
+A worker whose polls are refused
+neither ends by itself nor says a line of the refusal. `updates` shows the work that waits, an
+item with `taken` false whose `at` has passed ("Every open update in one read", item 6), and
+names neither a worker nor a cause. Meanwhile its rooms serve on, what they schedule waits for a
+worker that polls, and once the server takes the polls again the worker runs what waits, with no
+restart (issue 247: the cases of `tests/stack/healed_link.rs`,
+`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` first, and
+the fourth case of `tests/stack/failed_room.rs`). This holds of the polls for activities alone:
+a room's polls keep the SDK's own behavior for the namespace, and where that hands a room the
+error of a refused poll, the room's run fails as above; no case refuses a room's polls. Where
+the server refuses the worker's heartbeats and reports as well, as behind a cut link, a script
+that ends is reported to no one, the engine ends its attempt at the attempt's timeout, and an
+open action hears no word of the engine, so one that has started no script can start it behind
+its update's end, where the look at the result's path lets it: its last check stood inside its
+own 60 seconds, and the making and the syncs
+behind that check can carry the script's start past them ("Attempts, the close and a rerun").
+A stop is the exception, in two courses. Behind a SIGTERM, SIGINT or SIGHUP the SDK hands the
+worker the error of the first poll, refused by a status that it does not mark, that its client
+hands on, and at once that of one that stands in its pause: the run of the activities ends
+there, and the process, which reports the first error of its workers' runs, ends at status 1
+with the line of the failed polls once the scripts it runs have ended. A poll refused by one
+of the three marked statuses hands no error over, and a worker with such polls alone drains and
+ends at status 0. Behind the stop that a failed room brings, the run of the activities ends by
+such an error or by its drain, and the first error is the room's either way: the process ends
+at status 1 with the room's line. With the server's key (below) a refused poll in the SDK's
+hands at the stop is sent again until the client hands it on; without the key the SDK races
+such a poll against an interrupt of its own, which its variable
+`TEMPORAL_POLL_SHUTDOWN_INTERRUPT_WAIT_MS` delays, so the poll can be dropped at the stop, and
+a signal's stop ends at status 0 where no failure reaches the runtime; neither end of that race is
+promised. A poll that is still sent again behind the end of the activities' run can take a task
+that is neither run nor given back, as at any stop (below), where the server takes polls again
+before the process has ended.
+A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -383,7 +414,7 @@ no command and fails. So a command starts behind its update's end only where its
 that look when the result was linked, or where no entry stands at the path of the ended update, as
 behind a termination or where its result was moved away, and then the engine's word alone stops it,
 about a second behind the end, and later where that answer is late or, as "The worker and its stop"
-has it, where the worker of the activities has failed. Where the update closed (below), the close's
+has it, where the server refuses the worker's heartbeats. Where the update closed (below), the close's
 install, where it returned, has the target refuse a late install or application, as an applier
 refuses a lower version; a late read, which states no version, changes nothing and counts for
 nothing. Where that install did not return, a result that states the target reads `unread`, a
