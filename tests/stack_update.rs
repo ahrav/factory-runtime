@@ -98,6 +98,8 @@ mod moves;
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
 mod overlapping_reads;
+#[path = "stack/planned_job.rs"]
+mod planned_job;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/read_under_way.rs"]
@@ -137,6 +139,8 @@ mod rehearsal;
 mod schedules;
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -144,6 +148,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, recorded, signal_started, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
+use rustix::fs::OFlags;
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -587,18 +592,85 @@ impl Case {
 }
 
 impl Drop for Case {
-    /// Prints the processes' logs where the case fails, ahead of the worker's end.
+    /// Prints the end of each of the processes' logs where the case fails, ahead of the worker's
+    /// end.
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
-        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
-        for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
-            let log = fs::read_to_string(&path).unwrap_or_default();
-            eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
+        if std::thread::panicking() {
+            print_logs(self.dir.path(), |log| eprintln!("{log}"));
         }
     }
+}
+
+/// Hands `print` the end of each log of `dir` under its name. A panic of `print`, as `eprintln!`
+/// gives where standard error takes no write, ends with that log: one that left the drop of a
+/// failed case would abort the process.
+fn print_logs(dir: &Path, print: fn(&str)) {
+    let entries = fs::read_dir(dir).into_iter().flatten();
+    let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
+        if let Some(log) = log_end(&path) {
+            let log = String::from_utf8_lossy(&log);
+            let log = format!("--- {}\n{log}", path.file_name().unwrap().display());
+            let _ = std::panic::catch_unwind(|| print(&log));
+        }
+    }
+}
+
+/// Rejects a failed case whose print of a log that fails ends the process or leaves the next log
+/// out.
+#[test]
+fn a_print_that_fails_leaves_the_failed_case_its_next_log() {
+    static PRINTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let dir = TempDir::new();
+    dir.write("one.log", "1");
+    dir.write("two.log", "2");
+    print_logs(dir.path(), |log| {
+        PRINTED.lock().expect("the list").push(log.to_owned());
+        std::panic::resume_unwind(Box::new("no write"));
+    });
+    let mut printed = PRINTED.lock().expect("the list").clone();
+    printed.sort();
+    assert_eq!(printed, ["--- one.log\n1", "--- two.log\n2"]);
+}
+
+/// The last 64 KiB of the log at `path`, or none where a read of it fails or no regular file stands
+/// there, which the opened file tells with no wait for a pipe's writer.
+fn log_end(path: &Path) -> Option<Vec<u8>> {
+    const END: u64 = 64 * 1024;
+    let look = OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(look.bits() as i32)
+        .open(path);
+    let mut file = file.ok()?;
+    let log = file.metadata().ok().filter(|log| log.is_file())?;
+    file.seek(SeekFrom::Start(log.len().saturating_sub(END)))
+        .ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    Some(end)
+}
+
+/// Rejects a failed case that reads a log whole, under which a build's own large log exhausts the
+/// memory and hides the failure, one that follows a link or stops at a directory, and one that waits
+/// for the writer of a pipe ahead of the worker's end.
+#[test]
+fn a_failed_case_reads_the_end_of_a_log_that_is_a_file() {
+    let dir = TempDir::new();
+    let end = "b".repeat(65_535) + "c";
+    let long = dir.write("long.log", &format!("a{end}"));
+    let short = dir.write("short.log", "one line\n");
+    assert!(log_end(&long).is_some_and(|read| read == end.as_bytes()));
+    assert_eq!(log_end(&short).as_deref(), Some(&b"one line\n"[..]));
+    let [pipe, directory, link] = ["x.log", "y.log", "z.log"].map(|name| dir.path().join(name));
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
+    fs::create_dir(&directory).expect("create a directory");
+    std::os::unix::fs::symlink(&short, &link).expect("create a link");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send([pipe, directory, link].map(|path| log_end(&path))));
+    let read = receiver.recv_timeout(Duration::from_secs(10));
+    assert_eq!(read.expect("a look inside 10 seconds"), [None, None, None]);
 }
 
 /// The line the change adds to the target for the request `id`.
