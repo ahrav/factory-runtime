@@ -38,9 +38,10 @@ Three ends the ticket left to the change:
   ends the call at 3 with that refusal, and its line names no later read.
 
 A call that failed with no word of whether the server took the answer looks for
-it by the same request id and ends by the verdict where it finds it. Where it
-finds none it ends at 1 as before, by a line with none of the six words: the
-answer may have been taken.
+it by the same request id and ends by the verdict where it finds it. Where the
+history shows no answer of the call inside the wait it ends at 3, where it ended
+at 1 ahead of this change: no task has judged the answer, and the server can
+still have taken it.
 
 `answer` and `transfer` behind a not-found read the history of an update that
 the engine holds as completed once, and say of one with no completed reply that

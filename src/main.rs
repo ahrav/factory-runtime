@@ -5,6 +5,7 @@
 
 mod kit_commands;
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -1465,7 +1466,7 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 /// refused ahead of the connection, since the record counts no such answer. Behind a not-found it
 /// asks the engine how the update stands, [`ask_end`], and ends as [`undelivered`] says. A call
 /// that failed with no word of whether the server took the answer, [`may_have_gone`], is followed by
-/// the same look for its signal, and ends by the verdict where the history holds it.
+/// the same look for its signal, and ends by the verdict where the history holds it, else at 3.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1499,15 +1500,19 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         authority,
         target: &target,
     };
-    let read = workflow::judged(&client, id, &call);
+    let seen = Cell::new(false);
+    let read = workflow::judged(&client, id, &call, &seen);
     Ok(tell(match judging(RECORD_TIMEOUT, read).await {
-        Err(unjudged) => answered.unjudged(unjudged, lost.as_ref()),
+        Err(unjudged) => answered.unjudged(unjudged, lost.as_ref().filter(|_| !seen.get())),
         Ok(judged) => {
             let text = came(record_query(&client, id).await);
             answered.judged(&judged, text)
         }
     }))
 }
+
+/// What the same command does behind an answer whose verdict was not read.
+const SECOND: &str = "the same command again sends a second answer";
 
 /// Why no workflow task that judged an answer was read: the history shows the answer and the update's
 /// close with none, or none was seen in the wait, with why.
@@ -1555,25 +1560,24 @@ impl Answered<'_> {
     /// same command as no next step: that sends a second answer.
     fn unread(&self, why: String) -> Told {
         let (name, place) = (self.name, self.place());
-        let line = format!(
-            "the answer of {name} was taken {place}, and {why}; the same command again sends a \
-             second answer"
-        );
+        let line = format!("the answer of {name} was taken {place}, and {why}; {SECOND}");
         Told::unknown(self.id, line)
     }
 
-    /// The end of an answer behind which no task that judged it was read. Where the call was `lost`,
-    /// only a history that shows the answer tells that the server took it; else it ends at 1, by
-    /// [`undelivered`].
+    /// The end of an answer behind which no task that judged it was read. `lost` is the error of a call
+    /// that left open whether the server took the answer, where the history showed no answer of it.
     fn unjudged(&self, unjudged: Unjudged, lost: Option<&WorkflowInteractionError>) -> Told {
-        if let (Some(e), Unjudged::Unseen(_)) = (lost, &unjudged) {
-            return Told {
-                status: 1,
-                out: false,
-                line: undelivered(self.id, &self.target.namespace, e, None),
-            };
+        let (record, name, place) = (self.record(), self.name, self.place());
+        if let Some(e) = lost {
+            let line = format!(
+                "the call of the answer of {name} {place} failed ({}), and no answer of this call was \
+                 read in the update's history by then: the server can still have taken it, and \
+                 {record} shows an answer under `answers` once a task has read it, while its absence \
+                 there does not show that the server did not take it; {SECOND}",
+                shown(&e.to_string())
+            );
+            return Told::unknown(self.id, line);
         }
-        let record = self.record();
         self.unread(match unjudged {
             Unjudged::Unseen(why) => format!(
                 "no completed workflow task behind it was read{why}: the engine holds the answer, \
@@ -1720,13 +1724,13 @@ fn may_have_gone(e: &WorkflowInteractionError) -> bool {
     }
 }
 
-/// The line of an answer that the call's error `e` kept from the update: by [`gone`] where the
+/// The line of an answer that the call's error `e`, none of [`may_have_gone`], kept from the update:
+/// by [`gone`] where the
 /// server found no open update of the id and the engine then gave `standing`, and with the
 /// server's message where it refused the call's arguments, as at its bound of an update's
-/// signals, or refused the call by another code of [`states_refusal`]. Any other error leaves open
-/// whether the server took the answer, and a not-found with no word of the engine whether the
-/// update has ended, so their lines take none of the six words; that of a call refused by another
-/// code takes none either.
+/// signals, or refused the call by another code of [`states_refusal`]. A not-found with no word of
+/// the engine leaves open whether the update has ended, so its line takes none of the six words, and
+/// that of a call refused by another code takes none either.
 fn undelivered(
     id: &str,
     namespace: &str,
@@ -1749,17 +1753,13 @@ fn undelivered(
                  id; it has not started there, or it has ended; {ASK_AGAIN}"
             ),
         },
-        (WorkflowInteractionError::Rpc(s), None) if states_refusal(s.code()) => format!(
+        (e, None) => format!(
             "{done} to request {id}: the server refused it ({}), and nothing was delivered; the \
              same answer again once what the server names is settled",
-            told(s)
-        ),
-        (e, None) => format!(
-            "the answer to request {id} may have been taken: {}; no workflow task that read it was \
-             found, and `factory-runtime record --request {id} --out -` shows it under `answers` \
-             once a task has read it, while its absence there does not show that the server did not \
-             take it; the same command again sends a second answer",
-            shown(&e.to_string())
+            match e {
+                WorkflowInteractionError::Rpc(s) => told(s),
+                e => shown(&e.to_string()),
+            }
         ),
     }
 }
@@ -3469,7 +3469,6 @@ mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use factory_runtime::update::record;
-    use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
@@ -4372,44 +4371,27 @@ mod tests {
         assert_eq!(told(UpdateStanding::Open), line);
     }
 
-    /// An answer whose call failed with neither a not-found nor a refusal of its arguments, by the
-    /// codes that sort a start's, each line by hand: a code that states the server's refusal says
-    /// that nothing was delivered; an acknowledgement that was lost, a call that timed out, and one
-    /// that no answer of the server ended may have been taken, and the record shows it once a task has
-    /// read it. None takes a word. Rejects "no answer was delivered" behind a lost acknowledgement
-    /// (issue 114, C18), `invalid` or `unknown` on an answer that may count, and a step that sends a
-    /// second answer where the record does not list the first, which the server can hold unread.
+    /// An answer that the server refused by a code that states it, by hand: the line says that nothing
+    /// was delivered and takes no word. Rejects `invalid` on a call that a later one can get through.
     #[test]
-    fn an_answer_whose_call_was_lost_may_have_been_taken_and_names_the_record() {
-        let said = |e| undelivered("u-1", "ns", &e, None);
-        let rpc = |code, why| WorkflowInteractionError::Rpc(tonic::Status::new(code, why));
+    fn an_answer_that_the_server_refused_was_not_delivered() {
+        let refused = tonic::Status::new(Code::PermissionDenied, "no\nright");
+        let refused = WorkflowInteractionError::Rpc(refused);
         let line =
             "no answer was delivered to request u-1: the server refused it (no\\nright), and \
                     nothing was delivered; the same answer again once what the server names is \
                     settled";
-        assert_eq!(said(rpc(Code::PermissionDenied, "no\nright")), line);
-        let taken = "the answer to request u-1 may have been taken: ";
-        let next = "; no workflow task that read it was found, and `factory-runtime record \
-                    --request u-1 --out -` shows it under `answers` once a task has read it, while \
-                    its absence there does not show that the server did not take it; the same \
-                    command again sends a second answer";
-        let none = WorkflowInteractionError::Other("the call got\nno answer".into());
-        assert_eq!(said(none), format!("{taken}the call got\\nno answer{next}"));
-        for code in [Code::Unavailable, Code::DeadlineExceeded] {
-            let lost = said(rpc(code, "the connection\nwas reset"));
-            assert!(lost.starts_with(taken), "{lost}");
-            assert!(lost.contains(r"the connection\nwas reset"), "{lost}");
-            assert!(lost.ends_with(next), "{lost}");
-        }
+        assert_eq!(undelivered("u-1", "ns", &refused, None), line);
     }
 
     /// A call that failed with no word of whether the server took the answer goes on to look for it,
-    /// by the codes that sort a start's, and no other failed call does. Where no task that read it was
-    /// seen it ends at 1 with the line of a lost call; where the history shows the answer and the
-    /// update's close behind it, at 3 as any answer that no task read. Rejects a second look behind a
-    /// refusal, and a line that says that an answer was taken which nothing shows.
+    /// by the codes that sort a start's, and no other failed call does. Where the history showed no
+    /// answer of the call it ends at 3 with a line of its own, by hand; where it showed one, as any
+    /// answer that no task read. Rejects a second look behind a refusal, status 1, which says that the
+    /// record refused the answer, "no answer was delivered" of one that may count (issue 114, C18), and
+    /// a line that gives as a step the same command, or a second answer where the record lists none.
     #[test]
-    fn a_lost_call_goes_on_to_look_for_its_answer() {
+    fn a_lost_call_goes_on_to_look_for_its_answer_and_ends_at_3_where_none_is_found() {
         let rpc = |code| WorkflowInteractionError::Rpc(tonic::Status::new(code, "no"));
         for code in [
             Code::Unavailable,
@@ -4418,23 +4400,25 @@ mod tests {
         ] {
             assert!(may_have_gone(&rpc(code)), "{code:?}");
         }
-        assert!(may_have_gone(&WorkflowInteractionError::Other(
-            "no answer".into()
-        )));
+        let lost = WorkflowInteractionError::Other("the call got\nno answer".into());
+        assert!(may_have_gone(&lost));
         for code in [Code::InvalidArgument, Code::PermissionDenied] {
             assert!(!may_have_gone(&rpc(code)), "{code:?}");
         }
         let missing = tonic::Status::not_found("no");
         assert!(!may_have_gone(&WorkflowInteractionError::NotFound(missing)));
 
-        let lost = rpc(Code::Unavailable);
-        let unseen = Unjudged::Unseen(" in 15s".to_owned());
-        let told = by_ada(None, |t| t.unjudged(unseen, Some(&lost)));
-        let line = undelivered("u-1", "ns", &lost, None);
-        assert_eq!((told.status, told.out, told.line), (1, false, line));
-        let closed = |lost| by_ada(None, |t| t.unjudged(Unjudged::Closed, lost));
-        assert_eq!(closed(Some(&lost)), closed(None));
-        assert_eq!(closed(None).status, 3);
+        let unseen = || Unjudged::Unseen(" in 15s".to_owned());
+        let told = by_ada(None, |t| t.unjudged(unseen(), Some(&lost)));
+        let line = "request u-1: the call of the answer of ada in the namespace ns of the server at \
+                    127.0.0.1:7233 failed (the call got\\nno answer), and no answer of this call was \
+                    read in the update's history by then: the server can still have taken it, and \
+                    `factory-runtime record --request u-1 --out -` shows an answer under `answers` \
+                    once a task has read it, while its absence there does not show that the server \
+                    did not take it; the same command again sends a second answer";
+        assert_eq!((told.status, told.out, &*told.line), (3, false, line));
+        let told = by_ada(None, |t| t.unjudged(unseen(), None));
+        assert!(told.line.contains("was taken"), "{}", told.line);
     }
 
     /// An answer of ada's, as the server that serves at 127.0.0.1:7233 took it in the namespace `ns`.

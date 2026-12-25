@@ -557,7 +557,9 @@ From the present build to the next one:
    with the reason, and at 3 where no verdict was read, as with no worker, behind a wait of up to 30
    seconds in all. A caller that reads 0 as the server's taking, sends an answer ahead of the worker
    or bounds the command's time below that is changed with the move; one that sends the same command
-   again behind a 3 sends a second answer. The signal's payload is the same, so `answer` of either
+   again behind a 3 sends a second answer. A call that was lost, with no word of whether the server took
+   the answer, ended at 1; it now ends at 3 unless its answer is found in the update's history. The
+   signal's payload is the same, so `answer` of either
    build reaches a worker of the other, and the later one's reads its verdict from the record that
    the earlier one's worker gives.
 

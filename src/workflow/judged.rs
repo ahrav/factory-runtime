@@ -1,5 +1,6 @@
 //! The workflow task that judged an answer, by the answer's signal in the update's history.
 
+use std::cell::Cell;
 use std::time::SystemTime;
 
 use futures::{Stream, StreamExt};
@@ -17,28 +18,32 @@ use crate::update::record::{Event, Sent};
 /// `request` and a completed workflow task behind it, and returns that answer in that task. It
 /// waits for further events with no bound of its own, and returns none where the history shows that
 /// answer and the update's close with no such task between them; a history that ends otherwise is an
-/// error. It reads the run that stands.
+/// error. It sets `seen` once it read the answer, so that a caller that gives up the wait knows that
+/// the server took it. It reads the run that stands.
 pub async fn judged(
     client: &Client,
     id: &str,
     request: &str,
+    seen: &Cell<bool>,
 ) -> Result<Option<Sent>, WorkflowInteractionError> {
     let options = WorkflowFetchHistoryOptions::builder()
         .wait_new_event(true)
         .build();
     let handle = client.get_workflow_handle::<TargetUpdate>(id);
-    judged_by(handle.fetch_history(options), request).await
+    judged_by(handle.fetch_history(options), request, seen).await
 }
 
 /// [`judged`] over the events that `read` gives.
 async fn judged_by(
     mut read: impl Stream<Item = Result<HistoryEvent, WorkflowInteractionError>> + Unpin,
     request: &str,
+    seen: &Cell<bool>,
 ) -> Result<Option<Sent>, WorkflowInteractionError> {
-    let (mut events, mut sent) = (Vec::new(), false);
+    let mut events = Vec::new();
     while let Some(event) = read.next().await {
         let event = event?;
-        sent = sent || signal(&event).is_some_and(|(of, _)| of == request);
+        let sent = seen.get() || signal(&event).is_some_and(|(of, _)| of == request);
+        seen.set(sent);
         let kind = event.event_type();
         let closed = event.is_final_wf_execution_event();
         events.push(event);
@@ -285,12 +290,16 @@ mod tests {
     /// tells of a close with no such task only where the history shows the own answer ahead of it; and
     /// a history that ends with neither is an error.
     /// Rejects "it counted for nothing" of an answer that a later task can still read,
-    /// and of one that the history does not show.
+    /// and of one that the history does not show. The mark that the answer was read stands where the
+    /// history shows it alone, by which a call that was lost tells an answer that the server took.
     #[tokio::test]
     async fn a_history_that_ends_with_no_close_behind_the_answer_tells_of_no_end() {
         let read = async |made: &[Made], request: &str| {
             let events = futures::stream::iter(history(made).into_iter().map(Ok));
-            judged_by(events, request).await
+            let seen = Cell::new(false);
+            let read = judged_by(events, request, &seen).await;
+            assert_eq!(seen.get(), request == "own");
+            read
         };
         let closed = [Scheduled, Started, Answer("own", ADA), Terminated];
         assert_eq!(read(&closed, "own").await.unwrap(), None);
@@ -299,7 +308,7 @@ mod tests {
         let judged = [Answer("own", ADA), Scheduled, Started, Completed(3)];
         let events = history(&judged).into_iter().map(Ok);
         let waits = futures::stream::iter(events).chain(futures::stream::pending());
-        let found = judged_by(waits, "own").await.unwrap();
+        let found = judged_by(waits, "own", &Cell::new(false)).await.unwrap();
         assert_eq!(found.map(|sent| sent.at), Some(at(3)));
     }
 
