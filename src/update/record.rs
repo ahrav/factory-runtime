@@ -1409,7 +1409,8 @@ impl Record {
             let above = usize::try_from(p.version).ok().and_then(|n| fences.get(n));
             above.is_some_and(|fence| fence.is_some_and(|i| i.0 <= at))
         };
-        // What the last read behind each entry and ahead of the next application stated.
+        // The last finding that a read behind each entry and ahead of the next application stated;
+        // a later read that states none leaves it.
         let mut stated_behind: Vec<Option<Word>> = vec![None; actions.len()];
         let mut stated_last = None;
         for (n, action) in actions.iter().enumerate().rev() {
@@ -2642,10 +2643,11 @@ impl Record {
         returned.map_or(0, |v| v.version)
     }
 
-    /// The entries over which a duty that ends closes, from the last one to the first: each that is
+    /// The entries that leave the target unsettled, from the last one to the first: each that is
     /// open, and each that ended `unknown` with something still owed on it, since no read behind it
     /// stated the change present or absent, or it is an application that no later version's install
-    /// fences.
+    /// fences. A duty that fails over one closes, but for an assignment that fails with no
+    /// application started ([`Record::fail`]).
     fn owed(&self) -> impl Iterator<Item = &Action> {
         let (fence, mut stated) = (self.fence(), false);
         self.actions.iter().rev().filter(move |e| {

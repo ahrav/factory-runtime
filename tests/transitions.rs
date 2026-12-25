@@ -5717,7 +5717,8 @@ fn kinds() -> Vec<(String, Edit)> {
 }
 
 /// What the read-in makes of `text`: the record's read-out and a line for each thing read of the
-/// record, with each moment in nanoseconds, or the line of its refusal.
+/// record, or the line of its refusal. A moment that a line gives by itself is in nanoseconds; the
+/// read-out, the summary and the words of a refused safe pause keep their own forms.
 fn verdict(text: &str) -> Result<String, String> {
     let read = Record::read_in(text).map_err(|refused| format!("{refused}\n"))?;
     let nanos = |at: SystemTime| {
@@ -5876,8 +5877,10 @@ fn moved_often() -> Record {
 /// `transitions/read_in_verdicts` is the kind, the count of its texts, the count refused and the
 /// SHA-256 of the texts' verdicts ([`verdict`]) in their order. The file was made by the read-in
 /// that walked a list for each entry of another, at the commit that added it, from the lines this
-/// case prints; a line that differs is a verdict that changed, and the file is written anew only
-/// by a read-in that means to change one. `READ_IN_VERDICTS=<name>` writes each line's texts and
+/// case prints. A line differs where a verdict of the read-in changed, and also where the walk
+/// reaches other texts or what [`verdict`] prints of a record changed; such a change makes the file
+/// again in a commit that leaves the read-in as it stands. A change of the read-in rewrites a line
+/// only where it means to change a verdict. `READ_IN_VERDICTS=<name>` writes each line's texts and
 /// verdicts to a file of the directory `<name>` under `$TMPDIR`, so two builds' directories
 /// compared name the text. Rejects a read-in that takes a text the former refused, refuses one it
 /// took, or refuses it by another rule; one that finds a single version at a moment where two or
@@ -5982,8 +5985,8 @@ fn a_closing_state_with_no_closes_version_is_refused_by_its_own_rule() {
     assert_eq!(refused.to_string(), line);
 }
 
-/// Group 8, three rules that ask of the other entries and that no text of the kept file reaches,
-/// each on the read-out of a course with one fact changed by hand. A further application under
+/// Group 8, three rules that ask of the other entries, each broken in a way that no text of the
+/// kept file breaks it, on the read-out of a course edited by hand. A further application under
 /// version 2 behind one of unknown end is refused, since the return of version 2's own install
 /// fences nothing of version 2. A refusal at the target under version 2 with version 3 behind it is
 /// refused, since a refusal ends the duty. An answer read 1 second behind the duty's deadline and

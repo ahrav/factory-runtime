@@ -8,8 +8,11 @@ name and the answer that counted under a version are each looked up in a map
 made once; the moments that the entries state are sorted once; and what a rule
 asks of the entries ahead of an action or behind it is kept along one walk of
 `actions` in each direction. `Record::owed` gives, by one walk from the last
-entry, the entries over which a duty that ends closes, and `safe_pause` names
-the first of them in the list's order, as before.
+entry, the entries that are open and those of unknown end with something owed. A
+duty that fails over one closes, but for an assignment that fails with no
+application started, which is fixed with no close. Where no close stands and no
+other item is open, `safe_pause` names the first of them in the list's order. Both
+are as before.
 
 `tests/transitions/read_in_verdicts` holds the read-in to its verdicts: the
 read-outs of the walk of every order of events, one edit of each, and a record
@@ -17,14 +20,21 @@ of 2,000 moves with its edits, as one line for each kind of text with a count,
 the count refused and a digest of the verdicts. The read-in that walked the
 lists made the file, in the commit ahead of the change. A change of the read-in
 that means to keep every verdict leaves the file as it stands; one that means to
-change a verdict rewrites the lines it moves and names the texts.
+change a verdict rewrites the lines it moves and names the texts. A line moves as
+well where the walk reaches other texts, or where what a verdict prints of a
+record changes; such a change makes the file again in a commit that leaves the
+read-in as it stands, and names the cause.
 
-What the file leaves unheld: a text under two edits, a retry behind a failed
-entry and its wait, and a record behind a resume. The walk of every order holds
-none of the last two; other cases read such records in.
+Among what the file leaves unheld: a text under two edits, a retry of an install
+or an application behind a failed one and its wait, a request that names no pair,
+and a record behind a resume. It holds a read's retry behind a read that found the
+change absent.
 
-Two walks of the lists stay as they were, `Record::files` and the checkpoint's
-comparison of paths: each looks through the paths ahead of a path.
+Three walks of the lists stay as they were. `Record::files` and the checkpoint's
+comparison of paths each look through the paths ahead of a path. `Refused::stated`,
+which the read-in reaches through the read-out it compares, looks through the
+counts it has listed for each version, one for each name with more refused answers
+than the record keeps.
 
 **Reason:** a successor's turn on a resumed update and each command that reads a
 checkpoint read the whole record in, and the time grew by the square of its
