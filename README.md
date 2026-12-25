@@ -338,7 +338,10 @@ and says on standard error that the update had not ended at the engine inside th
 engine gave the wait no word of its end; where it has not, or the read gives no word in that time,
 it ends at status 3 and says that the result is not taken as this workflow run's, since the same
 file started in another
-namespace writes at the same path. The server bounds how many such waits of one namespace each of
+namespace writes at the same path. Each look of `request` takes the read ahead of its 12 seconds,
+so a completed reply that it reads in the look that also finds them spent counts: it then ends at
+the result's status, 0 or 1, on a true proof, and not at status 3. The server bounds how many such
+waits of one namespace each of
 its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
 `request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
 it, and its update goes on. A termination behind that wait changes nothing of the status that
