@@ -33,6 +33,18 @@ fn is_digest(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+// The whole name that an install gives its unfinished copy: a dot, the digest, `.export-` and the
+// three numbers of its process, its moment and its count.
+fn is_staging(name: &str) -> bool {
+    let parts = name
+        .strip_prefix('.')
+        .and_then(|n| n.split_once(".export-"));
+    parts.is_some_and(|(digest, numbers)| {
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+        is_digest(digest) && numbers.split('-').count() == 3 && numbers.split('-').all(number)
+    })
+}
+
 fn names(dir: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -254,8 +266,10 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
         let shown = place.join(&digest).to_string_lossy().into_owned();
         let mark = shown.replace('/', ".");
         if !is_digest(&digest) {
-            let age = root.join(&place).join(&digest).metadata()?.modified()?;
-            if digest.contains(".export-") && age.elapsed().unwrap_or_default() > DEBRIS_AGE {
+            // Any other name, a file and a link stay in place.
+            let seen = root.join(&place).join(&digest).symlink_metadata()?;
+            let old = seen.modified()?.elapsed().unwrap_or_default() > DEBRIS_AGE;
+            if is_staging(&digest) && seen.is_dir() && old {
                 remove_tree(&root.join(&place).join(&digest))?;
                 done.removed.push(shown);
             }

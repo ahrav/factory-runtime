@@ -98,6 +98,8 @@ mod moves;
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
 mod overlapping_reads;
+#[path = "stack/planned_job.rs"]
+mod planned_job;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/read_under_way.rs"]
@@ -872,24 +874,25 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         !case.answer(id, "ada", until).await.success(),
         "an answer to the closed update was taken"
     );
-    // The first answer's line, on the standard output, says that the server took it, which is not
-    // yet that it counts, and names the command that shows its verdict, and where
-    // to read whose answer counted last; the refusal behind the update's end, on the standard error,
-    // names the namespace and how the update stands, where the library names its type for an
-    // update.
-    let took = "request dashboard-update-1: the server took the answer of ada, which is not yet \
-                that it counts: it counts only where ada is the duty's present holder at the first \
-                version that it held and its assignment is open when a worker's task reads it, and \
-                then starts an application unless a transfer that the same task reads behind it \
-                takes the duty first or that task holds a cancel request; behind that task, \
-                `factory-runtime record --request \
-                dashboard-update-1 --out -` shows it under `answers`, counted or refused with its \
-                reason, and the result's answered_by names whose answer counted last\n";
+    // The first answer's line, on the standard output, says which server took it, in which
+    // namespace, what must hold for it to count, and where to read whose answer counted last; the
+    // refusal behind the update's end, on the standard error, says how the update stands, where the
+    // library names its type for an update.
+    let took = format!(
+        "request dashboard-update-1: the server at {} took the answer of ada in the namespace {}; \
+         it counts only if, when a worker's task reads it, the duty is not moving, ada is its \
+         present holder at the first version that it held and its assignment is open; unless a \
+         transfer read later in that task takes the duty first, or that task holds a cancel \
+         request, the next step for a counted answer is an application or, if a target read is \
+         due, a read that completes the update if it finds the change present; the result's \
+         answered_by, if present, names whose answer counted last\n",
+        address(),
+        case.namespace
+    );
     assert_eq!(case.out("answer-ada"), took);
     let ended = format!(
-        "factory-runtime: no answer was delivered to request {id}: the namespace {} holds no \
-         open update of this id; it has not started there, or it has ended\n",
-        case.namespace
+        "factory-runtime: request {id}: ended: the update has ended by its reply, and no answer was \
+         delivered; read its result at the path its request named, or its record\n"
     );
     assert_eq!(case.log("answer-ada"), ended);
     // Behind the end a second request from another directory is told that the update ended,
@@ -1170,13 +1173,13 @@ async fn a_reported_success_over_an_unchanged_target_fails_the_verification() {
     // When verification fails, `request` reports on stderr the runs directory of the applier
     // and the verifier, behind the line of its start and with no other line.
     let outcome = format!(
-        "request {id}: failed at verification, effect absent; result {}\n",
+        "request {id}: ended: failed at verification, effect absent; read the result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
-        "factory-runtime: the files that the runs of the applier and of the verifier wrote, \
-         their instructions, their output and any evidence, stand under {}; {}\n",
+        "factory-runtime: request {id}: ended: the files that the runs of the applier and of the \
+         verifier wrote, their instructions, their output and any evidence, stand under {}; {}\n",
         case.path("runs/unchanged-target").display(),
         runs_in_the_record(id)
     );
@@ -1214,7 +1217,7 @@ async fn the_lines_behind_an_unread_verification_name_no_new_id() {
     assert_eq!(status.code(), Some(1), "request ended with {status}");
     let result = case.path("result.json");
     let outcome = format!(
-        "request {id}: failed at verification, effect unread; result {}\n",
+        "request {id}: ended: failed at verification, effect unread; read the result {}\n",
         result.display()
     );
     assert_eq!(case.out("request"), outcome);
@@ -1223,8 +1226,9 @@ async fn the_lines_behind_an_unread_verification_name_no_new_id() {
                 target, once no applier of that update can write, ahead of any further request, \
                 which under a new `id` applies the change again where it stands\n";
     let failed = format!(
-        "factory-runtime: the files that the runs of the applier and of the verifier wrote, \
-         their instructions, their output and any evidence, stand under {}; {}; {read}",
+        "factory-runtime: request {id}: ended: the files that the runs of the applier and of the \
+         verifier wrote, their instructions, their output and any evidence, stand under {}; {}; \
+         {read}",
         case.path(&format!("runs/{id}")).display(),
         runs_in_the_record(id)
     );
@@ -1309,13 +1313,13 @@ async fn a_failed_application_fails_the_update_with_the_change_read_absent() {
     // the stage's files stand, behind the line of its start and with no other line; its
     // standard output holds the one outcome line.
     let outcome = format!(
-        "request {id}: failed at application, effect absent; result {}\n",
+        "request {id}: ended: failed at application, effect absent; read the result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
-        "factory-runtime: the files that the runs of the applier wrote, their instructions, \
-         their output and any evidence, stand under {}; {}\n",
+        "factory-runtime: request {id}: ended: the files that the runs of the applier wrote, their \
+         instructions, their output and any evidence, stand under {}; {}\n",
         case.path("runs/failed-application").display(),
         runs_in_the_record(id)
     );
@@ -1565,14 +1569,14 @@ async fn no_answer_fails_the_assignment_at_the_original_deadline() {
     );
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
     let outcome = format!(
-        "request {id}: failed at assignment; result {}\n",
+        "request {id}: ended: failed at assignment; read the result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), outcome);
     let failed = format!(
-        "factory-runtime: no application started under a counted answer in the name of ada or of \
-         lin inside the request's deadlines, or an instruction was not laid; an instruction that \
-         was laid stands under {}\n",
+        "factory-runtime: request {id}: ended: no application started under a counted answer in the \
+         name of ada or of lin inside the request's deadlines, or an instruction was not laid; \
+         an instruction that was laid stands under {}\n",
         case.path("assignments").display()
     );
     let said = format!("{}{failed}", waits(&case, id));
