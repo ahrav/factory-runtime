@@ -1842,16 +1842,20 @@ the new version fences and what a result says.
    server or of the worker: an `answer` sent meanwhile ends at status 1 with
    `no usable database connection found`, and each open update goes on behind its return, where a
    deadline that passed meanwhile takes effect in the worker's next task. Where the directory's
-   disk is full, a `request` that waits comes to end at status 3 with its own line, that no word
-   of its update came from the server, and `answer` at status 1 with the engine's words, as
-   `shard status unknown` and, once the database serves no more,
+   disk is full, the database serves on at first: the server still takes an `answer`, whose
+   update comes to its result, and a `request` whose update waits for an answer waits on. That
+   can last, each update ending by its answer or its deadline as with space. Or a `request` ends
+   at status 3 with a line of its own, that no word of its update came from the server or that
+   its end was not seen inside its wait, and an `answer` ends above status 0 with the engine's
+   words, as `shard status unknown` or, once the database has ended,
    `no usable database connection found`. Neither names the disk. `No space left on device`
    stands in the server's output and, while the disk still takes a line, in the database's log:
    under `cluster/log/` of the directory where the distribution's PostgreSQL turns its log
    collector on, as `postgresql-<weekday>.log` on Amazon Linux 2023, and on the output of
-   `postgres` elsewhere. `dump` fails there as well, though its file stands on another disk: it
+   `postgres` as well. `dump` fails there too, though its file stands on another disk: it
    leaves the last dump, and where `pg_dumpall` says `No space left on device`, its last line says
-   that the server's directory may be full. So watch the free space of the directory's disk. The
+   that the server's directory may be full; behind the database's end `pg_dumpall` names a refused
+   connection, and that line does not follow. So watch the free space of the directory's disk. The
    way back is to free the space and to start `postgres` where its service has ended, and to
    restart nothing else: every open update goes on, under its deadlines as above.
 

@@ -327,13 +327,19 @@ fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory(
     fs::create_dir(root.join("dumps")).unwrap();
     let file = root.join("dumps/dump.gz");
     fs::write(&file, "the last dump").unwrap();
-    let full = "pg_dump: error: query failed: ERROR:  could not extend file \"base/5/2619\": \
-                No space left on device";
-    let away = "pg_dumpall: error: connection to server at \"127.0.0.1\", port 7230 failed";
+    // The words of PostgreSQL 19's programs on a full disk, twice, and behind the database's end.
+    let full = "pg_dump: detail: Error message from server: ERROR:  could not extend file \
+                \"base/16384/16573_vm\": No space left on device\nHINT:  Check free disk space.\n\
+                pg_dumpall: error: pg_dump failed on database \"temporal\", exiting";
+    let closed = "pg_dumpall: error: connection to server at \"127.0.0.1\", port 7230 failed: \
+                  FATAL:  could not write init file: No space left on device";
+    let away = "pg_dumpall: error: connection to server at \"127.0.0.1\", port 7230 failed: \
+                Connection refused\n\tIs the server running on that host and accepting TCP/IP \
+                connections?";
     let at = fs::canonicalize(&dir).unwrap().display().to_string();
     let names =
         format!("keep.sh: the server's own directory {at} may be full: free space on its disk\n");
-    for (words, last) in [(full, names.as_str()), (away, "")] {
+    for (words, last) in [(full, names.as_str()), (closed, names.as_str()), (away, "")] {
         let dump = copy(
             &root,
             "dump",
