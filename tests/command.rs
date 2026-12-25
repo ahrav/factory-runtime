@@ -83,9 +83,9 @@ holder or the hold's file to remove, and one whose id's instruction stands besid
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
 answer: status 0 and its line say that the server took the answer, and not that the answer
-counts. Once a worker's task has read it, factory-runtime record --request <id> --out - shows it
-under answers, counted or refused with its reason; the result's answered_by names whose answer
-counted last.
+counts; the line names the server and the namespace that took it. Once a worker's task has read
+the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
+refused with its reason; the result's answered_by names whose answer counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -1171,8 +1171,8 @@ fn a_line_that_cannot_be_written_leaves_the_status_as_it_is() {
 }
 
 /// `answer` in a name of 201 bytes ends at status 1 with the bound named, ahead of the missing
-/// server variables and so of any connection; in one of 200 bytes it goes on to them, whatever
-/// characters the name holds. Rejects a name that reaches the update, where the record would
+/// server variables and so of any connection; one of 200 bytes passes that bound, and in a
+/// holder's form it goes on to them. Rejects a name that reaches the update, where the record would
 /// refuse it, and a bound counted in characters.
 #[test]
 fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
@@ -1184,10 +1184,55 @@ fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
     let refused = "factory-runtime: --as: a name of 201 bytes: expected at most 200\n";
     assert_eq!(said(&"k".repeat(201)), refused);
     assert_eq!(said(&format!("{}k", "é".repeat(100))), refused);
-    for name in ["k".repeat(200), "é".repeat(100)] {
-        let told = said(&name);
-        assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
-    }
+    let told = said(&"k".repeat(200));
+    assert!(told.contains("TEMPORAL_ADDRESS"), "{told}");
+    let told = said(&"é".repeat(100));
+    assert!(
+        told.starts_with("factory-runtime: --as: field `as`: "),
+        "{told}"
+    );
+}
+
+/// `answer` in the empty name ends at status 1 with the rule of a holder's name, in the form of a
+/// malformed `--request`'s refusal, ahead of the missing server variables. Rejects an answer that
+/// no holder can have sent and that the record alone would refuse.
+#[test]
+fn answer_refuses_an_empty_name_ahead_of_its_connection() {
+    let output = run(&["answer", "--request", "an-id", "--as", ""]);
+    assert_eq!(output.status.code(), Some(1));
+    let refused = "factory-runtime: --as: field `as`: expected ASCII letters, digits, - and _ \
+                   alone, found \"\"\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refused);
+}
+
+/// `answer` in a name that holds a blank ends as in the empty one. Rejects a rule that asks for a
+/// name alone.
+#[test]
+fn answer_refuses_a_name_no_holder_can_have_ahead_of_its_connection() {
+    let output = run(&["answer", "--request", "an-id", "--as", "ada lin"]);
+    assert_eq!(output.status.code(), Some(1));
+    let refused = "factory-runtime: --as: field `as`: expected ASCII letters, digits, - and _ \
+                   alone, found \"ada lin\"\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refused);
+}
+
+/// `answer` that names the authority version 0 ends at status 1 ahead of the missing server
+/// variables: the first version is 1. Rejects an answer that no duty can count.
+#[test]
+fn answer_refuses_the_version_0_ahead_of_its_connection() {
+    let output = run(&[
+        "answer",
+        "--request",
+        "an-id",
+        "--as",
+        "ada",
+        "--authority",
+        "0",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let refused = "factory-runtime: --authority: field `authority`: expected a version of 1 or \
+                   above, found 0\n";
+    assert_eq!(String::from_utf8_lossy(&output.stderr), refused);
 }
 
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
