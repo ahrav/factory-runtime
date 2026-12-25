@@ -8,6 +8,7 @@
 //! Its digests catch an accident and no party that can write the directory, and a checkpoint is
 //! not signed.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -424,31 +425,55 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// the system fails is its error. The file at the present holder's instruction is judged as the
 /// laying of the version that the resume raises judges it, by [`standing`] over [`own_file`]:
 /// nothing there, the request's own instruction of that version, and its own file of a lower one,
-/// an instruction or a notice, pass, and every other entry is refused. The hold of the result's
-/// path is read as the take reads it, by [`Hold::read`]: nothing there and the request's own line
-/// pass, and another request's line and an entry that is no hold are refused.
+/// an instruction or a notice, pass, and every other entry is refused: the request's own file of
+/// a higher version as a sign that the set can be behind, and any other as one that a laying would
+/// fail over. The hold of the result's path is read as the take reads it, by [`Hold::read`]: nothing
+/// there and the request's own line pass, and another request's line and an entry that is no hold
+/// are refused. A link at `assignments`, at the holder's directory or at `holds` is refused as
+/// the laying and the take refuse it.
 fn worker_looks(record: &Record) -> Result<(), String> {
     let (request, stands) = (record.request(), record.version());
+    // The laying and the take each refuse for good a link at a directory of their file.
+    let linked = |dir: &Path| match fs::symlink_metadata(dir) {
+        Ok(entry) if entry.is_symlink() => {
+            let problem = "it is a link, which the worker behind a resume refuses for good";
+            Err(fault(dir, problem))
+        }
+        _ => Ok(()),
+    };
     if let Some(name) = record.holder() {
         let (path, terms) = (request.instruction(name), record.terms());
+        let owner = path.parent().unwrap_or(&path);
+        linked(owner.parent().unwrap_or(owner))?;
+        linked(owner)?;
+        let found = Cell::new(None);
         let taken = |bytes: &[u8]| {
-            let own = own_file(request, name, &terms, bytes);
+            found.set(own_file(request, name, &terms, bytes));
+            let own = found.get();
             own.is_some_and(|own| own == Own::Instruction(stands + 1) || own.version() <= stands)
         };
         match standing(&path, &taken) {
             Ok(_) => {}
             Err(FormatError::Stands { .. }) => {
-                let problem = format!(
-                    "it is not the request's own file for the holder {name} under version \
-                     {stands} or a lower one, whole as the runtime laid it; the laying behind a \
-                     resume would fail for good over it"
-                );
+                let problem = match found.get() {
+                    Some(own) => format!(
+                        "it is the request's own file of version {}, above the set's {stands}, \
+                         as a raise behind the export leaves it; the set can be behind",
+                        own.version()
+                    ),
+                    None => format!(
+                        "it is not the request's own file for the holder {name} under version \
+                         {stands} or a lower one, whole as the runtime laid it; a laying for \
+                         {name} behind a resume would fail for good over it"
+                    ),
+                };
                 return Err(fault(&path, problem));
             }
             Err(e) => return Err(shown(&e.to_string())),
         }
     }
     let hold = request.hold();
+    linked(hold.parent().unwrap_or(&hold))?;
     let problem = match Hold::read(&hold) {
         Hold::Of(id) if id != request.id() => format!("request {id} holds the result's path"),
         Hold::Unread => "an entry that is no hold of this request stands there".to_owned(),

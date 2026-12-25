@@ -417,7 +417,23 @@ fn a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_
         wrong.extend(judged(file, false).map(|end| format!("{file}, a directory: {end}")));
         fs::remove_dir(place.path().join(file)).expect("remove the directory");
     }
+    // A link at a directory of either file, which the laying and the take refuse for good.
+    let aside = place.path().join("aside");
+    fs::create_dir_all(place.path().join("assignments")).expect("lay the holders' tree");
+    fs::create_dir_all(&aside).expect("lay a directory aside");
+    for dir in ["assignments/lin", "holds", "assignments"] {
+        let link = place.path().join(dir);
+        let _ = fs::remove_dir_all(&link);
+        std::os::unix::fs::symlink(&aside, &link).expect("lay a link");
+        wrong.extend(judged(dir, false).map(|end| format!("{dir}, a link: {end}")));
+        fs::remove_file(&link).expect("remove the link");
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The request's own notice of a higher version is told as the sign of a raise that it is, by
+    // both versions, and not as a damaged file.
+    resume::lay_at(&place, holders, &notice(3));
+    let said = String::from_utf8_lossy(&resume::resume(set.path()).stderr).into_owned();
+    assert!(said.contains("of version 3, above the set's 2"), "{said}");
 }
 
 /// An attempt's instruction is the runtime's own file, and an installation can hold one that an

@@ -796,7 +796,7 @@ application).
 
 In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`,
 and one with `damaged::` in `tests/checkpoint/damaged.rs`;
-`three_duties_move_between_two_installations` and the three cases behind it stand in
+`three_duties_move_between_two_installations` and the cases behind it stand in
 `tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
 `tests/transitions.rs`.
@@ -942,13 +942,24 @@ resume would fail for good over it`. The hold of the result's path is read as th
 nothing there and the one line of the request's id pass, and every other entry is refused by
 `<hold>: an entry that is no hold of this request stands there; the resumed update would lay,
 apply and write nothing over it`, or by the id of the request whose line it is. The id stays free.
-The file to lay back is the set's copy of the instruction; the set holds no copy of the hold,
+The request's own file of a higher version at the holder's path, as the notice that a raise
+behind the export lays there, is refused by `<file>: it is the request's own file of version <n>,
+above the set's <v>, as a raise behind the export leaves it; the set can be behind`, and "A set
+that is behind" says what follows: lay nothing over it. Over any other refused file, rule out a
+raise first, by the file on the host that the duty left. Where that file stands whole there, carry
+it again; where the carry cut it and `manifest.json` lists its path, the set's copy is that file.
+A copy holds the bytes that stood at the export, so it does not help over a file that was no
+instruction of the request then, for which the contract's part 4 gives the way. A link at
+`assignments`, at the holder's directory or at `holds` is refused by its name, as the laying and
+the take refuse it. The set holds no
+copy of the hold,
 whose one line is the request's id (`damaged::a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path`,
+`damaged::a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_each_other`,
 `damaged::a_resume_refuses_a_hold_that_stands_cut_short_at_its_path`, and on the stack
 `a_resume_refuses_a_duty_whose_instruction_the_carry_cut_short` and
-`a_resume_refuses_a_duty_whose_hold_the_carry_left_empty`). Where the duty's deadline hands the
-duty on in the resume's first task, the laying is the successor's: the present holder's file was
-judged all the same, and the successor's was not (no case shows it).
+`a_resume_refuses_a_duty_whose_hold_the_carry_left_empty`). Where the duty's deadline is due in
+the resume's first task, the laying is the successor's, or none behind the request's deadline:
+the present holder's file was judged all the same, and the successor's was not (no case shows it).
 
 One declared break of replay stands with this change, beside the break of the engine's names
 (`docs/UPGRADING.md`, `docs/decisions/general-update-name.md`): a history on the task queue
@@ -1005,7 +1016,7 @@ A second resume of one set is refused so once the first one's install reached th
 
 An attempt's instruction that is not whole refuses as well. Each one that the runtime lays
 under `runs/<id>/install/` or `runs/<id>/apply/` ends with its one line `- authority: <n>` and a
-line feed, in this build, in v0.2.0 and in v0.1.0, and a copy cut short states a lower version
+line feed, in this build, in v0.2.0 and in v0.1.0, and a copy cut short can state a lower version
 than the file was laid under, or none. So a file at such a path that does not end so gives the
 line ``<file>: it does not end with its one line `- authority: <n>` and a line feed, as each
 instruction that the runtime lays for an attempt does; the version it was laid under is not read
@@ -1015,7 +1026,10 @@ from it, so the set can be behind``
 stack `a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short`). The line names
 no version: carry the file again from the host that the duty left. One that stands short there as
 well was left by a worker that ended while it wrote the file, or by a loss of power under an
-earlier build ("What stays open"); it is judged as each named file is, below. A holder's file
+earlier build ("What stays open"). A further export does not end the refusal, since each set of
+the duty meets the same file. Such a file is moved out of the tree, and kept with its printed
+line, only where a record outside the two trees shows that no raise stands behind the export;
+where none shows it, the set counts as stale (no case shows these steps). A holder's file
 that states no version gives no line.
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer

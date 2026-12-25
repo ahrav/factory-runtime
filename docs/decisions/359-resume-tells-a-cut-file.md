@@ -7,7 +7,10 @@ that the worker makes behind the start, and writes nothing (`worker_looks`,
 by the laying's own judgment, `standing` over `own_file`, for the version that
 the resume raises: nothing there, the request's own instruction of that
 version, and its own file of a lower one, an instruction or a notice, pass,
-and every other entry refuses. The hold of the result's path is read by the
+and every other entry refuses: the request's own file of a higher version, as
+the notice that a raise behind the export lays there, by a line that says the
+set can be behind, and any other by a line that says a laying would fail over
+it. The hold of the result's path is read by the
 take's own reader, `Hold::read`: nothing there and the request's own line
 pass, and every other entry refuses. Each refusal is one line that names the
 file, at status 1 with the id free.
@@ -32,15 +35,20 @@ instruction or the hold, the resume ended at status 0 and the update ended for
 good in its first second, with the id spent; over the instruction of a raise's
 install, the one file that states the raised version until that install
 returns, the scan read a lower version or none and took a set that is behind.
-The looks are the worker's own functions, so a state that the worker takes is
-taken and one that it refuses for good is refused. A comparison with the set's
+The looks are the worker's own functions, so a state of the two files that
+the worker takes is taken and one that it refuses for good is refused. A
+comparison with the set's
 copy would pass a file that was no instruction of the request at the export,
 and would not look at a holder's path for which the record names no laid
 file, as behind a laying that failed; the laying refuses both. The
 limits: these three files alone are told, and a former holder's file or an
-attempt's evidence that differs from its copy starts a resume. Where the
-duty's deadline hands the duty on in the resume's first task, the laying is
-the successor's, whose file was not judged. A worker that ended while it wrote
+attempt's evidence that differs from its copy starts a resume. A link at
+`assignments`, at the holder's directory or at `holds`, which the worker
+refuses for good, is refused by its name; one at a directory of the attempts
+is not looked at. Where the duty's deadline is due in the
+resume's first task, the laying is the successor's, whose file was not
+judged, or none behind the request's deadline. A worker that ended while it
+wrote
 an attempt's instruction leaves the same short file as a carry does: the
 line cannot tell the two, and the operator judges the file.
 
