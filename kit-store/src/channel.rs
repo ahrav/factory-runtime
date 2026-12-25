@@ -129,6 +129,14 @@ fn pack(tree: &Path, archive: &Path) -> Res<()> {
     .map(|_| ())
 }
 
+/// What an object must be for a write of it to count.
+enum When<'a> {
+    Always,
+    Absent,
+    /// The version that a read named.
+    Still(&'a str),
+}
+
 impl Channel {
     pub fn check(&self) -> Res<()> {
         let place = self.source.starts_with("s3://") || self.source.starts_with('/');
@@ -158,43 +166,51 @@ impl Channel {
         Some(rest.split_once('/').unwrap_or((rest, "")))
     }
 
-    /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. It answers
-    /// false where the channel has none.
-    fn get(&self, name: &str, to: &Path, limit: u64) -> Res<bool> {
+    /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. The answer names
+    /// the version it read, and is None where the channel has no such object.
+    fn get(&self, name: &str, to: &Path, limit: u64) -> Res<Option<String>> {
         let Some((bucket, prefix)) = self.bucket() else {
             let from = Path::new(&self.source).join(name);
             let file = match File::open(&from) {
                 Ok(file) => file,
                 // An absent channel is a fault. An absent object in it is an answer.
                 Err(e) if e.kind() == ErrorKind::NotFound && Path::new(&self.source).is_dir() => {
-                    return Ok(false)
+                    return Ok(None)
                 }
                 Err(e) => return Err(format!("{}: {e}", from.display())),
             };
             let mut out = File::create(to).at(to.display())?;
             std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
-            return Ok(true);
+            return Ok(Some(String::new()));
         };
         let key = format!("{prefix}/{name}");
         let range = format!("bytes=0-{limit}");
         let to = to.to_string_lossy();
         let mut words = vec!["s3api", "get-object", "--bucket", bucket, "--key", &key];
-        words.extend(["--range", &range, &to]);
+        // The answer names the version, so its form is asked for and no profile decides it.
+        words.extend(["--range", &range, "--output", "json", &to]);
         match self.aws(&words) {
-            Ok(_) => Ok(true),
-            Err(why) if why.contains("NoSuchKey") => Ok(false),
+            Ok(said) => {
+                let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
+                let tag = said["ETag"].as_str();
+                Ok(Some(
+                    tag.ok_or_else(|| format!("{name}: no version"))?.into(),
+                ))
+            }
+            Err(why) if why.contains("NoSuchKey") => Ok(None),
             Err(why) => Err(why),
         }
     }
 
-    /// Copies FROM to the object NAME. With `once` an object that stands there stays, and the
-    /// answer is false.
-    fn put(&self, from: &Path, name: &str, once: bool) -> Res<bool> {
+    /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and
+    /// the object then stays.
+    fn put(&self, from: &Path, name: &str, when: When) -> Res<bool> {
         let Some((bucket, prefix)) = self.bucket() else {
             let to = Path::new(&self.source).join(name);
             fs::metadata(&self.source).at(&self.source)?;
             files::directory(to.parent().unwrap_or(Path::new("/")))?;
-            if once && to.symlink_metadata().is_ok() {
+            // The call itself writes a directory, under the publisher's lock, so no version is asked.
+            if matches!(when, When::Absent) && to.symlink_metadata().is_ok() {
                 return Ok(false);
             }
             let bytes = fs::read(from).at(from.display())?;
@@ -202,27 +218,41 @@ impl Channel {
         };
         let key = format!("{prefix}/{name}");
         let from = from.to_string_lossy();
-        if !once {
-            let to = format!("s3://{bucket}/{key}");
-            return self
-                .aws(&["s3", "cp", &from, &to, "--only-show-errors"])
-                .map(|_| true);
-        }
         let mut words = vec!["s3api", "put-object", "--bucket", bucket, "--key", &key];
-        words.extend(["--body", &from, "--if-none-match", "*"]);
+        words.extend(["--body", &from]);
+        match when {
+            When::Always => {
+                let to = format!("s3://{bucket}/{key}");
+                return self
+                    .aws(&["s3", "cp", &from, &to, "--only-show-errors"])
+                    .map(|_| true);
+            }
+            When::Absent => words.extend(["--if-none-match", "*"]),
+            When::Still(version) => words.extend(["--if-match", version]),
+        }
         match self.aws(&words) {
             Ok(_) => Ok(true),
-            Err(why) if why.contains("PreconditionFailed") => Ok(false),
+            Err(why)
+                if ["PreconditionFailed", "ConditionalRequestConflict"]
+                    .iter()
+                    .any(|w| why.contains(w)) =>
+            {
+                Ok(false)
+            }
             Err(why) => Err(why),
         }
     }
 
     /// The newest release of KIT, its signature checked. SCRATCH holds the download.
     pub fn newest(&self, kit: &str, scratch: &Path) -> Res<Option<Parcel>> {
+        Ok(self.newest_version(kit, scratch)?.map(|(parcel, _)| parcel))
+    }
+
+    fn newest_version(&self, kit: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
         let file = scratch.join(format!("{kit}.latest"));
-        if !self.get(&format!("{kit}/latest.json"), &file, MAX_ENVELOPE)? {
+        let Some(version) = self.get(&format!("{kit}/latest.json"), &file, MAX_ENVELOPE)? else {
             return Ok(None);
-        }
+        };
         if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
             return Err(format!("{kit}: the newest release is no signed release"));
         }
@@ -242,7 +272,7 @@ impl Channel {
                 parcel.source
             ));
         }
-        Ok(Some(parcel))
+        Ok(Some((parcel, version)))
     }
 
     /// Unpacks the parcel's tree below SCRATCH and returns its directory.
@@ -250,7 +280,7 @@ impl Channel {
         let kit = &parcel.release.kit;
         let file = scratch.join(format!("{kit}.archive"));
         let name = format!("{kit}/archives/{}.tar.zst", parcel.archive);
-        if !self.get(&name, &file, parcel.bytes)? {
+        if self.get(&name, &file, parcel.bytes)?.is_none() {
             return Err(format!(
                 "{kit}: the channel lacks the archive of the newest release"
             ));
@@ -265,7 +295,7 @@ impl Channel {
         files::remove(&tree)?;
         files::directory(&tree)?;
         run(Command::new("tar")
-            .args(["--zstd", "--no-same-owner", "-xf"])
+            .args(["--zstd", "--no-same-owner", "--preserve-permissions", "-xf"])
             .arg(&file)
             .arg("-C")
             .arg(&tree))?;
@@ -313,7 +343,7 @@ impl Channel {
         turn.lock().at(key.display())?;
         let tree = &fs::canonicalize(tree).at(tree.display())?;
         let digest = bundle::digest(tree).at(tree.display())?;
-        let newest = self.newest(kit, scratch)?;
+        let (newest, version) = self.newest_version(kit, scratch)?.unzip();
         let last = newest.as_ref().map(|p| p.release.clone());
         if let (Some(last), Some(parcel)) = (&last, &newest) {
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
@@ -346,7 +376,11 @@ impl Channel {
         pack(tree, &archive)?;
         let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
         let bytes = archive.metadata().at("archive")?.len();
-        self.put(&archive, &format!("{kit}/archives/{sum}.tar.zst"), false)?;
+        self.put(
+            &archive,
+            &format!("{kit}/archives/{sum}.tar.zst"),
+            When::Always,
+        )?;
         fs::remove_file(&archive).at("archive")?;
         let file = scratch.join(format!("{kit}.latest"));
         loop {
@@ -368,15 +402,21 @@ impl Channel {
             // A numbered object is made once and stays as the history. A number that an
             // interrupted call took is passed over.
             let numbered = format!("{kit}/releases/{}.json", release.generation);
-            if self.put(&file, &numbered, true)? {
+            if self.put(&file, &numbered, When::Absent)? {
                 break;
             }
             release.generation += 1;
         }
-        self.put(&file, &format!("{kit}/latest.json"), false)?;
+        // The write of an earlier call that was killed can still arrive. It finds another version here and
+        // changes nothing.
+        let still = version.as_deref().map_or(When::Absent, When::Still);
+        let taken = self.put(&file, &format!("{kit}/latest.json"), still)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.
         match self.newest(kit, scratch)? {
             Some(seen) if seen.release == release => Ok((release, true)),
+            _ if !taken => Err(format!(
+                "{kit}: another call changed the newest release meanwhile. Ship this one again"
+            )),
             _ => Err(format!(
                 "{kit}: the channel does not show this release as its newest"
             )),
@@ -397,7 +437,7 @@ impl Channel {
         let sent = self.put(
             &archive,
             &format!("revisions/{host}.{name}/{digest}.tar.zst"),
-            false,
+            When::Always,
         );
         fs::remove_file(&archive).at("archive")?;
         sent.map(|_| ())
@@ -405,7 +445,7 @@ impl Channel {
 
     /// Lays a host's own report, which is read by people and starts nothing.
     pub fn report(&self, host: &str, file: &Path) -> Res<()> {
-        self.put(file, &format!("hosts/{host}.json"), false)
+        self.put(file, &format!("hosts/{host}.json"), When::Always)
             .map(|_| ())
     }
 
