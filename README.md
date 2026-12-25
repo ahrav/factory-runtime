@@ -2098,8 +2098,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker stopped over an open application;
 - a worker killed over the owner's laying, the successor's and the reply, a second worker beside
   it;
-- a read whose look-up of its paths, and one whose thread's start, takes past two seconds, each
-  open past its heartbeat timeout;
+- a read of the verifier whose look-up of its paths, and one whose thread's start, takes past two
+  seconds, each open past its heartbeat timeout;
 - a laying that ends inside a second, with no heartbeat, one that takes past two seconds, with a
   heartbeat inside each second behind its first, and a worker killed ahead of its laying's first
   heartbeat;
