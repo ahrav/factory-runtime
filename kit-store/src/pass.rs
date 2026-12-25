@@ -408,6 +408,27 @@ fn take(
     told
 }
 
+// Completes the record of a revision that an earlier build laid. A release whose own tree stands here was not joined to
+// it, unless that tree is the very revision of the campaign that the release names.
+fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
+    let held = lay::record(top, join)?;
+    let Some(held) = held.filter(lay::Record::earlier) else {
+        return Ok(());
+    };
+    let store = top.store(&join.campaign, &join.kit);
+    let releases = store.join("releases");
+    let object = format!("releases/{}", held.generation / STEP);
+    let sent = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+    let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
+    let digest = &sent.release.digest;
+    let places = [&releases, &store.join("registry").join(&join.kit)];
+    let stood = places.iter().any(|place| place.join(digest).is_dir());
+    let joined = !stood || sent.holds.contains(digest);
+    let release = config.channel.unpack(&sent, &top.scratch())?;
+    lay::complete(top, join, &release, joined, &releases.join(&held.digest))?;
+    files::remove(&release)
+}
+
 // Brings the campaign's own revision DIGEST forward into TREE, or says why it cannot.
 fn carried(
     top: &Top,
@@ -457,6 +478,7 @@ fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> 
 /// release with the files that the campaign has changed in its directory. It passes the same checks
 /// as a release, and the campaign stays on the last good one where it fails them.
 pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
+    complete(top, &top.config()?, join)?;
     let key = key_of(join);
     let store = top.store(&join.campaign, &join.kit);
     let seen = observed(top, &key)?.ok_or("no release has arrived to revise")?;
@@ -507,6 +529,13 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         ready_at: rfc3339(SystemTime::now()),
         checks,
     };
+    lay::revised(
+        top,
+        join,
+        (&base.digest, &base.tree),
+        tree,
+        &description.digest,
+    )?;
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
     Ok(format!("{} takes its checks now", named(generation)))
@@ -801,7 +830,8 @@ pub fn pass(top: &Top) -> Res<()> {
     for laid in &joins {
         let Some(join) = &laid.join else { continue };
         let part = part_of(join);
-        let took = take(top, &config, join, &force, &mut newest, &mut state);
+        let took = complete(top, &config, join)
+            .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
         state.note(&part, advance(top, join, read, frozen));
         let sent = send(top, &config, join, &mut state);

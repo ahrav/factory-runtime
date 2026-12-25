@@ -138,6 +138,14 @@ struct Step {
     vacant: bool,
 }
 
+impl Record {
+    /// An earlier build laid this revision, and its record of what is the campaign's own can lack something: what the
+    /// campaign took back of a release that it was joined to, and what it changed while a newer release was refused.
+    pub fn earlier(&self) -> bool {
+        self.kit.is_none() && !self.generation.is_multiple_of(STEP)
+    }
+}
+
 impl Step {
     /// Whether the campaign's file was closed to others ahead of the lay.
     fn known(&self) -> bool {
@@ -884,6 +892,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
         own.retain(|path, before| before.as_ref() != new.get(path).or(kit.get(path)));
     }
+    // This build notes each revision ahead of its entry, so an earlier one entered this.
+    let earlier = noted.is_none() && !generation.is_multiple_of(STEP);
     if let Some((_, noted)) = noted {
         own = noted;
     }
@@ -892,7 +902,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         digest: digest.to_owned(),
         files: new,
         closed: taken,
-        kit: Some(kit),
+        kit: (!earlier).then_some(kit),
         changed: kept,
         changed_at,
         refusal: None,
@@ -911,12 +921,58 @@ pub fn note(top: &Top, join: &Join, release: &Tree, tree: &Path, digest: &str) -
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(());
     };
-    let (was, now) = (release, whole(tree)?);
+    held.next = Some((digest.to_owned(), beside(release, &whole(tree)?)));
+    files::save(&places.record, &held)
+}
+
+/// Each file that NOW has otherwise than the release WAS, as the release had it.
+fn beside(was: &Tree, now: &Tree) -> BTreeMap<String, Option<Entry>> {
     let paths: BTreeSet<_> = was.keys().chain(now.keys()).collect();
-    let own = (paths.into_iter())
+    (paths.into_iter())
         .filter(|path| was.get(*path) != now.get(*path))
-        .map(|path| (path.clone(), was.get(path).cloned()));
-    held.next = Some((digest.to_owned(), own.collect()));
+        .map(|path| (path.clone(), was.get(path).cloned()))
+        .collect()
+}
+
+/// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
+/// not say what it was made of: a newer release can have been refused in between.
+pub fn revised(top: &Top, join: &Join, base: (&str, &Path), tree: &Path, digest: &str) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    let noted = held.next.take().filter(|(next, _)| next == base.0);
+    let mut own = match noted {
+        Some((_, own)) => own,
+        None if held.digest == base.0 => held.own.clone(),
+        None => BTreeMap::new(),
+    };
+    let now = whole(tree)?;
+    for (path, before) in beside(&whole(base.1)?, &now) {
+        own.entry(path).or_insert(before);
+    }
+    own.retain(|path, before| before.as_ref() != now.get(path));
+    held.next = Some((digest.to_owned(), own));
+    files::save(&places.record, &held)
+}
+
+/// Completes the record of a revision TREE that an earlier build laid, by the RELEASE that its number names. Where the
+/// two were joined, what differs is the campaign's own. Where the revision was made of another release, nobody knows
+/// whose each difference is, so a later release that has one of them waits for its publisher.
+pub fn complete(top: &Top, join: &Join, release: &Path, joined: bool, tree: &Path) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    let mut apart = beside(&whole(release)?, &whole(tree)?);
+    let laid = apart.iter().filter(|(path, _)| !path.starts_with(META));
+    if !joined && !laid.eq(&held.own) {
+        for before in apart.values_mut() {
+            *before = Some(Entry("unknown".into(), false));
+        }
+    }
+    held.own = apart;
+    held.kit = Some(kit(tree)?);
     files::save(&places.record, &held)
 }
 

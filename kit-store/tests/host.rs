@@ -5815,7 +5815,8 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick]);
     whole.host.pass();
-    for path in ["config/deep", "config/a-hollow"] {
+    // A file system can list a directory in the order in which its entries came.
+    for path in ["config/a-hollow", "config/deep", "config/z-hollow"] {
         fs::create_dir_all(whole.at(path)).unwrap();
     }
     whole.close("config/deep", 0o750);
@@ -5837,7 +5838,9 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
         kind.unwrap().permissions().mode() & 0o7777
     };
     assert_eq!([mode(""), mode("deep")], [0o750, 0o750]);
-    assert!(Path::new(was).join("a-hollow").is_dir(), "{said}");
+    for hollow in ["a-hollow", "z-hollow"] {
+        assert!(Path::new(was).join(hollow).is_dir(), "{said}");
+    }
     assert!(Path::new(was).join("deep/late").is_file(), "{said}");
 }
 
@@ -5866,4 +5869,163 @@ fn a_link_in_the_place_of_the_campaigns_directory_leads_no_lay_out_of_it() {
         .args(["-name", "*.kit-store-*"])
         .output();
     assert_eq!(text(&left.unwrap().stdout), "", "{said}");
+}
+
+/// The number of a revision follows the newest release that arrived, also one that was refused. Rejects a record that
+/// takes the revision for one of that release.
+#[test]
+fn a_change_made_while_a_newer_release_is_refused_stays_through_the_next_one() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    // The kit's own check refuses this one, so the campaign goes on with the first.
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "2"), ("b", "1")]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    fs::write(whole.at("a"), "mine too").unwrap();
+    whole.revise();
+    fs::write(whole.at("a"), "1").unwrap();
+    whole.revise();
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("a", "3"), ("b", "1")]);
+    let said = whole.host.pass();
+    let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
+    assert_eq!(all, ["read three\n", "3", "mine"], "{said}");
+}
+
+/// Such a record does not say which files were closed ahead of the kit, so none is here under any umask.
+fn open_as_laid(whole: &Whole) {
+    whole.close("LEAD.md", 0o644);
+}
+
+/// Makes the lay's record read as a build ahead of pull request 340 left it, with OWN as the campaign's changes.
+fn as_an_earlier_build(whole: &Whole, own: &Value) {
+    change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+        for name in ["kit", "closed"] {
+            held.as_object_mut().unwrap().remove(name);
+        }
+        held["own"] = own.clone();
+    });
+}
+
+fn sum_of(text: &str) -> String {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes());
+    digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn a_change_that_an_earlier_build_forgot_through_a_join_is_found_again() {
+    // The release is the very revision that it names, or it has a change of its own beside it.
+    for c in ["1", "2"] {
+        let whole = Whole::new();
+        open_as_laid(&whole);
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+        whole.host.pass();
+        fs::write(whole.at("a"), "2").unwrap();
+        let first = whole.revise();
+        fs::write(whole.at("a"), "1").unwrap();
+        fs::write(whole.at("b"), "mine").unwrap();
+        whole.revise();
+        whole.ship_on(&[lead, tick, ("a", "2"), ("b", "1"), ("c", c)], &[&first]);
+        whole.host.pass();
+        // Such a build held the changes against the first release, where `a` is as it was.
+        as_an_earlier_build(&whole, &json!({"b": [sum_of("1"), false]}));
+        // No release goes in and no revision is made ahead of the channel's answer.
+        let (here, away) = (whole.host.dir.join("channel"), whole.host.dir.join("away"));
+        fs::rename(&here, &away).unwrap();
+        fs::write(whole.at("b"), "mine again").unwrap();
+        whole.host.top(&["revise", "whole", "camp"], 1);
+        fs::rename(&away, &here).unwrap();
+        whole.revise();
+        whole.ship(&[
+            ("LEAD.md", "read three\n"),
+            tick,
+            ("a", "2"),
+            ("b", "1"),
+            ("c", c),
+        ]);
+        let said = whole.host.pass();
+        let all = ["LEAD.md", "a", "b", "c"].map(|path| whole.read(path));
+        assert_eq!(all, ["read three\n", "1", "mine again", c], "{said}");
+    }
+}
+
+#[test]
+fn a_revision_of_an_earlier_build_under_a_refused_release_lets_the_next_one_wait() {
+    let whole = Whole::new();
+    open_as_laid(&whole);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "2"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("b"), "mine").unwrap();
+    let revision = whole.revise();
+    as_an_earlier_build(&whole, &json!({}));
+    let next = [("LEAD.md", "read three\n"), tick, ("a", "2"), ("b", "1")];
+    whole.ship(&next);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Release 3 waits") && said.contains("both changed LEAD.md, a, b"),
+        "{said}"
+    );
+    assert_eq!(whole.read("b"), "mine");
+    // Its publisher looks at them and names the revision.
+    whole.ship_on(&[next[0], tick, ("a", "2"), ("b", "mine")], &[&revision]);
+    whole.host.pass();
+    let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
+    assert_eq!(all, ["read three\n", "2", "mine"]);
+    // One that was made on its own release needs nobody.
+    fs::write(whole.at("a"), "mine too").unwrap();
+    whole.revise();
+    as_an_earlier_build(&whole, &json!({"a": [sum_of("2"), false]}));
+    whole.ship(&[("LEAD.md", "read five\n"), tick, ("a", "2"), ("b", "mine")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        [whole.read("LEAD.md"), whole.read("a")],
+        ["read five\n", "mine too"],
+        "{said}"
+    );
+}
+
+#[test]
+fn a_joined_release_that_an_earlier_build_left_waiting_is_completed_behind_its_lay() {
+    let whole = Whole::new();
+    open_as_laid(&whole);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "2").unwrap();
+    let first = whole.revise();
+    fs::write(whole.at("a"), "1").unwrap();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    whole.test("ready", "exit 1");
+    whole.ship_on(
+        &[("LEAD.md", "read two\n"), tick, ("a", "2"), ("b", "1")],
+        &[&first],
+    );
+    assert!(whole.host.pass().contains("wait for a moment"));
+    as_an_earlier_build(&whole, &json!({"b": [sum_of("1"), false]}));
+    change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+        held["next"] = Value::Null
+    });
+    // This build lays what the earlier one joined, and no note says what is the campaign's own in it.
+    script(
+        &whole.host.dir.join("store/checks/whole/camp/ready"),
+        "exit 0",
+    );
+    fs::write(whole.host.dir.join("ready"), "#!/bin/sh\nexit 0\n").unwrap();
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("a", "2"), ("b", "1")]);
+    let said = whole.host.pass();
+    let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
+    assert_eq!(all, ["read three\n", "1", "mine"], "{said}");
 }
