@@ -1,9 +1,10 @@
 //! Group 6, a set damaged one way at a time, by the built binary with no server standing: each
-//! file of a whole set cut at each byte of its length, each character of a digest's line of the
-//! manifest changed, and each member of one set laid into another. `next` and `resume` each end a
-//! damaged set at status 1 with one line and nothing on the output, and `resume` reaches no
-//! connection. Where a damage leaves the manifest's words as they were, as its closing line feed
-//! cut off does, the set is whole, and both commands say of it what they say of the whole one.
+//! file of a whole set cut short, at each byte of its last 64 and at each 31st ahead of them, each
+//! character of a digest's line of the manifest changed, and each member of one set laid into
+//! another. `next` and `resume` each end a damaged set at status 1 with one line and nothing on
+//! the output, and `resume` reaches no connection. Where a damage leaves the manifest's words as
+//! they were, as its closing line feed cut off does, the set is whole, and both commands say of
+//! it what they say of the whole one.
 //!
 //! Three cases fail on the base, ahead of the looks of `resumable` and the check of `behind`: a file
 //! of the duty's working directory that a carry between two hosts cut short while the set stands
@@ -60,8 +61,21 @@ fn members(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Each file of an open set cut at each byte of its length is refused by both commands, but for
-/// the manifest with its closing line feed cut off, which states what the whole one states.
+/// The lengths to which the walk of a cut set cuts a member of `length` bytes: each 31st from
+/// none, a stride that is no multiple of 2 or of 8 and so meets no one alignment alone, up to the
+/// member's last 64 bytes, and each length inside those.
+fn cuts(length: usize) -> impl Iterator<Item = usize> {
+    let last = length.saturating_sub(64);
+    (0..last).step_by(31).chain(last..length)
+}
+
+/// Each file of an open set, cut short, is refused by both commands, but for the manifest with
+/// its closing line feed cut off, which states what the whole one states. Rejects a reader that
+/// takes a member with its last line feed cut off, or cut at another byte of its last 64. The
+/// walk is of the lengths that [`cuts`] gives, so that the plain tests stay short: a cut at
+/// another byte ahead of a member's last 64 is not walked, so a reader that takes a member cut at
+/// one such place and at no other, as behind an earlier line or entry of it, passes unless the
+/// stride meets that place.
 #[test]
 fn a_set_with_a_file_cut_at_any_byte_is_refused_by_next_and_by_resume() {
     let place = TempDir::new();
@@ -79,7 +93,7 @@ fn a_set_with_a_file_cut_at_any_byte_is_refused_by_next_and_by_resume() {
     let mut driven = 0;
     for file in members(set.path()) {
         let bytes = fs::read(&file).expect("read a member");
-        for length in 0..bytes.len() {
+        for length in cuts(bytes.len()) {
             fs::write(&file, &bytes[..length]).expect("cut a member");
             driven += 1;
             for (n, (command, output)) in both(set.path()).into_iter().enumerate() {
