@@ -942,7 +942,9 @@ handoff or by another transfer, the same command again reads the record's versio
 shows the version `--expect` names, the command says so, sends the transfer again under one
 further id for that `--expect` and name, and ends with the second outcome. Where it shows a later
 version, the command asks once for the outcome that stands under the further id, which starts no
-update, and prints it behind `replayed`; where none stands, it prints the first refusal. So a
+update, and prints it behind `replayed`; where that look brings no outcome inside its 15 seconds,
+an error of the call among them, it ends as the first refusal does, with the word `stale`, and
+that end does not say that the further call was not taken: the record tells. So a
 transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
 value is one of the 2,000 updates while a refusal at the door is none. Behind a refusal of the
 further id what remains is the record and a move at the version that stands, or the way round: a
