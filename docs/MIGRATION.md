@@ -782,7 +782,9 @@ and ahead of its rename leaves no `<dir>` and its staging directory, which no co
 unless a caller names it, and which holds up no later export: a second export passes beside it
 (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). One stopped behind its rename
 leaves a whole set (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). The
-operator removes a staging directory left by a stopped export (no case shows it).
+operator removes a staging directory left by a stopped export, and names no such directory to
+`next` or `resume`: it can read as whole though the export never held it to its second read (no
+case shows it).
 
 The export reads a record and copies files: it changes nothing in the duty it read, sends no
 signal and no update, and grants no use of the runtime
