@@ -6258,3 +6258,33 @@ fn a_stop_reaches_each_channel_that_answers() {
     assert!(call("stop", &["tool", "a doubt"]).status.success());
     assert!(staged(&here).is_null());
 }
+
+/// A full disk or a closed directory keeps the first frozen head off the host's records.
+#[test]
+fn a_freeze_holds_for_the_pass_that_cannot_save_it() {
+    let whole = counted();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.test("ready", "echo at work; exit 1");
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    assert!(whole
+        .host
+        .pass()
+        .contains("wait for a moment that cuts nothing"));
+    whole.publish(&["freeze", "a doubt"]);
+    script(
+        &whole.host.dir.join("store/checks/whole/camp/ready"),
+        "exit 0",
+    );
+    let joins = whole.host.dir.join("store/joins");
+    fs::set_permissions(&joins, Permissions::from_mode(0o500)).unwrap();
+    let said = whole.host.pass();
+    assert!(!joins.join("frozen").exists(), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n", "{said}");
+    fs::set_permissions(&joins, Permissions::from_mode(0o700)).unwrap();
+    whole.publish(&["lift"]);
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+}

@@ -197,15 +197,16 @@ pub struct Force {
 
 impl Force {
     pub fn of(top: &Top, config: &Config) -> Force {
-        let head = of(top, config);
+        let mut verified = None;
+        let head = of(top, config, &mut verified);
         Force {
             head,
-            frozen: frozen(top),
+            frozen: verified.or_else(|| frozen(top)),
         }
     }
 }
 
-fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
+fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<Head>> {
     let least = seen(top, config)?;
     let Some((head, _)) = read(&config.channel, &top.scratch())? else {
         return match least {
@@ -227,6 +228,8 @@ fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
             head.serial, head.expires
         ));
     }
+    // `verified` holds the freeze for this pass even if a save below fails.
+    verified.clone_from(&head.frozen);
     let held = head.frozen.clone().map(|frozen| Held {
         serial: head.serial,
         frozen,
@@ -332,6 +335,12 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
     };
     let head = own.into_iter().chain(shown).max_by_key(|head| head.serial);
     Ok((head, when))
+}
+
+/// A call can save the publisher's copy of `head` and end before the channel shows it.
+pub fn shows(channel: &Channel, head: &Head, scratch: &Path) -> bool {
+    let shown = read(channel, scratch).ok().flatten();
+    shown.is_some_and(|(shown, _)| shown.serial == head.serial)
 }
 
 /// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
@@ -699,10 +708,8 @@ fn step(
             Err(why) => faults.push(format!("{name}: {why}")),
         }
     }
-    let shown = read(channel, scratch).ok().flatten();
-    let shown = shown.map(|(shown, _)| shown.serial);
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
-    if changed || shown != Some(head.serial) || old.is_none_or(|old| old >= RENEW) {
+    if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
         let (source, serial) = (&channel.source, head.serial);
         said.push(format!("{source}: head {serial} is signed"));
@@ -773,7 +780,8 @@ fn freeze_one(
     }
     let word = match why {
         None => match head.frozen.take() {
-            None => return Ok("no freeze stands".into()),
+            None if shows(channel, &head, scratch) => return Ok("no freeze stands".into()),
+            None => "lifted".into(),
             Some(frozen) => format!("lifted, {}", frozen.sentence()),
         },
         Some(why) => {
@@ -828,7 +836,11 @@ fn stop_one(channel: &Channel, key: &Path, kit: &str, why: &str, scratch: &Path)
     let (head, over) = current(channel, key, scratch)?;
     let mut head = head.unwrap_or_default();
     let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
-        return Ok(false);
+        let stopped = head.kits.get(kit).is_some_and(|row| row.back.is_some());
+        if !stopped || shows(channel, &head, scratch) {
+            return Ok(false);
+        }
+        return sign(channel, key, &mut head, over, scratch).map(|()| true);
     };
     stop_row(channel, key, kit, row, why, scratch)?;
     sign(channel, key, &mut head, over, scratch)?;
