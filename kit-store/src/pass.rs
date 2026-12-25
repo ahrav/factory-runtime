@@ -521,6 +521,11 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
     let place = top.checks(&join.campaign, &join.kit).join("spared");
     files::save(&place, &(generation, spared))?;
+    // A campaign revision can carry a later release's number while the campaign still runs its base.
+    let laid = lay::record(top, join)?.is_some_and(|held| held.digest == base.digest);
+    if laid && generation / STEP != base.generation / STEP {
+        lay::note_revision(top, join, &base.tree, tree, &digest)?;
+    }
     let description = Release {
         kit: join.kit.clone(),
         contract: join.contract.clone(),

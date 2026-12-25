@@ -6048,3 +6048,19 @@ fn a_revision_leaves_out_a_check_that_its_own_base_has_no_test_for() {
     );
     assert_eq!(whole.read("a"), "three");
 }
+
+/// The campaign revises the first release while the second one, which fails its checks, is the newest.
+#[test]
+fn a_revision_under_the_number_of_a_refused_release_is_lost_to_no_later_one() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "1"), ("b", "2")]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "3")]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "3"], "{said}");
+}

@@ -845,6 +845,22 @@ pub fn note(top: &Top, join: &Join, release: &Tree, tree: &Path, digest: &str) -
     files::save(&places.record, &held)
 }
 
+/// `origin` uses the lay record to reconstruct the release underlying the campaign revision `tree`.
+fn origin(top: &Top, join: &Join, mut tree: Tree) -> Res<Tree> {
+    for (path, entry) in record(top, join)?.unwrap_or_default().own {
+        match entry {
+            Some(entry) => tree.insert(path, entry),
+            None => tree.remove(&path),
+        };
+    }
+    Ok(tree)
+}
+
+pub fn note_revision(top: &Top, join: &Join, base: &Path, tree: &Path, digest: &str) -> Res<()> {
+    let release = origin(top, join, whole(base)?)?;
+    note(top, join, &release, tree, digest)
+}
+
 /// Joins into TREE, a release, the changes of the campaign's own revision that stands at NOW and that
 /// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
 /// does. Path by path, a file that the campaign changed and the release left as it was stays the
@@ -873,17 +889,7 @@ pub fn carry(
     let base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
-        None => {
-            let mut base = own.clone();
-            let held = record(top, join)?.unwrap_or_default();
-            for (path, entry) in held.own {
-                match entry {
-                    Some(entry) => base.insert(path, entry),
-                    None => base.remove(&path),
-                };
-            }
-            base
-        }
+        None => origin(top, join, own.clone())?,
     };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());
