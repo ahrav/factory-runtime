@@ -77,7 +77,7 @@ under "The records" of `docs/RELEASING.md` on `main`.
 - An update that crosses between v0.1.0 and v0.2.0, in either direction. An operator ends each open
   update under the release that started it, ahead of the other release's first worker, as
   `docs/UPGRADING.md` has the order of a move.
-- What each crossing of the pair does behind the stop: the case ended ahead of the two.
+- What each crossing of the pair does behind the stop: the case ended with both under way and judged neither.
 - The stage's second case,
   `replay::an_update_behind_a_failed_install_ends_under_the_other_build`: the command runs the named
   case alone, and the kind does not rest on the second.
