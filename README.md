@@ -248,12 +248,13 @@ handed to one of them in that moment can be lost: the worker ends at status 0 wi
 neither run nor given back, and the engine holds the attempt as started for its timeout, for a
 script its heartbeat timeout, counted from the attempt's recorded start, since no heartbeat came:
 3 seconds for an install or a read of the verifier, which is then tried again inside its count,
-and 30 seconds for an application, which has one attempt: it ends `unknown`, the read behind it
-finds the change absent, and the update, its answer counted, ends `failed` at `application` with
-the effect `absent` and no applier run. Two more courses lose an application so beside a worker
-that serves on, and the engine ends it 30 seconds behind its recorded start: the worker's link cut
-in the moment of the hand-out, and a server that ends behind its record of the application's start
-and ahead of the worker's receipt. The requester's way on is a new request. With the key the
+and 30 seconds for an application, which has one attempt: it ends `unknown`, and where the read
+behind it and the close's read find the change absent, the update, its answer counted, ends
+`failed` at `application` with the effect `absent` and no application's command run. Two more
+courses lose an application so beside a worker that serves on, its heartbeat timeout due 30
+seconds behind its recorded start: the worker's link cut in the moment of the hand-out, and a
+server that ends behind its record of the application's start and ahead of the worker's receipt.
+Behind a result with the effect `absent` the requester's way on is a new request. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll for the activities that the server ended as the end of them
@@ -1691,10 +1692,13 @@ the new version fences and what a result says.
    proof: look up each id that was sent, also one whose start the server did not confirm, and go on
    once each has ended. Then stop every worker of the namespace, keep each from being started again,
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
-   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. Two builds of which a section of that
-   document says that an open update crosses between them need no such wait: read that section,
-   start the next build's worker beside the present one, as item 4 has it, and then stop the
-   present one (item 2), so that a worker runs at each moment. The namespace's
+   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. Two releases of which a section of that
+   document says that an open update crosses in both directions need no such wait, each program
+   built from its release's tag: read that section, start the next release's worker beside the
+   present one, as item 4 has it, and stop the present one (item 2) once the engine lists the next
+   one's polls for workflow tasks and for activities (item 7), so that a worker polls at each
+   moment. A task handed out in the moment of that stop can still be lost ("The worker and its
+   stop"): a factory that cannot take that loss keeps the wait. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
    holds one ("The allocation"), but for the two cases that "Two builds in one namespace" there names:
    a workflow run on a queue that they do not poll, as the duties' queue of the earlier name, and a

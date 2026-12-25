@@ -61,6 +61,8 @@
 //! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
 //! request's deadline of 30 seconds.
+//! The case of two builds beside each other in `stack/replay.rs` waits up to 10 seconds for the
+//! lines of its two workers' starts, ahead of its requests' starts.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.

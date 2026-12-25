@@ -534,6 +534,8 @@ fn equal(ran: &[Ran]) {
 const BESIDE: usize = 4;
 /// The most answers in the third name that each of those updates takes ahead of its owner's.
 const STRANGERS: usize = 40;
+/// A working value: the longest that the case waits for the lines of the two workers' starts.
+const SERVES: Duration = Duration::from_secs(10);
 
 /// The request of the `n`th update of the case of two builds beside each other: the shipped one
 /// under an id and a result's name of its own, with a duty of 60 seconds, inside which the
@@ -618,10 +620,12 @@ async fn beside(case: &Case, n: usize, first: &Path, second: &Path, ids: &[Strin
 /// the head poll the one queue at once, and [`BESIDE`] updates run side by side from `request` to
 /// their results, as [`beside`] carries each. Holds that no workflow task of any of them failed
 /// or timed out, that each update holds completed workflow tasks of both workers, so that it
-/// crossed from the one build to the other between two tasks, and that each completed behind its
-/// owner's answer with its line once on the target. With no earlier build both workers are the
-/// head's. Rejects a pair of builds of which one does not replay what the other wrote in a task
-/// of these schedules, whose task fails; and a pair of which one worker takes no task of an
+/// crossed from the one build to the other between two tasks, once or more, at a place and in a
+/// direction that the engine chose, that each completed behind its owner's answer, that both
+/// workers still run behind the last result, and that the target stands as laid down with the
+/// four lines behind it, each once. With no earlier build both workers are the head's. Rejects a
+/// pair of builds of which one does not replay what the other wrote at a crossing that a run
+/// reaches, whose task fails; and a pair of which one worker takes no task of an
 /// update, as v0.1.0 beside a build of the present names, which polls another queue, so that
 /// nothing crosses.
 #[tokio::test]
@@ -644,24 +648,41 @@ async fn updates_end_under_two_builds_that_poll_beside_each_other() {
     let start = |program: &Path, name: &str| {
         Process::start(program, name, case.dir.path(), &case.namespace, &WORKER)
     };
-    let workers = [start(first, "worker-1"), start(head, "worker-2")];
+    let mut workers = [start(first, "worker-1"), start(head, "worker-2")];
+    // The line of each worker's start stands ahead of the first request, so that neither takes
+    // every task of an update while the other still starts. A worker writes that line ahead of
+    // its first poll, so it shows no poll: the answers in the third name cover the rest. A build
+    // that writes no such line, as v0.1.0, is waited for no longer than `SERVES`.
+    let served = Instant::now() + SERVES;
+    let silent = |name: &&str| case.log(name).is_empty();
+    while ["worker-1", "worker-2"].iter().any(silent) && Instant::now() < served {
+        tokio::time::sleep(POLL).await;
+    }
     let ids = workers
         .each_ref()
         .map(|worker| worker.child.id().to_string());
+    println!(
+        "beside: the first worker is {}, the second {}",
+        ids[0], ids[1]
+    );
     let runs = (0..BESIDE).map(|n| beside(&case, n, first, head, &ids));
     let ran = futures::future::join_all(runs).await;
     for (n, workers) in ran.iter().enumerate() {
         println!("beside-{n}: the workers of its completed workflow tasks: {workers}");
     }
-    let dashboard = case.dashboard();
-    for n in 0..BESIDE {
-        let added = line(&format!("beside-{n}"));
-        let stands = dashboard.lines().filter(|l| *l == added).count();
-        assert_eq!(
-            stands, 1,
-            "beside-{n}: its line on the target:\n{dashboard}"
-        );
+    for worker in &mut workers {
+        let ended = worker.child.try_wait().expect("look at a worker");
+        assert_eq!(ended, None, "{} ended while the updates ran", worker.name);
     }
+    // The target as it was laid down, and behind it the four lines, each once, in any order.
+    let dashboard = case.dashboard();
+    let mut added: Vec<&str> = dashboard
+        .strip_prefix(DASHBOARD)
+        .map_or_else(Vec::new, |added| added.lines().collect());
+    added.sort_unstable();
+    let mut lines: Vec<String> = (0..BESIDE).map(|n| line(&format!("beside-{n}"))).collect();
+    lines.sort_unstable();
+    assert_eq!(added, lines, "the target:\n{dashboard}");
 }
 
 /// Rejects a command that hands the earlier build's program on under another name than the one
