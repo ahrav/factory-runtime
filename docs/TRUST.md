@@ -108,8 +108,9 @@ store's own trees are what they judge.
 The kit store (`kit-store/README.md`) adds a channel that lies outside the host. Each host of a fleet
 can write to it, so nothing in it is trusted for its place. A host takes a release only where the
 description verifies with the key in the store's own `config.json` and names this channel and this
-kit, and where the archive has the length and the digest that the description signs. The key is never read
-from the channel. A second `setup` replaces it with the key of the file that its caller gives.
+kit, and where the archive has the length and the digest that the description signs. Under a head the description
+also has the number and the digest that the head names. A host changes that key in
+two ways alone: a second `setup` gives it another, or the channel holds a change that the present key signed.
 
 - **The holder of the key runs code as the login of each host.** That covers a release's checks and
   programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
@@ -123,12 +124,40 @@ from the channel. A second `setup` replaces it with the key of the file that its
   without one. A new host has seen none, so its `setup` gives it the least serial by a road outside the channel. A
   host whose clock is set back takes an ended head. A channel without a head has no such bound: a host refuses only
   what is older than its own release, and a new host, or a join behind a leave, takes any signed description.
+- **A planned change of the key goes through the channel.** The old key and the new one sign it together, for one channel. A
+  host checks both against the key that it has, saves the new one, and refuses the old one from then on. This protects
+  against an old key that is lost later: a copy of it moves no host that has followed.
+  - It does not protect a host that has not followed yet. That host still believes the old key. A writer of the channel
+    can keep it there by removing the change, and it then takes what the old key signs.
+  - The publisher learns from the reports who has followed, and nobody signs those.
+- **A planned change is no answer to a stolen key.** The thief can sign a change to a key of his own. So the publisher
+  brings the new key to each host by `setup`, over a road that the thief does not have. Until then the thief runs code there.
+  From then on no word of the old key moves that host. What he ran before stays: a new key cleans no host.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host takes
   what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs from its own
   copy of the last head, and never on top of what the channel shows where that is older.
+- **A freeze is a part of the signed head.** Each host keeps the last one that it saw on its own disk, with the serial
+  of its head, so a writer of the
+  channel lifts none. He can still keep a new freeze from a host by holding that host on the head ahead of it, for the
+  72 hours of that head. A host that runs an earlier build which reads no head knows no freeze: it takes what
+  `latest.json` names, and the publisher changes that only where no freeze covers the kit.
+- **The log of urgent releases is a record for honest people.** `ship --urgent` sends a release to every host at once. It
+  first writes who did it, when, what and why: in a file beside the key, and as a signed object in the channel. If it
+  cannot write both, no host gets the release. What the log shows and what it does not:
+  - It shows each use of this program's urgent road. The name is that of the login that ran it, not of a person.
+  - An entry can stand without a release, where the call was killed in between.
+  - **It is no defense against the holder of the key.** He can sign a release without this program, and then there is no
+    entry. He can also change the file and sign a false entry.
+  - A writer of the channel can delete an entry there, and `fleet` then does not show it. He can make none and change
+    none. The file beside the key still has the line, so compare the two where it matters.
+  - A few ways to every host write no entry. The README lists them. The first release of a kit in a channel without a
+    head is one of them.
+  - The reason is open to every reader of the channel. Write no secret in it.
 - **A release moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each
   other one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
-  put none in the channel. The first stage is a host that the publisher names. The stages bound the reach of a
+  put none in the channel. The publisher reads at most 200 reports of 256 KiB each. More of them hold every stage and
+  leave the hourly signing as it is. The first stage is one host that the publisher names. The program counts the hosts of a kit by these reports as well: a
+  host that hides the others' reports can make it look as if one host or none has the kit. The stages bound the reach of a
   mistake. They are no defense against the holder of the key, or against a host that lies.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
   words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
