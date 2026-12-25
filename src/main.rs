@@ -188,17 +188,20 @@ failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
 speaks of the set alone; with --trees it adds one line for each instruction under assignments/
-and runs/<id>/ beside the result that states an authority version above the set's.
+and runs/<id>/ beside the result that states an authority version above the set's, and for
+each attempt's there that is not whole.
 resume: starts the duty of the checkpoint directory --from names on a server that knows no
 update of its id, under the next authority version and the original deadlines, and restores no
 file. It ends at 0 once the install of that version returned, also behind the request's
 deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
 order: a set that is not whole, a record outside a safe pause or at the verification, a path of
 the request that its laying would refuse here, a result that stands and that the set lacks, an
-instruction beside the result that states a version above the set's, one line for each, a clock
-behind the record's last moment, an update of the id on the server, a start the update refused,
-an install the target refused, or a record it saw closed with no result; and at 3 with no
-outcome in 15 seconds behind the connection, which record settles.
+instruction beside the result that states a version above the set's or is an attempt's and not
+whole, one line for each, the holder's instruction or the hold of the result's path where the
+worker would refuse it behind the start, a clock behind the record's last moment, an update of
+the id on the server, a start the update refused, an install the target refused, or a record it
+saw closed with no result; and at 3 with no outcome in 15 seconds behind the connection, which
+record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where

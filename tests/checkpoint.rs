@@ -98,9 +98,10 @@
 //!
 //! Group 6, a set damaged one way at a time, in `checkpoint/damaged.rs`: each file cut at each
 //! byte, each character of the manifest changed, and each member of another set of the duty laid
-//! in, under `next` and `resume`; and, marked `#[ignore]` since they fail on the base, a holder's
-//! instruction, a hold and the instruction of a later raise cut short at their paths beside a whole
-//! set, which `resume` refuses.
+//! in, under `next` and `resume`; a holder's instruction, a hold and the instruction of a later
+//! raise cut short at their paths beside a whole set, which `resume` refuses; and each state of
+//! the two files that the worker takes or refuses behind a start, and a whole instruction of an
+//! attempt as each release laid it, which `resume` takes or refuses as the worker does.
 
 mod common;
 #[path = "checkpoint/damaged.rs"]
