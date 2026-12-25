@@ -5,7 +5,7 @@ use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{base_of, key_of, observed, older, part_of, State, STEP};
+use crate::pass::{base_in, bases, key_of, observed, older, part_of, State, STEP};
 use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,9 @@ pub struct Trial {
     pub release: u64,
     pub verdict: Verdict,
     pub why: String,
+    /// The time of this word.
+    #[serde(default)]
+    at: String,
     /// The time since which the release is in use here.
     #[serde(default)]
     since: Option<String>,
@@ -66,12 +69,18 @@ impl Look<'_> {
     pub fn at(&self, join: &Join, staged: &Staged) -> Trial {
         let release = staged.release.generation;
         let earlier = self.state.trials.get(&part_of(join));
-        let earlier = earlier.filter(|trial| trial.release == release).cloned();
+        // A failure under an earlier form of the join is no word on the release.
+        let earlier = earlier.filter(|trial| {
+            let stale = trial.verdict == Verdict::Failed && trial.at < join.since;
+            trial.release == release && !stale
+        });
+        let earlier = earlier.cloned();
         let mut trial = earlier.unwrap_or_else(|| Trial {
             kit: join.kit.clone(),
             release,
             verdict: Verdict::Waits,
             why: String::new(),
+            at: String::new(),
             since: None,
             ended: BTreeSet::new(),
             entered: false,
@@ -89,6 +98,7 @@ impl Look<'_> {
             };
             let (verdict, why) = word.map_or_else(|short| short, |why| (Verdict::Passed, why));
             trial.verdict = verdict;
+            trial.at = rfc3339(SystemTime::now());
             trial.why = why.replace('\n', " | ").chars().take(500).collect();
         }
         trial
@@ -96,24 +106,28 @@ impl Look<'_> {
 
     /// The generation and the digest of RELEASE as the campaign runs it with no fault.
     fn in_use(&self, join: &Join, release: u64) -> Result<(u64, String), Short> {
-        let mine = |generation: u64| generation / STEP == release;
-        let part = part_of(join);
-        let seen = observed(self.top, &key_of(join)).map_err(waits)?;
-        let Some(seen) = seen.filter(|seen| mine(seen.desired)) else {
+        let (part, key) = (part_of(join), key_of(join));
+        let bases = bases(self.top, &key).map_err(waits)?;
+        let mine = |generation: u64| base_in(&bases, generation) == release;
+        let seen = observed(self.top, &key).map_err(waits)?;
+        let Some(seen) = seen.filter(|seen| seen.desired / STEP == release) else {
             let fault = self.state.faults.get(&format!("channel for {part}"));
             let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
             return Err(waits(why.map_or("it has not arrived", String::as_str)));
         };
-        let base = base_of(self.top, &key_of(join), seen.desired).map_err(waits)?;
-        if base != release {
+        if !mine(seen.desired) {
             return Err(waits(format!(
-                "the campaign runs its own revision of release {base}"
+                "the campaign runs its own revision of release {}",
+                base_in(&bases, seen.desired)
             )));
         }
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
-        if let Some(failure) = seen.failure.filter(|failure| mine(failure.generation)) {
+        if let Some(failure) = seen
+            .failure
+            .filter(|f| mine(f.generation) && f.at >= join.since)
+        {
             if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
                 // Its last words name the check and its error.
                 let long = failure.why.chars().count().saturating_sub(400);
@@ -123,7 +137,10 @@ impl Look<'_> {
         let held = lay::record(self.top, join)
             .map_err(waits)?
             .unwrap_or_default();
-        if let Some(refusal) = held.refusal.filter(|refusal| mine(refusal.generation)) {
+        if let Some(refusal) = held
+            .refusal
+            .filter(|r| mine(r.generation) && r.at >= join.since)
+        {
             return Err(match refusal.waits || refusal.both {
                 true => waits(format!("its files wait: {}", refusal.why)),
                 false => failed(format!("its files were not laid: {}", refusal.why)),
