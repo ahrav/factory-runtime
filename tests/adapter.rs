@@ -841,28 +841,21 @@ fn a_linked_place_is_passed_over_and_the_other_holder_is_served() {
         shop.write("places/ada/report-7.1.answer", LINE);
         shop.write("places/lin/report-7.1.answer", &LINE.replace("ada", "lin"));
         let place = shop.path("places/ada");
-        let delivered = |name: &str| {
-            let copy = shop.path("places").join(name).join("report-7.1.md");
-            format!("workshop.sh: delivered {}\n", copy.display())
-        };
-        let brought = |name: &str| {
-            format!(
-                "workshop.sh: brought the answer of {name} to the request report-7 under \
-                 authority 1\n"
-            )
-        };
-        let lines: [(fn(&Shop) -> End, &dyn Fn(&str) -> String); 2] =
-            [(Shop::deliver, &delivered), (Shop::bring, &brought)];
-        for (run, line) in lines {
+        let copy = shop.path("places/NAME/report-7.1.md");
+        let delivered = format!("workshop.sh: delivered {}\n", copy.display());
+        let brought = "workshop.sh: brought the answer of NAME to the request report-7 under \
+                       authority 1\n";
+        for (command, line) in [("deliver", &*delivered), ("bring", brought)] {
+            let run = || shop.run(&[command, "profile.json", ID]);
             fs::rename(&place, shop.path("spot")).expect("the place moves");
             symlink("../spot", &place).expect("lay a link");
-            let (status, output, errors) = run(shop);
-            assert_eq!(output, line("lin"), "{errors}");
+            let (status, output, errors) = run();
+            assert_eq!(output, line.replace("NAME", "lin"), "{errors}");
             let words = ["places/ada is a link or no directory that opens"];
             refused(&(status, String::new(), errors), 3, &words);
             fs::remove_file(&place).expect("the link goes");
             fs::rename(shop.path("spot"), &place).expect("the place is back");
-            assert_eq!(run(shop), (0, line("ada"), String::new()));
+            assert_eq!(run(), (0, line.replace("NAME", "ada"), String::new()));
         }
     });
 }
