@@ -4,7 +4,7 @@
 instruction and the reply) records its first heartbeat one interval, 1 second, behind the
 hand-over of the attempt's work to its thread on the worker, or at once where more has passed
 when its heartbeats start, and one each second behind that until the work that they cover ends. It
-records none at its start, so work that ends inside a second sends no heartbeat. For a laying and
+records none at its start, so an attempt that ends inside that second sends none. For a laying and
 a reply that work is the whole write with the admission of the request; for an install, an
 application and a read it stands behind the admission and holds the makings of the attempt's
 files, an application's take of its hold, the command and the reading of its evidence. The
@@ -33,8 +33,10 @@ timeout stands for what it stood for: the task's way to the
 worker, the start of the attempt's thread and of the thread that heartbeats, which a busy host
 holds, the heartbeat's way back and, for an install, an
 application and a read, the admission of the request with the look-ups of its paths, which a slow
-file system can hold. Work of a living worker that is still open when the engine reads the timeout
-with no heartbeat recorded loses the attempt; work that has ended by then does not. What is left
+file system can hold. An attempt of a living worker is lost where the engine reads the timeout
+with no heartbeat recorded and no report of the attempt's end taken, also where its work has ended
+by then and the report is on its way: the SDK's core sends that report only once a heartbeat that
+is under way has its answer, as it did behind the heartbeat at the start. What is left
 of that second: an attempt is lost that was kept only where the task's way to the worker and the
 heartbeat's way back take 2 seconds or longer between them while all that stands behind the
 hand-over, ahead of the heartbeats, takes under a second. The price is
