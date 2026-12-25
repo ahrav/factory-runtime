@@ -1,15 +1,15 @@
 ## 2026-12-25: What the documents of a move and of a migration say, and what they leave unpromised
 
-**Decision:** four things, for `docs/UPGRADING.md` and `docs/MIGRATION.md` ahead of
-the second release (issue 290).
+**Decision:** four things, for `docs/UPGRADING.md` and `docs/MIGRATION.md` as
+they stand on `main` behind the tag `v0.2.0`, in no release (issue 290).
 
-The PostgreSQL major across a move: the documents say what the tree's checks
-hold and what one walk of a move from `v0.1.0` held, and promise nothing more.
-The checks hold 19, the pin, on a cluster that `./check.sh` makes for one run.
-The walk moved an installation from `v0.1.0` with its cluster kept on 17, and
-carried one duty from that cluster to a cluster of 19 by an export and a
-resume. The documents say nowhere that an installation on 17 is supported, and
-nowhere that it is not.
+The PostgreSQL major across a move: the section that the cut of `v0.2.0` wrote,
+"From v0.1.0 to v0.2.0 and back" of `docs/UPGRADING.md`, says how an
+installation's cluster moves, and the order of a move says nothing else of it.
+Step 4 adds the lines that the checks and the programs of the other major
+print, and that the checks hold 19, the pin, on a cluster that `./check.sh`
+makes for one run, and move none. The documents name no cluster that stays on
+17, and say nowhere that an installation on 17 is supported.
 
 The entry "The PostgreSQL major is the newest stable one" stays as written. Its
 sentence "The cluster of `./check.sh` is made for one run and removed behind
@@ -31,8 +31,9 @@ a holder reads the two.
 the tag `v0.1.0` to `main`, met each of these with no sentence for it. The two
 trees pin two majors, and the programs of one refuse a cluster that the other
 made, so "on the same database" in the order of a move needed its limits said.
-No record of this tree was made on 17 and no run brought a cluster from 17 to
-19 in place, so a promise either way would rest on nothing. The server that a
+The cut's section names the way for a cluster, and a second word on it in the
+order of a move would say two things of one step: that reader's cluster stayed
+on 17, of which this tree holds no record. The server that a
 duty leaves lists its update as open for as long as it stands, the caller's
 `request` there waits on, and a later move of that installation meets the
 update: a termination ends all three, and `export` does not end the duty where
