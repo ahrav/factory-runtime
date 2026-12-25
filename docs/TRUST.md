@@ -222,12 +222,14 @@ these rules, and `tests/workflows.rs` fails where a workflow breaks one of the f
   another event.
 
 **A green check says that the head, merged into its base as the base stood when the run began, passed the
-checks in that same merge.** Two things follow:
+checks in that same merge.** Three things follow:
 
 - A pull request that changes `.github/`, `check.sh` or a test also changes what green means. It can even add
   a job that reports under the name `checks`. A reader of such a change reads those files first.
 - `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run
   on `main` then shows it.
+- A pull request runs on arm64 alone, and only the parts that `.github/reach.sh` says its change can reach. The
+  run on `main` behind the merge runs each part on arm64 and amd64, and shows what the other left out.
 
 **Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
 push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh` keeps an
