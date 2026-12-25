@@ -1734,9 +1734,12 @@ fn undelivered(
             let stands = format!("the server refused the answer ({})", told(s));
             End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
         }
-        (_, Some(standing)) => match gone(namespace, standing, done) {
-            Some(end) => end.line(id),
-            None => format!(
+        (_, Some(standing)) => match (gone(namespace, standing, done), standing) {
+            (Some(end), _) => end.line(id),
+            (None, UpdateStanding::Open) => {
+                format!("{done} to request {id}: {}", opened(namespace))
+            }
+            _ => format!(
                 "{done} to request {id}: the namespace {namespace} holds no open update of this \
                  id; it has not started there, or it has ended; {ASK_AGAIN}"
             ),
@@ -1760,6 +1763,15 @@ fn undelivered(
 const ASK_AGAIN: &str =
     "the same command again asks again, and `factory-runtime updates` shows whether the namespace \
      holds the update";
+
+/// What a call says whose not-found stands beside the engine's word of an open update, as where the
+/// request started between the two.
+fn opened(namespace: &str) -> String {
+    format!(
+        "the call found no open update of this id in the namespace {namespace}, and the engine \
+         reports one open now; the same command again reaches it"
+    )
+}
 
 /// The end of a call that met no open update of its request, by how the engine holds the update,
 /// with `done`, what the call came to: ended by its reply or with none, ended by the engine, or
@@ -2245,18 +2257,25 @@ fn taken(call: &Call<'_>, version: u64, stage: Option<Stage>, replayed: bool) ->
 }
 
 /// The end of a transfer that met no open update of the request `id`, by [`gone`]; where the
-/// engine gave no word of the update, or that of an open one, the line that says that much, which
+/// engine gave no word of the update, or reports one open now, the line that says which, which
 /// takes none of the six words.
 fn unmoved(id: &str, namespace: &str, standing: &UpdateStanding) -> Result<Told, End> {
     gone(namespace, standing, "the transfer moved nothing").map_or_else(
         || {
-            Ok(Told {
-                status: 1,
-                out: false,
-                line: format!(
+            let line = match standing {
+                UpdateStanding::Open => format!(
+                    "request {id}: the transfer moved nothing: {}",
+                    opened(namespace)
+                ),
+                _ => format!(
                     "request {id}: the namespace {namespace} holds no open update of this id that \
                      took the transfer: it has not started there, or it has ended; {ASK_AGAIN}"
                 ),
+            };
+            Ok(Told {
+                status: 1,
+                out: false,
+                line,
             })
         },
         Err,
@@ -4279,9 +4298,9 @@ mod tests {
             ),
             (
                 UpdateStanding::Open,
-                "request u-1: the namespace ns holds no open update of this id that took the \
-                 transfer: it has not started there, or it has ended; the same command again asks \
-                 again, and `factory-runtime updates` shows whether the namespace holds the update",
+                "request u-1: the transfer moved nothing: the call found no open update of this id \
+                 in the namespace ns, and the engine reports one open now; the same command again \
+                 reaches it",
             ),
         ];
         for (standing, line) in told {
@@ -4326,9 +4345,11 @@ mod tests {
         assert_eq!(undelivered("u-1", "ns", &full, None), line);
     }
 
-    /// An answer behind whose not-found the engine gives no word, or that of an open update: the
-    /// line says that it is one of two, takes no word and names the next step, by hand. Rejects
-    /// `ended` or `unknown` on a line that does not know which of them holds.
+    /// An answer behind whose not-found the engine gives no word: the line says that it is one of two,
+    /// takes no word and names the next step, by hand. Behind one whose update the engine reports
+    /// open, as where its request started between the two calls, the line says that and that the same
+    /// command reaches it. Rejects `ended` or `unknown` on a line that does not know which of them
+    /// holds, and an open update told as one that has not started or has ended.
     #[test]
     fn an_answer_with_no_word_of_the_engine_takes_no_word_itself() {
         let missing = tonic::Status::new(Code::NotFound, "workflow execution already completed");
@@ -4338,10 +4359,12 @@ mod tests {
                     asks again, and `factory-runtime updates` shows whether the namespace holds \
                     the update";
         let silent = UpdateStanding::NoWord("no answer in 15s".into());
-        for standing in [silent, UpdateStanding::Open] {
-            let told = undelivered("u-1", "ns", &missing, Some(&standing));
-            assert_eq!(told, line, "{standing:?}");
-        }
+        let told = |standing| undelivered("u-1", "ns", &missing, Some(&standing));
+        assert_eq!(told(silent), line);
+        let line = "no answer was delivered to request u-1: the call found no open update of this \
+                    id in the namespace ns, and the engine reports one open now; the same command \
+                    again reaches it";
+        assert_eq!(told(UpdateStanding::Open), line);
     }
 
     /// An answer whose call failed with neither a not-found nor a refusal of its arguments, by the
