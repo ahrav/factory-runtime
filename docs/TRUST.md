@@ -176,7 +176,7 @@ two ways alone: a second `setup` gives it another, or the channel holds a change
 
 This repository is public, so anyone can open a pull request, and its code runs in CI ahead of any
 review. The code host asks for an approval only ahead of an account's first contribution. `.github/workflows/` rests on these rules, and `tests/workflows.rs` fails where a workflow
-breaks one of the first three:
+breaks one of the first three or the last:
 
 - **Each job runs on a runner of the code host,** a machine made for that job and thrown away behind it. A
   runner of our own would run a stranger's code on a machine that keeps state and reaches other hosts.
@@ -185,6 +185,9 @@ breaks one of the first three:
 - **What a job installs is trusted.** The PostgreSQL packages come from Ubuntu's and PostgreSQL's signed
   archives at their newest build of the pinned major. The Rust toolchain comes from rustup at the pinned
   version. The server's archive is held to its SHA-256, and each crate to its checksum in `Cargo.lock`.
+- **Runs of `main` alone save the cache of compiled dependencies.** A pull request's run reads it. `Cargo.lock`'s
+  checksums hold the crates that were compiled, and no check holds the compiled files: code that `main` ran could
+  change what later runs link. `tests/workflows.rs` fails where a job saves a cache on another event.
 
 **A green check says that the head, merged into its base as the base stood when the run began, passed the checks
 in that same merge.** Two things follow:

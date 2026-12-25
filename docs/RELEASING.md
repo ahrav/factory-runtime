@@ -414,6 +414,9 @@ lines at their head, in these words with the release's version:
 
 A maintainer makes these acts in this order. The pull request that cuts the release creates no
 tag and no release.
+Ahead of the tag, the hosted run of `main` at the landed commit has passed: a pull request's run is on
+arm64 alone, and this one is on amd64 as well. Nothing else lands until it has ended, since a run that
+waits gives way to a newer commit's.
 
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the
