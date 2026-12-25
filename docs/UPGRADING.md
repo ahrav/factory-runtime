@@ -94,10 +94,11 @@ other's names.
 ### Two builds that share one queue
 
 This part is for two builds that name one task queue for an update, and v0.1.0 and this tree are no
-such pair. Where a paragraph below sets v0.1.0 beside "a later build", "this build", "this one" or
-a build that it names by a change, that build is a build of `main` ahead of the change of the
-engine's names, none of them a release: a build behind that change takes no task of an update of
-v0.1.0, so none of these crossings comes about between the two, in either direction.
+such pair. Each crossing that a paragraph below states between v0.1.0 and "a later build", "this
+build", "this one" or a build that it names by a change is a crossing between v0.1.0 and a build
+of `main` ahead of the change of the engine's names, none of them a release: a build behind that
+change takes no task of an update of v0.1.0, and v0.1.0 none of its updates, so none of these
+crossings comes about between the two.
 
 Every worker of a namespace polls the one task queue of the workflow, and the worker names its
 build to the engine by the package's version, with the commit behind a `+` where the build was
@@ -557,12 +558,11 @@ From the present build to the next one:
    cluster that the programs of 17 made does not start under those of 19: `pg_ctl` ends at status 1
    with `pg_ctl: control file appears to be corrupt`, and its log holds
    `The data directory was initialized by PostgreSQL version 17, which is not compatible with this version 19.0.`
-   What this tree's
-   checks hold is 19, on a cluster that `./check.sh` makes for one run. What one walk of this move
-   from v0.1.0 held beside them: the next build's worker ran against the pinned server, the same
-   archive in both trees, on a cluster that 17.12 had made and that stayed, and two duties
-   completed under it, one on each of two installations; and one open duty was carried from that
-   cluster to a fresh installation on 19.0 by steps 1 to 4 of "The rule" in
+   What this tree's checks hold is 19, on a cluster that `./check.sh` makes for one run. What one
+   walk of this move from v0.1.0 held beside them: the next build's worker ran against the pinned
+   server, the same archive in both trees, on a cluster that 17.12 had made and that stayed, and
+   two duties completed under it, one on each of two installations; and one open duty was carried
+   from that cluster to a fresh installation on 19.0 by steps 1 to 4 of "The rule" in
    [docs/MIGRATION.md](MIGRATION.md), an export and a resume. No record of this tree was made on
    17, and no run brought a cluster from 17 to 19 in place. Steps 2 and 3 ended every update, so an
    empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves

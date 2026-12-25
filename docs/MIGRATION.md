@@ -857,10 +857,13 @@ counts it, a further `request` of the same file ends at status 3 and says that t
 id is open, and a later move of that installation meets it at step 2 of "The order of a move" in
 [docs/UPGRADING.md](UPGRADING.md). So where the server that was left stands on, the operator ends
 the left update there by a termination (README, "Operating a worker", item 7) once `resume` has
-ended at status 0. A `request` that still waits there then ends at status 3 with the line
+ended at status 0. A `request` that still waits there then ends at status 3. Where the resumed
+duty's result stands, its line is
 ``request <id>: ended, and the result of this id at <result> is not taken as this run's; the engine ended this update with no reply (terminated); a result need not stand there, and `factory-runtime record --request <id> --out <file>` shows what the update did``;
-the `record` that this line names needs a worker at the installation that was left, which the rule
-keeps stopped, so the record is read at the new installation (no case shows it).
+where none stands yet, the line begins `request <id>: ended with no result: nothing stands at <result>`
+and goes on alike. The `record` that the line names needs a worker at the installation that was
+left, which the rule keeps stopped, so the record is read at the new installation (no case shows
+it).
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
 release of the command.
