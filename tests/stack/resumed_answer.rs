@@ -47,9 +47,14 @@ async fn ended_in_the_answers_task(id: &'static str, ahead: impl FnOnce(&Case)) 
     );
     assert_eq!(out["state"], "held", "{out}");
 
-    // With no worker the answer and the cancel request wait for one task.
+    // With no worker the answer and the cancel request wait for one task, so `answer` waits out
+    // its 15 seconds and ends at 3.
     drop(case.worker.take());
-    case.answer_as(id, "ada", 2, until).await;
+    let sent = case.answer_under(id, "ada", 2, until).await;
+    let said = case.log("answer-ada");
+    assert_eq!(sent.code(), Some(3), "{said}");
+    let unjudged = "no completed workflow task behind it was read in 15s";
+    assert!(said.contains(unjudged), "{said}");
     let update = case.client.get_workflow_handle::<TargetUpdate>(id);
     let cancelled = update.cancel(WorkflowCancelOptions::default()).await;
     cancelled.expect("the server takes the cancel request");

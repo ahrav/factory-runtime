@@ -8,6 +8,7 @@
 //! Its digests catch an accident and no party that can write the directory, and a checkpoint is
 //! not signed.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -21,10 +22,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::update::hold::Hold;
 use crate::update::record::{self, shown, Event, Open, Record};
 use crate::update::{
-    check_id, refuse, rfc3339, stated_authority, sync, Durable, Fields, FormatError, Request,
-    APPLY, INSTALL, INSTRUCTION, VERSION,
+    check_id, own_file, refuse, rfc3339, standing, stated_authority, sync, Durable, Fields,
+    FormatError, Own, Request, APPLY, INSTALL, INSTRUCTION, VERSION,
 };
 
 /// The size of the pieces in which [`sha256`] reads.
@@ -418,8 +420,10 @@ pub fn next(
 /// paths [`Request::check_paths`] refuses here,
 /// as the laying would with the id spent,
 /// one with no result where an entry stands at the result's path, since the set is behind that
-/// result, and an open one that [`behind`] finds a higher version beside, with its lines. It
-/// reads the directory, looks up the request's paths and reads the duty's own trees.
+/// result, an open one that [`behind`] gives lines for, a higher version beside it or an attempt's
+/// instruction that is not whole, and last an open one over which a look of the worker behind the
+/// start would end the update, by [`worker_looks`]. It reads the directory, looks up the request's
+/// paths, and reads the duty's own trees, the present holder's instruction and the hold.
 pub fn resumable(dir: &Path) -> Result<Record, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let record = check(dir)?;
@@ -441,14 +445,88 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fault(result, e)),
         _ => {}
     }
-    let lines = match record.stage() {
-        Some(_) => behind(&record)?,
-        None => Vec::new(),
-    };
-    match lines.is_empty() {
-        true => Ok(record),
-        false => Err(lines.join("\n")),
+    if record.stage().is_some() {
+        let lines = behind(&record)?;
+        if !lines.is_empty() {
+            return Err(lines.join("\n"));
+        }
+        // Behind the result and the trees, so a file that a raise rewrote is told as the raise.
+        worker_looks(&record)?;
     }
+    Ok(record)
+}
+
+/// The two looks that the worker makes behind a resume's start, made ahead of it for the open
+/// `record`, with nothing written; each refusal is one line that names the file, and a look that
+/// the system fails is its error. The file at the present holder's instruction is judged as the
+/// laying of the version that the resume raises judges it, by [`standing`] over [`own_file`]:
+/// nothing there, the request's own instruction of that version, and its own file of a lower one,
+/// an instruction or a notice, pass, and every other entry is refused: the request's own file of
+/// a higher version as a sign that the set can be behind, and any other as one that a laying would
+/// fail over. The hold of the result's path is read as the take reads it, by [`Hold::read`]: nothing
+/// there and the request's own line pass, and another request's line and an entry that is no hold
+/// are refused. A link at `assignments`, at the holder's directory or at `holds` is refused as
+/// the laying and the take refuse it.
+fn worker_looks(record: &Record) -> Result<(), String> {
+    let (request, stands) = (record.request(), record.version());
+    // The laying and the take each refuse for good a link at a directory of their file.
+    let linked = |dir: &Path| match fs::symlink_metadata(dir) {
+        Ok(entry) if entry.is_symlink() => {
+            let problem = "it is a link, which the worker behind a resume refuses for good";
+            Err(fault(dir, problem))
+        }
+        _ => Ok(()),
+    };
+    if let Some(name) = record.holder() {
+        let (path, terms) = (request.instruction(name), record.terms());
+        let owner = path.parent().unwrap_or(&path);
+        linked(owner.parent().unwrap_or(owner))?;
+        linked(owner)?;
+        let found = Cell::new(None);
+        let taken = |bytes: &[u8]| {
+            found.set(own_file(request, name, &terms, bytes));
+            let own = found.get();
+            own.is_some_and(|own| own == Own::Instruction(stands + 1) || own.version() <= stands)
+        };
+        match standing(&path, &taken) {
+            Ok(_) => {}
+            Err(FormatError::Stands { .. }) => {
+                let problem = match found.get() {
+                    Some(own) => format!(
+                        "it is the request's own file of version {}, above the set's {stands}, \
+                         as a raise behind the export leaves it; the set can be behind",
+                        own.version()
+                    ),
+                    None => format!(
+                        "it is not the request's own file for the holder {name} under version \
+                         {stands} or a lower one, whole as the runtime laid it; a laying for \
+                         {name} behind a resume would fail for good over it"
+                    ),
+                };
+                return Err(fault(&path, problem));
+            }
+            Err(e) => return Err(shown(&e.to_string())),
+        }
+    }
+    let hold = request.hold();
+    linked(hold.parent().unwrap_or(&hold))?;
+    let problem = match Hold::read(&hold) {
+        Hold::Of(id) if id != request.id() => format!("request {id} holds the result's path"),
+        Hold::Unread => "an entry that is no hold of this request stands there".to_owned(),
+        _ => return Ok(()),
+    };
+    let ends = "the resumed update would lay, apply and write nothing over it";
+    Err(fault(&hold, format!("{problem}; {ends}")))
+}
+
+/// Whether `text` ends as each instruction that the runtime lays for an attempt does, in this
+/// build and in the releases ahead of it: with a line feed behind its one line `- authority: <n>`,
+/// the last item of its list. No proper prefix of such a text does, since no other line of it
+/// begins as that item and each value of the list is one line.
+fn whole_attempt(text: &str) -> bool {
+    let item = |line: &&str| line.starts_with("- authority: ");
+    let last = |body: &str| body.rsplit('\n').next().and_then(stated_authority);
+    text.strip_suffix('\n').and_then(last).is_some() && text.lines().filter(item).count() == 1
 }
 
 /// One line for each instruction in the duty's two trees beside its result that states an
@@ -458,8 +536,16 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
 /// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. It can
 /// be another id's where the directory folds case: its item `- request: ` tells it, and it is
-/// passed over. A tree or a file that does not stand is passed over, and one that [`instruction`]
-/// does not read is the error.
+/// passed over. A tree or a holder's file that does not stand is passed over, and one that
+/// [`instruction`] does not read is the error. An attempt's instruction that is not whole, by
+/// [`whole_attempt`], gives a line as well, whatever number stands in it: a copy cut short states
+/// a lower version than the file was laid under, or none. So does one that does not stand while
+/// its attempt's directory does, as a carry that ended ahead of the file leaves it. A holder's
+/// file that states no version is passed over. The pass over another id's file stands ahead of
+/// the line of a file that is not whole. In such a file the item counts where a line feed ends its
+/// line, so a copy cut inside an id names none: where the item reads and names another id, the
+/// file is another duty's and is passed over, and where it does not read or names this id, the
+/// file gives its line.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -482,19 +568,39 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
             };
             let (text, written) = match instruction(&file) {
                 Ok(read) => read,
+                Err(e) if e.kind() == NotFound && !holders && entry.path().is_dir() => {
+                    let problem = "it does not stand, while its attempt's directory does; the \
+                                   version that the attempt was made under is not read, so the \
+                                   set can be behind";
+                    stated_above.push((entry.file_name(), fault(&file, problem)));
+                    continue;
+                }
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
                 Err(e) => return Err(fault(&file, e)),
             };
             let text = String::from_utf8_lossy(&text);
-            let Some(stated) = stated_authority(&text).filter(|stated| *stated > stands) else {
-                continue;
+            let whole = holders || whole_attempt(&text);
+            let read = match whole {
+                true => &*text,
+                false => text.rsplit_once('\n').map_or("", |(ended, _)| ended),
             };
-            let item = text
+            let item = read
                 .lines()
                 .find_map(|line| line.strip_prefix("- request: "));
             if item.is_some_and(|id| id != request.id() && check_id("request", id).is_ok()) {
                 continue;
             }
+            if !whole {
+                let problem = "it does not end with its one line `- authority: <n>` and a line \
+                               feed, as each instruction that the runtime lays for an attempt \
+                               does; the version it was laid under is not read from it, so the \
+                               set can be behind";
+                stated_above.push((entry.file_name(), fault(&file, problem)));
+                continue;
+            }
+            let Some(stated) = stated_authority(&text).filter(|stated| *stated > stands) else {
+                continue;
+            };
             let (written, accepted) = (rfc3339(written), rfc3339(record.accepted_at()));
             let holder = match holders {
                 true => format!(", for the holder {}", entry.file_name().display()),

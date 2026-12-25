@@ -419,7 +419,7 @@ async fn a_refused_answer_stays(id: &'static str, over: bool, transfer: bool) {
     let duty = if over { 10 } else { 60 };
     let mut course = Course::start(id, duty, 90, head()).await;
     let answered = course.case.answer(id, "lin", course.until).await;
-    assert!(answered.success(), "answer ended with {answered}");
+    assert_eq!(answered.code(), Some(1), "answer ended with {answered}");
     let ahead = course.rests(WorkflowExecutionSignaled, 1).await;
     let between = course.told().await;
     assert_eq!(between["answers"][0]["reason"], "the duty is ada's");
