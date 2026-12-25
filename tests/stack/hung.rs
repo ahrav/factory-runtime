@@ -190,12 +190,12 @@ async fn as_many_hung_applications_as_the_worker_takes_are_each_stopped_at_the_l
 /// at once. It says at once that it stops, waits for every command, each of which it stops at
 /// its limit, and ends at status 0 with no process of any command's group left, 45 seconds
 /// behind the signal at the earliest and inside [`SPARE`] of 60 seconds from the last start;
-/// behind the line of its stop it wrote one line for each stopped application and no other. A
-/// second worker then reads each target, closes each update and replies `failed` at
-/// `application`: no second application started, no target changed, and each `request` ends at
-/// status 1. The close's install and read each have 5 seconds, so a result may state `unread`.
-/// Rejects a worker that ends a grace behind its signal over the commands it runs, which then
-/// run on with no limit, and one that stops its commands at the signal.
+/// behind the line of its stop it wrote one line for each stopped application, the line of its
+/// end, and no other. A second worker then reads each target, closes each update and replies
+/// `failed` at `application`: no second application started, no target changed, and each
+/// `request` ends at status 1. The close's install and read each have 5 seconds, so a result
+/// may state `unread`. Rejects a worker that ends a grace behind its signal over the commands
+/// it runs, which then run on with no limit, and one that stops its commands at the signal.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_stopped_over_as_many_hung_applications_ends_behind_their_limit() {
@@ -212,13 +212,14 @@ async fn a_worker_stopped_over_as_many_hung_applications_ends_behind_their_limit
     assert!(!early, "the worker ended {waited:?} behind its signal");
     let said = case.log("worker");
     let stops = format!("{}{STOPS}", serves(&case));
-    assert!(said.starts_with(&stops), "{said}");
+    let framed = said.starts_with(&stops) && said.ends_with(HAS_ENDED);
+    assert!(framed, "{said}");
     let stopped = |id: &&String| {
         let line = format!("factory-runtime: request {id}: apply failed at attempt 1: ");
         said.lines().skip(2).any(|said| said.starts_with(&line))
     };
     let told = ids.iter().filter(stopped).count();
-    assert_eq!([said.lines().count() - 2, told], [FULL, FULL], "{said}");
+    assert_eq!([said.lines().count() - 3, told], [FULL, FULL], "{said}");
 
     drop(worker);
     case.start_worker();
