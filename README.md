@@ -1499,7 +1499,8 @@ the new version fences and what a result says.
    file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
    there for the two paths that the worker adds to each. Behind them it names the holders file by the
    path that the worker was given, or says that it was given none, so the lines of a namespace's
-   workers show one that differs. Where a start would find no program of a command, the worker says so
+   workers show one that differs. Where a start would find no program of a command, by its path or,
+   where `PATH` is set, by its name, the worker says so
    in a line of its own behind that one, `the worker cannot start the program ...`, and serves on:
    each run of that command fails until the program stands.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id

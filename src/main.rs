@@ -555,8 +555,9 @@ fn resolves(file: Option<&Path>) -> String {
 
 /// The worker's line at its start for the command of `flag` whose program `program` it finds at
 /// no place where a start would look, `path` being the worker's `PATH`: at the program's own path
-/// where it holds a `/`, else in each directory of `PATH`, or of the C library's default where it
-/// is unset. None where a file stands there that the worker may execute. The look changes nothing:
+/// where it holds a `/`, else in each directory of `PATH`. None where a file stands there that the
+/// worker may execute, and none for a word with no `/` where `PATH` is unset, since the start then
+/// searches directories that the C library alone names. The look changes nothing:
 /// each attempt's own start decides.
 fn unstartable(flag: &str, program: &str, path: Option<&OsStr>) -> Option<String> {
     let startable = |file: &Path| {
@@ -566,8 +567,7 @@ fn unstartable(flag: &str, program: &str, path: Option<&OsStr>) -> Option<String
     let (found, place) = if program.contains('/') {
         (startable(Path::new(program)), "at that path")
     } else {
-        let path = path.unwrap_or(OsStr::new("/bin:/usr/bin"));
-        let found = std::env::split_paths(path).any(|dir| startable(&dir.join(program)));
+        let found = std::env::split_paths(path?).any(|dir| startable(&dir.join(program)));
         (found, "of that name in a directory of its PATH")
     };
     (!found).then(|| {
@@ -5491,7 +5491,8 @@ mod tests {
     /// each line by hand from the contract's part 6. It finds none for a name that no directory of
     /// `PATH` holds, for a path that names no file, for one that names a directory and for a file
     /// with no execute bit; it finds a program in a later directory of `PATH` behind an entry of
-    /// that name that is none, and one by its path. Rejects a worker with no word of a program
+    /// that name that is none, and one by its path; and with `PATH` unset it says nothing of a name
+    /// alone. Rejects a worker with no word of a program
     /// that does not stand, and a look that ends at the first directory or takes a directory.
     #[test]
     fn a_program_that_no_start_would_find_is_told_at_the_workers_start() {
@@ -5509,6 +5510,7 @@ mod tests {
         let at = |name: &str| dir.join(name).display().to_string();
         assert_eq!(look("apply-tool"), None);
         assert_eq!(look(&at("later/apply-tool")), None);
+        assert_eq!(unstartable("--apply", "aply-tool", None), None);
         for name in ["aply-tool", "plain"] {
             let line = format!(
                 "the worker cannot start the program `{name}` of --apply: it finds no file of \
