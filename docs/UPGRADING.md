@@ -412,9 +412,7 @@ contract.
 ## From v0.1.0 to v0.2.0 and back
 
 `v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
-so "a later build" and "this build" read as `v0.2.0` here. Behind `v0.2.0` these changes landed, which
-this document or REPLAY-BREAKS.md names and which `v0.2.0` does not hold: issue 297, the worker's new
-lines. No update crosses between the two
+so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
 is left open across the move waits past its deadlines until a worker of its own release runs again.
@@ -469,7 +467,8 @@ round of the adapter over an open update takes the profile of the release whose 
 
 Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
 `v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
-entry told under another spelling (issue 186).
+entry told under another spelling (issue 186); the worker's lines at its start, stop and end (issue
+297).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
@@ -543,10 +542,10 @@ From the present build to the next one:
    until the move back. The status is its launcher's to read. This build's worker writes one line at
    the signal; at a failed end, its own and not a script's, it writes
    `factory-runtime: the worker stopped: <cause>` and ends at status 1. At a clean end the worker of
-   `v0.2.0` writes none; one that holds issue 297's change, which stands on `main` behind the tag
-   `v0.2.0` and in no release, writes `factory-runtime: the worker has ended, at status 0: its polls
-   are ended and each command it started has ended`, which says nothing of a script that its runner
-   lost, whose attempt's own line names it. A line can be lost, so the
+   `v0.2.0` and of `v0.2.1` writes none; one that holds issue 297's change, which stands on `main`
+   behind the tag `v0.2.1` and in no release, writes `factory-runtime: the worker has ended, at
+   status 0: its polls are ended and each command it started has ended`, which says nothing of a
+   script that its runner lost, whose attempt's own line names it. A line can be lost, so the
    status is the sign. A worker started in a session of its own,
    with nothing that waits for it, leaves its status with nobody: the factory sees that the
    process is gone, and reads how it ended in the line of its end, where one was written. The
@@ -683,10 +682,10 @@ be such a cause. On the updates' queue, the first `record` or `export` whose que
 build's worker for a workflow run of a type that the build does not hold, once that run's first task
 has completed, ends the process at status 1 with the line
 `factory-runtime: the worker stopped: workflow activation processing failed`. Behind issue 297's
-change, which `v0.2.0` does not hold (step 3), that line names the run: `factory-runtime: the worker
-stopped: a read reached run <run id>, whose workflow this build cannot create; a worker of the build
-that started that run serves it, and the engine names the run's workflow and type: workflow activation
-processing failed`. On the allocation's
+change, which `v0.2.0` and `v0.2.1` do not hold (step 3), that line names the run:
+`factory-runtime: the worker stopped: a read reached run <run id>, whose workflow this build cannot
+create; a worker of the build that started that run serves it, and the engine names the run's
+workflow and type: workflow activation processing failed`. On the allocation's
 queue the worker says that it serves the allocation no longer and goes on with its duties. A
 `transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
 worker. Each script
