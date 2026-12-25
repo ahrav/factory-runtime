@@ -370,7 +370,7 @@ says so where a higher version stood laid for the request when the run began (pa
 other case the line reads as any other answer's, as where the duty had moved and nothing of the new
 version was laid yet. That the server took an answer is no verdict on it: the update's record lists
 each answer that counted and the last few that it refused in a holder's name, each with its reason
-(part 7 says when a read of it is unsafe), and the result of an update
+(part 7 says which read of it can show a verdict that no task gave), and the result of an update
 that has ended names whose answer counted and no answer that was refused.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
@@ -437,20 +437,16 @@ instruction nobody answers goes to the successor at its deadline, and the update
 The two commands that it does not call are commands of the contract (part 6 there).
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
-worker of the namespace returns it, with each answer the update read and whether it counted. At
-the release `v0.1.0` a read of the record is unsafe whenever the server hands it to a worker while
-no task of that update is pending or running, with a worker serving or with none: the worker
-hands the events that reached the update since its last task to the workflow's code, in a pass of
-its own, at that earlier task's time, and with a kept run, which the release's worker has, the next
-task sends the commands of that pass. An answer or a timer's end among them is so judged at an
-earlier task's time (the release's notes, item 122, and `docs/decisions/122-no-kept-run.md`). The
-decision gives the costs with a kept run: a read under way behind a killed worker let the owner's
-answer that the server took ahead of the duty's deadline count in a task behind it, started the
-duty's timer again so that the update never ended, and left histories that no worker replays. The
-notes have a reader start a worker and let it take its first task before it reads the record of an
-open update. That care does not make a later read safe: once that task has ended and no task of
-the update is pending or running, a read is still unsafe. The read that makes no pass of its own
-is one that the server hands over while a task of the update is pending: it travels on that task. A
+worker of the namespace returns it, with each answer the update read and whether it counted. A
+read that the server hands to a worker while no task of that update is pending or running is
+answered in a pass of its own, at an earlier task's time (part 11 of the contract): it can show an
+answer or a deadline's end that reached the update behind its last task as no task judges it, such
+as the owner's answer `counted` where the task that reads it refuses it. Such a read settles
+nothing and changes nothing of the update, since the release's worker keeps no run between tasks
+(`docs/decisions/122-no-kept-run.md`): the update's tasks judge each event at their own times, and
+a read behind them states what they left. So a factory reads the record of an open update once a
+worker serves and has taken the update's task, and takes no verdict from a read that was under way
+with no worker. A
 factory that asks only how an update ended needs neither: it reads the result, or the engine where
 an update ended with none (part 4).
 
