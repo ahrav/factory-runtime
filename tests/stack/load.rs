@@ -73,7 +73,14 @@ pub(super) async fn far_moved(case: &Case, moves: u64) -> Instant {
 pub(super) async fn kept_answers(case: &Case, id: &str, moves: u64, until: Instant) {
     for n in 1..moves {
         for _ in 0..4 {
-            let sent = workflow::answer(&case.client, id, holder(n), Some(u64::MAX)).await;
+            let sent = workflow::answer(
+                &case.client,
+                id,
+                holder(n),
+                Some(u64::MAX),
+                workflow::token(),
+            )
+            .await;
             sent.expect("the server takes the answer");
         }
     }
@@ -161,7 +168,7 @@ async fn a_read_out_on_the_task_of_the_owners_answer_leaves_the_update_to_comple
     case.instruction(id, &holder(moves), until).await;
     driver::stop_idle_worker(&mut case, id, until).await;
     kept_answers(&case, id, moves, until).await;
-    case.answer_as(id, &holder(moves), moves + 2, until).await;
+    case.send_answer(id, &holder(moves), Some(moves + 2)).await;
     let left = left_out(&case, 1_072_294, 166);
     let standing = Some("an earlier record\n");
     let of = (id, moves);
@@ -190,7 +197,7 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_answer_leaves_the_update_
     let (_, deadline) = case.deadlines();
     let until = far_moved(&case, moves).await + deadline;
     kept_answers(&case, id, moves, until).await;
-    case.answer_as(id, &holder(moves), moves + 1, until).await;
+    case.send_answer(id, &holder(moves), Some(moves + 1)).await;
     let left = left_out(&case, 1_086_570, 503);
     trimmed_read(&mut case, (id, moves), left, "refused", None, until).await;
     case.instruction(id, &holder(moves), until).await;
@@ -216,7 +223,7 @@ async fn a_read_out_on_the_first_task_beside_a_waiting_transfer_is_given() {
     let (mut request, started, _) = case.request();
     let until = started + deadline;
     case.accepted(id, until).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     let mut transfer = case.transfer(id, "kai", 1);
     let args = ["record", "--request", id, "--out", "record.json"];
     let mut reader = case.start("record", &args);

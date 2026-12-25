@@ -22,8 +22,22 @@ impl Case {
         drop(self.worker.take().expect("the case's worker"));
     }
 
-    /// Runs `answer` once in the name `name`, naming `authority`, and holds that it ends at 0.
+    /// Runs `answer` once in the name `name`, naming `authority`, and holds that it counted: it
+    /// ends at 0.
     pub(super) async fn answer_as(&self, id: &str, name: &str, authority: u64, until: Instant) {
+        let status = self.answer_under(id, name, authority, until).await;
+        assert!(status.success(), "answer --as {name} ended with {status}");
+    }
+
+    /// Runs `answer` once in the name `name`, naming `authority`, and returns how it ended, as
+    /// [`Case::answer`] does.
+    pub(super) async fn answer_under(
+        &self,
+        id: &str,
+        name: &str,
+        authority: u64,
+        until: Instant,
+    ) -> ExitStatus {
         let authority = authority.to_string();
         let args = [
             "answer",
@@ -34,11 +48,9 @@ impl Case {
             "--authority",
             &authority,
         ];
-        let status = self
-            .start(&format!("answer-{name}"), &args)
+        self.start(&format!("answer-{name}"), &args)
             .wait(until)
-            .await;
-        assert!(status.success(), "answer --as {name} ended with {status}");
+            .await
     }
 
     /// Starts `transfer` of the request `id` to `to` expecting `expect`; its standard output goes
@@ -198,11 +210,12 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     );
 }
 
-/// A made applier that appends the request's line with no look at the target, two seconds
-/// behind its start (the made delay that keeps the update open behind a second answer), and
-/// writes its evidence.
+/// A made applier that appends the request's line with no look at the target, once the case wrote the
+/// file `second` behind the second answer, which so meets an open update however long its command
+/// takes, or 20 seconds behind its start, and writes its evidence.
 const BLIND_APPLIER: &str = "#!/bin/sh
-sleep 2
+n=0
+while [ ! -e second ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
 field() { sed -n \"s/^- $1: //p\" \"$2\" | head -n 1; }
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
     >>\"$(field target \"$1\")/dashboard.md\"
@@ -210,9 +223,10 @@ printf '# Application\\n\\nAppended the line.\\n' >\"$2\"
 ";
 
 /// Group 3, duplicate delivery: the owner's answer twice, the second while the update is open,
-/// over an applier that appends with no look. The line stands once, one result is written, and
-/// the record holds the first answer `counted` and the second `refused`. Rejects an application
-/// for each answer.
+/// over an applier that appends with no look. The line stands once, one result is written, the
+/// record holds the first answer `counted` and the second `refused`, and the second command ends at
+/// 1 with the word `same`. Rejects an application for each answer, and a command that takes the
+/// first answer's entry for its own.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_same_answer_twice_applies_the_change_once() {
@@ -224,7 +238,16 @@ async fn the_same_answer_twice_applies_the_change_once() {
 
     case.instruction(id, "ada", until).await;
     case.answer_as(id, "ada", 1, until).await;
-    case.answer_as(id, "ada", 1, until).await;
+    let second = case.answer_under(id, "ada", 1, until).await;
+    assert_eq!(second.code(), Some(1));
+    let same = format!(
+        "factory-runtime: request {id}: same: the answer of ada did not count in the namespace {} \
+         of the server at {}: an answer counted already; nothing is owed\n",
+        case.namespace,
+        address()
+    );
+    assert_eq!(case.log("answer-ada"), same);
+    case.dir.write("second", "");
     let twice = |out: &Value| answers(out).len() == 2 && at_rest(out);
     let out = read_out(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
@@ -275,7 +298,7 @@ async fn a_restart_behind_the_duty_deadline_keeps_the_record_and_hands_the_duty_
     let laid = |out: &Value| out.get("instructions").is_some();
     let before = read_out(&case, id, laid, until).await;
     case.kill_worker();
-    case.answer_as(id, "ada", 1, until).await;
+    case.send_answer(id, "ada", Some(1)).await;
     assert!(
         started.elapsed() < duty,
         "the owner's answer went out behind the duty's deadline"
@@ -343,7 +366,7 @@ async fn an_answer_judged_ahead_of_a_stop_keeps_its_moment_behind_a_new_workers_
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    assert!(case.answer(id, "lin", until).await.success());
+    assert_eq!(case.answer(id, "lin", until).await.code(), Some(1));
     let judged = |out: &Value| answers(out).len() == 1 && at_rest(out);
     let ahead = read_out(&case, id, judged, until).await;
     assert_eq!(answers(&ahead), [("lin".to_owned(), "refused".to_owned())]);
@@ -427,13 +450,13 @@ async fn one_task(case: &mut Case, id: &str, way: Way, far: Instant) -> Value {
         .count();
     let mut transfer = match way {
         Way::AnswerFirst => {
-            case.answer_as(id, "ada", 1, far).await;
+            case.send_answer(id, "ada", Some(1)).await;
             case.transfer(id, "kai", 1)
         }
         Way::TransferFirst => {
             let transfer = case.transfer(id, "kai", 1);
             tokio::time::sleep(FIRST).await;
-            case.answer_as(id, "ada", 1, far).await;
+            case.send_answer(id, "ada", Some(1)).await;
             transfer
         }
         Way::Duty | Way::Both => case.transfer(id, "kai", 1),
@@ -1187,7 +1210,7 @@ async fn beside_the_applications_end(id: &str, first: First) {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.answer_as(id, "ada", 1, until).await;
+    case.send_answer(id, "ada", Some(1)).await;
     case.reached(id, EventType::ActivityTaskScheduled, 2, until)
         .await;
     drop(workflows);
@@ -1281,7 +1304,7 @@ async fn laying_in_one_task_with(id: &str, beside: Beside) -> (Case, Value, Opti
         .await;
     let transfer = match beside {
         Beside::Answer => {
-            case.answer_as(id, "ada", 1, until).await;
+            case.send_answer(id, "ada", Some(1)).await;
             None
         }
         Beside::Transfer => {
