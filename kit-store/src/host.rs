@@ -644,18 +644,30 @@ fn starts(program: &Path) -> bool {
 /// ends with the timer running.
 pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     config.channel.check()?;
-    // A directory with other contents is someone's own.
-    let strange = fs::read_dir(top.path()).ok().and_then(|mut all| {
-        all.find_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-    });
-    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
-    if let (None, Some(name)) = (&standing, strange) {
-        if name != "pass.lock" {
-            return Err(format!(
-                "{}: it is no store and holds {name}; name another place",
-                top.path().display()
-            ));
+    // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
+    // work makes its lock first, so what it has laid by then is judged behind that lock.
+    let strange = || {
+        let all = fs::read_dir(top.path()).ok()?;
+        all.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|name| name != "pass.lock")
+    };
+    let foreign = |name: String| {
+        Err(format!(
+            "{}: it is no store and holds {name}; name another place",
+            top.path().display()
+        ))
+    };
+    if let Some(name) = strange() {
+        if !top.at("pass.lock").exists() && !top.at("config.json").exists() {
+            return foreign(name);
         }
+    }
+    files::directory(top.path())?;
+    let _turn = top.turn()?;
+    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
+    if let (None, Some(name)) = (&standing, strange()) {
+        return foreign(name);
     }
     if standing.is_some_and(|c| c.units != config.units) {
         return Err("the store that stands has the other choice on units; remove it first".into());
@@ -669,8 +681,6 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
             ));
         }
     }
-    files::directory(top.path())?;
-    let _turn = top.turn()?;
     for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
     }
