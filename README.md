@@ -153,18 +153,49 @@ as container PID 1, with the worker as its child; forward the stop to the worker
 ships no unit file. A room whose run fails stops the other rooms and the worker of the activities
 at once, as a signal does: the process waits for the scripts it runs, reports them and ends at
 status 1 with the failure's line, and an application handed out in that moment can be lost as at a
-signal (below), its update then failed with no applier run. Where the worker of the activities fails
-itself, as over polls that the server refuses, by a status such as PERMISSION_DENIED, past the 60
-seconds for which the SDK sends each again, the process ends so behind that worker's open
-activities. Until then the rooms serve on, and what they schedule waits for another worker, but for
-an attempt that a poll out at the failure still takes, which nothing runs (issue 247 tracks the
-repair of that loss, and
-`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` in
-`tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
-race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
-engine, so one that has started no script can start it behind its update's end, inside its own 60
-seconds, where the look at the result's path lets it ("Attempts, the close and a rerun"). A worker
-that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+signal (below), its update then failed with no applier run. While it serves, the worker of the
+activities does not fail over polls for activities that the server refuses. By a status that
+the SDK does not mark, such as PERMISSION_DENIED, the SDK's client sends the poll again 10
+seconds behind each refusal that reaches it up to 60 seconds behind that poll's first, so a
+refusal at 59 seconds is followed by a send at 69; the first refusal later than those 60 goes
+to the SDK's poller, which keeps the error to itself and polls anew behind a pause of its own,
+at most 10 seconds with a spread of a fifth, for as long as the server refuses. By
+RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the SDK marks for its scaling of
+polls, the client sends no poll again, and the poller pauses and polls anew. An error that the
+client retries inside itself, such as UNAVAILABLE, reaches the poller at no time (below).
+A worker whose polls are refused
+neither ends by itself nor says a line of the refusal. `updates` shows the work that waits, an
+item with `taken` false whose `at` has passed ("Every open update in one read", item 6), and
+names neither a worker nor a cause. Meanwhile its rooms serve on, what they schedule waits for a
+worker that polls, and once the server takes the polls again the worker runs what waits, with no
+restart (issue 247: the cases of `tests/stack/healed_link.rs`,
+`a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_taken_again` first, and
+the fourth case of `tests/stack/failed_room.rs`). This holds of the polls for activities alone:
+a room's polls keep the SDK's own behavior for the namespace, and where that hands a room the
+error of a refused poll, the room's run fails as above; no case refuses a room's polls. Where
+the server refuses the worker's heartbeats and reports as well, as behind a cut link, a script
+that ends is reported to no one, the engine ends its attempt at the attempt's timeout, and an
+open action hears no word of the engine, so one that has started no script can start it behind
+its update's end, where the look at the result's path lets it: its last check stood inside its
+own 60 seconds, and the making and the syncs
+behind that check can carry the script's start past them ("Attempts, the close and a rerun").
+A stop is the exception, in two courses. Behind a SIGTERM, SIGINT or SIGHUP the SDK hands the
+worker the error of the first poll, refused by a status that it does not mark, that its client
+hands on, and at once that of one that stands in its pause: the run of the activities ends
+there, and the process, which reports the first error of its workers' runs, ends at status 1
+with the line of the failed polls once the scripts it runs have ended. A poll refused by one
+of the three marked statuses hands no error over, and a worker with such polls alone drains and
+ends at status 0. Behind the stop that a failed room brings, the run of the activities ends by
+such an error or by its drain, and the first error is the room's either way: the process ends
+at status 1 with the room's line. With the server's key (below) a refused poll in the SDK's
+hands at the stop is sent again until the client hands it on; without the key the SDK races
+such a poll against an interrupt of its own, which its variable
+`TEMPORAL_POLL_SHUTDOWN_INTERRUPT_WAIT_MS` delays, so the poll can be dropped at the stop, and
+a signal's stop ends at status 0 where no failure reaches the runtime; neither end of that race is
+promised. A poll that is still sent again behind the end of the activities' run can take a task
+that is neither run nor given back, as at any stop (below), where the server takes polls again
+before the process has ended.
+A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -378,7 +409,7 @@ no command and fails. So a command starts behind its update's end only where its
 that look when the result was linked, or where no entry stands at the path of the ended update, as
 behind a termination or where its result was moved away, and then the engine's word alone stops it,
 about a second behind the end, and later where that answer is late or, as "The worker and its stop"
-has it, where the worker of the activities has failed. Where the update closed (below), the close's
+has it, where the server refuses the worker's heartbeats. Where the update closed (below), the close's
 install, where it returned, has the target refuse a late install or application, as an applier
 refuses a lower version; a late read, which states no version, changes nothing and counts for
 nothing. Where that install did not return, a result that states the target reads `unread`, a
@@ -539,7 +570,13 @@ beside the result, under any name, as one whose runs stand, since an earlier upd
 of that id would else have an owner answer for another change, and, as for `assignments` and
 `runs`, a result named `holds` or a target under `holds/`, and a result in a directory named
 `holds`, whose path is the hold of a result in the directory above, each name in any ASCII letter
-case; the contract's part 2 says which spellings that check does not tell. A more distant directory
+case; the contract's part 2 says which spellings that check does not tell. A target is judged by the
+place it reaches once each directory missing on it is made, so one through a link to `runs`, or
+itself a link to a name there, is refused while `runs` does not stand yet, and so is one whose links
+do not end. A lookup on the target's path or on the result's directory's that fails for another
+cause than that nothing stands there, as in a directory that gives no search right, refuses as well,
+with the path and the system's error, since it does not tell where the path leads. A more distant
+directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's laying, application and reply each end at once
@@ -586,7 +623,8 @@ completion of the task that schedules the activity: a few milliseconds behind th
 up to the workflow task's timeout of 10 seconds on a delayed worker, so an attempt can start that
 much behind the deadline; the deadline's timer ends the stage, at the deadline or behind it by
 the lag that a timer carries (below). Tried again: a system error on the runtime's own files, as a
-directory that takes no name for a while, and a
+directory that takes no name for a while; a failed lookup on a request's paths, but for one on the
+`target`'s, which the reply takes for no refusal; and a
 file that stands with its sync unconfirmed. Ended at once, the same at every attempt: a request
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
@@ -1148,7 +1186,8 @@ of its entries. The command sees an ACL only where the file system shows it as t
 that no such list guards. Where no `/proc` is mounted it cannot ask for one, and every replaced file
 comes back with its owner's bits alone, 600 for 644, with an ACL or none: set the group's or others'
 bits on the file behind the command where they are wanted, or mount `/proc`. It ends at status 0
-once the file stands. A link at `--out` to a file is replaced by a file with its target's bits; a
+once the file stands. A link at `--out` to a file outside the directories that the runtime writes
+beside the result (below) is replaced by a file with its target's bits; a
 link that points to nothing is not replaced, since the writer's link meets its name on each of
 three tries, and `record` ends at status 1 with nothing written; an entry
 that is no regular file is refused. `--out -` writes the record to standard output and no file,
@@ -1216,9 +1255,12 @@ lies in those directories, as where its directory has no absolute path, or lies 
 does not resolve whole, through a link that points to nothing or a directory that does not stand,
 it ends at status 1 ahead of any staging with `request <id>: invalid: <out>: not compared with the
 directories the runtime writes beside its result: <error>, and no record was written; choose a
-separate output file` and creates nothing.
-Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
-passes, its last name as given, and the names alone where the directories do not stand yet; as in
+separate output file` and creates nothing. It ends so as well where the links of `--out` or of the
+result's directory do not end, and where a lookup on either path fails for another cause than that
+nothing stands there, as in a directory that gives no search right.
+Those directories are told by `--out` resolved whole and by its directory resolved with its last name
+as given, so that neither a link in it, a link at `--out` itself nor a `..`
+passes, and by the names alone where the directories do not stand yet; as in
 `request`'s check, each of the three names in any ASCII letter case.
 The result's directory is told by its identity, so also under another spelling of it, as on a
 directory that folds case, and through a second mount of it that shows the same device; the names
@@ -1643,7 +1685,7 @@ the new version fences and what a result says.
      applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
      hour a `request` that still waits ends at status 3, and an action behind that point stays done
      at the target, while the new run's record does not hold it.
-9. **A server that lasts.** `./check.sh serve` keeps its stack for one run. For a server that lasts
+9. **A server that lasts.** `./check.sh stack` keeps its stack for one run. For a server that lasts
    on one host, `stack/keep.sh` makes one directory with the pinned server, a PostgreSQL cluster of
    its own that syncs its writes, a password file and the ports, all on the loopback address:
 
@@ -1930,7 +1972,8 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-builds the head's base commit beside the head, starts the pinned Temporal server on a
+builds the head's base commit beside the head, replays the walks of the two builds under each
+other, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
 that carries an update across the two builds both ways and the two schedules of the two
 transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
@@ -1952,9 +1995,11 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
-Hosted CI runs all of this on each pull request and on each commit of `main`
+Hosted CI runs all of this on Linux arm64 for each pull request. For `main` it runs rustfmt and clippy on
+arm64 and the rest on arm64 and amd64, and of the commits that wait there the newest gets the run
 (`.github/workflows/checks.yml`). The three checks and `./check.sh cases` are together what
-`./check.sh` runs, and the workflow runs them as separate jobs at the same time. With the one word
+`./check.sh` runs, and the workflow splits them over jobs that run side by side. There the package
+`factory-runtime` is built unoptimized, except for the two long walks. With the one word
 `cases` the command passes over the three plain checks and does the rest. The job `checks` passes only
 where every other job passed. `.github/merge.sh NUMBER` merges a pull request where that job and every
 other check on its exact head are green at that moment, and refuses any other.
@@ -2129,6 +2174,7 @@ The prerequisites of `./check.sh`:
   - `find` (findutils; the command finds the server's listener by it, and the example's applier a
     stopped run's stage files);
   - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
+  - `diff` (diffutils; the script of two builds shows by it where two records' read-outs differ);
   - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
     another directory; the plain tests use it);
   - the other programs of GNU coreutils that the command and the example call;
@@ -2163,12 +2209,12 @@ uses:
   command gets its program. The word `stack` and `./bench.sh` make none.
 
 The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
-on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+on arm64 for a pull request and on both for `main`, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
-The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
+The package's version, `0.2.1`, names the release `v0.2.1`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.1.md](release/notes/v0.2.1.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2179,7 +2225,7 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+the worker's holders file stands in every release, and `export`, `next`, `resume` and the
 checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
 `allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,

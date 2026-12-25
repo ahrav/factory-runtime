@@ -64,6 +64,7 @@ use temporalio_common::ActivityDefinition;
 use temporalio_common::WorkflowDefinition;
 use temporalio_sdk::error::WorkerRunError;
 use temporalio_sdk::runtime::worker_tuner::{FixedSizeSlotSupplier, TunerHolder};
+use temporalio_sdk::runtime::{AutoscalingOptions, PollerBehavior};
 use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 use tokio::signal::unix::{signal, Signal, SignalKind};
 
@@ -474,6 +475,23 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         .register_activities(Activities::new(apply, verify, holders))
         // An activity heartbeats each interval, and the worker sends each heartbeat in that time.
         .max_heartbeat_throttle_interval(HEARTBEAT_INTERVAL)
+        // Under this behavior the library keeps the error of a poll that the server refuses to
+        // itself while the worker serves, and polls again behind a pause of up to 12 seconds:
+        // the run of this worker does not fail over refused polls, and a poll that the server
+        // takes again brings its task to code that runs it (issue #247). A stop is the
+        // exception, for a refusal by a status that the library does not mark, such as
+        // PERMISSION_DENIED: such a poll that ends behind the stop, or that stands in its pause
+        // at it, hands its error over, and the run of this worker ends there. A refusal by
+        // RESOURCE_EXHAUSTED, CANCELLED or DEADLINE_EXCEEDED, which the library marks for its
+        // scaling of polls, is handed over at no time, and an error that the client retries
+        // inside itself, such as UNAVAILABLE, does not reach the poller.
+        .activity_task_poller_behavior(PollerBehavior::Autoscaling(
+            AutoscalingOptions::builder()
+                .minimum(1)
+                .maximum(5)
+                .initial(5)
+                .build(),
+        ))
         .deployment_options(options.deployment_options.clone())
         .tuner(
             TunerHolder::builder()
