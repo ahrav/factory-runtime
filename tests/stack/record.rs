@@ -20,8 +20,8 @@ use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
 use temporalio_common::protos::temporal::api::failure::v1::failure::FailureInfo;
 
-/// The record's fields in the order of the parent's table (D1).
-const FIELDS: [&str; 14] = [
+/// The record's fields in the order of the contract's table (part 11).
+const FIELDS: [&str; 15] = [
     "version",
     "request",
     "accepted_at",
@@ -34,6 +34,7 @@ const FIELDS: [&str; 14] = [
     "open",
     "instructions",
     "answers",
+    "refused",
     "actions",
     "result",
 ];
@@ -110,6 +111,14 @@ fn instruction(case: &Case, out: &Value, (name, version): (&str, u64), id: &str)
     assert!(file.is_file(), "the instruction's file does not stand");
 }
 
+/// The due moment of the timer of `deadline` that the read-out holds open.
+fn due<'a>(out: &'a Value, deadline: &str) -> &'a str {
+    let open = out["open"].as_array().expect("what is open");
+    let timer = open.iter().find(|item| item["deadline"] == deadline);
+    let due = &timer.expect("the deadline's timer")["due"];
+    due.as_str().expect("a moment")
+}
+
 /// The SHA-256 of the file `path`, as `sha256sum` gives it.
 pub(super) fn sha256(path: &Path) -> String {
     let sum = Command::new("sha256sum")
@@ -163,7 +172,11 @@ async fn carried(case: &Case, id: &str) -> Vec<Value> {
 /// Holds that the last line of `record` names its conflict with the result of `id` and the next
 /// step, a separate output.
 fn names_the_result(case: &Case, id: &str) {
-    refused(case, &format!("--out names the result of request {id}"));
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let said = log.lines().last().unwrap_or_default();
+    let opens = format!("factory-runtime: request {id}: invalid: ");
+    assert!(said.starts_with(&opens), "{log}");
+    refused(case, ": --out names its result, and no record was written");
 }
 
 /// Holds that the last line of `record` names `conflict` and the next step, a separate output.
@@ -177,6 +190,10 @@ fn refused(case: &Case, conflict: &str) {
 }
 
 /// The owner stays silent to the duty's deadline, and the successor's answer brings the result.
+/// The owner's instruction states the due moments of both timers as the record reads them out, and
+/// the successor's the request's alone. Once the successor's instruction is laid, the owner's file
+/// is the notice of version 2 and holds no command that answers. Rejects a moment counted from the
+/// task and not from the acceptance, and a handoff that leaves the owner its command (issue 156).
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_result() {
@@ -200,6 +217,17 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     ]);
     assert_eq!(owner["versions"], versions);
     instruction(&case, &owner, ("ada", 1), id);
+    let text = |name: &str| {
+        let file = case.path(&format!("assignments/{name}/{id}.md"));
+        fs::read_to_string(file).expect("the holder's file")
+    };
+    let moments = format!(
+        "\n- answer by: {}, behind which the duty goes to lin\n- the update ends: {}\n",
+        due(&owner, "duty"),
+        due(&owner, "request")
+    );
+    let owners = text("ada");
+    assert!(owners.contains(&moments), "{moments} is not in {owners}");
     let file = case.path("request.json");
     assert_eq!(
         owner["request"]["path"],
@@ -213,11 +241,11 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     // record's own clock.
     let handed = |out: &Value| laid(out, "lin");
     let successor = read_out(&case, id, handed, until).await;
-    let due = rfc3339(case.accepted(id, until).await + duty);
+    let handoff_due = rfc3339(case.accepted(id, until).await + duty);
     let moment = successor["versions"][1]["at"].as_str().expect("a moment");
     assert!(
-        moment >= due.as_str(),
-        "handed on at {moment}, due at {due}"
+        moment >= handoff_due.as_str(),
+        "handed on at {moment}, due at {handoff_due}"
     );
     assert_eq!(successor["holder"], "lin");
     assert_eq!(successor["state"], "held");
@@ -250,6 +278,16 @@ async fn the_record_reads_out_the_acting_state_during_the_update_and_behind_its_
     assert!(evidence.is_file(), "{} does not stand", evidence.display());
     instruction(&case, &successor, ("ada", 1), id);
     instruction(&case, &successor, ("lin", 2), id);
+    let given = text("ada");
+    let moved = given.contains("\n- moved to version: 2\n");
+    assert!(
+        moved && !given.contains("factory-runtime answer"),
+        "{given}"
+    );
+    let ends = format!("\n- the update ends: {}\n", due(&successor, "request"));
+    let successors = text("lin");
+    let binds = successors.contains("- answer by: ");
+    assert!(successors.contains(&ends) && !binds, "{successors}");
     let awaited = serde_json::json!({ "kind": "answer", "name": "lin" });
     let open = successor["open"].as_array().expect("what is open");
     assert!(open.contains(&awaited), "{successor}");
@@ -387,8 +425,12 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     let standing = held(&file);
     std::os::unix::fs::symlink("assignments", case.path("trees")).expect("link the trees");
     std::os::unix::fs::symlink("runs/end.json", case.path("end")).expect("link into runs");
-    let conflict =
-        format!("--out lies in a directory the runtime writes beside the result of request {id}");
+    let conflict = |out: &str| {
+        format!(
+            "factory-runtime: request {id}: invalid: {out}: --out lies in a directory the runtime \
+             writes beside its result, and no record was written"
+        )
+    };
     let run = format!("runs/{id}/record.json");
     assert!(
         !case.path("runs").exists(),
@@ -404,7 +446,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     ] {
         let (read, _) = case.record(id, out, until).await;
         assert_eq!(read.code(), Some(1), "record at {out}");
-        refused(&case, &format!("{out}: {conflict}"));
+        refused(&case, &conflict(out));
         assert_eq!(
             held(&file),
             standing,
@@ -431,7 +473,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         (Some(1), None),
         "status; a record in runs"
     );
-    refused(&case, &format!("{run}: {conflict}"));
+    refused(&case, &conflict(&run));
     assert_eq!(
         names(&format!("runs/{id}")),
         before,
@@ -445,7 +487,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         (Some(1), None),
         "status; a record in holds"
     );
-    refused(&case, &format!("{hold}: {conflict}"));
+    refused(&case, &conflict(&hold));
     assert_eq!(names("holds"), before, "an entry came to stand in holds");
     // A first directory that stands nowhere, outside the trees, does not resolve: no comparison.
     let gone = format!("gone/{id}.json");
@@ -453,12 +495,13 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
     let said = log.lines().last().unwrap_or_default();
     let uncompared = format!(
-        "{gone}: not compared with the directories the runtime writes \
-         beside the result of request {id}: "
+        "factory-runtime: request {id}: invalid: {gone}: not compared with the directories the \
+         runtime writes beside its result: "
     );
     assert_eq!(read.code(), Some(1), "record at {gone}");
     assert!(
-        said.contains(&uncompared) && said.ends_with("; no record was written"),
+        said.starts_with(&uncompared)
+            && said.ends_with(", and no record was written; choose a separate output file"),
         "{log}"
     );
     assert!(

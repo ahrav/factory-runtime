@@ -1,0 +1,353 @@
+//! Removes the releases that nothing needs. A release stays while a record names it, while a
+//! job that started from it runs, while any process of this account refers to its path, and for
+//! a time behind the last of these. Where one record does not read, nothing goes.
+
+use super::start::{free, lease};
+use super::{attempts, optional, publications, selection, trusted, Desired, Subscription};
+use crate::checkpoint::staging;
+use rustix::fs::{renameat_with, RenameFlags, CWD};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, Permissions};
+use std::io::{self, Error, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const TRASH: &str = "trash";
+/// The attempts of a subscription's checks that stay for a reader, each with a log of up to 16 MiB.
+const ATTEMPTS: usize = 5;
+/// An abandoned copy of an interrupted install.
+const DEBRIS_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// What one cleanup did. Each path is below the store.
+#[derive(Debug, Default, Serialize)]
+pub struct Cleaned {
+    pub removed: Vec<String>,
+    /// The releases that no record names and that stay, each with its reason.
+    pub kept: BTreeMap<String, String>,
+}
+
+fn is_digest(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+// The whole name that an install gives its unfinished copy: a dot, the digest, `.export-` and the
+// three numbers of its process, its moment and its count.
+fn is_staging(name: &str) -> bool {
+    let parts = name
+        .strip_prefix('.')
+        .and_then(|n| n.split_once(".export-"));
+    parts.is_some_and(|(digest, numbers)| {
+        let number = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+        is_digest(digest) && numbers.split('-').count() == 3 && numbers.split('-').all(number)
+    })
+}
+
+fn names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    entries
+        .map(|entry| {
+            entry?
+                .file_name()
+                .into_string()
+                .map_err(|_| Error::new(ErrorKind::InvalidData, "a name is not UTF-8"))
+        })
+        .collect()
+}
+
+// Every digest that a record of the store names. The cleanup relies on the whole of this set,
+// so one record that does not read is an error for all.
+fn named(root: &Path) -> io::Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for campaign in names(&root.join("subscriptions"))? {
+        for kit in names(&root.join("subscriptions").join(&campaign))? {
+            let key = Subscription {
+                campaign: campaign.clone(),
+                kit,
+            };
+            let blamed = |error: Error| {
+                Error::new(
+                    error.kind(),
+                    format!("{}/{}: {error}", key.campaign, key.kit),
+                )
+            };
+            let dir = key.dir(root).map_err(blamed)?;
+            let old = attempts(&dir.join("checks")).map_err(blamed)?;
+            for (_, attempt) in old.iter().rev().skip(ATTEMPTS) {
+                remove_tree(attempt).map_err(blamed)?;
+            }
+            let local = selection(&dir).map_err(blamed)?;
+            let target = optional::<Desired>(&dir.join("desired.json")).map_err(blamed)?;
+            let releases = [
+                local.installed,
+                local.active,
+                local.previous,
+                local.exercised,
+                target.map(|t| t.release),
+            ];
+            found.extend(releases.into_iter().flatten().map(|r| r.digest));
+        }
+    }
+    for name in names(root)? {
+        let Some(kit) = name
+            .strip_prefix("publication-")
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let record = publications(root, kit)
+            .map_err(|error| Error::new(error.kind(), format!("{name}: {error}")))?;
+        let releases = record.distributed.into_iter().chain(record.staged);
+        found.extend(releases.map(|r| r.digest));
+    }
+    Ok(found)
+}
+
+// The digests behind each `releases/` in a text of the kernel's. A sandbox can show the store at
+// another path, so the search takes no prefix.
+fn mentioned(text: &[u8], found: &mut BTreeSet<String>) {
+    // The dot stands where the cleanup has just moved a tree aside.
+    const MARK: &[u8] = b"releases/";
+    for (at, _) in text
+        .windows(MARK.len())
+        .enumerate()
+        .filter(|(_, w)| w.starts_with(b"releases") && matches!(w[8], b'/' | b'.'))
+    {
+        let digest = text.get(at + MARK.len()..at + MARK.len() + 64);
+        if let Some(digest) = digest.and_then(|d| std::str::from_utf8(d).ok()) {
+            if is_digest(digest) {
+                found.insert(digest.to_owned());
+            }
+        }
+    }
+}
+
+/// The digests that a running process of this account refers to: by its program, its working
+/// directory, an open or mapped file, a word of its command line or its environment.
+fn running() -> io::Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    let own = rustix::process::getuid().as_raw();
+    // This process can run from a release that its caller names in `also`.
+    let me = std::process::id().to_string();
+    for entry in fs::read_dir("/proc")? {
+        let process = entry?.path();
+        let numbered = process
+            .file_name()
+            .is_some_and(|n| n.as_bytes().iter().all(u8::is_ascii_digit));
+        if !numbered || process.ends_with(&me) || !process.metadata().is_ok_and(|m| m.uid() == own)
+        {
+            continue;
+        }
+        // A process that ends during the read, or that hides a file, gives what it can.
+        for link in ["exe", "cwd", "root"] {
+            if let Ok(to) = fs::read_link(process.join(link)) {
+                mentioned(to.as_os_str().as_bytes(), &mut found);
+            }
+        }
+        for open in fs::read_dir(process.join("fd")).into_iter().flatten() {
+            if let Some(to) = open.ok().and_then(|o| fs::read_link(o.path()).ok()) {
+                mentioned(to.as_os_str().as_bytes(), &mut found);
+            }
+        }
+        for text in ["cmdline", "environ", "maps"] {
+            if let Ok(bytes) = fs::read(process.join(text)) {
+                mentioned(&bytes, &mut found);
+            }
+        }
+    }
+    Ok(found)
+}
+
+// The time since the cleanup first saw this copy unneeded. The mark's own time holds it.
+fn unneeded_for(root: &Path, mark: &str) -> io::Result<Duration> {
+    let file = lease(root, &format!("{mark}.left"))?;
+    Ok(file
+        .metadata()?
+        .modified()?
+        .elapsed()
+        .unwrap_or(Duration::ZERO))
+}
+
+/// Puts COPY in the place of TREE in one step and leaves the replaced tree to the next cleanup.
+pub(super) fn exchange(root: &Path, copy: &Path, tree: &Path) -> io::Result<()> {
+    if tree.symlink_metadata().is_err() {
+        fs::set_permissions(copy, Permissions::from_mode(0o700))?;
+        fs::rename(copy, tree)?;
+        return fs::set_permissions(tree, Permissions::from_mode(0o500));
+    }
+    for dir in [copy, tree] {
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
+    renameat_with(CWD, copy, CWD, tree, RenameFlags::EXCHANGE)?;
+    fs::set_permissions(tree, Permissions::from_mode(0o500))?;
+    set_aside(root, copy)
+}
+
+/// Moves a damaged copy out of the way. The next cleanup removes it.
+pub(super) fn set_aside(root: &Path, tree: &Path) -> io::Result<()> {
+    let trash = root.join(TRASH);
+    // The name keeps the digest, by which the cleanup finds a job that still reads the tree.
+    let digest = tree.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("releases.{digest}");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&trash)?;
+    fs::set_permissions(tree, Permissions::from_mode(0o700))?;
+    let aside = staging(&trash.join(name)).map_err(Error::other)?;
+    fs::rename(tree, aside)
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    if path.symlink_metadata()?.is_dir() {
+        fs::set_permissions(path, Permissions::from_mode(0o700))?;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                remove_tree(&entry.path())?;
+            }
+        }
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// How long the releases that nothing needs stay.
+#[derive(Clone, Copy, Debug)]
+pub struct Keep {
+    pub after: Duration,
+    pub newest: usize,
+    pub most: usize,
+}
+
+/// Removes each release that no record, no job and no process needs and that nothing has needed
+/// for `keep.after`. The newest `keep.newest` of those stay as well, and beyond `keep.most` of them the
+/// oldest go ahead of their time. `also` holds digests that the caller needs. The caller runs one cleanup
+/// at a time.
+pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cleaned> {
+    trusted(root, false)?;
+    let mut done = Cleaned::default();
+    let trash = root.join(TRASH);
+    for name in names(&trash)? {
+        // What an interrupted cleanup left, or a damaged tree that a job may still read.
+        let mut digests = BTreeSet::new();
+        mentioned(name.as_bytes(), &mut digests);
+        let held = digests
+            .iter()
+            .any(|d| !matches!(free(root, d), Ok(Some(_))));
+        if held || !running()?.is_disjoint(&digests) {
+            done.kept.insert(
+                format!("trash/{name}"),
+                "a job still reads this replaced tree".into(),
+            );
+            continue;
+        }
+        remove_tree(&trash.join(name))?;
+    }
+    let mut needed = named(root)?;
+    needed.extend(also.iter().cloned());
+    let mut copies: Vec<(PathBuf, String)> = Vec::new();
+    for digest in names(&root.join("releases"))? {
+        copies.push((PathBuf::from("releases"), digest));
+    }
+    for kit in names(&root.join("registry"))? {
+        for digest in names(&root.join("registry").join(&kit))? {
+            copies.push((Path::new("registry").join(&kit), digest));
+        }
+    }
+    let mut due = Vec::new();
+    for (place, digest) in copies {
+        let shown = place.join(&digest).to_string_lossy().into_owned();
+        let mark = shown.replace('/', ".");
+        if !is_digest(&digest) {
+            // Any other name, a file and a link stay in place.
+            let seen = root.join(&place).join(&digest).symlink_metadata()?;
+            let old = seen.modified()?.elapsed().unwrap_or_default() > DEBRIS_AGE;
+            if is_staging(&digest) && seen.is_dir() && old {
+                remove_tree(&root.join(&place).join(&digest))?;
+                done.removed.push(shown);
+            }
+        } else if needed.contains(&digest) {
+            let left = root.join("leases").join(format!("{mark}.left"));
+            match fs::remove_file(left) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        } else {
+            due.push((unneeded_for(root, &mark)?, place, digest, shown, mark));
+        }
+    }
+    due.sort();
+    let mut spared = 0;
+    let mut in_use = None;
+    for (idle, place, digest, shown, mark) in due {
+        let path = root.join(&place).join(&digest);
+        // The held lock keeps a new start from taking the release during its removal.
+        let mut held = None;
+        if place == Path::new("releases") {
+            let lock = free(root, &digest)?;
+            let why = if lock.is_none() {
+                Some("a job that started from it runs")
+            } else {
+                if in_use.is_none() {
+                    in_use = Some(running()?);
+                }
+                let used = in_use.as_ref().is_some_and(|used| used.contains(&digest));
+                used.then_some("a process refers to it")
+            };
+            if let Some(why) = why {
+                // Its time counts from the end of its last use.
+                lease(root, &format!("{mark}.left"))?.set_modified(SystemTime::now())?;
+                done.kept.insert(shown, why.into());
+                continue;
+            }
+            held = lock;
+        }
+        // The installed copy serves every later need of the publisher's copy.
+        let doubled =
+            place != Path::new("releases") && root.join("releases").join(&digest).is_dir();
+        spared += usize::from(!doubled);
+        if !doubled && spared <= keep.newest {
+            done.kept
+                .insert(shown, format!("one of the last {} unneeded", keep.newest));
+            continue;
+        }
+        if !doubled && idle < keep.after && spared <= keep.most {
+            let left = (keep.after - idle).as_secs().div_ceil(3600);
+            done.kept.insert(
+                shown,
+                format!("unneeded for less than its time; {left} h left"),
+            );
+            continue;
+        }
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&trash)?;
+        let aside = trash.join(&mark);
+        // A sealed directory takes another parent only while its owner may write it.
+        fs::set_permissions(&path, Permissions::from_mode(0o700))?;
+        fs::rename(&path, &aside)?;
+        // A process that took the path between the first look and the rename gets it back.
+        if held.is_some() && running()?.contains(&digest) {
+            fs::rename(&aside, &path)?;
+            fs::set_permissions(&path, Permissions::from_mode(0o500))?;
+            done.kept.insert(shown, "a process refers to it".into());
+            continue;
+        }
+        remove_tree(&aside)?;
+        let _ = fs::remove_file(root.join("leases").join(format!("{mark}.left")));
+        if held.is_some() {
+            // The registry's copy shares the digest, and jobs hold the lease of the release alone.
+            let _ = fs::remove_file(root.join("leases").join(digest));
+        }
+        done.removed.push(shown);
+    }
+    Ok(done)
+}

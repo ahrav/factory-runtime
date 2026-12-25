@@ -5,19 +5,25 @@
 # PostgreSQL cluster of its own as processes of the caller, runs every test marked #[ignore] on
 # them and then, alone, the case that stops and starts the
 # cluster, and stops and removes what it started, also behind a failed step or an interrupt. Given
-# arguments whose first word is not `stack`, it builds no earlier commit and runs them as one
-# command on the stack in place of
-# those tests and that case. Its status is that of its first failed step.
+# arguments whose first word is not `stack`, it runs them as one command on the stack in place of
+# those tests and that case, and builds an earlier commit for it only where
+# FACTORY_RUNTIME_REPLAY_BASE names one. Its status is that of its first failed step.
 #
 # With the first word `stack` it runs none of the three checks, no earlier build and no test: it
 # holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
 # namespace `default`, prints the line for another shell, and serves until a HUP, an INT or a
 # TERM, behind which it stops and removes what it started. It reads no other argument.
+#
+# With the one word `cases` it passes over the three checks and does the rest of a run with no
+# argument. The three checks and `./check.sh cases` are together what `./check.sh` runs, so two
+# hosts can share a run.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
 serve=
 [ "${1:-}" != stack ] || serve=1
+cases=
+[ "$#" -ne 1 ] || [ "$1" != cases ] || { cases=1; shift; }
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLAY_PROGRAM
 # Clearing inherited git paths lets git find the repository from the tree itself, and a shallow
 # file or a graft file of the caller's changes no history git reads.
@@ -86,6 +92,9 @@ fail() {
 step() {
     echo "check.sh: $*" >&2
 }
+
+# setsid would read a first word that starts with - as an option of its own.
+case ${1:-} in -*) fail "the command given starts with -, which no command's name does" ;; esac
 
 # The cleanup's record, each empty until it is set: what the command made or started, the signal
 # it ends by, what it could not remove, and what stood behind its KILL.
@@ -407,8 +416,14 @@ made() (
 
 # Prints at most LOG_BYTES of a log's last lines with the run's password masked, cut behind the
 # mask, and ends the command. The password reaches awk through its environment, which no other
-# user of the host can read.
+# user of the host can read. An entry at the log's name that is no regular file, which a read could
+# wait on, is named and not read.
 fail_log() {
+    if [ ! -f "$2" ] || [ -L "$2" ]; then
+        echo "check.sh: $(basename "$2") is no regular file; its lines are not printed" >&2
+        echo "check.sh: ${*:3}" >&2
+        exit "$1"
+    fi
     echo "check.sh: the last lines of $(basename "$2"):" >&2
     tail -n 40 "$2" 2>&1 | PASSWORD=${STACK_POSTGRES_PASSWORD:-} \
         awk 'ENVIRON["PASSWORD"] != "" { gsub(ENVIRON["PASSWORD"], "<password>") } 1' |
@@ -529,15 +544,17 @@ free_ports() {
 }
 free_ports
 
-# 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the runs
-# of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their own, which the
-# cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
+# 4. The three checks, which the words `stack` and `cases` skip. The plain run of cargo test here
+# and the runs of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their
+# own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
 if [ -z "$serve" ]; then
-    step "the three checks"
     tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
-    run cargo fmt --all --check
-    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    TMPDIR=$tests run cargo test --workspace --all-features --locked
+    if [ -z "$cases" ]; then
+        step "the three checks"
+        run cargo fmt --all --check
+        run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        TMPDIR=$tests run cargo test --workspace --all-features --locked
+    fi
     ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
         fail "cargo test failed to list the tests marked #[ignore]"
     [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
@@ -602,15 +619,15 @@ rm -f -- "$copy"
 # builds"): the commit that FACTORY_RUNTIME_REPLAY_BASE names, else the merge base of HEAD and
 # refs/remotes/origin/main where it is another commit than HEAD, else the first parent of HEAD,
 # built by the pinned toolchain for the compiler's host in one directory of the cache, with a copy
-# of its program in the scratch directory for the ignored tests. Where the variable is unset and
-# no such commit stands
+# of its program in the scratch directory for the ignored tests or the command given. Where the
+# variable is unset and no such commit stands
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
-# The word `stack` and a command given run no ignored test, so with an argument the command
-# passes over the stage and says nothing of it.
+# For a command given the stage builds the commit that the variable names and no other: with none
+# named, and with the word `stack`, it is passed over with nothing said.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
 earlier=
-if [ $# -gt 0 ]; then
+if [ -n "$serve" ] || { [ $# -gt 0 ] && [ -z "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; }; then
     :
 elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
     command -v git >/dev/null || fail "FACTORY_RUNTIME_REPLAY_BASE is set, and git is not on the PATH"
@@ -667,7 +684,7 @@ if [ -n "$earlier" ]; then
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
     own() {
-        [ ! -L "$1" ] && { [ ! -e "$1" ] || [ "$2" "$1" ]; } ||
+        [ ! -L "$1" ] && { [ ! -e "$1" ] || test "$2" "$1"; } ||
             fail "$1 is a symbolic link or no plain ${3:-file}; it is left as it stands"
     }
     own "$replay.lock" -f
@@ -784,6 +801,7 @@ schema "$STACK_VISIBILITY_DATABASE" postgresql/v12/visibility
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
 # The server reads its dynamic configuration, a file of the tree, at the path this variable holds.
+# shellcheck disable=SC2034 # start_server exports it by its prefix, with every name of STACK_
 STACK_DYNAMIC_CONFIG=$repo/stack/dynamic.yaml
 names=$(grep -o 'env "[A-Za-z0-9_]*"' stack/temporal.yaml) || fail "stack/temporal.yaml reads no variable"
 while read -r _ name; do
@@ -850,22 +868,23 @@ if [ -n "$serve" ]; then
 fi
 
 # 11. Every test marked #[ignore], on the stack, with the earlier build's program where one was
-# built. Given arguments, the script runs them as one
-# command in their place, with the server's process id and the cluster's directory, and with the
+# built. --no-fail-fast, an option of cargo's own, has it run each test binary behind one that
+# failed, and end above 0 all the same. Given arguments, the script runs them as one
+# command in their place, with that program, the server's process id and the cluster's
+# directory, and with the
 # scratch directory as the command's TMPDIR, so the teardown removes its files also behind an
 # interrupt. Step 12 reads the count of arguments given, which the set below changes.
 given=$#
 if [ $# -eq 0 ]; then
-    set -- cargo test --workspace --all-features --locked -- --ignored --show-output
+    set -- cargo test --workspace --all-features --locked --no-fail-fast -- --ignored --show-output
     what="the ignored tests" during="the tests"
     export TMPDIR=$tests
-    [ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 else
-    # setsid would read a first word that starts with - as an option of its own.
-    case $1 in -*) fail "the command $1 starts with -, which no command's name does" ;; esac
-    what="the command $1${2:+ $2}" during="the command $1${2:+ $2}"
+    # The command's own words stand in no line of the script's.
+    what="the command given" during=$what
     export TMPDIR=$scratch
 fi
+[ -z "$earlier" ] || export FACTORY_RUNTIME_REPLAY_PROGRAM=$scratch/earlier-factory-runtime
 # With them stands what a case needs for a server of its own: the directory of the archive's two
 # programs, the first of its nine ports, and the cluster's port, user and password.
 step "$what on 127.0.0.1:$STACK_FRONTEND_PORT, namespace $NAMESPACE"

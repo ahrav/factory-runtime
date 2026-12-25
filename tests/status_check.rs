@@ -123,18 +123,54 @@ impl World {
         self.write("release/evidence/v0.1.0/records.tsv", &text);
     }
 
-    /// Writes the record of a release as step 6 of "The cut" has it: made at the commit that stands,
-    /// and landed by the next one, the cutter's, which the tag and the release's row then name,
-    /// with the file `beside` changed in that one as well where it has a name.
-    fn cut(&mut self, beside: &str) {
-        self.record("local checks", &self.git(ANYONE, &["rev-parse", "HEAD"]));
-        self.write("release/evidence/v0.1.0/checks.md", "The cut's record.\n");
-        if !beside.is_empty() {
-            self.write(beside, "A change.\n");
-        }
-        self.pin = self.land(("Cy Cutter", "2026-12-06T10:00:00Z"));
+    /// Takes HEAD for the pin: the tag and the release's row, which lands, name it.
+    fn release_head(&mut self) {
+        self.pin = self.git(ANYONE, &["rev-parse", "HEAD"]);
         self.git(ANYONE, &["tag", "-f", "-a", "v0.1.0", "-m", "v0.1.0"]);
         self.table(&[self.release("current", "-")], ANYONE);
+    }
+
+    /// Removes the object that `name` names from the repository, which holds each in its own file.
+    fn lose(&self, name: &str) {
+        let id = self.git(ANYONE, &["rev-parse", name]);
+        let object = format!(".git/objects/{}/{}", &id[..2], &id[2..]);
+        fs::remove_file(self.dir.path().join(object)).expect("the object is removed");
+    }
+
+    /// Has the store give the bytes of the object `other` under the id `named`: by its file, or,
+    /// where `packed`, by its place in the index of the one pack that then holds each object. The
+    /// index names 256 counts behind 8 bytes, and then each id in 20 bytes, each sum in 4 and each
+    /// object's place in the pack in 4.
+    fn plant(&self, named: &str, other: &str, packed: bool) {
+        let store = self.dir.path().join(".git/objects");
+        let (file, bytes) = if packed {
+            self.git(ANYONE, &["repack", "-a", "-d", "-q"]);
+            let packs = fs::read_dir(store.join("pack")).expect("the packs list");
+            let mut files = packs.map(|entry| entry.expect("a pack's file").path());
+            let index = files.find(|file| file.extension().is_some_and(|end| end == "idx"));
+            let index = index.expect("the pack has its index");
+            let mut bytes = fs::read(&index).expect("the index reads");
+            let listed = self.git(
+                ANYONE,
+                &["cat-file", "--batch-check", "--batch-all-objects"],
+            );
+            let ids: Vec<&str> = listed.lines().map(|line| &line[..40]).collect();
+            let place = |id| {
+                let at = ids.iter().position(|listed| *listed == id);
+                8 + 256 * 4 + ids.len() * (20 + 4) + at.expect("the pack holds it") * 4
+            };
+            let from = place(other);
+            bytes.copy_within(from..from + 4, place(named));
+            (index, bytes)
+        } else {
+            let file = |id: &str| store.join(&id[..2]).join(&id[2..]);
+            (
+                file(named),
+                fs::read(file(other)).expect("the object reads"),
+            )
+        };
+        fs::remove_file(&file).expect("git's own file is removed");
+        fs::write(file, bytes).expect("the planted one is written");
     }
 
     /// [`World::script`] of the reader's check.
@@ -146,6 +182,9 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
+    /// It exports two names that the check gives a file's text, and no program is handed that text: the
+    /// system bounds one string of an environment below the bound of a file.
+    /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
         script: &str,
@@ -160,9 +199,11 @@ impl World {
         let mut printed = Vec::new();
         for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
             println!("under {shell}, {path}: {arguments:?}");
-            let output = command(shell, &self.dir.path().join(dir))
+            let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
+                .envs([("text", "exported"), ("record", "exported")])
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
+                .args(["-k", "1", "60", shell])
                 .args(*options)
                 .arg(tree().join(script))
                 .args(arguments)
@@ -178,6 +219,32 @@ impl World {
         }
         assert!(!printed.is_empty(), "no shell stands on the PATH");
         printed
+    }
+
+    /// Runs the reader's check of the pin and its local checks at `view` under `sh`, with a program
+    /// ahead of the host's that runs its answer at each call whose words hold what is asked and is the
+    /// host's for each other, where `double` is the three. Returns its status and its two streams.
+    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
+        use std::os::unix::fs::PermissionsExt;
+        let [program, asked, answer] = double;
+        let programs = TempDir::new();
+        let file = programs.path().join(program);
+        let text = format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\ncase $* in *'{asked}'*) {answer} ;; esac\n\
+             exec {program} \"$@\"\n"
+        );
+        fs::write(&file, text).expect("the program is written");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
+        let dirs = std::env::var("PATH").expect("a PATH stands");
+        let output = command("sh", self.dir.path())
+            .env("PATH", format!("{}:{dirs}", programs.path().display()))
+            .arg(tree().join("release/status.sh"))
+            .args(["--ref", view, "0.1.0", &self.pin, "local checks"])
+            .output()
+            .expect("the shell runs");
+        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
+        let (printed, said) = (text(output.stdout), text(output.stderr));
+        (output.status.code(), printed, said)
     }
 
     /// Holds the check's status and its last line for the pin and `kinds`, nothing on its standard
@@ -271,13 +338,11 @@ fn a_current_release_prints_each_line_whole() {
     }
 }
 
-/// A release cut by step 6 of "The cut", whose row names no issue: the record's run is no older
-/// than the commit below the pin, which its row names, and no younger than the pin, which landed
-/// it. The view is the commit at another ref, and no `main` as fetched stands in the clone.
+/// A release whose row names no issue. The view is the commit at another ref, and no `main` as
+/// fetched stands in the clone.
 #[test]
-fn a_release_cut_with_its_record_prints_each_line_whole() {
-    let mut world = World::new();
-    world.cut("");
+fn a_view_of_another_ref_prints_each_line_whole() {
+    let world = World::new();
     let (view, pin) = (world.git(ANYONE, &["rev-parse", "HEAD"]), &world.pin);
     let (topic, main) = ("refs/remotes/origin/topic", "refs/remotes/origin/main");
     world.git(ANYONE, &["update-ref", topic, &view]);
@@ -287,9 +352,9 @@ fn a_release_cut_with_its_record_prints_each_line_whole() {
          release: the tag v0.1.0 names the pinned commit {pin}\n\
          status: current; the table last changed 2026-12-05T09:00:00Z by Anyone\n\
          local checks: release/evidence/v0.1.0/checks.md, on Linux aarch64; by the dates its \
-         commits state, its run is no older than its commit, 2026-12-05T09:00:00Z by Anyone, \
+         commits state, its run is no older than its commit, 2026-12-02T04:30:05Z by Ada Author, \
          and no younger than its landing, \
-         2026-12-06T10:00:00Z by Cy Cutter\n\
+         2026-12-02T23:15:00Z by Lin Lander\n\
          {}\n",
         world.current()
     );
@@ -445,10 +510,6 @@ fn a_release_with_nothing_against_it_reads_current() {
     world.write("release/evidence/v0.1.0/records.tsv", &records);
     world.land(ANYONE);
     world.holds("records in lines of CR and LF", &[], &kinds, 0, &current);
-    let mut world = World::new();
-    world.cut("");
-    let current = world.current();
-    world.holds("a record made below the pin", &[], &kinds, 0, &current);
     // Each other kind's record is the file that "The records" of docs/RELEASING.md names for it.
     let files = [
         ("recovery", "recovery.md"),
@@ -609,10 +670,7 @@ fn what_does_not_stand_reads_missing() {
             "a record whose text the clone lacks",
             &["local checks"],
             |world| {
-                let blob = "HEAD:release/evidence/v0.1.0/checks.md";
-                let blob = world.git(ANYONE, &["rev-parse", blob]);
-                let object = format!(".git/objects/{}/{}", &blob[..2], &blob[2..]);
-                fs::remove_file(world.dir.path().join(object)).expect("the text is removed");
+                world.lose("HEAD:release/evidence/v0.1.0/checks.md");
             },
         ),
         ("a link in the record's place", &["local checks"], |world| {
@@ -670,24 +728,39 @@ fn what_does_not_stand_reads_missing() {
 }
 
 /// Each case plants one difference from the reader's pin or its target on a world of its own,
-/// where `view` is the commit that landed the table, another one than the pin.
+/// where `view` is the commit that landed the table, another one than the pin. A record counts
+/// as the release's "where its row's commit is that commit, and by nothing else" ("The status" of
+/// `docs/RELEASING.md`): not by a tree that is the pin's, as the head that a cut's merge landed has.
 #[test]
 fn what_differs_from_the_readers_pin_reads_mismatched() {
     type Plant = fn(&mut World, &str);
     let cases: [(&str, &[&str], &[&str], Plant); 9] = [
         (
-            "a record made below a pin that changes another file",
+            "a record made at the commit below the pin, which changes the release's records alone",
             &[],
             &["local checks"],
-            |world, _| world.cut("release/evidence/other.md"),
+            |world, view| {
+                world.record("local checks", view);
+                world.write("release/evidence/v0.1.0/checks.md", "Another record.\n");
+                world.land(ANYONE);
+                world.release_head();
+            },
         ),
         (
-            "a record made at no ancestor of the pin",
+            "a record made at the head that the pin merged, whose tree is the pin's",
             &[],
             &["local checks"],
             |world, _| {
-                // The branch's one commit differs from the pin by the release's records alone.
-                world.record("local checks", &world.git(ANYONE, &["rev-parse", "record"]));
+                world.git(ANYONE, &["checkout", "-q", "-b", "topic"]);
+                world.write("docs/topic.md", "A change.\n");
+                let head = world.land(ANYONE);
+                world.git(ANYONE, &["checkout", "-q", "main"]);
+                let merge = ["merge", "-q", "--no-ff", "-m", "The cut", "topic"];
+                world.git(ANYONE, &merge);
+                let trees = world.git(ANYONE, &["rev-parse", "HEAD^{tree}", "topic^{tree}"]);
+                assert_eq!(trees.lines().next(), trees.lines().last(), "one tree");
+                world.release_head();
+                world.record("local checks", &head);
                 world.land(ANYONE);
             },
         ),
@@ -767,7 +840,7 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     let odd = "`./check.sh` with a status that is no bare number:";
     let two =
         format!("{head}\n| `cargo build` | 0 | |\n{failed}\n| `sum`, as the line has it | 127 | |");
-    let cases: [(String, &[&str]); 11] = [
+    let cases: [(String, &[&str]); 13] = [
         (two, &[one, "`sum`, as the line has it at status 127"]),
         (
             format!("{head}\n| `./check.sh` | 0 each | |"),
@@ -802,6 +875,16 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
             format!("{head}\n| `./check.sh` |\t0\t| |\n\nIts subject:\n\n| `other` | 1 | |"),
             &[],
         ),
+        // Nor does a status 0 there make up for a failure in the table.
+        (
+            format!("{head}\n| `./check.sh` | 101 | |\n\nOver another base:\n\n| `other` | 0 | |"),
+            &["`./check.sh` at status 101"],
+        ),
+        // Nor does a whole table of another section whose one command is at status 0.
+        (
+            format!("{head}\n| `./check.sh` | 101 | |\n\n## Its base\n\n{head}\n| `other` | 0 | |"),
+            &["`./check.sh` at status 101"],
+        ),
         (
             "| Command | Seconds |\n|---|---|\n| `./check.sh` | 1 |".to_owned(),
             &[],
@@ -830,43 +913,330 @@ fn a_record_that_states_a_failed_command_reads_failed_for_its_kind() {
     }
 }
 
-/// A read of a record's table that fails is no read that found every command at status 0, and an
+/// A read of a record's table that fails is no read that found every command at status 0, a read of
+/// the table of records that fails names no record, whatever it printed ahead of its end, a read of
+/// an instant that fails or gives nothing dates nothing, whatever it printed, and an
 /// answer of git that is no `false` is none that the clone is full: git older than 2.15 prints the
-/// question back. By hand: the first call reads `missing`, and each other one runs no check.
+/// question back. By hand: the first two calls read `missing`, and each other one runs no check. Of
+/// the two reads of an instant, the view's is the check's first and ends it with nothing printed, and
+/// the first landing's is the table's, behind the line of the release's tag.
 #[test]
 fn a_read_that_fails_does_not_read_current() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new();
+    let view = world.git(ANYONE, &["rev-parse", "refs/remotes/origin/main"]);
+    let unread = "status.sh: the history that this clone holds does not read, and does not date";
+    let undated = format!("{unread} the view, {view}\n");
+    let unlanded = format!("{unread} the landing of release/status.tsv\n");
+    let tagged = format!(
+        "release: the tag v0.1.0 names the pinned commit {}",
+        world.pin
+    );
     let shallow =
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
     let missing = "result: missing. It grants no use.";
+    let records = format!("{view}:release/evidence/v0.1.0/records.tsv");
+    let read = format!("blob {}", world.git(ANYONE, &["rev-parse", &records]));
     for (program, asked, answer, status, last, errors) in [
         ("awk", "## Commands", "exit 2", 1, Some(missing), ""),
+        // The whole table of records is printed ahead of the failure.
+        (
+            "git",
+            read.as_str(),
+            "git \"$@\"; exit 1",
+            1,
+            Some(missing),
+            "",
+        ),
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+        // The view's instant is printed whole ahead of the failure.
+        (
+            "git",
+            "rev-list",
+            "git \"$@\"; exit 1",
+            2,
+            None,
+            undated.as_str(),
+        ),
+        // No landing is printed, and git ends at 0.
+        (
+            "git",
+            "--first-parent",
+            "exit 0",
+            2,
+            Some(tagged.as_str()),
+            unlanded.as_str(),
+        ),
     ] {
-        // The program answers the one call that holds `asked`, and is the host's for each other.
-        let programs = TempDir::new();
-        let file = programs.path().join(program);
-        let text = format!(
-            "#!/bin/sh\ncase $* in *'{asked}'*) {answer} ;; esac\n\
-             PATH=${{PATH#*:}}\nexec {program} \"$@\"\n"
-        );
-        fs::write(&file, text).expect("the program is written");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("it may run");
-        let dirs = std::env::var("PATH").expect("a PATH stands");
-        let output = command("sh", world.dir.path())
-            .env("PATH", format!("{}:{dirs}", programs.path().display()))
-            .arg(tree().join("release/status.sh"))
-            .args(["0.1.0", &world.pin, "local checks"])
-            .output()
-            .expect("the shell runs");
-        let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
-        let (printed, said) = (text(output.stdout), text(output.stderr));
-        let found = (output.status.code(), printed.lines().last(), said.as_str());
+        let (code, printed, said) = world.answering("origin/main", [program, asked, answer]);
+        let found = (code, printed.lines().last(), said.as_str());
         assert_eq!(found, (Some(status), last, errors), "{program}: {answer}");
+    }
+}
+
+/// Another process deletes each ref of the clone right behind the check's look at it, where a tag
+/// that ends in the ref's full name stands at another commit: `main` as fetched at the table's
+/// landing, whose tag stands ahead of the table, and the release's tag at the pin, whose tag stands
+/// at `main`. By hand: the check reads the two commits that it found, and reads `current`. One that
+/// looks a ref up again reads the tag of that ending, and no table or another release.
+#[test]
+fn a_ref_deleted_behind_its_one_look_is_read_as_it_was_found() {
+    let world = World::new();
+    let main = "refs/remotes/origin/main";
+    let view = world.git(ANYONE, &["rev-parse", main]);
+    world.git(ANYONE, &["tag", main, "HEAD~1"]);
+    let tag = ["tag", "-a", "refs/tags/v0.1.0", "-m", "v0.1.0", &view];
+    world.git(ANYONE, &tag);
+    let deletes =
+        "git \"$@\"; found=$?; for ref; do :; done; git update-ref -d \"$ref\"; exit $found";
+    let (status, printed, said) = world.answering(main, ["git", "show-ref", deletes]);
+    assert_eq!((status, said.as_str()), (Some(0), ""), "{printed}");
+    assert!(printed.starts_with(&format!("view: {view}, ")), "{printed}");
+    assert_eq!(printed.lines().last(), Some(world.current().as_str()));
+    let left = world.git(
+        ANYONE,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            main,
+            "refs/tags/v0.1.0",
+        ],
+    );
+    assert_eq!(left, "", "the two refs are deleted");
+    // A view at the release's own tag, where no table stands: its one look serves the tag as well.
+    let world = World::new();
+    let (status, printed, _) = world.answering("refs/tags/v0.1.0", ["git", "show-ref", deletes]);
+    let release = format!(
+        "release: the tag v0.1.0 names the pinned commit {}",
+        world.pin
+    );
+    assert_eq!(printed.lines().nth(1), Some(release.as_str()), "{printed}");
+    assert_eq!(status, Some(1), "{printed}");
+}
+
+/// A clone that lacks one object of its history: the check ends at status 2 at the first instant
+/// or listing that it cannot read, with one line that names it and no `result:`
+/// ("The status" of `docs/RELEASING.md`). By hand, on a world that reads `current` ahead of the
+/// loss: git reads a commit's instant with its parents, a landing by the tree of each commit of the
+/// view's first-parent line beside its parent's, down to the commit that changed the file, and a file
+/// of the view by the view's own trees, the table of records by one that the status table's reads
+/// do not open. Each line on the standard output is one that the world printed ahead of the loss,
+/// whole and in its place: none is begun with an instant that did not read.
+#[test]
+fn a_history_that_does_not_read_ends_at_status_2() {
+    let checks = "date the landing of release/evidence/v0.1.0/checks.md";
+    for (lost, unread) in [
+        ("HEAD~1", "date the view, <view>"),
+        ("HEAD^{tree}", "list release/status.tsv"),
+        ("HEAD~1^{tree}", "date the landing of release/status.tsv"),
+        (
+            "HEAD:release/evidence",
+            "list release/evidence/v0.1.0/records.tsv",
+        ),
+        ("v0.1.0^{tree}", checks),
+        (
+            "v0.1.0^2",
+            "date the commit that the record of local checks names, <pin>",
+        ),
+    ] {
+        let mut world = World::new();
+        if lost == "v0.1.0^2" {
+            world.git(ANYONE, &["checkout", "-q", "-b", "topic"]);
+            world.write("docs/topic.md", "A change.\n");
+            world.land(ANYONE);
+            world.git(ANYONE, &["checkout", "-q", "main"]);
+            let merge = ["merge", "-q", "--no-ff", "-m", "The pin", "topic"];
+            world.git(ANYONE, &merge);
+            world.release_head();
+            world.record("local checks", &world.pin);
+            world.write("release/evidence/v0.1.0/checks.md", "The pin's record.\n");
+            world.land(ANYONE);
+        }
+        world.holds(lost, &[], &["local checks"], 0, &world.current());
+        let asked = ["0.1.0", world.pin.as_str(), "local checks"];
+        let sound = world.runs("", &asked, 0);
+        let view = world.git(ANYONE, &["rev-parse", "HEAD"]);
+        let unread = unread.replace("<view>", &view);
+        let unread = unread.replace("<pin>", &world.pin);
+        let due = format!(
+            "status.sh: the history that this clone holds does not read, and does not \
+             {unread}\n"
+        );
+        world.lose(lost);
+        let unread = world.runs("", &asked, 2);
+        for ((output, errors), (whole, _)) in unread.into_iter().zip(sound) {
+            assert!(!output.contains("result:"), "{lost}: {output}");
+            assert!(whole.starts_with(&output), "{lost}: {output}");
+            assert_eq!(errors, due, "{lost}: {output}");
+        }
+    }
+}
+
+/// A commit that states no date: git reads each at status 0, and gives no date for a committer's
+/// line with no time or no zone and the first second of 1970 for a time past its range. By hand: the
+/// view is such a commit over the sound world's tree, and the check ends at status 2 and names it.
+/// The same commit dated one second behind that first second reads, with its instant: the form of
+/// the commit ends no check, and the one second alone is refused.
+#[test]
+fn a_commit_with_no_date_ends_at_status_2() {
+    let world = World::new();
+    let tree = world.git(ANYONE, &["rev-parse", "HEAD^{tree}"]);
+    let parent = world.git(ANYONE, &["rev-parse", "HEAD"]);
+    for date in [
+        "",
+        " 1700000000",
+        " 99999999999999999999999 +0000",
+        " 1 +0000",
+    ] {
+        let who = "Una Undated <someone@example.invalid>";
+        let text = format!(
+            "tree {tree}\nparent {parent}\nauthor {who} 1700000000 +0000\ncommitter {who}{date}\n\nA\n"
+        );
+        world.write(".git/undated", &text);
+        let write = [
+            "hash-object",
+            "-t",
+            "commit",
+            "-w",
+            "--literally",
+            ".git/undated",
+        ];
+        let view = world.git(ANYONE, &write);
+        world.git(ANYONE, &["update-ref", "refs/remotes/origin/main", &view]);
+        if date == " 1 +0000" {
+            let first = format!(
+                "view: {view}, the commit at refs/remotes/origin/main, committed \
+                 1970-01-01T00:00:01Z by Una Undated"
+            );
+            for (output, errors) in world.runs("", &["0.1.0", &world.pin], 0) {
+                let found = (output.lines().next(), errors.as_str());
+                assert_eq!(found, (Some(first.as_str()), ""), "{date:?}");
+            }
+            continue;
+        }
+        let due = format!(
+            "status.sh: the history that this clone holds does not read, and does not date the \
+             view, {view}\n"
+        );
+        for printed in world.runs("", &["0.1.0", &world.pin], 2) {
+            assert_eq!(printed, (String::new(), due.clone()), "{date:?}");
+        }
+    }
+}
+
+/// The three files of a sound world that the check of its local checks opens.
+const OPENED: [&str; 3] = [
+    "release/status.tsv",
+    "release/evidence/v0.1.0/records.tsv",
+    "release/evidence/v0.1.0/checks.md",
+];
+
+/// Where the clone's store gives other bytes under an object's id than the ones that hash to it,
+/// git prints them at status 0. By hand: each case puts the bytes of another blob under the id of
+/// one of the three files, in the object's own file or in a pack, or there a tag of that blob, which
+/// git follows to the same bytes by a size that is the tag's, and the check ends at status 2
+/// with one line that names the file ("The status" of `docs/RELEASING.md`). The other bytes are the
+/// file's own with one line's end more, by which each file reads as before: no fault of theirs ends
+/// the check, and one that hashes what a shell's variable kept of them sees no change.
+#[test]
+fn an_object_of_other_bytes_than_its_id_names_ends_at_status_2() {
+    let ways = ["file", "pack", "tag"];
+    for (file, way) in OPENED.iter().flat_map(|file| ways.map(|way| (file, way))) {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        world.write("other", &format!("{sound}\n"));
+        world.land(ANYONE);
+        world.holds(file, &[], &["local checks"], 0, &world.current());
+        let id = |name: &str| world.git(ANYONE, &["rev-parse", name]);
+        world.git(ANYONE, &["tag", "-a", "other", "-m", "A", "HEAD:other"]);
+        let other = id(if way == "tag" { "other" } else { "HEAD:other" });
+        let named = id(&format!("HEAD:{file}"));
+        world.plant(&named, &other, way == "pack");
+        let given = command("git", world.dir.path())
+            .args(["cat-file", "blob", &named])
+            .output()
+            .expect("git runs");
+        let (code, bytes) = (given.status.code(), given.stdout);
+        let planted = format!("{sound}\n").into_bytes();
+        assert_eq!((code, bytes, given.stderr), (Some(0), planted, Vec::new()));
+        let due = format!(
+            "status.sh: this clone's store gives other bytes for {file} than the tree names\n"
+        );
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}, {way}: {output}");
+            assert_eq!(errors, due, "{file}, {way}: {output}");
+        }
+    }
+}
+
+/// The bound of "The status" of `docs/RELEASING.md`, 1048576 bytes: a record that prose fills up to
+/// the bound reads as before, and each of the three files at one byte more ends the check at status
+/// 2 with one line of the file, its size and the bound. It ends there ahead of the read: no call of
+/// git names the file by its path or its id but to ask its size.
+#[test]
+fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
+    for file in OPENED {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        let filled =
+            |size| (sound.clone() + &"A line of prose.\n".repeat(size / 16))[..size].to_owned();
+        // Whether git is called for the file's contents, by its path at the view or by its id.
+        let mark = world.dir.path().join(".git/read");
+        let marks = format!("case $* in *' -s '*) ;; *) : >'{}' ;; esac", mark.display());
+        let read = || {
+            let path = format!(":{file}");
+            let id = world.git(ANYONE, &["rev-parse", &format!("HEAD{path}")]);
+            let ends =
+                [path, id].map(|name| world.answering("origin/main", ["git", &name, &marks]));
+            (ends.map(|(status, _, said)| (status, said)), mark.exists())
+        };
+        if file.ends_with(".md") {
+            world.write(file, &filled(1_048_576));
+            world.land(ANYONE);
+            world.holds(file, &[], &["local checks"], 0, &world.current());
+            assert!(read().1, "the mark shows a read");
+            fs::remove_file(&mark).expect("the mark is removed");
+        }
+        world.write(file, &filled(1_048_577));
+        world.land(ANYONE);
+        let due = format!(
+            "status.sh: {file} is of 1048577 bytes, and the check reads a file of at most 1048576\n"
+        );
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}: {output}");
+            assert_eq!(errors, due, "{file}: {output}");
+        }
+        let end = (Some(2), due);
+        assert_eq!(read(), ([end.clone(), end], false), "{file}");
+    }
+}
+
+/// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
+/// not hold. By hand: a NUL and three backquotes are no fence in the record, so the heading
+/// `Commands` behind them stands, with `./check.sh` at status 1 under it; without the byte they
+/// open a block in which no heading counts, and the failure goes unseen. The check ends at status 2
+/// with one line that names the file, for the record and for each table that ends in a NUL with no
+/// line's end behind it.
+#[test]
+fn a_file_that_holds_a_nul_byte_ends_at_status_2() {
+    let failed = stating("| Command | Status |\n|---|---|\n| `./check.sh` | 1 |");
+    let hidden = failed.replace("## Commands\n\n", "\0```\n\n## Commands\n\n");
+    for file in OPENED {
+        let world = World::new();
+        let sound = fs::read_to_string(world.dir.path().join(file)).expect("the file reads");
+        let text = match file.ends_with(".md") {
+            true => hidden.clone(),
+            false => format!("{}\0", sound.trim_end()),
+        };
+        world.write(file, &text);
+        world.land(ANYONE);
+        let due = format!("status.sh: {file} holds a NUL byte, and the check reads text\n");
+        for (output, errors) in world.runs("", &["0.1.0", &world.pin, "local checks"], 2) {
+            assert!(!output.contains("result:"), "{file}: {output}");
+            assert_eq!(errors, due, "{file}: {output}");
+        }
     }
 }
 
@@ -918,6 +1288,27 @@ fn a_grafted_history_runs_no_check() {
     world.holds("no graft", &[], &kinds[2..], 0, &world.current());
 }
 
+/// Git opens what stands at the grafts file's path at its first read of a commit, and waits for a
+/// writer at a FIFO. By hand: no check runs where the entry is no regular file, and one line names
+/// it, for a FIFO and for a directory.
+#[test]
+fn a_grafts_entry_that_is_no_regular_file_runs_no_check() {
+    let world = World::new();
+    let kinds = ["0.1.0", world.pin.as_str(), "local checks"];
+    let grafts = world.dir.path().join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().expect("it has a directory")).expect("it is made");
+    let due = "status.sh: .git/info/grafts is no regular file, and the check opens nothing there\n";
+    for (make, unmake) in [("mkfifo", "rm"), ("mkdir", "rmdir")] {
+        let run = |program: &str| command(program, world.dir.path()).arg(&grafts).status();
+        assert!(run(make).expect("the program runs").success(), "{make}");
+        for (output, errors) in world.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{make}");
+        }
+        assert!(run(unmake).expect("the program runs").success(), "{unmake}");
+    }
+    world.holds("no entry", &[], &kinds[2..], 0, &world.current());
+}
+
 /// Each `<kind>` of a call names a record that the repository writes, one of the five kinds of
 /// "The records" in `docs/RELEASING.md`, and a fault reads `missing` for what does not stand at
 /// the view. A word that is none of the five names nothing that could stand there: a record's
@@ -954,8 +1345,8 @@ fn a_word_that_is_no_kind_of_the_records_runs_no_check() {
     }
 }
 
-/// "At status 2 no check ran, and one line on the standard error says why" ("The status" of
-/// `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
+/// "At status 2 no check ran to its end, and one line on the standard error says why" ("The status"
+/// of `docs/RELEASING.md`). A release is written `v0.1.0` in its tag, its notes and its records'
 /// directory, and a commit is often written short, by its tag or in upper case: a call that gives
 /// one of these for the pin runs no check, and the line that says why names the form due and what
 /// was given. A line that repeats the call's form names neither.

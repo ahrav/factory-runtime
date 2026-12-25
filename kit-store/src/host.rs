@@ -1,0 +1,847 @@
+//! One host's store: its directory, its units, and what each campaign gives it.
+
+use crate::attach::{self, Laid};
+use crate::channel::Channel;
+use crate::files::{self, At, Res};
+use factory_runtime::deployment::{Keep, Subscription};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// The store's own program is a kit of the host, under this name of a campaign.
+pub const HOST: &str = "this-host";
+pub const SELF: &str = "kit-store";
+
+/// What the store runs with. Setup writes it. A field of a later build is no fault of the record.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Config {
+    pub host: String,
+    pub channel: Channel,
+    /// The least serial of a head that this host takes, from its setup.
+    #[serde(default)]
+    pub least: u64,
+    /// How long an unneeded release stays, and how many of the newest stay beyond that.
+    pub keep_hours: u64,
+    pub keep: usize,
+    /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
+    /// ahead of its time.
+    #[serde(default = "most")]
+    pub most: usize,
+    /// False in a made store that changes nothing of the login.
+    pub units: bool,
+    /// Where the records of a join that ended stay. None keeps none.
+    #[serde(default)]
+    pub archive: Option<PathBuf>,
+}
+
+fn most() -> usize {
+    MOST
+}
+pub const MOST: usize = 8;
+
+impl Config {
+    pub fn keep(&self) -> Keep {
+        Keep {
+            after: Duration::from_secs(self.keep_hours * 3600),
+            newest: self.keep,
+            most: self.most,
+        }
+    }
+}
+
+/// One campaign's use of one kit, as its file states it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Join {
+    pub campaign: String,
+    pub kit: String,
+    pub contract: String,
+    /// Each check the campaign asks of a release, with the campaign's own test for it, a path
+    /// from this file. A release brings tests of its own as `.kit/checks/NAME`. A check passes
+    /// where each test that stands passes, and one must stand.
+    pub checks: BTreeMap<String, Option<PathBuf>>,
+    /// A unit of the login, and the program of the release that it starts in place of its own.
+    #[serde(default)]
+    pub units: BTreeMap<String, String>,
+    /// A program's absolute path, and the program of the release that starts in its place.
+    #[serde(default)]
+    pub programs: BTreeMap<PathBuf, String>,
+    /// An absolute path that leads to the whole tree of the last release that passed.
+    #[serde(default)]
+    pub links: Vec<PathBuf>,
+    /// A directory of the campaign that holds the release's files as its own, between its state.
+    #[serde(default)]
+    pub tree: Option<PathBuf>,
+    /// The campaign's test behind each lay in `tree`. Where it fails, the lay goes back.
+    #[serde(default)]
+    pub after: Option<PathBuf>,
+    /// The campaign's test of whether a lay would cut something in hand now. Where it fails, the lay
+    /// waits with the test's words as its reason, and the next pass asks again.
+    #[serde(default)]
+    pub ready: Option<PathBuf>,
+    /// The campaign's changes in `tree` become its own revision once they have rested this long.
+    #[serde(default)]
+    pub revise_after_minutes: Option<u64>,
+    /// Files of the release that follow from its others, such as a list of digests, and the campaign's
+    /// program that writes them anew in a tree that joins a release with the campaign's own changes.
+    #[serde(default)]
+    pub renewed: BTreeSet<String>,
+    #[serde(default)]
+    pub renew: Option<PathBuf>,
+    /// The campaign's program that counts the ordinary jobs which ended well on a release since SINCE. It
+    /// judges a release on trial in place of the store's own count of starts.
+    #[serde(default)]
+    pub used: Option<PathBuf>,
+}
+
+const FIELDS: [&str; 14] = [
+    "used",
+    "renewed",
+    "renew",
+    "ready",
+    "revise_after_minutes",
+    "campaign",
+    "kit",
+    "contract",
+    "checks",
+    "units",
+    "programs",
+    "links",
+    "tree",
+    "after",
+];
+
+/// A join's file with the text of each test it names, read ahead of any change.
+struct Asked {
+    join: Join,
+    tests: BTreeMap<String, Vec<u8>>,
+    after: Option<Vec<u8>>,
+    ready: Option<Vec<u8>>,
+    renew: Option<Vec<u8>>,
+    used: Option<Vec<u8>>,
+}
+
+impl Asked {
+    fn read(file: &Path) -> Res<Asked> {
+        let value: serde_json::Value = files::read(file)?;
+        let known = |name: &&String| !FIELDS.contains(&name.as_str());
+        if let Some(name) = value.as_object().and_then(|o| o.keys().find(known)) {
+            return Err(format!("{}: unknown field {name}", file.display()));
+        }
+        let join: Join = serde_json::from_value(value).at(file.display())?;
+        for (value, what) in [
+            (&join.campaign, "campaign"),
+            (&join.kit, "kit"),
+            (&join.contract, "contract"),
+        ] {
+            factory_runtime::update::check_id(what, value).at(file.display())?;
+        }
+        // The records of a release take shorter names than the check above.
+        for kit in [&join.kit, &join.contract]
+            .into_iter()
+            .chain(join.checks.keys())
+        {
+            let key = Subscription {
+                campaign: join.campaign.clone(),
+                kit: kit.clone(),
+            };
+            key.validate().map_err(|_| {
+                format!(
+                    "{}: {kit}: a name has at most 96 characters",
+                    file.display()
+                )
+            })?;
+        }
+        if join.checks.is_empty() {
+            return Err(format!("{}: a join needs a check", file.display()));
+        }
+        for program in join.units.values().chain(join.programs.values()) {
+            let mut parts = Path::new(program).components();
+            if program.is_empty() || !parts.all(|part| matches!(part, Component::Normal(_))) {
+                return Err(format!("{program:?}: expected a path inside the release"));
+            }
+        }
+        if let Some(path) = join
+            .programs
+            .keys()
+            .find(|p| join.programs.contains_key(&attach::own(p)))
+        {
+            return Err(format!(
+                "{}: the join names this path too, where the campaign's own program {} goes",
+                attach::own(path).display(),
+                path.display()
+            ));
+        }
+        let paths = join.programs.keys().chain(&join.links).chain(&join.tree);
+        for path in paths {
+            if !path.is_absolute() {
+                return Err(format!("{}: expected an absolute path", path.display()));
+            }
+        }
+        if let Some(dir) = &join.tree {
+            // The files of a release can wait where its programs do not, and a job would then start a new
+            // program between old files.
+            if !(join.units.is_empty() && join.programs.is_empty() && join.links.is_empty()) {
+                return Err(format!(
+                    "{}: a join lays files in `tree`, or it starts programs of the release; name two kits \
+                     for both",
+                    file.display()
+                ));
+            }
+            // The join makes the directory of a new kit where the one above it stands.
+            let there = match dir.symlink_metadata() {
+                Err(_) => dir.parent().unwrap_or(dir),
+                Ok(_) => dir,
+            };
+            let real = fs::canonicalize(there).at(there.display())?;
+            if real != *there || !there.is_dir() {
+                return Err(format!(
+                    "{}: expected a directory without links",
+                    there.display()
+                ));
+            }
+        } else if join.after.is_some()
+            || join.ready.is_some()
+            || join.revise_after_minutes.is_some()
+            || join.renew.is_some()
+        {
+            return Err(
+                "`ready`, `after`, `renew` and `revise_after_minutes` need a `tree`".into(),
+            );
+        }
+        if join.renew.is_some() == join.renewed.is_empty() {
+            return Err("`renew` and `renewed` stand together".into());
+        }
+        let base = file.parent().unwrap_or(Path::new("."));
+        let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
+        let mut tests = BTreeMap::new();
+        for (name, test) in &join.checks {
+            factory_runtime::update::check_id("check", name).at(file.display())?;
+            if let Some(test) = test {
+                tests.insert(name.clone(), read(test)?);
+            }
+        }
+        let after = join.after.as_ref().map(read).transpose()?;
+        let ready = join.ready.as_ref().map(read).transpose()?;
+        let renew = join.renew.as_ref().map(read).transpose()?;
+        let used = join.used.as_ref().map(read).transpose()?;
+        Ok(Asked {
+            join,
+            tests,
+            after,
+            ready,
+            renew,
+            used,
+        })
+    }
+}
+
+/// The directory of a store. Its last name is also the name of its units.
+#[derive(Clone, Debug)]
+pub struct Top(PathBuf);
+
+/// Everything that a store lays in its directory. The removal takes these names and no other, and
+/// the program and the configuration go last, so an interrupted one can be run again. The lock stands
+/// until everything it guards is gone.
+const OWN: [&str; 12] = [
+    "store",
+    "joins",
+    "lays",
+    "tmp",
+    "checks",
+    "state.json",
+    "previous",
+    "bin",
+    "program",
+    "config.json",
+    ".config.json",
+    "pass.lock",
+];
+
+impl Top {
+    /// The place that campaign sandboxes of the current kits show read-only.
+    pub fn default_path() -> Res<PathBuf> {
+        let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+        let home = fs::canonicalize(home).at("HOME")?;
+        Ok(home.join(".local/share/systemd/kit-store"))
+    }
+
+    /// The store at PATH. Its records name the place without a link, so one on the way is followed here.
+    pub fn new(path: &Path) -> Res<Top> {
+        let real = path.ancestors().find_map(|dir| {
+            let real = fs::canonicalize(dir).ok()?;
+            match path.strip_prefix(dir).ok()? {
+                rest if rest.as_os_str().is_empty() => Some(real),
+                rest => Some(real.join(rest)),
+            }
+        });
+        let path = &real
+            .filter(|_| path.is_absolute())
+            .unwrap_or(path.to_owned());
+        let text = path.to_string_lossy();
+        let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+        if !path.is_absolute() || path.file_name().is_none() || !text.chars().all(plain) {
+            return Err(format!(
+                "{text}: expected an absolute path of letters, digits, dots, dashes and underscores"
+            ));
+        }
+        Ok(Top(path.to_owned()))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+    pub fn at(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+    /// The records and trees of one join. Each join has a store of its own, so a damaged record or
+    /// a revision of one campaign reaches no other.
+    pub fn store(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.at("store").join(format!("{campaign}.{kit}"))
+    }
+    pub fn program(&self) -> PathBuf {
+        self.at("program")
+    }
+    pub fn previous(&self) -> PathBuf {
+        self.at("previous")
+    }
+    /// This process's own place for its working files. A child of a killed pass can still write in
+    /// that pass's place.
+    pub fn scratch(&self) -> PathBuf {
+        self.at("tmp").join(format!("work-{}", std::process::id()))
+    }
+
+    /// Makes the place anew and removes what ended passes left. The caller holds the turn.
+    pub fn sweep(&self) -> Res<()> {
+        for entry in fs::read_dir(self.at("tmp")).at("tmp")?.flatten() {
+            let _ = files::remove(&entry.path());
+        }
+        files::directory(&self.scratch())
+    }
+    pub fn checks(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.at("checks").join(campaign).join(kit)
+    }
+    pub fn verifier(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.checks(campaign, kit).join("verify")
+    }
+    pub fn subscription(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.store(campaign, kit)
+            .join("subscriptions")
+            .join(campaign)
+            .join(kit)
+    }
+    pub fn laid(&self, campaign: &str, kit: &str) -> PathBuf {
+        self.at("joins").join(format!("{campaign}.{kit}.json"))
+    }
+    pub fn config(&self) -> Res<Config> {
+        files::read(&self.at("config.json"))
+    }
+    pub fn unit(&self) -> String {
+        self.0.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// Every join of the store, and the reason of each record that does not read.
+    pub fn joins(&self) -> Res<(Vec<Laid>, Vec<String>)> {
+        let dir = self.at("joins");
+        let mut paths: Vec<_> = fs::read_dir(&dir)
+            .at(dir.display())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
+            .collect();
+        paths.sort();
+        let (mut good, mut bad) = (Vec::new(), Vec::new());
+        for path in paths {
+            match files::read::<Laid>(&path) {
+                Ok(laid) => good.push(laid),
+                Err(why) => bad.push(why),
+            }
+        }
+        Ok((good, bad))
+    }
+
+    /// One pass, one setup or one removal works on the store at a time.
+    pub fn turn(&self) -> Res<File> {
+        let path = self.at("pass.lock");
+        loop {
+            let file = File::options()
+                .append(true)
+                .create(true)
+                .open(&path)
+                .at(path.display())?;
+            file.lock().at(path.display())?;
+            // A removal ahead of this turn takes the file along, and the lock on it guards nothing.
+            let held = file.metadata().at(path.display())?;
+            if path
+                .metadata()
+                .is_ok_and(|now| (now.dev(), now.ino()) == (held.dev(), held.ino()))
+            {
+                return Ok(file);
+            }
+        }
+    }
+}
+
+pub fn systemctl(words: &[&str]) -> Res<String> {
+    let out = Command::new("systemctl")
+        .arg("--user")
+        .args(words)
+        .stdin(Stdio::null())
+        .output()
+        .at("systemctl")?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "systemctl --user {}: {}",
+            words.join(" "),
+            said.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub fn unit_directory() -> Res<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map_or_else(|| Path::new(&home).join(".config"), PathBuf::from);
+    Ok(config.join("systemd/user"))
+}
+
+fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
+    let join = &asked.join;
+    let checks = top.checks(&join.campaign, &join.kit);
+    // The tests change as a whole, so one that the join no longer names is gone.
+    let (own, new) = (checks.join("own"), checks.join("own.new"));
+    files::remove(&new)?;
+    files::directory(&new)?;
+    for (name, text) in &asked.tests {
+        files::write(&new.join(name), text, 0o700)?;
+    }
+    files::remove(&own)?;
+    fs::rename(&new, &own).at(own.display())?;
+    for (name, text) in [
+        ("after", &asked.after),
+        ("ready", &asked.ready),
+        ("renew", &asked.renew),
+        ("used", &asked.used),
+    ] {
+        if let Some(text) = text {
+            files::write(&checks.join(name), text, 0o700)?;
+        }
+    }
+    let verify = format!(
+        "#!/bin/sh\nexec {} check {} \"$@\"\n",
+        top.program().display(),
+        top.path().display()
+    );
+    files::write(&checks.join("verify"), verify.as_bytes(), 0o700)?;
+    let subscription = top.subscription(&join.campaign, &join.kit);
+    files::directory(&subscription)?;
+
+    files::directory(&top.store(&join.campaign, &join.kit).join("registry"))?;
+    let names: BTreeSet<_> = join.checks.keys().collect();
+    let policy = serde_json::json!({"contract": join.contract, "checks": names});
+    files::write(
+        &subscription.join("policy.json"),
+        policy.to_string().as_bytes(),
+        0o600,
+    )
+}
+
+/// Enrolls one campaign, or renews its join. An error undoes what this call laid. The caller holds
+/// the store's turn.
+pub fn join(top: &Top, file: &Path) -> Res<Join> {
+    let config = top.config()?;
+    let asked = Asked::read(file)?;
+    let join = &asked.join;
+    let record = top.laid(&join.campaign, &join.kit);
+    let before: Option<Laid> = files::optional(&record)?;
+    let mut laid = before.clone().unwrap_or_default();
+    if let Some(earlier) = &laid.join {
+        let lost =
+            |a: &BTreeMap<_, _>, b: &BTreeMap<_, _>| a.iter().any(|(k, v)| b.get(k) != Some(v));
+        let moved = lost(&earlier.units, &join.units)
+            || earlier
+                .programs
+                .iter()
+                .any(|(k, v)| join.programs.get(k) != Some(v))
+            || earlier.links.iter().any(|l| !join.links.contains(l))
+            || (earlier.tree.is_some() && earlier.tree != join.tree);
+        if moved {
+            return Err(format!(
+                "{}/{}: this file starts other programs than the join that stands; leave first",
+                join.campaign, join.kit
+            ));
+        }
+    }
+    apart(top, join)?;
+    laid.join = Some(join.clone());
+    let done = files::save(&record, &laid)
+        .and_then(|()| attach::attach(top, &config, join, &mut laid))
+        .and_then(|()| subscribe(top, &asked))
+        .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
+            Some(dir) => fs::create_dir(dir).at(dir.display()),
+            None => Ok(()),
+        });
+    let Err(why) = done else {
+        return Ok(asked.join);
+    };
+    let undone = match &before {
+        None => leave(top, &join.campaign, &join.kit).map(|_| ()),
+        Some(before) => attach::detach(top, &config, &laid.beyond(before))
+            .and_then(|_| files::save(&record, before)),
+    };
+    let name = format!("{}/{}", join.campaign, join.kit);
+    Err(match (undone, before) {
+        (Ok(()), None) => format!("{name}: {why}; nothing of this campaign changed"),
+        (Ok(()), Some(_)) => format!("{name}: {why}; the join that stood goes on"),
+        (Err(more), _) => format!("{name}: {why}; and the way back failed: {more}"),
+    })
+}
+
+// Two joins on one place would each write over the other's way in, and the first to leave would take
+// the second one's.
+fn apart(top: &Top, join: &Join) -> Res<()> {
+    let (joins, _) = top.joins()?;
+    for laid in &joins {
+        let Some(other) = &laid.join else { continue };
+        if (&other.campaign, &other.kit) == (&join.campaign, &join.kit) {
+            continue;
+        }
+        let units = join.units.keys().find(|u| laid.units.contains_key(*u));
+        let taken = |path: &&PathBuf| {
+            let held = |p: &PathBuf| laid.programs.contains_key(p);
+            held(path)
+                || held(&attach::own(path))
+                || laid.programs.keys().any(|p| attach::own(p) == **path)
+        };
+        let programs = join.programs.keys().find(taken);
+        let links = join.links.iter().find(|l| laid.links.contains_key(*l));
+        let paths = programs.or(links).map(|p| p.display().to_string());
+        if let Some(shared) = units.cloned().or(paths) {
+            return Err(format!(
+                "{}/{}: {shared} belongs to the join of {}/{}; nothing of this campaign changed",
+                join.campaign, join.kit, other.campaign, other.kit
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Ends one campaign's use of a kit. Its programs start from its own copies again. The caller holds
+/// the store's turn.
+pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
+    let config = top.config()?;
+    let record = top.laid(campaign, kit);
+    if !record.exists() {
+        return Err(format!("{campaign} has no join with {kit} here"));
+    }
+    let laid: Laid = files::read(&record)?;
+    let kept = config.archive.as_ref().map(|dir| {
+        let stamp = factory_runtime::update::rfc3339(std::time::SystemTime::now());
+        dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
+    });
+    let said = attach::give_back(top, &config, &laid, kept.as_deref())?;
+    if let Some(join) = &laid.join {
+        crate::lay::forget(top, join)?;
+    }
+    let subscription = top.subscription(campaign, kit);
+    for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {
+        let from = subscription.join(name);
+        if let (Some(kept), true) = (&kept, from.is_file()) {
+            files::directory(kept)?;
+            fs::copy(&from, kept.join(name)).at(from.display())?;
+        }
+    }
+    if !laid.links.is_empty() {
+        files::write(&top.store(campaign, kit).join(LINKED), b"", 0o600)?;
+    }
+    files::remove(&subscription)?;
+    files::remove(&top.checks(campaign, kit))?;
+    let _ = fs::remove_dir(top.at("checks").join(campaign));
+    files::remove(&record)?;
+    retire(top, campaign, kit, config.keep())?;
+    Ok(said)
+}
+
+/// The mark of a store whose join had links. An interpreter that a job started on a link's path leaves
+/// no trace of the release, so the trees stay for the configured time.
+const LINKED: &str = "linked";
+
+/// What a store without a join keeps beyond the trees in use.
+const NOTHING: Keep = Keep {
+    after: Duration::ZERO,
+    newest: 0,
+    most: 0,
+};
+
+// The trees go once no job runs from them. A store that keeps one waits for the next cleanup.
+fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<String, String>> {
+    let store = top.store(campaign, kit);
+    if !store.exists() {
+        return Ok(BTreeMap::new());
+    }
+    for entry in fs::read_dir(&store).at(store.display())?.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("publication-")
+        {
+            files::remove(&entry.path())?;
+        }
+    }
+    files::directory(&store.join("subscriptions"))?;
+    let keep = if store.join(LINKED).exists() {
+        // None stays beyond its time, since no later release follows. None goes ahead of it, since a
+        // job that a link started may still read there.
+        Keep {
+            newest: 0,
+            most: usize::MAX,
+            ..linked
+        }
+    } else {
+        NOTHING
+    };
+    let cleaned =
+        factory_runtime::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
+    if cleaned.kept.is_empty() {
+        files::remove(&store)?;
+    }
+    Ok(cleaned.kept)
+}
+
+/// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
+/// is the time for a join that had links.
+pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
+    let mut kept = BTreeMap::new();
+    for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((campaign, kit)) = name.split_once('.') else {
+            continue;
+        };
+        if !top.laid(campaign, kit).exists() {
+            kept.extend(retire(top, campaign, kit, linked)?);
+        }
+    }
+    Ok(kept)
+}
+
+fn mark(top: &Top) -> String {
+    format!("# Laid by the kit store at {}.\n", top.path().display())
+}
+
+fn units(top: &Top) -> Vec<(String, String)> {
+    let (name, at) = (top.unit(), top.path().display().to_string());
+    // The timer has to find the `aws` that setup found.
+    let found = std::env::var_os("PATH")
+        .and_then(|all| std::env::split_paths(&all).find(|dir| dir.join("aws").is_file()));
+    let mut path = "/usr/local/bin:/usr/bin:/bin".to_owned();
+    if let Some(dir) = found.map(|d| d.to_string_lossy().into_owned()) {
+        if !path.split(':').any(|p| p == dir) && !dir.contains([' ', '%', '"']) {
+            path = format!("{path}:{dir}");
+        }
+    }
+    let unit = |kind: &str, body: String| (format!("{name}{kind}"), mark(top) + &body);
+    vec![
+        unit(
+            ".service",
+            // A check that takes too much memory ends alone, and the pass goes on to the others.
+            format!(
+                "[Unit]\nDescription=kit store: take the newest releases\n\
+                 OnFailure={name}-back.service\n[Service]\nType=oneshot\nTimeoutStartSec=1200\n\
+                 OOMPolicy=continue\nNice=5\nEnvironment=PATH={path}\n\
+                 ExecStart={at}/program pass {at}\n"
+            ),
+        ),
+        unit(
+            "-back.service",
+            format!(
+                "[Unit]\nDescription=kit store: return to its previous program\n\
+                 ConditionPathExists={at}/previous\n[Service]\nType=oneshot\n\
+                 ExecStart={at}/previous back {at}\n"
+            ),
+        ),
+        unit(
+            ".timer",
+            "[Unit]\nDescription=kit store: a pass each minute\n[Timer]\nOnActiveSec=1\n\
+             OnBootSec=30\nOnUnitInactiveSec=60\nAccuracySec=1s\nRandomizedDelaySec=5\n\
+             [Install]\nWantedBy=timers.target\n"
+                .into(),
+        ),
+    ]
+}
+
+fn starts(program: &Path) -> bool {
+    Command::new(program)
+        .arg("version")
+        .stdin(Stdio::null())
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// Lays the store of this host, or renews one that stands, and enrolls each campaign of JOINS. It
+/// ends with the timer running.
+pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
+    config.channel.check()?;
+    // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
+    // work makes its lock first, so what it has laid by then is judged behind that lock.
+    let strange = || {
+        let all = fs::read_dir(top.path()).ok()?;
+        all.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|name| name != "pass.lock")
+    };
+    let foreign = |name: String| {
+        Err(format!(
+            "{}: it is no store and holds {name}; name another place",
+            top.path().display()
+        ))
+    };
+    if let Some(name) = strange() {
+        if !top.at("pass.lock").exists() && !top.at("config.json").exists() {
+            return foreign(name);
+        }
+    }
+    files::directory(top.path())?;
+    let _turn = top.turn()?;
+    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
+    if let (None, Some(name)) = (&standing, strange()) {
+        return foreign(name);
+    }
+    if standing.is_some_and(|c| c.units != config.units) {
+        return Err("the store that stands has the other choice on units; remove it first".into());
+    }
+    let dir = unit_directory()?;
+    for (name, _) in units(top) {
+        let seen = fs::read_to_string(dir.join(&name));
+        if config.units && seen.is_ok_and(|text| !text.starts_with(&mark(top))) {
+            return Err(format!(
+                "{name}: a unit of this name stands and is not the store's"
+            ));
+        }
+    }
+    for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
+        files::directory(&top.at(name))?;
+    }
+    top.sweep()?;
+    // An agent of a campaign may not change what other jobs start.
+    for name in ["", "store"] {
+        let path = top.at(name);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).at(path.display())?;
+    }
+
+    files::save(&top.at("config.json"), config)?;
+    if !starts(&top.program()) {
+        let me = fs::read("/proc/self/exe").at("the running program")?;
+        let first = top.at("bin").join("kit-store-first");
+        files::write(&first, &me, 0o700)?;
+        files::link(&first, &top.program())?;
+    }
+    enroll_self(top)?;
+    if config.units {
+        files::directory(&dir)?;
+        for (name, text) in units(top) {
+            files::write(&dir.join(name), text.as_bytes(), 0o644)?;
+        }
+        systemctl(&["daemon-reload"])?;
+        systemctl(&["enable", &format!("{}.timer", top.unit())])?;
+        // A second start of an active timer keeps its schedule.
+        systemctl(&["start", &format!("{}.timer", top.unit())])?;
+    }
+    let mut enrolled = Vec::new();
+    for file in joins {
+        let joined = join(top, Path::new(file)).map_err(|why| match enrolled.len() {
+            0 => format!("{why}. The store stands with no campaign of this call"),
+            _ => format!("{why}. Enrolled ahead of it: {}", enrolled.join(", ")),
+        })?;
+        enrolled.push(format!("{}/{}", joined.campaign, joined.kit));
+    }
+    Ok(())
+}
+
+fn enroll_self(top: &Top) -> Res<()> {
+    let staged = top.scratch().join("own");
+    files::remove(&staged)?;
+    files::directory(&staged)?;
+    // The new program proves the whole cycle in a made store, by its own test and by the test of the
+    // program that runs now, which starts, passes and reads through the new one. It also has to read
+    // each record of this host as the program that runs now does. The rule stands here, outside any
+    // build of the store, so no build can change its own examination. The status 2 is the answer of an
+    // earlier program in use that does not know this test.
+    let test = format!(
+        "#!/bin/sh\np=\"$TREE/bin/kit-store-$(uname -m)\"\n\"$p\" self-test \"$PWD/made\" || exit\n\
+         {program} self-test \"$PWD/tried\" \"$p\" || [ $? = 2 ] || exit 1\n\
+         now=$({program} records {top})\nnew=$(\"$p\" records {top}) || exit\n\
+         [ \"$now\" = \"$new\" ] || {{ echo \"it reads this host's records as: $new\"; \
+         echo \"and the program in use as: $now\"; exit 1; }}\n",
+        program = top.program().display(),
+        top = top.path().display()
+    );
+    files::write(&staged.join("self-test.sh"), test.as_bytes(), 0o700)?;
+    let own = serde_json::json!({"campaign": HOST, "kit": SELF, "contract": "v1",
+        "checks": {"self-test": "self-test.sh"}});
+    files::save(&staged.join("join.json"), &own)?;
+    join(top, &staged.join("join.json"))?;
+    files::remove(&staged)
+}
+
+/// Removes the store. Every campaign starts its own programs again ahead of the first deletion.
+/// A release that a job still runs from keeps the directory, and the same call later ends it.
+pub fn remove(top: &Top) -> Res<Vec<String>> {
+    let config = top.config()?;
+    if config.units {
+        let name = top.unit();
+        let dir = unit_directory()?;
+        if dir.join(format!("{name}.timer")).exists() {
+            systemctl(&["disable", "--now", &format!("{name}.timer")])?;
+        }
+        if dir.join(format!("{name}.service")).exists() {
+            systemctl(&["stop", &format!("{name}.service")])?;
+        }
+    }
+    let _turn = top.turn()?;
+    let mut said = Vec::new();
+    // One campaign that cannot leave holds back no other.
+    let (joins, mut faults) = top.joins()?;
+    for join in joins.iter().flat_map(|laid| &laid.join) {
+        match leave(top, &join.campaign, &join.kit) {
+            Ok(lines) => said.extend(lines),
+            Err(why) => faults.push(format!("{}/{}: {why}", join.campaign, join.kit)),
+        }
+    }
+    if !faults.is_empty() {
+        return Err(format!(
+            "the store stays, since a campaign could not leave: {}",
+            faults.join("; ")
+        ));
+    }
+    if config.units {
+        let dir = unit_directory()?;
+        for (name, _) in units(top) {
+            files::remove(&dir.join(name))?;
+        }
+        systemctl(&["daemon-reload"])?;
+    }
+    let kept = retired(top, NOTHING)?;
+    if !kept.is_empty() {
+        let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
+        return Err(format!(
+            "every campaign starts its own programs again, and the directory stays for now: {}. \
+             Run remove again when those jobs have ended",
+            kept.join("; ")
+        ));
+    }
+    for name in OWN {
+        files::remove(&top.at(name))?;
+    }
+    if fs::remove_dir(top.path()).is_err() {
+        said.push(format!(
+            "{} holds other files, which stay",
+            top.path().display()
+        ));
+    }
+    Ok(said)
+}

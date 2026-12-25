@@ -11,11 +11,14 @@
 //! acceptance, and a holder; a transfer that expects the present version raises it by one and
 //! names the holder, and the duty's deadline hands the duty to the successor by the same step,
 //! once. A task reads in this order: the request's deadline and a handoff that is due, both by
-//! the task's time, then the task's answers, its transfers, and last the ends of what the
-//! record keeps open; an end of an action the record no longer names counts for nothing. An
+//! the task's time, then the task's answers, its transfers, a cancel request, and last the ends of
+//! what the record keeps open; an end of an action the record no longer names counts for nothing.
+//! A cancel request is taken as the request's deadline: it fails the stage that is open, as that
+//! deadline does, and changes nothing else. An
 //! answer counts where the assignment is open, it is in the holder's name, and it names the
 //! present version, or names none while that version is the first its name holds; any other
-//! answer changes nothing beyond its own entry.
+//! answer changes nothing beyond what the record keeps of the refused ones: the count of its
+//! group and the group's last [`KEPT`] entries ([`Refused`]).
 //!
 //! The target admits by version (D4): a version a transfer or the handoff takes is installed at
 //! the target by the applier's command ahead of anything else under it. Until that install has
@@ -25,11 +28,16 @@
 //! leaves the duty moving, with nothing started under its version, until the request's deadline
 //! fails it, unless a transfer or the handoff takes a further version first.
 //!
-//! Each install, application and read of the verifier is one entry of the record, one engine
+//! Each install, application and read of the verifier is one entry of the record, at most one engine
 //! attempt, and the record counts them (D5): [`ATTEMPTS`] of each kind under a version, a read
 //! counted behind the latest application. An entry ends once: `completed`, `refused` or
 //! `failed` by the runner's report, or `unknown` where no report came, its bound passed, its
-//! heartbeat missed, or the duty moved or ended while it was open; a later end counts for
+//! heartbeat missed, or the duty moved or ended while it was open, where the workflow cannot read
+//! its report's details, and where its report tells no
+//! end of its command's group: a run stopped at its limit or at its output's bound, or lost, and
+//! an application whose
+//! signal to that group was refused at its end, but for one that ended at status 3 with evidence,
+//! which stays `refused`; a later end counts for
 //! nothing. Behind an application that ended `failed` or `unknown`, the next action on the
 //! target, once no install is due, is a read: one that states the change present completes the
 //! update, one that states it absent alone lets a further application start, and an
@@ -52,19 +60,22 @@
 //!
 //! The record says why a closed duty failed by its entries, with no field for a cause: each
 //! laying that ended, its file laid or not, and a resolution that found no holder stand in
-//! `instructions`, a failed one with the reason its end brought. A laying that the engine tries
+//! `instructions`, a failed one with the reason its end brought. An address that no end has
+//! resolved at the deadline leaves no entry. A laying that the engine tries
 //! to its bound ends in the task that reads that bound's deadline: the last error of its tries,
 //! where the engine's end of them came ahead of that task or in it, gives the reason, else the
-//! reason is that the deadline came ahead of its end.
+//! reason is that the deadline came ahead of its end. A cancel request over a laying lists it the
+//! same way, by its own words.
 //!
 //! A record read in from a checkpoint is resumed by [`Record::resume`] (M3's D8): it gains one
 //! application of unknown end, and the first task takes the next version once, the close's, the
 //! handoff's or the resume's own for the same holder. The install and then a read that states
 //! the change come ahead of all else, and a refusal of that install ends the duty with no result.
 //! Until an install of that version has returned the record takes no further one: a transfer is
-//! refused, a handoff waits, and the request's deadline ends the duty with no result once no
-//! install is open.
+//! refused, a handoff waits, and the request's deadline, or a cancel request as that deadline,
+//! ends the duty with no result once no install is open.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -77,7 +88,7 @@ use super::format::{
     check_id, parse_rfc3339, refuse, rfc3339, Distinct, Fields, FormatError, MOMENT_FORM, VERSION,
 };
 use super::request::{APPLY, INSTALL, MAX_NAME_BYTES, VERIFY};
-use super::{Effect, Holding, Request, RequestFile, Stage, UpdateResult};
+use super::{Effect, Holding, Request, RequestFile, Stage, Terms, UpdateResult};
 
 /// How an update ended: the evidence of the verifier's read that completed it, or the failed
 /// stage with what the result states of the target, which a failed assignment leaves out.
@@ -227,6 +238,10 @@ pub enum Event {
     /// The resolution of the request's address ended: the holding it found, or the reason it
     /// found none and is tried no more: the file names none, or the reader refused the request.
     Resolved(Result<Holding, String>),
+    /// A cancel request reached the update: the open stage fails as at the request's deadline,
+    /// which waits, on a resumed duty, for the end of an install that is open. The driver hands
+    /// it over in each task from the one it came in; a stage that fails takes it, once.
+    Cancelled,
 }
 
 impl Event {
@@ -272,10 +287,11 @@ impl Event {
     /// The place of an event among the events of one workflow task, which [`task`] applies in
     /// this order: the end of a laying that stands, ahead of the deadlines that the task's time
     /// reaches, so the record lists that instruction and the control is unchanged; then behind
-    /// those deadlines the answers, the transfers, each in the order of its arrival, and the other
-    /// ends of what the record keeps open. The workflow judges each answer and transfer in its
-    /// handler, in the order the engine hands them over, and the ends behind them, which is this
-    /// order where the engine hands a task's answers over ahead of its transfers.
+    /// those deadlines the answers, the transfers, each in the order of its arrival, a cancel
+    /// request, and the other ends of what the record keeps open. The workflow judges each answer
+    /// and transfer in its handler, in the order the engine hands them over, and a cancel request
+    /// and the ends behind them, which is this order where the engine hands a task's answers over
+    /// ahead of its transfers.
     fn place(&self) -> u8 {
         match self {
             Event::Laid {
@@ -284,7 +300,8 @@ impl Event {
             } => 0,
             Event::Answer { .. } => 1,
             Event::Transfer { .. } => 2,
-            _ => 3,
+            Event::Cancelled => 3,
+            _ => 4,
         }
     }
 }
@@ -518,14 +535,15 @@ fn cut(reason: &str) -> String {
 }
 
 /// A laying that a task stopped naming ahead of its end: its name and version, the moment of
-/// that task, the deadline that bounds its tries where that task read it, and the last error of
+/// that task, what ended its tries where that task read it, the deadline that bounds them or a
+/// cancel request, and the last error of
 /// its tries where the engine ended them at that bound ahead of the task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Unnamed {
     name: String,
     version: u64,
     at: SystemTime,
-    overtaken: Option<Deadline>,
+    overtaken: Option<&'static str>,
     tried: Option<String>,
 }
 
@@ -563,11 +581,82 @@ struct Answer {
     verdict: Word,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Whether its name has a group of its own by [`Record::own`], which tells it for good. It is
+    /// not read out: [`Record::read_in`] tells it again from the versions.
+    #[serde(skip)]
+    held: bool,
 }
 
-/// An install, an application or a read the record opened, which the driver starts as one
-/// engine attempt. Its `outcome` reads `open`, `completed`, `failed`, `refused`, or `unknown`,
-/// with the `reason` no report came; `found` states what a read stated of the change and, on an
+impl Answer {
+    /// The group of a refused answer: its name's own where the name held the duty, else none,
+    /// the group of all others.
+    fn group(&self) -> Option<&str> {
+        self.name.as_deref().filter(|_| self.held)
+    }
+}
+
+/// A working value: how many refused answers of one group the record keeps, the last ones.
+pub const KEPT: u64 = 3;
+
+/// The count of the refused answers that the record read, by their groups: one for each name that
+/// [`Record::own`] gives a group of its own, and one for all others. A count at its largest value,
+/// from which a record read in can go on, means at least so many.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Refused {
+    held: BTreeMap<String, u64>,
+    others: u64,
+}
+
+/// The counts of [`Refused`] that the read-out states, each from its group's first dropped entry
+/// on.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Counts {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held: Vec<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    others: Option<u64>,
+}
+
+/// The count of the refused answers in the name of one that held the duty.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Count {
+    name: String,
+    count: u64,
+}
+
+impl Refused {
+    /// The count of `group`, from 0 where none stands yet.
+    fn of(&mut self, group: Option<&str>) -> &mut u64 {
+        match group {
+            Some(name) => self.held.entry(name.to_owned()).or_default(),
+            None => &mut self.others,
+        }
+    }
+
+    /// The counts that the read-out states, those above [`KEPT`], or none: the names in the order
+    /// of the first of `versions` that names each as holder.
+    fn stated(&self, versions: &[Version]) -> Option<Counts> {
+        let mut stated = Counts {
+            held: Vec::new(),
+            others: Some(self.others).filter(|count| *count > KEPT),
+        };
+        for name in versions.iter().filter_map(|v| v.holder.as_ref()) {
+            let count = self.held.get(name).filter(|count| **count > KEPT);
+            let listed = stated.held.iter().any(|row| row.name == *name);
+            if let (Some(&count), false) = (count, listed) {
+                let name = name.clone();
+                stated.held.push(Count { name, count });
+            }
+        }
+        (stated.others.is_some() || !stated.held.is_empty()).then_some(stated)
+    }
+}
+
+/// An install, an application or a read that the record opened. Its `outcome` reads `open`,
+/// `completed`, `failed`, `refused`, or `unknown`,
+/// with the `reason` its end is not known; `found` states what a read stated of the change and, on an
 /// application, what the read behind it found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -650,13 +739,16 @@ pub struct Record {
     /// The laying the record last stopped naming ahead of its end, with the moment of the task
     /// that stopped naming it: its end in that same task, which the workflow reads behind the
     /// task's messages, still lists its entry, as a laying that stands is read first. Where that
-    /// task read the deadline that bounds the laying's tries and no end came in it, the task lists
-    /// the laying as failed at its own end.
+    /// task read the deadline that bounds the laying's tries, or a cancel request, and no end came
+    /// in it, the task lists the laying as failed at its own end.
     unnamed: Option<Unnamed>,
     /// The engine's end of the tries of the laying the record names, at the bound that the
     /// record names, with their last error: the task that reads that bound's deadline lists the
     /// laying with it.
     tried: Option<(String, u64, String)>,
+    /// The entries of `actions` at the end of the last task, whose step started each of them: one
+    /// behind them is of the task under way, and no driver has started it.
+    driven: usize,
     /// The moment of the task whose step named the present holder's laying: the acceptance for a
     /// request's pair, the resolution's return for an address, or the return of the present
     /// version's install; a version under install names none, so a moving duty keeps the one
@@ -672,8 +764,11 @@ pub struct Record {
     /// whose end reaches the record behind the task that stopped naming it is left to run as an
     /// action the record no longer names, and stands in no entry.
     instructions: Vec<Instruction>,
-    /// Each answer read, in the order of their reading.
+    /// Each answer that counted and the last [`KEPT`] refused ones of each group, in the order of
+    /// their reading.
     answers: Vec<Answer>,
+    /// How many answers of each group were refused.
+    refused: Refused,
     /// Each install, application and read opened, in order; at most one is open at a time.
     actions: Vec<Action>,
     /// The result, once it is fixed.
@@ -708,10 +803,12 @@ impl Record {
             answered_by: None,
             unnamed: None,
             tried: None,
+            driven: 0,
             named_since: accepted_at,
             ends: Vec::new(),
             instructions: Vec::new(),
             answers: Vec::new(),
+            refused: Refused::default(),
             actions: Vec::new(),
             result: None,
             replied: None,
@@ -848,14 +945,16 @@ impl Record {
     /// byte for byte, else `text` is refused with the line and the member where the two first
     /// differ. Beside that comparison it refuses a text that is not one JSON object of `version`
     /// 0, a member or an entry's field of another name, a word or a moment of another form, or a
-    /// request its reader refuses, and it holds the entries to one another, each refusal by its
+    /// request its reader refuses, or one with the member `left_out`, whose lists are not whole,
+    /// and it holds the entries to one another, each refusal by its
     /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
     /// then the next number by a transfer to a name that a transfer takes, by the duty's
     /// deadline to the successor, by a resume to the same holder, or, last, by the close with no
     /// holder, at moments that follow
     /// one another, with each later one's install's return between its step and the next; each
     /// instruction to a version its name held at its moment behind that return and to the
-    /// request's file for that name, as text; each answer's name to a holder's bound; each counted
+    /// request's file for that name, as text; each answer's name to a holder's bound; each group of
+    /// refused answers to its last [`KEPT`], and its count to those; each counted
     /// answer to a version that stood at its
     /// moment behind that return, under the version it counts under, a later one under a later
     /// version; `state` to the close's version; the actions to those answers, to each other, one
@@ -881,9 +980,15 @@ impl Record {
     /// comes back as none, the moment that named the present laying as that of the last version
     /// whose step, the first's, or whose install, a later one's, returned, and, behind the
     /// assignment, the reading of the duty's deadline as
-    /// whether a version by the deadline stands. And every moment comes back to the millisecond.
+    /// whether a version by the deadline stands. And every moment comes back to the
+    /// millisecond.
     pub fn read_in(text: &str) -> Result<Record, FormatError> {
         let mut fields = Fields::parse(text.as_bytes())?;
+        if fields.take::<Value>("left_out")?.is_some() {
+            let problem = "a checkpoint needs the whole record, and this read-out leaves out the \
+                           oldest entries of its lists to stand under its cap";
+            return Err(refuse("left_out", problem));
+        }
         let request = Request::parse(fields.require("request")?)
             .map_err(|e| refuse("request", e.to_string()))?;
         let Moment(accepted_at) = fields.require("accepted_at")?;
@@ -983,7 +1088,8 @@ impl Record {
         }
         let open: Vec<Value> = listed(&mut fields, "open")?;
         let instructions: Vec<Instruction> = listed(&mut fields, "instructions")?;
-        let answers: Vec<Answer> = listed(&mut fields, "answers")?;
+        let mut answers: Vec<Answer> = listed(&mut fields, "answers")?;
+        let counts: Counts = fields.take("refused")?.unwrap_or_default();
         let actions: Vec<Action> = listed(&mut fields, "actions")?;
         let written = fields.take::<Value>("result")?.is_some();
         // What the record derives and the comparison below holds to the record it builds.
@@ -1072,6 +1178,31 @@ impl Record {
         let named = answers.iter().filter_map(|answer| answer.name.as_deref());
         if let Some(long) = named.filter_map(overlong).next() {
             return Err(refuse("answers", format!("an answer in {long}")));
+        }
+        // An answer's group is told by the step's own rule, which reads what the text prints.
+        for answer in &mut answers {
+            answer.held = record.own(answer.name.as_deref(), answer.at);
+        }
+        // Each group lists its last refused answers, `KEPT` of them beside a count and else all.
+        let mut refused = Refused::default();
+        for answer in answers.iter().filter(|a| a.verdict == "refused") {
+            *refused.of(answer.group()) += 1;
+        }
+        if refused.others > KEPT || refused.held.values().any(|count| *count > KEPT) {
+            let problem = format!(
+                "more than the last {KEPT} refused answers of one group, as a build ahead of their \
+                 counts lists them: export the update again under this build"
+            );
+            return Err(refuse("answers", problem));
+        }
+        // A second count of a name finds the first in the place of its entries' number.
+        let held = counts.held.iter().map(|row| (Some(&*row.name), row.count));
+        let mut stated = held.chain(counts.others.map(|count| (None, count)));
+        if stated.any(|(group, count)| std::mem::replace(refused.of(group), count) != KEPT) {
+            let problem = format!(
+                "expected each count once and beside the last {KEPT} refused answers of its group"
+            );
+            return Err(refuse("refused", problem));
         }
         let counted: Vec<&Answer> = answers.iter().filter(|a| a.verdict == "counted").collect();
         // An answer counts in the name of a version that stood at its moment with its install
@@ -1220,6 +1351,12 @@ impl Record {
                     action.number
                 );
                 return Err(refuse("actions", problem));
+            }
+            // The result's reader holds the result's own evidence to the same rule.
+            let relative = |path: &PathBuf| !path.is_absolute();
+            if action.evidence.as_ref().is_some_and(relative) {
+                let field = format!("actions[{n}].evidence");
+                return Err(refuse(&field, "expected an absolute path"));
             }
             let stage = match (action.kind, action.outcome) {
                 ("apply", "completed" | "refused") => Some(Stage::Application),
@@ -1434,7 +1571,13 @@ impl Record {
                 .filter(|a| a.outcome == "completed")
                 .map(|a| a.ended_at)
                 .collect();
-            let opened = n == 0 || actions.iter().any(|a| of(&a));
+            // A cancel request in the task that took the version ended or closed the duty ahead of
+            // the step that starts its install, so it has no entry.
+            let ended = matches!(opened, None | Some(Opened::Closing(_)));
+            let unstarted = v.cause != "close"
+                && ended
+                && record.versions[n..].iter().all(|later| later.at == v.at);
+            let opened = n == 0 || unstarted || actions.iter().any(|a| of(&a));
             opened
                 && match done.as_slice() {
                     [] => v.installed_at.is_none(),
@@ -1526,6 +1669,8 @@ impl Record {
         record.duty_read = duty_read;
         record.instructions = instructions;
         record.answers = answers;
+        record.refused = refused;
+        record.driven = actions.len();
         record.actions = actions;
         // The engine's end of the named laying's tries at their bound, which its entry of `open`
         // carries as its reason until a task stops naming it.
@@ -1573,6 +1718,75 @@ impl Record {
     /// (D1), with a line's end behind it. A field that holds nothing is left out. The text is a
     /// function of the record alone, so two read-outs of one record are equal byte for byte.
     pub fn read_out(&self) -> String {
+        self.read_out_behind([0; 4])
+    }
+
+    /// [`Record::read_out`] held to an answer of `cap` bytes, by [`encoded`]: the whole read-out
+    /// where it holds no more. Else the lists `versions`, `instructions`, `answers` and `actions`
+    /// leave out their oldest entries, one at a time from the list whose kept entries hold the
+    /// most bytes, until the answer holds no more than `cap`; the member `left_out` names the
+    /// count each of them left out, and every other member is whole. A list may keep no entry.
+    /// Where the other members alone hold more, every entry is left out and the text is above
+    /// `cap`. The text is a function of the record and `cap`.
+    pub fn read_out_within(&self, cap: usize) -> String {
+        /// The lists in the order of [`LeftOut`].
+        const LISTS: [&str; 4] = ["versions", "instructions", "answers", "actions"];
+        /// `left_out` adds 24 bytes to an answer for its opening and closing lines combined. Each
+        /// positive count adds 13 bytes plus the length of the list's name and the count's digits.
+        fn named(left: [usize; 4]) -> usize {
+            let counts = LISTS.iter().zip(left).filter(|(_, count)| *count > 0);
+            let line = |(list, count): (&&str, usize)| list.len() + count.to_string().len() + 13;
+            24 + counts.map(line).sum::<usize>()
+        }
+        /// The bytes each entry of a list takes of an answer: its lines, each four spaces in, and
+        /// the comma and the escaped line's end behind them.
+        fn sizes<T: Serialize>(entries: &[T]) -> Vec<usize> {
+            let size = |entry| {
+                let text = serde_json::to_string_pretty(entry).unwrap_or_default();
+                encoded(&text) - 2 + 4 * text.lines().count() + 3
+            };
+            entries.iter().map(size).collect()
+        }
+        let whole = self.read_out();
+        let mut bytes = encoded(&whole);
+        if bytes <= cap {
+            return whole;
+        }
+        let entries = [
+            sizes(&self.versions),
+            sizes(&self.instructions),
+            sizes(&self.answers),
+            sizes(&self.actions),
+        ];
+        let mut held = entries.each_ref().map(|list| list.iter().sum::<usize>());
+        let mut left = [0; 4];
+        while bytes + named(left) > cap {
+            let heaviest = (0..4).max_by_key(|n| held[*n]).unwrap_or_default();
+            let Some(oldest) = entries[heaviest].get(left[heaviest]) else {
+                break;
+            };
+            left[heaviest] += 1;
+            held[heaviest] -= oldest;
+            bytes -= oldest;
+            if left[heaviest] == entries[heaviest].len() {
+                // An emptied list also loses its opening and closing lines: 17 bytes plus its
+                // name, less the comma that `sizes` counted for its last entry.
+                bytes -= LISTS[heaviest].len() + 16;
+            }
+        }
+        self.read_out_behind(left)
+    }
+
+    /// The read-out whose lists `versions`, `instructions`, `answers` and `actions` leave out
+    /// their first entries, `left` of each in that order.
+    fn read_out_behind(&self, left: [usize; 4]) -> String {
+        let [versions, instructions, answers, actions] = left;
+        let left_out = LeftOut {
+            versions,
+            instructions,
+            answers,
+            actions,
+        };
         let out = ReadOut {
             version: VERSION,
             request: self.request.file(),
@@ -1580,13 +1794,15 @@ impl Record {
             state: self.state(),
             holder: self.holder.as_deref(),
             authority_version: self.version(),
-            versions: &self.versions,
+            left_out: (left != [0; 4]).then_some(left_out),
+            versions: &self.versions[versions..],
             successor: self.successor.as_deref(),
             target_revision: self.target_revision(),
             open: open(self).iter().map(|a| self.opening(a)).collect(),
-            instructions: &self.instructions,
-            answers: &self.answers,
-            actions: &self.actions,
+            instructions: &self.instructions[instructions..],
+            answers: &self.answers[answers..],
+            refused: self.refused.stated(&self.versions),
+            actions: &self.actions[actions..],
             result: match (&self.result, self.replied) {
                 (Some(ended), Some(true)) => {
                     let answered_by = self.answered_by.clone();
@@ -1735,6 +1951,21 @@ impl Record {
         }
     }
 
+    /// What the laying of the present holder's instruction takes from the record beside the name
+    /// and the version. While the duty is unassigned, when the record names no laying, the
+    /// successor is empty. A resume's version keeps the holder of the one ahead of it, and nobody
+    /// is former there.
+    pub fn terms(&self) -> Terms {
+        let ahead = self.versions.iter().rev().nth(1);
+        let former = ahead.and_then(|v| v.holder.clone());
+        Terms {
+            accepted_at: self.accepted_at,
+            successor: self.successor.clone().unwrap_or_default(),
+            answer_by: self.handoff_due(),
+            former: former.filter(|name| self.holder.as_ref() != Some(name)),
+        }
+    }
+
     /// How many installs the record opened, how many applications and how many reads.
     pub fn opened_actions(&self) -> [usize; 3] {
         ["install", "apply", "verify"]
@@ -1782,6 +2013,7 @@ impl Record {
         self.reached(start)?;
         self.open_action("apply", start);
         self.leave_open(LEFT, start);
+        self.driven = self.actions.len();
         Ok(self)
     }
 
@@ -1951,11 +2183,14 @@ impl Record {
     /// While no install of the version that a resume raised has returned, no deadline takes a
     /// further one: the duty's stays unread, and the request's, once no install is open, ends the
     /// duty with no result and no reply.
-    fn reckon(&mut self, at: SystemTime) {
+    ///
+    /// Where the task holds a cancel request, `asked`, the request's deadline is read as reached
+    /// at `at`, and a laying is kept as overtaken by the request.
+    fn reckon(&mut self, at: SystemTime, asked: bool) {
         let laying = self
             .laying()
-            .filter(|(.., deadline)| at >= self.due(*deadline));
-        let late = self.running() && at >= self.due(Deadline::Request);
+            .filter(|(.., deadline)| asked || at >= self.due(*deadline));
+        let late = self.running() && (asked || at >= self.due(Deadline::Request));
         if unadmitted(&self.actions) {
             if late && self.open_entry().is_none() {
                 self.fix(Err((Stage::Assignment, None)), at);
@@ -1982,8 +2217,24 @@ impl Record {
         }
         if let (Some((name, version, deadline)), Some(unnamed)) = (laying, &mut self.unnamed) {
             if (&unnamed.name, unnamed.version, unnamed.at) == (&name, version, at) {
-                unnamed.overtaken = Some(deadline);
+                unnamed.overtaken = Some(match deadline {
+                    _ if asked => "a cancel request",
+                    Deadline::Duty => "the duty's deadline",
+                    _ => "the request's deadline",
+                });
             }
+        }
+    }
+
+    /// Takes out what the messages of the task under way opened for a stage that runs: no driver
+    /// started it, so the target has seen none of it. Where that is the install of the version
+    /// that a resume owes, the version goes with it, since a resumed duty takes one version until
+    /// an install has returned: the one a cancel request brings is the close's.
+    fn unstart(&mut self) {
+        self.actions.truncate(self.driven);
+        if let Some(left) = self.actions.last().filter(|a| a.left()) {
+            self.versions.retain(|v| v.version <= left.version);
+            self.holder = left.holder.clone();
         }
     }
 
@@ -2043,7 +2294,7 @@ impl Record {
     /// `at` reaches: it raises the version for `to` in the same step, or refuses with the reason
     /// [`Record::refusal`] gives and changes nothing.
     pub fn transfer(&mut self, to: &str, expect: u64, at: SystemTime) -> Result<(), String> {
-        self.reckon(at);
+        self.reckon(at, false);
         match self.refusal(to, expect) {
             Some(refused) => Err(refused),
             None => {
@@ -2081,10 +2332,27 @@ impl Record {
         }
     }
 
+    /// Whether a refused answer in `name` at `at` is of its name's own group: a version that names
+    /// it stands at an earlier millisecond, or is the first of the request's pair, which stands
+    /// ahead of every task. The rule reads milliseconds, the form's own, so the read-in, which has
+    /// no finer moment and no order of two tasks in one, gives every answer the group that the step
+    /// gave it, and no version taken later changes it.
+    fn own(&self, name: Option<&str>, at: Moment) -> bool {
+        let millis = |Moment(at): Moment| {
+            let since = at.duration_since(SystemTime::UNIX_EPOCH);
+            since.map_or(0, |since| since.as_millis())
+        };
+        let paired = self.request.pair().is_some();
+        let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
+        let names = |v: &Version| v.holder.as_deref() == name;
+        name.is_some() && self.versions.iter().any(|v| names(v) && ahead(v))
+    }
+
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
     /// It counts where D3 and D8 let it, and then makes the application due, which [`task`]
     /// opens in the driver's step behind the task's messages; any other answer is refused with
-    /// its reason and changes nothing else.
+    /// its reason, counted in its group, whose earliest entry it drops where [`KEPT`] stand
+    /// already, and changes nothing else.
     fn judge(&mut self, name: Result<&str, &str>, authority: Option<u64>, at: SystemTime) {
         let version = self.version();
         let first = |name: &str| {
@@ -2092,6 +2360,7 @@ impl Record {
                 .iter()
                 .find(|v| v.holder.as_deref() == Some(name))
         };
+        let held = self.own(name.ok(), Moment(at));
         let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
             (_, _, Err(nobody), _) => Some(nobody.to_owned()),
@@ -2141,7 +2410,7 @@ impl Record {
             self.answered_by = name.ok().map(str::to_owned);
             self.pass(Opened::Application, at);
         }
-        self.answers.push(Answer {
+        let answer = Answer {
             name: name.ok().map(str::to_owned),
             version: authority,
             at: Moment(at),
@@ -2151,7 +2420,19 @@ impl Record {
                 "refused"
             },
             reason,
-        });
+            held,
+        };
+        if answer.verdict == "refused" {
+            let count = self.refused.of(answer.group());
+            *count = count.saturating_add(1);
+            if *count > KEPT {
+                let same = |a: &Answer| a.verdict == "refused" && a.group() == answer.group();
+                if let Some(earliest) = self.answers.iter().position(same) {
+                    self.answers.remove(earliest);
+                }
+            }
+        }
+        self.answers.push(answer);
     }
 
     /// Keeps the laying the record names, where it names one and a task ahead of `at` named it,
@@ -2333,8 +2614,10 @@ impl Record {
     }
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
-    /// started under an open assignment. A failed assignment is the result at once. Else, where
-    /// an application ended `unknown` with no fence above it, where an action is open, or where
+    /// started under an open assignment, and the assignment where an answer that counted in this
+    /// task made an application due that has not started. A failed assignment is the result at
+    /// once. Else, where an application ended `unknown` with no fence above it, where an action is
+    /// open, or where
     /// an install, an application or a read ended `unknown` with no read behind it that stated
     /// the change present or absent, the duty closes: the next version with no holder takes its
     /// install, and the close's read fixes the result (E2). Else the result states what the read
@@ -2349,6 +2632,7 @@ impl Record {
             Some(Opened::Assignment { .. }) if applied && self.answered_by.is_some() => {
                 Stage::Application
             }
+            Some(Opened::Application) if !applied => Stage::Assignment,
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
@@ -2393,8 +2677,9 @@ impl Record {
     /// is retried while its attempts allow, and leaves a close unread.
     ///
     /// With no install behind a resume returned, a refusal, and any end but a return in a close, ends
-    /// the duty with no result.
-    fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime) {
+    /// the duty with no result. A cancel request of this task, `asked`, that waited for this end is
+    /// taken behind it as the request's deadline is.
+    fn installed(&mut self, number: usize, ended: &Acted, at: SystemTime, asked: bool) {
         let Some(entry) = self.ending(number, "install", at) else {
             return;
         };
@@ -2422,7 +2707,7 @@ impl Record {
             _ => {}
         }
         // The deadlines that waited for this install, ahead of a retry.
-        self.reckon(at);
+        self.reckon(at, asked);
         self.advance(at);
     }
 
@@ -2555,7 +2840,7 @@ fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version>
     versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
-/// The read-out's object, in the order of D1's table.
+/// The read-out's object, in the order of D1's table, with [`LeftOut`] ahead of the lists.
 #[derive(Serialize)]
 struct ReadOut<'a> {
     version: u64,
@@ -2565,6 +2850,8 @@ struct ReadOut<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     holder: Option<&'a str>,
     authority_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<LeftOut>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     versions: &'a [Version],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2577,10 +2864,35 @@ struct ReadOut<'a> {
     instructions: &'a [Instruction],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     answers: &'a [Answer],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused: Option<Counts>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     actions: &'a [Action],
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<UpdateResult>,
+}
+
+/// How many entries, its oldest, each list of a read-out leaves out to stand under the cap on its
+/// answer; a list that leaves out none is not named.
+#[derive(Serialize)]
+struct LeftOut {
+    #[serde(skip_serializing_if = "none")]
+    versions: usize,
+    #[serde(skip_serializing_if = "none")]
+    instructions: usize,
+    #[serde(skip_serializing_if = "none")]
+    answers: usize,
+    #[serde(skip_serializing_if = "none")]
+    actions: usize,
+}
+
+fn none(count: &usize) -> bool {
+    *count == 0
+}
+
+/// How many bytes the read-out `text` holds as a query's answer carries it, one JSON string.
+pub(crate) fn encoded(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |answer| answer.len())
 }
 
 /// The request that the read-out `text` carries in its field `request`, by the request's one
@@ -2622,15 +2934,34 @@ struct Opening {
 
 /// The record behind `event`, which reached it in a task at the workflow's time `at`, read behind
 /// the deadlines that `at` reaches; the end of a laying that stands is read ahead of them, which
-/// lists its instruction and changes no control. An answer is kept with its verdict; a refused
-/// one changes nothing else. A transfer that [`Record::refusal`] takes raises the version for its
+/// lists its instruction and changes no control, and so is a cancel request, which ends the duty
+/// as the request's deadline does, ahead of a handoff that is due, or, while an install of a
+/// resumed duty is open that the deadline waits for, leaves the record equal. An answer is kept
+/// with its verdict; a refused
+/// one changes its group's count and the group's last [`KEPT`] entries, and nothing else. A
+/// transfer that [`Record::refusal`] takes raises the version for its
 /// holder, and a refused one changes nothing. The resolution's return takes its holding under
 /// the first version, or fails the assignment where it found none; a pair that
 /// `Holding::check` refuses is a resolution that found none. Any other event the record
 /// does not wait for leaves it equal: the end of a laying of another name or version than the
 /// one to lay, or one laid while the duty moves or owes a resume's settling read, the end of an
 /// entry that is not open, a timer, a second reply's end.
-pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
+pub fn transition(record: Record, event: &Event, at: SystemTime) -> Record {
+    let mut record = step(record, event, at, false);
+    record.reckon(at, false);
+    record
+}
+
+/// [`transition`] ahead of its last reading of the deadlines, which [`task`] makes behind all the
+/// task's events: so a cancel request in the task of a laying that stands meets no handoff between
+/// the two. `asked` says that a cancel request stands ahead of `event` in the task.
+fn step(mut record: Record, event: &Event, at: SystemTime, asked: bool) -> Record {
+    let cancelled = *event == Event::Cancelled;
+    // A duty that closes keeps its close's install, also where a message of this task read the
+    // request's deadline and so opened it.
+    if cancelled && record.running() {
+        record.unstart();
+    }
     if !matches!(
         event,
         Event::Laid {
@@ -2638,7 +2969,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             ..
         }
     ) {
-        record.reckon(at);
+        record.reckon(at, asked || cancelled);
     }
     let opened = record.opened.clone();
     match (opened, event) {
@@ -2699,7 +3030,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 Ok(holding) => {
                     record.hold(holding, at);
                     // The duty's deadline, which an unassigned duty leaves unread, is read now.
-                    record.reckon(at);
+                    record.reckon(at, asked);
                 }
                 Err(reason) => {
                     record.instructions.push(Instruction {
@@ -2714,7 +3045,7 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
                 }
             }
         }
-        (_, Event::Installed { number, ended }) => record.installed(*number, ended, at),
+        (_, Event::Installed { number, ended }) => record.installed(*number, ended, at, asked),
         (_, Event::Applied { number, ended }) => record.applied(*number, ended, at),
         (_, Event::Verified { number, ended }) => record.verified(*number, ended, at),
         (None, Event::Replied { ok }) if record.result.is_some() && record.replied.is_none() => {
@@ -2729,7 +3060,6 @@ pub fn transition(mut record: Record, event: &Event, at: SystemTime) -> Record {
             record.unnamed = None;
         }
     }
-    record.reckon(at);
     record
 }
 
@@ -2860,16 +3190,23 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
 /// nothing, an answer in a task at or behind the duty's deadline meets the handoff, and an end
 /// comes behind the answers and transfers. A laying that a step of the task stopped naming with no
 /// end of it among the task's events is listed as failed where that step read the deadline that
-/// bounds its tries, the deadline coming ahead of its end, or where the engine had ended its tries
+/// bounds its tries, or a cancel request, which came ahead of its end, or where the engine had
+/// ended its tries
 /// ahead of that deadline, with their last error; an end behind it counts for nothing. Last, as the
 /// driver's step that starts what the record
 /// names, it opens the action that is due, so an entry stands only for an action the driver
-/// starts: a transfer or the duty's end in the task of an answer that made an application due
+/// starts, but where a later step of this task ends the entry first, as a further version does an
+/// install's: such an entry ends `unknown` and is never started. A transfer or the duty's end in the
+/// task of an answer that made an application due
 /// finds no entry of it (panel finding C21).
 ///
 /// The events reached the task from outside it: answers, transfers, and each end, once, of what
 /// the record named ahead of the task. An end that names an entry which an earlier event of the
 /// same batch opened is passed over, since nothing started that entry yet.
+///
+/// A cancel request is read as the request's deadline is from its place among the events on. So one
+/// that waits for an open install of a resumed duty ends the duty in the task of that install's end,
+/// ahead of the handoff, the read and the retry that the end would bring.
 pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
     let entries = record.actions.len();
     events.retain(|event| match event {
@@ -2879,18 +3216,20 @@ pub fn task(record: Record, mut events: Vec<Event>, at: SystemTime) -> Record {
         _ => true,
     });
     events.sort_by_key(Event::place);
-    let mut record = (events.iter()).fold(record, |record, event| transition(record, event, at));
-    record.reckon(at);
+    let (mut record, mut asked) = (record, false);
+    for event in &events {
+        record = step(record, event, at, asked);
+        asked |= *event == Event::Cancelled;
+    }
+    record.reckon(at, asked);
     let ended = |u: &Unnamed| u.at == at && (u.overtaken.is_some() || u.tried.is_some());
     if let Some(unnamed) = record.unnamed.take_if(|u| ended(u)) {
-        let deadline = match unnamed.overtaken {
-            Some(Deadline::Duty) => "duty's",
-            _ => "request's",
-        };
-        let reason = format!("the {deadline} deadline came ahead of its end");
+        let by = unnamed.overtaken.unwrap_or("the request's deadline");
+        let reason = format!("{by} came ahead of its end");
         let reason = unnamed.tried.clone().unwrap_or(reason);
         record.list(&unnamed.name, unnamed.version, Some(&reason), at);
     }
     record.advance(at);
+    record.driven = record.actions.len();
     record
 }

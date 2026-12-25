@@ -75,8 +75,7 @@ pub struct UpdateResult {
     /// The request's id.
     pub id: String,
     pub outcome: Outcome,
-    /// The name whose answer counted last; `None` where none counted, which is where the
-    /// assignment failed.
+    /// The name whose answer counted last. It is `None` where the update failed at the assignment.
     pub answered_by: Option<String>,
     /// What a result that failed at the application or the verification states of the target;
     /// `None` for a completed result and a failed assignment.
@@ -124,9 +123,10 @@ pub const RESULT_BYTES: usize = 64 * 1024;
 const STANDING_BYTES: usize = 256 * 1024;
 
 /// The room above the request's text bound that the longest instruction may take, beside the
-/// request's text: 4,096 bytes, the system's bound on a path, for the directory that makes the
-/// path in its item `- result: ` absolute, and 1,024 for the instruction's own lines.
-const INSTRUCTION_ROOM: usize = 4096 + 1024;
+/// request's text: 4,096 bytes twice, the system's bound on a path, for the directories that make
+/// the paths in its items `- target: ` and `- result: ` absolute, and 4,096 for the instruction's
+/// own lines, with the names and the ids they repeat.
+const INSTRUCTION_ROOM: usize = 2 * 4096 + 4096;
 
 const _: () = assert!(STANDING_BYTES >= MAX_TEXT_BYTES + INSTRUCTION_ROOM);
 const _: () = assert!(STANDING_BYTES >= RESULT_BYTES);
@@ -147,7 +147,7 @@ pub(crate) fn holds_result(path: &Path) -> bool {
 
 /// Whether `path`, as spelled, ends with a file name: not with `/` or `/.`, which name a
 /// directory.
-pub(crate) fn names_a_file(path: &Path) -> bool {
+pub fn names_a_file(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.as_encoded_bytes();
         path.as_os_str().as_encoded_bytes().ends_with(name)
@@ -168,7 +168,7 @@ fn no_result_name(path: &Path) -> FormatError {
 
 /// Opens `path` for a read, a link followed, with no wait on a writer where it is a FIFO, and
 /// refuses a handle that is no regular file.
-fn open_regular(path: &Path) -> io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);

@@ -10,7 +10,8 @@ a checkpoint directory that `next
 --from` or `resume --from` names, the checkpoint directory that `export --to` names with its
 parent, where the
 export stages the set and renames it into place, the scratch and cache directories of
-`./check.sh`, and a test's temporary directory.
+`./check.sh`, a test's temporary directory, and the worker's temporary directory, in which the
+example's verifier keeps its copy of the dashboard while it runs.
 
 Those directories, and every directory through which their paths resolve, are trusted. They are
 writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
@@ -103,3 +104,80 @@ release's `ready_at` is read against the host's clock once, where its descriptio
 and one ahead of the clock is refused there; the stored record is held to its form alone, so a clock
 set back later stops no job. A verifier or a reader that lies inside the store is refused, since the
 store's own trees are what they judge.
+
+The kit store (`kit-store/README.md`) adds a channel that lies outside the host. Each host of a fleet
+can write to it, so nothing in it is trusted for its place. A host takes a release only where the
+description verifies with the key in the store's own `config.json` and names this channel and this
+kit, and where the archive has the length and the digest that the description signs. The key is never read
+from the channel. A second `setup` replaces it with the key of the file that its caller gives.
+
+- **The holder of the key runs code as the login of each host.** That covers a release's checks and
+  programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
+  the login reaches, the channel's credentials among it. The mark of a first release (`.kit/as-stands`)
+  comes from the same hand: at its first lay a host writes nothing and takes the campaign's files
+  as they stand.
+- **A writer of the channel** can hold every host on its present release for as long as he removes or damages
+  what it reads, and each host then says so. He can put an older signed text in its place. Where the channel has a
+  head, that serves him for the 72 hours of that head at most, and only at a host that has seen no later one: each
+  host keeps the greatest serial that it has seen. It takes nothing by a head below that, by one that has ended, or
+  without one. A new host has seen none, so its `setup` gives it the least serial by a road outside the channel. A
+  host whose clock is set back takes an ended head. A channel without a head has no such bound: a host refuses only
+  what is older than its own release, and a new host, or a join behind a leave, takes any signed description.
+- **The head is signed by the key that signs the releases,** and by it alone the publisher says which host takes
+  what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs from its own
+  copy of the last head, and never on top of what the channel shows where that is older.
+- **A release moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each
+  other one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
+  put none in the channel. The first stage is a host that the publisher names. The stages bound the reach of a
+  mistake. They are no defense against the holder of the key, or against a host that lies.
+- **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
+  words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
+  `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its
+  kit's files leave the host. A publisher reads a revision as a proposal from an unknown hand.
+- **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of
+  the campaign has changed, as the login and outside that agent's sandbox.
+- **The files that a join names** are its caller's: each check of the campaign runs as the login in an empty
+  directory, and `ready` and `after` run as the login in the campaign's directory. The store keeps a copy
+  from the time of the join.
+- **The operator keeps four places writable by the login alone:** the store's directory, the campaign's programs
+  that a join names, the directory that `tree` names, and the login's unit files. The store sets the mode of
+  its own directory and checks none of the others. `tar`, `zstd` and `aws` run as the login.
+
+## Hosted CI
+
+This repository is public, so anyone can open a pull request, and its code runs in CI ahead of any
+review. The code host asks for an approval only ahead of an account's first contribution. `.github/workflows/` rests on these rules, and `tests/workflows.rs` fails where a workflow
+breaks one of the first three:
+
+- **Each job runs on a runner of the code host,** a machine made for that job and thrown away behind it. A
+  runner of our own would run a stranger's code on a machine that keeps state and reaches other hosts.
+- **Each action is held to a commit.** A tag can be moved to other code.
+- **The jobs hold no secret, and their token can only read.** The code they run can print everything they hold.
+- **What a job installs is trusted.** The PostgreSQL packages come from Ubuntu's and PostgreSQL's signed
+  archives at their newest build of the pinned major. The Rust toolchain comes from rustup at the pinned
+  version. The server's archive is held to its SHA-256, and each crate to its checksum in `Cargo.lock`.
+
+**A green check says that the head, merged into its base as the base stood when the run began, passed the checks
+in that same merge.** Two things follow:
+
+- A pull request that changes `.github/`, `check.sh` or a test also changes what green means. It can even add a job
+  that reports under the name `checks`. A reader of such a change reads those files first.
+- `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run on
+  `main` then shows it.
+
+**Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
+push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh`
+keeps an honest agent from merging a red, unfinished or moved head. It does not stop a stolen token.
+
+**A crate runs its author's code** in every build here and in every program that a build makes. `Cargo.lock`
+pins each crate to a checksum, so a crate changes only by a change of that file. Two checks cover such a
+change:
+
+- **A new version waits seven days.** `.github/crate-age.sh` refuses one that crates.io published later than that,
+  so a stolen publisher account has time to be found. A version that must come sooner, as one that repairs a
+  vulnerability, gets a line with its reason in `.github/young-crates`. crates.io's index gives the time and is
+  trusted for it.
+- **Known vulnerabilities are looked up each day and at each change of `Cargo.lock`.** `.github/advisories.sh`
+  asks the RustSec database and fails on a vulnerable, an unsound or a withdrawn version, and on a crate from any source
+  other than crates.io. A crate that nobody maintains counts only where this workspace names it itself. An
+  advisory that nobody has filed is not seen.

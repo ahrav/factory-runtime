@@ -133,13 +133,14 @@ fn a_request_in_a_directory_whose_path_is_not_utf_8_is_refused_with_its_path_nam
     fs::write(&path, REQUEST).expect("write the request");
     let error = Request::read(&path).expect_err("not UTF-8");
     assert!(
-        matches!(&error, FormatError::Io { path: named, .. } if *named == path),
+        matches!(&error, FormatError::Io { path: named, source }
+            if *named == path && source.kind() == ErrorKind::InvalidData),
         "{error:?}"
     );
-    assert!(
-        error.to_string().contains(&path.display().to_string()),
-        "{error}"
-    );
+    // Not a lookup that failed at a lossy path, which would name no such cause.
+    let said = error.to_string();
+    assert!(said.contains(&path.display().to_string()), "{said}");
+    assert!(said.ends_with(": the path is not UTF-8 text"), "{said}");
 }
 
 /// A request's path that, as spelled, ends with `/` or `/.` names a directory: beside a valid
@@ -1148,17 +1149,20 @@ fn a_result_through_a_directory_that_does_not_stand_is_refused() {
 /// `Request::is_result` tells the result's entry, `out/result.json` beside the request, in each
 /// spelling, while no result stands there: a path relative to the working directory, a doubled
 /// separator, a `..` behind a directory, behind a link to it, and behind a removed directory
-/// that this process holds open, which no path names. So does a request whose own result is
+/// that this process holds open, which no path names, and through a link to the directory as its
+/// parent. So does a request whose own result is
 /// spelled through the link. A sibling, the name in another directory and a link to the result
 /// are other entries; a `..` behind a file, and a file as the parent on either side, are errors
 /// (`NotADirectory`, the later review's finding on the directory's lookup). Rejects a comparison
-/// of the two paths as text or as they resolve, a `..` folded without reading what stands ahead
+/// of the two paths as text or as they resolve, a parent's lookup that follows no link, a `..`
+/// folded without reading what stands ahead
 /// of it, and a parent's lookup that takes any entry.
 #[test]
 fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let dir = TempDir::new();
     fs::create_dir_all(dir.path().join("out/sub")).expect("lay out/sub");
     std::os::unix::fs::symlink("out/sub", dir.path().join("link")).expect("link out/sub");
+    std::os::unix::fs::symlink("out", dir.path().join("beside")).expect("link out");
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
     let base = dir.path().to_str().expect("a UTF-8 path");
     // From the working directory one `..` a level up to the root, then down to the case's.
@@ -1171,6 +1175,7 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
         "out//result.json",
         "out/sub/../result.json",
         "link/../result.json",
+        "beside/result.json",
     ] {
         assert!(told(&format!("{base}/{same}")).unwrap(), "{same}");
     }
@@ -1193,16 +1198,20 @@ fn the_results_entry_is_told_in_each_spelling_and_a_sibling_is_not() {
     let same = format!("{base}/out/result.json");
     let of_linked = |spelled: &str| linked.is_result(Path::new(spelled)).unwrap();
     assert!(of_linked(&same) && !of_linked(&format!("{base}/result.json")));
-    // A link to a result that stands, under its name in another directory, is an entry of its
-    // own, which a writer of it replaces.
-    let alias = dir.path().join("result.json");
-    std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
-    assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
     // Behind a removed directory that is held open the kernel still reads `..`; no path names it.
     let held = fs::File::open(dir.path().join("out/sub")).expect("hold out/sub");
     fs::remove_dir(dir.path().join("out/sub")).expect("remove out/sub");
     let fd = std::os::fd::AsRawFd::as_raw_fd(&held);
     assert!(told(&format!("/proc/self/fd/{fd}/../result.json")).unwrap());
+    assert!(
+        !dir.path().join("out/result.json").exists(),
+        "no result stands so far"
+    );
+    // A link to a result that stands, under its name in another directory, is an entry of its
+    // own, which a writer of it replaces.
+    let alias = dir.path().join("result.json");
+    std::os::unix::fs::symlink(dir.write("out/result.json", ""), &alias).expect("link it");
+    assert!(!request.is_result(&alias).unwrap() && told(&same).unwrap());
 }
 
 /// Where the result's directory is not found, `Request::is_result` takes it for another only where
@@ -1488,6 +1497,9 @@ fn the_reader_reads_the_text_it_is_handed() {
 /// and as a file. The longer text is the shorter with one `x` of its change made `é`, two bytes,
 /// so it holds 196,608 characters. Rejects a reader with no bound, one that counts characters,
 /// a read of the file that stops short of a text at the bound, and one that drops a byte of it.
+/// A file whose 196,609th byte is the first of an `é` is refused by its size, 196,610 bytes, which
+/// rejects a reader that decodes what it read ahead of judging its size: that text ends inside a
+/// character.
 #[test]
 fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
     let dir = TempDir::new();
@@ -1521,21 +1533,81 @@ fn a_text_at_the_bound_reads_and_a_text_one_byte_above_it_is_refused() {
         );
         assert_refused(error, "text", "a text one byte above the bound");
     }
+    let cut = format!("{text}é");
+    let error = read(&cut, true).expect_err("a text above the bound reads");
+    let refusal = "field `text`: expected at most 196608 bytes, found 196610";
+    assert_eq!(error.to_string(), refusal);
 }
 
-/// The reader's bound on the carried path: an absolute path of 4,096 bytes reads, and one of
-/// 4,097 bytes is refused by the field `path` with its size and the bound. Rejects a reader that
-/// bounds the text alone, which lets a client that starts the workflow carry a path of any size.
+/// The reader's bound on the carried path counts bytes: an absolute path of 4,096 bytes reads, and
+/// one of 4,097 bytes is refused by the field `path` with its size and the bound, also where it
+/// holds 4,096 characters, one of them an `é` of two bytes, and ahead of a text above its own
+/// bound. Rejects a reader that bounds the text alone, which lets a client that starts the
+/// workflow carry a path of any size, one that counts characters, and one that judges the text
+/// first.
 #[test]
 fn a_carried_path_above_4096_bytes_is_refused_by_path() {
     let dir = TempDir::new();
     let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
     let path = |len: usize| format!("/{}", "a".repeat(len - 1));
     Request::parse(handed(file.file(), "path", &path(4096))).expect("a path at the bound reads");
-    let error = Request::parse(handed(file.file(), "path", &path(4097))).expect_err("it reads");
-    let refusal = "field `path`: expected at most 4096 bytes, found 4097";
-    assert_eq!(error.to_string(), refusal);
-    assert_refused(error, "path", "a path one byte above the bound");
+    let wide = format!("/é{}", "a".repeat(4094));
+    assert_eq!((wide.len(), wide.chars().count()), (4097, 4096));
+    let long = handed(file.file(), "text", &"x".repeat(196_609));
+    for above in [
+        handed(file.file(), "path", &path(4097)),
+        handed(file.file(), "path", &wide),
+        handed(&long, "path", &path(4097)),
+    ] {
+        let error = Request::parse(above).expect_err("it reads");
+        let refusal = "field `path`: expected at most 4096 bytes, found 4097";
+        assert_eq!(error.to_string(), refusal);
+        assert_refused(error, "path", "a path one byte above the bound");
+    }
+}
+
+/// The reader judges the values in the order that its doc states: `id`, `scope`,
+/// `responsibility`, `target`, `change`, `owner`, `successor`, `duty_deadline_seconds`,
+/// `deadline_seconds`, `result`. Each fault is laid beside every later one, and the refusal names
+/// the earliest. Rejects two rules that change places (issue 36, round 1's C38).
+#[test]
+fn the_earliest_of_several_faults_is_the_one_refused() {
+    let faults = [
+        ("id", r#""id": "update-7""#, r#""id": "up 7""#),
+        ("scope", r#""scope": ""#, r#""scope": "a b"#),
+        (
+            "responsibility",
+            r#""responsibility": ""#,
+            r#""responsibility": "a b"#,
+        ),
+        ("target", r#""target": ""#, r#""target": "a\nb"#),
+        ("change", r#""change": ""#, r#""change": "a\nb"#),
+        ("owner", r#""owner": ""#, r#""owner": "a b"#),
+        ("successor", r#""successor": ""#, r#""successor": "a b"#),
+        (
+            "duty_deadline_seconds",
+            r#""duty_deadline_seconds": 5"#,
+            r#""duty_deadline_seconds": 9999999999"#,
+        ),
+        (
+            "deadline_seconds",
+            r#""deadline_seconds": 30"#,
+            r#""deadline_seconds": 9999999999"#,
+        ),
+        (
+            "result",
+            r#""result": "out/result.json""#,
+            r#""result": "out/""#,
+        ),
+    ];
+    let dir = TempDir::new();
+    let file = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
+    let mut text = REQUEST.to_owned();
+    for (field, from, to) in faults.into_iter().rev() {
+        text = edited(&text, from, to);
+        let error = Request::parse(handed(file.file(), "text", &text)).expect_err(field);
+        assert_refused(error, field, "the earliest fault");
+    }
 }
 
 fn completed() -> UpdateResult {
@@ -2880,6 +2952,33 @@ fn a_holders_file_at_the_bound_reads_and_one_a_byte_above_it_is_refused() {
         error.to_string(),
         "field `text`: expected at most 1048576 bytes, found more"
     );
+}
+
+/// A named pipe with no writer at the holders file's path is refused with the path named, inside
+/// the 10 seconds that the case waits, and a link to a holders file reads as the file does. Rejects
+/// an open that waits for a writer, under which the worker never starts, and one that follows no
+/// link (pull request 48, the third round's C59).
+#[test]
+fn a_holders_path_with_a_pipe_is_refused_at_once_and_a_link_to_a_file_reads() {
+    let dir = TempDir::new();
+    let [pipe, link] = ["pipe.json", "link.json"].map(|name| dir.path().join(name));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let asked = pipe.clone();
+    std::thread::spawn(move || sender.send(Holders::read(&asked)));
+    let told = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    let error = told
+        .expect("the reader waits for no writer")
+        .expect_err("a pipe");
+    let line = format!(
+        "{}: expected a regular file, or a link to one",
+        pipe.display()
+    );
+    assert_eq!(error.to_string(), line);
+    std::os::unix::fs::symlink(dir.write("holders.json", HOLDERS), &link).expect("link the file");
+    let holders = Holders::read(&link).expect("a link to a holders file reads");
+    assert!(holders.holding("reports", "weekly-board").is_some());
 }
 
 /// A key of a limits' file with its limits.
