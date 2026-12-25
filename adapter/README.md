@@ -20,9 +20,9 @@ once and ends. The adapter holds no wait, loop, retry or store of its own: the d
 runtime's, the repetition is the factory's schedule, and the files it keeps beside a request only
 stop a second act.
 
-It is pinned to the release `v0.2.0`, whose contract has the version 0, and its own version is
-`0.2.0`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
-"The contract" below is `docs/contract/v0.md` at the tag `v0.2.0`.
+It is pinned to the release `v0.2.1`, whose contract has the version 0, and its own version is
+`0.2.1`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
+"The contract" below is `docs/contract/v0.md` at the tag `v0.2.1`.
 
 ## 2. The pin and its check
 
@@ -31,7 +31,7 @@ A factory builds the binary from the release's tag and writes the release's name
 build has a worktree and a target directory of its own, and `FACTORY_RUNTIME_COMMIT` gives it the
 tag's commit, which `--version` then names:
 
-    git worktree add --detach ../runtime-v0.2.0 v0.2.0 && cd ../runtime-v0.2.0 &&
+    git worktree add --detach ../runtime-v0.2.1 v0.2.1 && cd ../runtime-v0.2.1 &&
         FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" cargo build --locked --target-dir target &&
         sha256sum target/debug/factory-runtime
 
@@ -40,7 +40,7 @@ Ahead of every file it makes, each command but `version` refuses at status 3:
 - a profile whose `release` is not the adapter's pin; the line names both releases;
 - a binary whose sum is not the profile's; the line names both sums and the release;
 - a binary whose own word is not the pin's: the first line of `<binary> --version` is
-  `factory-runtime 0.2.0`, or that with a `+` and the build's commit behind it. The line names what it
+  `factory-runtime 0.2.1`, or that with a `+` and the build's commit behind it. The line names what it
   found and what it wants. A binary that ends above status 0 there has no word.
 
 So the check finds a profile written for another release, a binary changed since the factory
