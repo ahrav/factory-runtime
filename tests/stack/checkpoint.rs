@@ -14,7 +14,7 @@ use super::installation::Installation;
 use super::record::{laid, read_out};
 use super::refusal::actions;
 use super::stopped_holder::{counted, counts};
-use super::transfer::{owned, versions, AHEAD};
+use super::transfer::{at_rest, owned, versions, AHEAD};
 use super::*;
 use factory_runtime::update::record::{transition, Event, Laying, Record, Summary};
 use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
@@ -668,4 +668,317 @@ async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_a
         (3, "kai", "transfer"),
     ];
     assert_eq!(versions(&out), owned(&taken));
+}
+
+/// How one arm of the comparison goes on from the pause of [`moved_over_an_application`].
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Arm {
+    /// The working directory is lost, and `resume` lays what it needs again.
+    Rebuilt,
+    /// The working directory is lost, and each copy of the checked set is laid at its path first.
+    Restored,
+    /// The installation is lost and the working directory stands.
+    Standing,
+    /// Nothing is lost: the duty goes on, behind one export at its pause.
+    Exported,
+    /// Nothing is lost and nothing is exported.
+    Plain,
+}
+
+/// What one run of an arm gave.
+#[derive(Default)]
+struct Measured {
+    /// Milliseconds from the start of the recovery, or from the pause, to the verified result, with
+    /// what the case itself asks in between left out.
+    verified: f64,
+    /// Of these, the milliseconds of the restore or of the export.
+    copying: f64,
+    /// The bytes of the checkpoint: of its record and manifest, and of its copies.
+    set: [u64; 2],
+    /// The actions on the target behind the pause: installs, reads and applications.
+    actions: [usize; 3],
+    /// Whether an export passes at the resumed duty's first safe pause, with what it said else.
+    exports: Option<Result<(), String>>,
+}
+
+/// Lays each copy of the set, checked by the reader's check, at the path that the record names.
+fn restore(case: &Case) {
+    let set = case.path("set");
+    factory_runtime::checkpoint::check(&set).expect("the set reads whole");
+    let manifest = fs::read(set.join("manifest.json")).expect("the manifest");
+    let manifest: Value = serde_json::from_slice(&manifest).expect("JSON");
+    for entry in manifest["files"].as_array().expect("the entries") {
+        let path = Path::new(entry["path"].as_str().expect("a path"));
+        fs::create_dir_all(path.parent().expect("a parent")).expect("its directory");
+        let copy = set
+            .join("files")
+            .join(entry["copy"].as_str().expect("a copy"));
+        fs::copy(copy, path).expect("lay the copy");
+        fs::File::open(path)
+            .and_then(|file| file.sync_all())
+            .expect("sync the copy");
+    }
+}
+
+/// The bytes of the plain files in `dir`.
+fn bytes(dir: &Path) -> u64 {
+    let entries = fs::read_dir(dir).expect("list the set");
+    let entries = entries.map(|entry| entry.expect("an entry").metadata().expect("its look"));
+    entries
+        .filter(|look| look.is_file())
+        .map(|look| look.len())
+        .sum()
+}
+
+fn millis(from: Instant) -> f64 {
+    from.elapsed().as_secs_f64() * 1000.0
+}
+
+/// Waits for the file at `path`, looking each 2 milliseconds.
+async fn stands(path: &Path, until: Instant) {
+    while !path.exists() {
+        assert!(Instant::now() < until, "no {} in time", path.display());
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Runs a command of the case to its end, looking each 2 milliseconds, and returns its status with
+/// its standard error.
+async fn quick(case: &Case, name: &str, args: &[&str], until: Instant) -> (Option<i32>, String) {
+    let mut process = case.start(name, args);
+    loop {
+        if let Some(status) = process.child.try_wait().expect("look at the process") {
+            return (status.code(), case.log(name));
+        }
+        assert!(Instant::now() < until, "{name} did not end in time");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// The answer of `kai` under `version` to the written result: milliseconds.
+async fn answered(case: &Case, id: &str, version: u64, until: Instant) -> f64 {
+    let from = Instant::now();
+    let version = version.to_string();
+    let args = [
+        "answer",
+        "--request",
+        id,
+        "--as",
+        "kai",
+        "--authority",
+        &version,
+    ];
+    assert_eq!(quick(case, "answer-kai", &args, until).await.0, Some(0));
+    stands(&case.path("result.json"), until).await;
+    millis(from)
+}
+
+/// The run of a recovered arm from the pause's set, on the installation that `case` moved to.
+async fn recovers(duty: &Duty, arm: Arm) -> Measured {
+    let Duty {
+        case, id, until, ..
+    } = duty;
+    let (id, until) = (*id, *until);
+    let mut measured = Measured::default();
+    let from = Instant::now();
+    if arm == Arm::Restored {
+        restore(case);
+        measured.copying = millis(from);
+    }
+    let args = ["resume", "--from", "set"];
+    let (status, said) = quick(case, "resume", &args, until).await;
+    assert_eq!((status, said.as_str()), (Some(0), ""));
+    let laid = case.path(&format!("assignments/kai/{id}.md"));
+    let anew = || fs::read_to_string(&laid).is_ok_and(|text| text.contains("\n- authority: 3\n"));
+    while !anew() {
+        assert!(
+            Instant::now() < until,
+            "no instruction under version 3 in time"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    measured.verified = millis(from);
+    // The first safe pause: the answer is awaited and nothing else is open.
+    read_out(
+        case,
+        id,
+        |out| at_rest(out) && out["state"] == "held",
+        until,
+    )
+    .await;
+    let (status, printed) = export(case, id, "again", until).await;
+    let base = case.dir.path().display().to_string();
+    let passed = status.success().then_some(());
+    measured.exports =
+        Some(passed.ok_or_else(|| printed.replace(&base, "<dir>").trim().to_owned()));
+    measured.verified += answered(case, id, 3, until).await;
+    measured
+}
+
+/// The run of an uninterrupted arm to its verified end, from its pause on.
+async fn goes_on(case: &mut Case, id: &'static str, arm: Arm) -> (Measured, SystemTime, Instant) {
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let until = started + deadline;
+    let accepted = case.accepted(id, until).await;
+    case.instruction(id, "ada", until).await;
+    case.answer_as(id, "ada", 1, until).await;
+    case.wait_for(&format!("runs/{id}/apply/attempt-1/instruction.md"), until)
+        .await;
+    assert!(case.transfer(id, "kai", 1).wait(until).await.success());
+    case.instruction(id, "kai", until).await;
+    case.dir.write("go", "");
+    case.reached(id, EventType::ActivityTaskFailed, 2, until)
+        .await;
+    read_out(
+        case,
+        id,
+        |out| at_rest(out) && out["state"] == "held",
+        until,
+    )
+    .await;
+    let mut measured = Measured::default();
+    let from = Instant::now();
+    if arm == Arm::Exported {
+        let args = ["export", "--request", id, "--to", "set"];
+        let (status, said) = quick(case, "export-set", &args, until).await;
+        assert_eq!((status, said.as_str()), (Some(0), ""));
+        measured.copying = millis(from);
+    }
+    measured.verified = millis(from) + answered(case, id, 2, until).await;
+    (measured, accepted, until)
+}
+
+/// What every arm is held to: the update completed inside the first deadline in the name of `kai`,
+/// the change stands once, the result's evidence is the last read's own, no evidence that an entry
+/// ahead of the pause names was written behind it, and the set reads whole.
+async fn holds(case: &Case, id: &str, accepted: SystemTime, until: Instant, m: &mut Measured) {
+    assert_eq!(
+        case.closed(id, until).await,
+        WorkflowExecutionStatus::Completed
+    );
+    let line = super::line(id);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{line}\n"));
+    assert!(case.written() < accepted + Duration::from_secs(120));
+    let out = read_out(case, id, |out| out["state"] == "closed", until).await;
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+    let named = evidence(&out);
+    assert_eq!(result.evidence.as_ref(), named.last());
+    let distinct: std::collections::BTreeSet<_> = named.iter().collect();
+    assert_eq!(distinct.len(), named.len(), "a path taken twice: {named:?}");
+    let behind = &actions(&out)[3..];
+    let of = |kind| {
+        behind
+            .iter()
+            .filter(|a| a.0 == kind && a.2 != "unknown")
+            .count()
+    };
+    m.actions = [of("install"), of("verify"), of("apply")];
+    let set = case.path("set");
+    if set.exists() {
+        factory_runtime::checkpoint::check(&set).expect("the set reads whole");
+        m.set = [bytes(&set), bytes(&set.join("files"))];
+    }
+}
+
+/// The comparison of issue 189, kept outside the tree: five runs of five courses from one pause,
+/// each run on one pair of installations, the order of the courses turned by one from run to run.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_arms_of_a_recovery_compared() {
+    const ARMS: [(Arm, &str); 5] = [
+        (Arm::Rebuilt, "rebuilt"),
+        (Arm::Restored, "restored"),
+        (Arm::Standing, "standing"),
+        (Arm::Exported, "exported"),
+        (Arm::Plain, "plain"),
+    ];
+    const WARMED: &str = "warmed";
+    let mut runs: Vec<(Arm, Measured)> = Vec::new();
+    for run in 0..5 {
+        let mut arms = ARMS.to_vec();
+        arms.rotate_left(run);
+        // The first duty that a fresh installation takes pays for its start, so one of no arm
+        // goes ahead of the measured ones.
+        arms.insert(0, (Arm::Standing, WARMED));
+        let left = Installation::start().await;
+        let mut duties = Vec::new();
+        for (arm, id) in arms {
+            let (text, applier) = (request(id, 60, 120), held("change: "));
+            let mut case = Case::without_worker(Some(&text), Some(&applier)).await;
+            case.move_to(&left.address).await;
+            if matches!(arm, Arm::Exported | Arm::Plain) {
+                let (mut measured, accepted, until) = goes_on(&mut case, id, arm).await;
+                holds(&case, id, accepted, until, &mut measured).await;
+                runs.push((arm, measured));
+            } else {
+                duties.push((arm, moved_over_an_application(case, id).await));
+            }
+        }
+        drop(left);
+        let fresh = Installation::start().await;
+        for (arm, mut duty) in duties {
+            if arm != Arm::Standing {
+                for tree in ["assignments", "runs"] {
+                    fs::remove_dir_all(duty.case.path(tree)).expect("remove the tree");
+                }
+                fs::remove_file(duty.case.path("request.json")).expect("remove the request");
+            }
+            duty.case.move_to(&fresh.address).await;
+            duty.case.start_worker();
+            let mut measured = recovers(&duty, arm).await;
+            holds(
+                &duty.case,
+                duty.id,
+                duty.accepted,
+                duty.until,
+                &mut measured,
+            )
+            .await;
+            if duty.id != WARMED {
+                runs.push((arm, measured));
+            }
+        }
+    }
+    let spread = |mut of: Vec<f64>| {
+        of.sort_by(f64::total_cmp);
+        format!(
+            "{:.0} / {:.0} / {:.0}",
+            of[0],
+            of[of.len() / 2],
+            of[of.len() - 1]
+        )
+    };
+    println!("| arm | verified | ms to the verified end | ms of the restore or the export | bytes of record and manifest | bytes of the copies | installs, reads, applications behind the pause | export at the first safe pause |");
+    for (arm, name) in ARMS {
+        let of: Vec<&Measured> = runs
+            .iter()
+            .filter(|(a, _)| *a == arm)
+            .map(|(_, m)| m)
+            .collect();
+        let each = |value: &dyn Fn(&Measured) -> f64| spread(of.iter().map(|m| value(m)).collect());
+        let mut said: Vec<String> = (of.iter())
+            .filter_map(|m| m.exports.as_ref())
+            .map(|e| {
+                e.as_ref()
+                    .map_or_else(|refused| refused.clone(), |()| "passes".to_owned())
+            })
+            .collect();
+        said.sort();
+        said.dedup();
+        let mut counts: Vec<_> = of.iter().map(|m| m.actions).collect();
+        counts.sort();
+        counts.dedup();
+        println!(
+            "| {name} | {} of 5 | {} | {} | {} | {} | {counts:?} | {said:?} |",
+            of.len(),
+            each(&|m| m.verified),
+            each(&|m| m.copying),
+            each(&|m| m.set[0] as f64),
+            each(&|m| m.set[1] as f64),
+        );
+    }
 }
