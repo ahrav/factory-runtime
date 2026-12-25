@@ -81,11 +81,13 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: ends by what the update's record made of the answer: at 0 where it counted, at 1 where it
-was refused, with one of six words, the reason and the next step, and at 3 where no verdict was
-read: it waits up to 15 seconds for a worker's task to judge the answer and then up to 15 for the
-record. Behind status 3, factory-runtime record --request <id> --out - shows the answer under
-answers once a worker runs; the same command again sends a second answer.
+answer: ends by what the update's record made of the answer: at 0 where it counted; at 1 where the
+record refused it, or where nothing was taken, as with no connection or no open update of the id;
+and at 3 where no verdict was read. A line at 1 that opens with one of six words gives the reason
+and the next step. Once the server took the answer, the command waits up to 15 seconds for a
+worker's task to judge it and then up to 15 for the record. Behind status 3 its line says why, and
+what factory-runtime record --request <id> --out - can show; the same command again sends a second
+answer.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -1524,9 +1526,9 @@ fn a_request_of_the_allocation_s_id_is_refused_by_id() {
 
 /// `--request` with the allocation's id ends `answer`, `transfer` and `record` at 1 each, in the
 /// request reader's words on the rule of an `id`, ahead of any connection. Rejects an `answer`
-/// that hands the id to the engine, which writes its signal to the allocation's history and ends
-/// at 0, a `transfer` or a `record` that asks the allocation's run, and one of the three that ends
-/// above 0 for want of a server alone.
+/// that hands the id to the engine, which writes its signal to the allocation's history and has no
+/// verdict of it, a `transfer` or a `record` that asks the allocation's run, and one of the three that
+/// ends above 0 for want of a server alone.
 #[test]
 fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() {
     let id = factory_runtime::workflow::ALLOCATION_ID;

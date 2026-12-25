@@ -110,7 +110,8 @@ waits for a free room inside the duty's deadline, so on a worker whose rooms lon
 answer given in time can be read behind the deadline, where it counts for nothing; an operator
 who moves many duties under large requests starts more workers. A read of an update costs its
 room a replay of the whole history, as a task does, so each `record` of a long update costs what
-one of its tasks costs, and a server with its default matcher serves waiting reads ahead of
+one of its tasks costs, and so does the one read of the record that each `answer` makes behind the
+task that judged it, and a server with its default matcher serves waiting reads ahead of
 queued tasks: more loops of `record` on long updates than the worker has rooms can hold its tasks
 back past a duty's deadline, so a monitor reads one record at a time. One host's runs of these
 costs, on a worker of one room, stand on issue 122. A room runs no activity: one worker more of
@@ -288,7 +289,9 @@ wait no word of its end; where it has not, or the read gives no word in that tim
 namespace writes at the same path. The server bounds how many such waits of one namespace each of
 its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
 `request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
-it, and its update goes on. A termination behind that wait changes nothing of the status that
+it, and its update goes on. An `answer` holds one such wait as well, for up to 15 seconds behind the
+server's taking it: past that bound the answer stands taken, and the command can end at status 3 with
+no verdict read. A termination behind the wait of `request` changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
@@ -879,7 +882,8 @@ was judged at where the handler refused it by value: another version stands, the
 request's form, the duty's moves are spent (below), or a resume took the duty up and no install behind that resume has returned, also
 while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
 ended by its reply, ended with no reply and no result, as a resumed duty with no install returned
-does, the engine ended it, or the namespace holds none of the id; and at status 3
+does, or has ended, where its history was not read, the engine ended it, or the namespace holds none of
+the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
 another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
@@ -972,15 +976,18 @@ changes nothing but what the record keeps of the refused answers, the entry that
 among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` waits up
+delivered answer or transfer, or a laid instruction, completes nothing by itself. Once the server took
+it, `answer` waits up
 to 15 seconds for the workflow task that judges the answer and up to 15 more for the record, and ends
 by the verdict: at status 0 where the answer counted; at status 1 where it was refused, with the
 reason and the next step, the reason while that entry is among the last 3 refused of its group
-("The record"); and at status 3 where no verdict was read, as with no worker, where `record` shows it
-under `answers` once a worker runs, unless the read-out left the entry out under its cap. The same
-command again sends a second answer. `answer` refuses
+("The record"), and also where nothing was taken, as with no connection or no open update; and at
+status 3 where no verdict was read, as with no worker, or where a lost call left open whether the
+server took the answer. Its line then says what `record` can show: the verdict under `answers`, once a
+task has read the answer, unless the read-out left the entry out under its cap. The same
+command again sends a second answer. `answer` refuses an `<id>` outside its rule,
 a name of more than 200 bytes, the bound of a holder's name, one outside a holder's form of ASCII
-letters, digits, `-` and `_`, and the version 0, each ahead of its connection. It judges
+letters, digits, `-` and `_`, and the version 0, each at status 1 ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
@@ -1601,7 +1608,8 @@ the new version fences and what a result says.
    its workers ([docs/UPGRADING.md](docs/UPGRADING.md)).
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
-     status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
+     status 3, `answer` ends at status 3 with the line that no completed workflow task behind it was
+     read, and a `transfer` may have ended at status 0 with its line that the duty moves.
      `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
      tries with the line that no worker gave the record in 15 seconds; the end of either line, which
      names a running worker, does not help here, since a worker runs. The worker's log can hold lines
@@ -1886,6 +1894,7 @@ states no value.
 - The seconds of each call of `updates` and how many updates it asks about at once: part 7.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
+- The two waits of `answer`: part 6, "`answer`", and "The authority version and the transfer" above.
 - The call timeout of `record`: part 6, "`record`", and "The record" above.
 - The bytes of the record's read-out: part 11, part 6, "`record`", and "The record" above.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).

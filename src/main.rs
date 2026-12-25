@@ -77,8 +77,9 @@ const ROOMS: usize = 4;
 /// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
 const _: () = assert!(ROOMS > 0);
-/// A working value: how long `record` and `export` wait for a worker to answer each query, and
-/// `record` and `answer` for the engine's word of an update.
+/// A working value: how long `record`, `export` and `answer` wait for a worker to answer each query,
+/// `answer` for the task that judges its answer, and `record` and `answer` for the engine's word of
+/// an update.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
 /// worker had started waits out its timeout before another worker takes it; a worker of this
@@ -172,11 +173,13 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: ends by what the update's record made of the answer: at 0 where it counted, at 1 where it
-was refused, with one of six words, the reason and the next step, and at 3 where no verdict was
-read: it waits up to 15 seconds for a worker's task to judge the answer and then up to 15 for the
-record. Behind status 3, factory-runtime record --request <id> --out - shows the answer under
-answers once a worker runs; the same command again sends a second answer.
+answer: ends by what the update's record made of the answer: at 0 where it counted; at 1 where the
+record refused it, or where nothing was taken, as with no connection or no open update of the id;
+and at 3 where no verdict was read. A line at 1 that opens with one of six words gives the reason
+and the next step. Once the server took the answer, the command waits up to 15 seconds for a
+worker's task to judge it and then up to 15 for the record. Behind status 3 its line says why, and
+what factory-runtime record --request <id> --out - can show; the same command again sends a second
+answer.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -2520,7 +2523,8 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// the query fails or times out. Each call has its own `RECORD_TIMEOUT` and identifies the update
 /// by `id` alone.
 ///
-/// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
+/// Behind the written record it ends at 0 where the update is open or the engine holds it as
+/// completed, by its reply or, as a resumed duty with no install returned, with none; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
 /// Where no record came it writes nothing: at 1 where the update refused the read, as its
@@ -2646,7 +2650,8 @@ fn finish((status, line): (u8, Option<String>)) -> ExitCode {
 }
 
 /// The status of `record` behind a record it wrote at `place`, and its line: 0 where the update
-/// is open or ended by its reply, 1 where the engine ended it, and 3 where the engine gave no
+/// is open or the engine holds it as completed, 1 where the engine ended it, and 3 where the engine
+/// gave no
 /// word of it.
 fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Option<String>) {
     let no_word = |why: &str| {

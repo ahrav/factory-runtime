@@ -1,7 +1,8 @@
 ## 2026-12-25: `answer` ends by what the duty's record made of the answer it sent
 
 **Decision:** `answer` ends at status 0 where its answer counted, at 1 where the
-record refused it, with the reason and one of the six words, and at 3 where no
+record refused it, with the reason and one of the six words but for the first end
+below, or where nothing was taken, and at 3 where no
 verdict was read. It sends the answer under a signal request id of its own
 making, waits up to 15 seconds for the first completed workflow task that
 started behind that signal in the update's history, and then reads the record by
