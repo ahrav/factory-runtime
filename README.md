@@ -1979,7 +1979,8 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
-Hosted CI runs all of this on each pull request and on each commit of `main`
+Hosted CI runs all of this on Linux arm64 on each pull request, and on arm64 and amd64 on `main`, where
+a run takes the newest commit that waits
 (`.github/workflows/checks.yml`). The three checks and `./check.sh cases` are together what
 `./check.sh` runs, and the workflow runs them as separate jobs at the same time. With the one word
 `cases` the command passes over the three plain checks and does the rest. The job `checks` passes only
@@ -2190,7 +2191,7 @@ uses:
   command gets its program. The word `stack` and `./bench.sh` make none.
 
 The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
-on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+on arm64 for a pull request and on both for `main`, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
