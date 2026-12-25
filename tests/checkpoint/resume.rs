@@ -2012,3 +2012,44 @@ fn a_tree_that_other_requests_share_hides_no_file_of_the_duty() {
     );
     printed(&next(dir.path(), &at), &lines);
 }
+
+/// A file at this duty's path that names another request is no sign of this duty: on a directory
+/// that folds case, `Form-1` lays its instructions at the paths of `form-1`. A holder's and an
+/// install's file there that name `Form-1` and state version 2 leave the set at version 1 open to
+/// `resume`, and `next --trees` prints the set's lines alone. The same two files are named by both
+/// commands where they name `form-1`, and where their item holds no id. Rejects a scan that takes
+/// any file at the path for the duty's, one that compares the ids with no regard to case, and one
+/// that passes over a file whose item does not read.
+#[test]
+fn a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty() {
+    let place = TempDir::new();
+    let dir = placed(&place, &awaiting(), &[ADA_MD]);
+    let kai = "assignments/kai/form-1.md";
+    let install = "runs/form-1/install/attempt-1/instruction.md";
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    let alone = "request: form-1\nnext: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+
+    for file in [kai, install] {
+        lay_at(&place, file, "- request: Form-1\n- authority: 2\n");
+    }
+    printed(&next(dir.path(), &trees), alone);
+    let output = resume(dir.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    let connects = "factory-runtime: TEMPORAL_ADDRESS";
+    assert!(said.starts_with(connects), "{said}");
+
+    let lines = [
+        above(&place, kai, "2, for the holder kai"),
+        above(&place, install, "2"),
+    ];
+    for item in ["- request: form-1", "- request: form 2"] {
+        for file in [kai, install] {
+            lay_at(&place, file, &format!("{item}\n- authority: 2\n"));
+        }
+        refused(&resume(dir.path()), &lines.join("\nfactory-runtime: "));
+        let told = format!("{alone}{}\n", lines.join("\n"));
+        printed(&next(dir.path(), &trees), &told);
+    }
+}
