@@ -120,6 +120,9 @@ struct Step {
     /// A vacant directory gives way to the file.
     #[serde(default)]
     vacant: bool,
+    /// `cleared` records directory paths and their original permission modes, with parents before children.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cleared: Vec<(String, u32)>,
 }
 
 struct Places {
@@ -455,7 +458,7 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
                 done => done.at(path)?,
             }
         }
-        return Ok(());
+        return refill(dir, &step.cleared).at(path);
     };
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
@@ -472,6 +475,31 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
     }
     stage(&kept, &spot, &staged, *program, step.mode).at(path)?;
     spot.rename(&staged, spot.name).at(path)
+}
+
+/// `refill` restores child modes before parent modes so restrictive parent permissions cannot block access to children.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Result<(), Errno> {
+    for (path, _) in cleared {
+        let made =
+            Spot::of(dir, path, false).and_then(|spot| mkdirat(&spot.held, spot.name, Mode::RWXU));
+        match made {
+            Err(Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => {}
+            made => made?,
+        }
+    }
+    for (path, mode) in cleared.iter().rev() {
+        let held = Spot::of(dir, path, false)
+            .and_then(|spot| openat(&spot.held, spot.name, FOLDER, Mode::empty()));
+        match held {
+            Err(Errno::NOENT | Errno::NOTDIR) => {}
+            held => {
+                let held = held?;
+                fchmod(&held, Mode::from_bits_truncate(*mode as _))?;
+                fsync(&held)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ends a lay whose record stands. The directories that gave way go, and then the way back.
@@ -674,6 +702,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
                 from: now,
                 to: to.cloned(),
+                cleared: Vec::new(),
             });
         } else if to == old {
             // The campaign changed it and this release does not.

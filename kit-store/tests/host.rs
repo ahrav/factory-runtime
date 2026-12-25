@@ -6114,7 +6114,7 @@ fn a_freeze_gives_no_release_the_place_of_a_revision_that_was_cut_three_times() 
     };
     assert_eq!(state("active")["generation"], 1001);
     assert_eq!(state("failure")["attempts"], 3);
-    // This pass takes the release in, and its program ends ahead of the campaign's turn.
+    // The verifier is away for one pass, which delivers the release and activates nothing.
     let desired = selection.with_file_name("desired.json");
     let verify = host.dir.join("store/checks/made/tool/verify");
     let whole = fs::read(&verify).unwrap();
@@ -6158,4 +6158,101 @@ fn a_stopped_release_whose_checks_were_cut_is_exercised_no_more() {
         let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
         assert_eq!(judged, "2000\n3000\n", "frozen: {frozen}");
     }
+}
+
+/// The journal in the form of the build at b2761924, at three moments of its lay or of its way back.
+#[test]
+fn a_cut_lay_that_lists_its_cleared_directories_brings_them_back_with_their_permissions() {
+    for moment in ["cleared", "laid", "half back"] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[lead, tick, ("config", "2")]);
+        whole.host.pass();
+        let lays = whole.host.dir.join("store/lays");
+        let record: Value =
+            serde_json::from_slice(&fs::read(lays.join("whole.camp.json")).unwrap()).unwrap();
+        let entry = record["files"]["config"].clone();
+        let digest = "0123456789ab".repeat(6)[..64].to_owned();
+        let step = json!({"path": "config", "from": null, "to": entry, "mode": null,
+            "cleared": [["config", 0o500], ["config/deep", 0o710], ["config/deep/er", 0o750]]});
+        let journal = json!({"digest": digest, "steps": [step]});
+        // The release ahead of that lay held no such file.
+        change(&lays.join("whole.camp.json"), |record| {
+            record["files"].as_object_mut().unwrap().remove("config");
+        });
+        fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+        if moment != "laid" {
+            fs::remove_file(whole.at("config")).unwrap();
+            fs::write(
+                whole.at(&format!(".config.kit-store-{}", &digest[..12])),
+                "2",
+            )
+            .unwrap();
+        }
+        if moment == "half back" {
+            fs::create_dir_all(whole.at("config/deep")).unwrap();
+            whole.close("config/deep", 0o700);
+            whole.close("config", 0o700);
+        }
+        let seen = whole.host.path("changed");
+        whole.host.top(&["changed", "whole", "camp", &seen], 0);
+        assert_eq!(
+            whole.modes(&["config", "config/deep", "config/deep/er"]),
+            [0o500, 0o710, 0o750],
+            "{moment}"
+        );
+        assert_eq!(whole.strays(), "", "{moment}");
+        assert!(!lays.join("whole.camp.journal").exists());
+    }
+}
+
+#[test]
+fn a_host_named_in_a_stage_whose_store_is_removed_holds_it_no_longer() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 h2 / *");
+    for n in [1, 2] {
+        fleet.pass(n);
+    }
+    fleet.work(1, 5);
+    fleet.pass(1);
+    assert!(fleet.on(2, &["remove"]).status.success());
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+}
+
+#[test]
+fn a_stop_reaches_each_channel_that_answers() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let key = host.path("key");
+    let call = |word: &str, more: &[&str]| {
+        let words = [&[word, &both, &key][..], more].concat();
+        host.command().args(words).output().unwrap()
+    };
+    let tree = |n: u32| {
+        let tree = host.dir.join(format!("both-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        tree.to_str().unwrap().to_owned()
+    };
+    assert!(call("ship", &["tool", "v1", &tree(1), "says"]).status.success());
+    assert!(call("sign", &["tool"]).status.success());
+    let words = ["tool", "v1", &tree(2), "says", "--stages", "*"];
+    assert!(call("ship", &words).status.success());
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let out = call("stop", &["tool", "a doubt"]);
+    assert!(!out.status.success(), "{out:?}");
+    let staged = |at: &Path| body(&at.join("head.json"))["kits"]["tool"]["staged"].clone();
+    assert!(staged(&host.dir.join("other")).is_null(), "{out:?}");
+    fs::rename(&away, &here).unwrap();
+    assert!(call("stop", &["tool", "a doubt"]).status.success());
+    assert!(staged(&here).is_null());
 }
