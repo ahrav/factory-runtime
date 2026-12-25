@@ -558,7 +558,6 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
         .collect();
     let mut found = false;
     for seen in all.iter().flatten() {
-        absent.retain(|host| !seen.removed.contains(*host));
         let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
         // Each channel counts its releases by itself, and the tree is the same.
         let digest = &staged.release.digest;
@@ -627,8 +626,11 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             }
         }
     }
+    let left = absent.len();
+    absent.retain(|host| !all.iter().flatten().any(|s| s.removed.contains(*host)));
+    let settled = absent.len() < left && !staged.then.is_empty() && !everyone;
     waits.extend(absent.iter().map(|host| format!("{host}: no report")));
-    if !found && absent.is_empty() {
+    if !found && !settled && absent.is_empty() {
         waits.push(format!("no host with {kit} has reported"));
     }
     if waits.is_empty() {
