@@ -4,7 +4,8 @@
 //! there. Only the holder of the private key can make a release that a host takes.
 
 use crate::files::{self, At, Res};
-use crate::head::{self, Named, Plan, Staged};
+use crate::head::{self, Named, Plan, Staged, ALL};
+use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::{self, bundle};
@@ -64,6 +65,8 @@ pub struct Parcel {
     /// Where the tree was built from, in the publisher's words.
     #[serde(default)]
     pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urgent: Option<String>,
     /// The digests of the campaigns' own revisions whose changes this release holds.
     #[serde(default)]
     pub holds: BTreeSet<String>,
@@ -456,7 +459,7 @@ impl Channel {
         };
         let when = When::over(&latest);
         let latest = latest?.map(|(parcel, _)| parcel);
-        let frozen = head.as_ref().and_then(|head| head.frozen.clone());
+        let frozen = head.as_ref().and_then(|head| head.refusal(kit));
         let named = head.as_ref().is_none_or(|h| h.kits.contains_key(kit));
         let row = head.as_mut().map(|head| {
             // A kit that the head does not name yet stands at its newest release.
@@ -467,11 +470,12 @@ impl Channel {
         });
         if row.is_some() == plan.stages.is_empty() {
             return Err(format!(
-                "{kit}: the channel's head changed meanwhile. Ship this one again"
+                "{kit}: the channel's head changed meanwhile, or the channel lost it and `advance` lays it again. \
+                 Ship this one behind that"
             ));
         }
-        if let Some(frozen) = frozen.filter(|frozen| frozen.covers(kit)) {
-            return Err(format!("{kit}: {}. `lift` that first", frozen.sentence()));
+        if let Some(why) = frozen {
+            return Err(format!("{kit}: {why}"));
         }
         // The last one that any host was given, a stopped one among them.
         let (last, stopped) = row.as_ref().map_or((None, false), |row| row.last());
@@ -483,8 +487,11 @@ impl Channel {
         };
         let last = newest.as_ref().map(|p| p.release.clone());
         if let (Some(last), Some(parcel)) = (&last, &newest) {
+            let some = row.as_ref().and_then(|row| row.staged.as_ref());
+            let some = some.is_some_and(|staged| !staged.hosts.contains(ALL));
+            let widens = plan.urgent.is_some() && some;
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
-            if same && !stopped && holds.is_subset(&parcel.holds) {
+            if same && !stopped && !widens && holds.is_subset(&parcel.holds) {
                 // A host takes a kit only where the signed head names it.
                 if let Some(head) = head.as_mut().filter(|_| !named) {
                     head::sign(self, key, head, over, scratch)?;
@@ -529,10 +536,14 @@ impl Channel {
             bytes,
             source: self.source.clone(),
             from: from.to_owned(),
+            urgent: plan.urgent.clone(),
             holds,
         };
         let file = self.number(key, &mut parcel, scratch)?;
         let release = parcel.release;
+        if let Some(why) = &plan.urgent {
+            urgent::log(self, key, &release, why, scratch)?;
+        }
         if let (Some(row), Some((hosts, then))) = (row, plan.stages.split_first()) {
             row.staged = Some(Staged {
                 release: Named::of(&release),
@@ -585,21 +596,36 @@ impl Channel {
             .map(|_| ())
     }
 
-    /// The names of the reports, at most one more than MOST.
-    fn reporters(&self) -> Res<Vec<String>> {
+    pub fn names(&self, place: &str, after: &str) -> Res<Vec<String>> {
+        let mut names = self.listed(place, after)?;
+        if names.len() > MOST {
+            return Err(format!(
+                "the channel has more than {MOST} objects under {place}/"
+            ));
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn listed(&self, place: &str, after: &str) -> Res<Vec<String>> {
         let Some((bucket, prefix)) = self.bucket() else {
-            let dir = Path::new(&self.source).join("hosts");
+            let dir = Path::new(&self.source).join(place);
             if !dir.is_dir() {
                 return Ok(Vec::new());
             }
-            let all = fs::read_dir(&dir).at(dir.display())?.take(MOST + 1);
+            let all = fs::read_dir(&dir).at(dir.display())?.flatten();
             let name = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
-            return Ok(all.flatten().map(name).collect());
+            let behind = all.map(name).filter(|name| name.as_str() > after);
+            return Ok(behind.take(MOST + 1).collect());
         };
-        let (below, most) = (format!("{prefix}/hosts/"), (MOST + 1).to_string());
+        let (below, most) = (format!("{prefix}/{place}/"), (MOST + 1).to_string());
+        let start = format!("{below}{after}");
         let mut words = vec!["s3api", "list-objects-v2", "--bucket", bucket];
         words.extend(["--prefix", &below, "--max-items", &most, "--output", "json"]);
-        let said: serde_json::Value = serde_json::from_slice(&self.aws(&words)?).at("hosts")?;
+        if !after.is_empty() {
+            words.extend(["--start-after", &start]);
+        }
+        let said: serde_json::Value = serde_json::from_slice(&self.aws(&words)?).at(place)?;
         let all = said["Contents"].as_array().into_iter().flatten();
         let name = |object: &serde_json::Value| {
             let name = object["Key"].as_str()?.strip_prefix(&below)?;
@@ -611,13 +637,7 @@ impl Channel {
 
     /// Every host's last report. Each host can write there, so their number and the length of each are bounded.
     pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
-        let mut names = self.reporters()?;
-        if names.len() > MOST {
-            return Err(format!(
-                "the channel has more than {MOST} reports under hosts/"
-            ));
-        }
-        names.sort();
+        let names = self.names("hosts", "")?;
         let names: Vec<_> = names.into_iter().enumerate().collect();
         let one = |(at, name): &(usize, String)| {
             // The name is the writer's, so no file here has it.

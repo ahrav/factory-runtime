@@ -21,7 +21,7 @@ const LASTS: Duration = Duration::from_secs(72 * 3600);
 /// How old a head is when the publisher signs it anew.
 const RENEW: Duration = Duration::from_secs(3600);
 /// The word of a stage for every host that has the kit.
-const ALL: &str = "*";
+pub const ALL: &str = "*";
 /// The least ordinary uses at each host of a stage. The store's own are its passes.
 const USES: u64 = 5;
 const PASSES: u64 = 10;
@@ -41,6 +41,28 @@ pub struct Head {
     pub kits: BTreeMap<String, Row>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<Frozen>,
+}
+
+impl Head {
+    /// When the freeze covers `kit`, the refusal directs the publisher to `lift` the freeze and refreeze the other
+    /// covered kits before shipping `kit`.
+    pub fn refusal(&self, kit: &str) -> Option<String> {
+        let frozen = self.frozen.as_ref().filter(|frozen| frozen.covers(kit))?;
+        let all = frozen.kits.contains(ALL);
+        let covered = self.kits.keys().filter(|_| all).chain(&frozen.kits);
+        let others: BTreeSet<_> = covered
+            .filter(|name| *name != kit && *name != ALL)
+            .collect();
+        let again: String = others.iter().map(|name| format!(" {name}")).collect();
+        let again = match again.is_empty() {
+            true => again,
+            false => format!(", `freeze`{again} again"),
+        };
+        let frozen = frozen.sentence();
+        Some(format!(
+            "{frozen}. `lift` that first{again}, and then ship this one"
+        ))
+    }
 }
 
 /// The kits of which no host takes anything that it does not run already.
@@ -390,6 +412,7 @@ pub struct Plan {
     pub stages: Vec<BTreeSet<String>>,
     pub uses: u64,
     pub rest: Option<u64>,
+    pub urgent: Option<String>,
 }
 
 /// One channel as a call finds it.
@@ -448,12 +471,11 @@ fn has_kit(report: &Value, kit: &str) -> bool {
         || rows("campaigns").any(|row| row["subscription"]["kit"] == kit)
 }
 
-/// The stages of a release of KIT: the words of `--stages`, or every host at once where one alone has the kit.
-/// Channels without a head know no stages.
 pub fn plan(
     channels: &[Channel],
     kit: &str,
     stages: Option<&str>,
+    urgent: Option<&str>,
     uses: Option<u64>,
     rest: Option<u64>,
     scratch: &Path,
@@ -468,7 +490,7 @@ pub fn plan(
         for report in seen.reports {
             match report {
                 Ok(report) => {
-                    if report["faults"]["joins"].is_array() {
+                    if report["faults"]["joins"].is_array() && !has_kit(&report, kit) {
                         unread = " and one where the record of a join does not read";
                     }
                     reports.push(report);
@@ -477,8 +499,19 @@ pub fn plan(
             }
         }
     }
+    let known: BTreeSet<_> = reports.iter().map(host_of).collect();
+    // One name in two channels belongs to two hosts, so `with` keeps duplicates.
+    let with = reports.iter().filter(|r| has_kit(r, kit)).map(host_of);
+    let mut with: Vec<_> = with.collect();
+    with.sort_unstable();
+    let several = with.len() > 1 || !unread.is_empty();
+    let runs = format!("{kit} runs on {}{unread}", with.join(", "));
+    let urgent = urgent.map(str::to_owned);
     if without.len() == channels.len() && stages.is_none() {
-        return Ok(Plan::default());
+        return Ok(Plan {
+            urgent,
+            ..Plan::default()
+        });
     }
     if !without.is_empty() {
         return Err(format!(
@@ -486,24 +519,8 @@ pub fn plan(
             without.join(", ")
         ));
     }
-    let known: BTreeSet<_> = reports.iter().map(host_of).collect();
-    let with: BTreeSet<_> = reports
-        .iter()
-        .filter(|r| has_kit(r, kit))
-        .map(host_of)
-        .collect();
-    let stages = match stages {
-        Some(stages) => stages,
-        None if with.len() < 2 && unread.is_empty() => ALL,
-        None => {
-            let with: Vec<_> = with.into_iter().collect();
-            return Err(format!(
-                "{kit} runs on {}{unread}. Name its stages, such as --stages \"HOST / {ALL}\"",
-                with.join(", ")
-            ));
-        }
-    };
-    let stages: Vec<BTreeSet<String>> = (stages.split('/'))
+    let named = stages.is_some();
+    let stages: Vec<BTreeSet<String>> = (stages.unwrap_or(ALL).split('/'))
         .map(|stage| stage.split_whitespace().map(str::to_owned).collect())
         .collect();
     let strange = |host: &&String| *host != ALL && !known.contains(host.as_str());
@@ -512,6 +529,12 @@ pub fn plan(
     }
     if stages.iter().any(BTreeSet::is_empty) {
         return Err("--stages: a stage names no host".into());
+    }
+    if urgent.is_none() && several && !named {
+        return Err(format!(
+                "{runs}. Name its stages, such as --stages \"HOST / {ALL}\", or send it to every host at once and log it with \
+                 --urgent \"WHY\""
+            ));
     }
     // A store that does not know a rest refuses the whole head, and with it every kit.
     let old = |report: &&Value| {
@@ -524,7 +547,12 @@ pub fn plan(
         ));
     }
     let uses = uses.unwrap_or(if kit == SELF { PASSES } else { USES });
-    Ok(Plan { stages, uses, rest })
+    Ok(Plan {
+        stages,
+        uses,
+        rest,
+        urgent,
+    })
 }
 
 enum Stage {
@@ -856,6 +884,7 @@ fn stop_row(
         parcel.release.generation = of + 1;
         parcel.release.ready_at.clone_from(&at);
         parcel.from = format!("release {} again, behind release {of}", stands.generation);
+        parcel.urgent = None;
         channel.number(key, &mut parcel, scratch)?;
         generation = parcel.release.generation;
     }

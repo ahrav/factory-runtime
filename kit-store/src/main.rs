@@ -9,6 +9,7 @@ mod host;
 mod lay;
 mod pass;
 mod trial;
+mod urgent;
 
 use channel::{Channel, Shipment};
 use factory_runtime::deployment::{self, BrokenPipe, Subscription};
@@ -38,14 +39,16 @@ At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
   kit-store sign CHANNEL.json KEY [KIT ...]      sign the channel's head; each new KIT stands at its newest release
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages 'HOST ... / HOST ... / *'] [--uses N] [--rest MINUTES]
+                 [--stages 'HOST / HOST ... / *' | --urgent WHY] [--uses N] [--rest MINUTES]
                                                  sign TREE and lay it in the channel; it holds each REVISION.
-                                                 Where a head stands, it goes on trial at the first stage
+                                                 Where a head stands, it goes on trial at the first stage, which
+                                                 is one host. --urgent sends it to every host at once and logs WHY
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT WHY        take the release on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
   kit-store lift CHANNEL.json KEY                end the freeze
-  kit-store fleet CHANNEL.json                   what is in force, and the last report of every host
+  kit-store fleet CHANNEL.json                   what is in force, the urgent releases of the last 30 days,
+                                                 and the last report of every host
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
 Each of these takes several channels as one word, with a comma between their files.
 The words --top DIR and --host NAME ahead of a command set another store and this host's name. The
@@ -138,11 +141,18 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     let uses = uses.map(|n| n.parse().at("--uses")).transpose()?;
     let rest = option(&mut words, "--rest")?;
     let rest = rest.map(|n| n.parse().at("--rest")).transpose()?;
+    let urgent = option(&mut words, "--urgent")?;
+    if urgent.is_some_and(|why| why.trim().is_empty()) {
+        return Err("--urgent: it needs the reason".into());
+    }
+    if urgent.is_some() && stages.is_some() {
+        return Err("--urgent goes to every host at once and takes no --stages".into());
+    }
     let [files, key, kit, contract, tree, checks, from @ ..] = &words[..] else {
         return usage();
     };
     let channels = channels(files)?;
-    let plan = within(|scratch| head::plan(&channels, kit, stages, uses, rest, scratch))?;
+    let plan = within(|scratch| head::plan(&channels, kit, stages, urgent, uses, rest, scratch))?;
     for channel in &channels {
         let wanted = Shipment {
             kit,
@@ -187,6 +197,7 @@ fn tell(lines: &[String]) {
 
 fn fleet(channels: &[Channel]) -> Res<ExitCode> {
     tell(&within(|scratch| Ok(head::sentences(channels, scratch)))?);
+    tell(&within(|scratch| Ok(urgent::recent(channels, scratch)))?);
     let mut seen = Vec::new();
     for channel in channels {
         seen.extend(within(|scratch| channel.reports(scratch))?);
