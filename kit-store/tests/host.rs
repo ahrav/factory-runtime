@@ -5581,6 +5581,42 @@ fn a_file_that_the_campaign_closes_during_a_lay_is_not_opened_and_stays() {
     }
 }
 
+/// The file is large, so the campaign can close it while the lay's first look reads it. Rejects a lay that takes the mode
+/// behind that look for the right to read a closed file.
+#[test]
+fn a_file_that_the_campaign_closes_during_the_first_look_is_not_read_for_the_way_back() {
+    use rustix::fs::inotify;
+    let whole = Whole::new();
+    let (tick, large) = (("ops/tick", TICK), "0".repeat(48 << 20));
+    whole.ship(&[("LEAD.md", "read this\n"), tick, ("a", &large)]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "2")]);
+    let secret = whole.host.dir.join("secret");
+    fs::write(&secret, "a secret").unwrap();
+    fs::set_permissions(&secret, Permissions::from_mode(0o600)).unwrap();
+    let watch = |path: &Path, what| {
+        let watch = inotify::init(inotify::CreateFlags::empty()).unwrap();
+        inotify::add_watch(&watch, path, what).unwrap();
+        watch
+    };
+    let opened = watch(&whole.at("a"), inotify::WatchFlags::OPEN);
+    let read = watch(&secret, inotify::WatchFlags::ACCESS);
+    let store = whole.host.path("store");
+    let mut pass = whole.host.command().args(["pass", &store]).spawn().unwrap();
+    rustix::io::read(&opened, &mut [0; 1024][..]).unwrap();
+    fs::rename(&secret, whole.at("a")).unwrap();
+    assert!(pass.wait().unwrap().success());
+    rustix::io::ioctl_fionbio(&read, true).unwrap();
+    let read = rustix::io::read(&read, &mut [0; 1024][..]).is_ok();
+    let said = whole.host.ok(&["status", &store]);
+    assert!(said.contains("a changed during the lay"), "{said}");
+    assert!(!read, "the store read a closed file: {said}");
+    assert_eq!(
+        (whole.read("a"), whole.mode("a")),
+        ("a secret".into(), 0o600)
+    );
+}
+
 /// Two directories change places all the time, one with open files and one with closed ones of the same names. Rejects
 /// a look that asks the name for its mode and then reads what the name leads to.
 #[test]

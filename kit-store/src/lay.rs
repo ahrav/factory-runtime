@@ -133,6 +133,9 @@ struct Step {
     /// The permissions of `from`.
     #[serde(default)]
     mode: Option<u32>,
+    /// Whether the store may read the file closed. The journal of an earlier build says it by `mode` alone.
+    #[serde(default)]
+    known: Option<bool>,
     /// A vacant directory gives way to the file.
     #[serde(default)]
     vacant: bool,
@@ -152,7 +155,7 @@ impl Record {
 impl Step {
     /// Whether the campaign's file was closed to others ahead of the lay.
     fn known(&self) -> bool {
-        self.mode.is_some_and(closed)
+        self.known.unwrap_or(self.mode.is_some_and(closed))
     }
 }
 
@@ -766,9 +769,11 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         let spot = spot.as_ref();
         // The first lay learns what the campaign has. A file that was closed to others then stays known.
         let known = held.digest.is_empty() || held.closed.contains(path);
-        let now = spot.and_then(|spot| spot.seen(known));
+        // The mode comes ahead of the read, so a file that is closed from here on is not one of these.
         let mode = spot.and_then(|spot| spot.mode(spot.name).ok());
-        if known && now.is_some() && mode.is_some_and(closed) {
+        let known = known && mode.is_some_and(closed);
+        let now = spot.and_then(|spot| spot.seen(known));
+        if known && now.is_some() {
             taken.insert(path.clone());
         }
         let vacant = to.is_some() && spot.is_some_and(|spot| vacant(&spot.held, spot.name).is_ok());
@@ -790,6 +795,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 vacant,
                 path: path.clone(),
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
+                known: Some(known),
                 from: now,
                 to: to.cloned(),
                 cleared: Vec::new(),
