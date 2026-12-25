@@ -219,9 +219,11 @@ fn asked(dir: &TempDir, target: &str) -> (Option<i32>, String) {
 ///   and a link's text read against the request's directory;
 /// - `out/runs/old/entry`, a link that stands there to a file outside: the place alone at which the
 ///   path ends, where a command that renames a file over its target replaces the entry in `runs`;
-/// - `gone/./../link/x`, with `gone` a directory that stands: a walk that takes a path's names from
-///   its text split at the separator, which keeps the `.` and steps up from it alone, to
-///   `gone/link/x`;
+/// - `gone/./../link/x`: a walk that counts the `.` as a second name that does not stand, so that
+///   the `..` leaves `gone` missing and `link` is not looked at;
+/// - `stands/./../link/x`, with `stands` a directory that stands: a walk that takes a path's names
+///   from its text split at the separator, which keeps the `.` and steps up from it alone, to
+///   `stands/link/x`;
 /// - `dot/x`, `dot` a link whose text is `./out/runs`: a comparison of the places as text;
 /// - `link/./x`: a `.` behind a link that leads to nothing yet, which changes no place.
 #[test]
@@ -236,6 +238,7 @@ fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made
         ("in/other", "../out/runs/another/apply", "in/other/x"),
         ("out/runs/old/entry", "../../../kept", "out/runs/old/entry"),
         ("link", "out/runs", "gone/./../link/x"),
+        ("link", "out/runs", "stands/./../link/x"),
         ("link", "out/runs", "link/./x"),
         ("dot", "./out/runs", "dot/x"),
     ];
@@ -245,8 +248,8 @@ fn request_refuses_a_target_that_leads_into_a_tree_once_its_directories_are_made
         let link = dir.path().join(link);
         fs::create_dir_all(link.parent().expect("a directory")).expect("lay its directory");
         std::os::unix::fs::symlink(to, link).expect("lay the link");
-        if target.starts_with("gone/./") {
-            fs::create_dir(dir.path().join("gone")).expect("lay gone");
+        if target.starts_with("stands/") {
+            fs::create_dir(dir.path().join("stands")).expect("lay stands");
         }
         let (status, line) = asked(&dir, target);
         (target, status, line)
@@ -286,9 +289,10 @@ fn a_target_outside_the_directories_of_the_runtime_is_taken_whatever_does_not_st
 }
 
 /// Links that do not end are refused by the field, a `target`'s and a `result`'s directory's alike:
-/// two links that name each other, and a chain of 41 to a directory that does not stand, where one
-/// of 40 is taken, the kernel's own bound. Rejects a walk with no bound, which does not return, and
-/// one whose bound is another (issue #286).
+/// two links that name each other, for a `result` also where its last `..` lies behind them, and a
+/// chain of 41 to a directory that does not stand, where one of 40 is taken, the kernel's own bound.
+/// Rejects a walk with no bound, which does not return, one whose bound is another, and a look at a
+/// `result`'s last `..` that gives the system's error for such links (issue #286).
 #[test]
 fn request_refuses_a_path_whose_links_do_not_end_by_its_field() {
     let dir = TempDir::new();
@@ -315,14 +319,13 @@ fn request_refuses_a_path_whose_links_do_not_end_by_its_field() {
     };
     let told = ["one/x", "one", "link-41/x"].map(|target| asked(&dir, target));
     let ends = of_result("link-40/x", "out/result.json").check_paths();
-    let result = of_result("board", "one/result.json").check_paths();
+    let results = ["one/result.json", "one/../result.json"]
+        .map(|result| of_result("board", result).check_paths());
     assert_eq!(told, [(); 3].map(|()| line("target")));
     assert!(ends.is_ok(), "40 links: {ends:?}");
-    let result = result.expect_err("a result's directory whose links do not end");
-    assert_eq!(
-        result.to_string(),
-        "field `result`: expected a path whose links end"
-    );
+    let refused = "field `result`: expected a path whose links end";
+    let said = results.map(|told| told.map_err(|e| e.to_string()));
+    assert_eq!(said, [(); 2].map(|()| Err(refused.to_owned())));
 }
 
 /// In a directory that folds case, with `out` standing, `OUT` is the same directory: a `target` in

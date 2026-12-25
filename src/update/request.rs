@@ -299,6 +299,9 @@ impl Request {
                 {
                     Err(e)
                 }
+                Err(e) if endless(&e) => {
+                    return Err(refuse("result", "expected a path whose links end"))
+                }
                 Err(e) => return Err(FormatError::io(&through, e)),
             };
             if let Err(why) = standing {
@@ -1089,8 +1092,10 @@ mod tests {
     /// gives no search right, no lookup shows that `open/assignments` and `open/runs` are the
     /// trees beside the result: `Request::is_result` and `Request::in_trees` of a path in the
     /// first, and `Request::check_paths` over a target in the second, each end with the lookup's
-    /// error. With the right back the path is no result and lies in a tree, and the target is
-    /// refused. Rejects a failed lookup taken for a path outside (pull request 231, round C10).
+    /// error. So does the check of a target spelled through `locked/way` behind a `..` through
+    /// `sub`, which does not stand, beside a result in `open`. With the right back the path is no
+    /// result and lies in a tree, and each target is refused. Rejects a failed lookup taken for a
+    /// path outside (pull request 231, round C10), also behind a name that does not stand.
     /// The first half passes over itself for a user that searches every directory, as root.
     #[test]
     fn a_path_is_not_told_outside_where_the_results_directory_gives_no_search_right() {
@@ -1106,13 +1111,19 @@ mod tests {
             "result": "locked/way/result.json"}"#;
         fs::write(&file, text).unwrap();
         let request = Request::read(&file).unwrap();
+        let text = text.replacen("open/runs/board", "sub/../locked/way/runs/board", 1);
+        let text = text.replacen("locked/way/result.json", "open/result.json", 1);
+        fs::write(&file, text).unwrap();
+        let behind = Request::read(&file).unwrap();
         let out = dir.join("open/assignments/record.json");
         let told = |mode| {
             fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
             let kind = |told: Result<bool, Error>| told.map_err(|e| e.kind());
-            let paths = request.check_paths().map_err(|e| match e {
-                FormatError::Io { source, .. } => source.kind().to_string(),
-                refused => refused.field().unwrap().to_owned(),
+            let paths = [&request, &behind].map(|request| {
+                request.check_paths().map_err(|e| match e {
+                    FormatError::Io { source, .. } => source.kind().to_string(),
+                    refused => refused.field().unwrap().to_owned(),
+                })
             });
             (
                 kind(request.is_result(&out)),
@@ -1124,12 +1135,14 @@ mod tests {
         let searched = fs::metadata(locked.join("way")).is_ok();
         let open = told(0o700);
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(open, (Ok(false), Ok(true), Err("target".into())));
+        let refused = [(); 2].map(|()| Err("target".to_owned()));
+        assert_eq!(open, (Ok(false), Ok(true), refused));
         if searched {
             return eprintln!("this user searches every directory: that half passed over");
         }
         let denied = ErrorKind::PermissionDenied;
-        assert_eq!(shut, (Err(denied), Err(denied), Err(denied.to_string())));
+        let unseen = [(); 2].map(|()| Err(denied.to_string()));
+        assert_eq!(shut, (Err(denied), Err(denied), unseen));
     }
 
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by
