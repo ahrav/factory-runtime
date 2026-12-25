@@ -251,7 +251,9 @@ directory of its own: each build alone, and the two crossings, in which the firs
 
 At each poll of the history a run fails at its first failed or timed-out workflow task, and
 prints a failed task's cause and message or a timed-out task's kind of timeout, with the
-history's rows. Each run shows `request` at status
+history's rows; a try of a run's last task that the server refused ahead of the run's end (the
+contract's part 5) is no such task, here and in each count of failed tasks below. Each run shows
+`request` at status
 0; 0 failed and 0 timed-out workflow tasks; the first workflow task behind the stop on the
 workflow's own queue, which holds that the second worker replayed the whole history, the first
 build's answer in it; each workflow task ahead of the stop completed by the first worker's
