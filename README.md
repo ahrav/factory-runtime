@@ -1299,8 +1299,11 @@ but `open` the order of its table in part 11:
   name that has refused answers of its own and of all others together, less the oldest that
   `left_out` counts: for one in a name, that
   name, of at most 200 bytes, and
-  the version where it named one; `at`, the time of the task that read the answer and not the moment
-  at which the holder gave it; and `counted`, or `refused` with the reason. A refused
+  the version where it named one; `at`, the workflow's time at which the answer was judged and not
+  the moment at which the holder gave it; and `counted`, or `refused` with the reason. A read of the
+  record that a worker serves ahead of the task that judges the answer can show an earlier time and
+  another verdict, as part 11 of the contract has it; a later read shows what that task judged. A
+  refused
   answer is its name's own where the first version of the request's pair names that name as holder,
   or where a version that names it stands at an earlier millisecond than the answer; else it joins
   the others, and it stays where it joined.
