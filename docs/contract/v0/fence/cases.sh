@@ -303,18 +303,19 @@ act here apply two "$change" 1
 ended 'a second application under version 1' 3
 verdict '2. an application under a former version is refused and leaves the target as it was'
 
-# Part 4: "the version is stored durably where a later lower version is refused".
+# Part 4: "the version is stored durably where a later lower version is refused". The versions 9 and
+# 10 stand the other way round where an applier compares them as text.
 fresh
-act here install three '' 2
-ended 'the install of version 2' 0
-act here apply three "$change" 2
-ended 'the application under version 2' 0
+act here install three '' 9
+ended 'the install of version 9' 0
+act here apply three "$change" 9
+ended 'the application under version 9' 0
 look three "$change"
-holds 'behind the application under version 2'
-act here install three '' 3
-ended 'the install of version 3' 0
-act here apply three "$change" 2
-ended 'the later application under version 2' 3
+holds 'behind the application under version 9'
+act here install three '' 10
+ended 'the install of version 10' 0
+act here apply three "$change" 9
+ended 'the later application under version 9' 3
 verdict '3. an install stores its version, and a later lower application is refused'
 
 # Part 4: "The target's side keeps, for each request id, the highest version it admitted".
