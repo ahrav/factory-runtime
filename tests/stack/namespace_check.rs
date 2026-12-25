@@ -118,7 +118,8 @@ fn refuse(
         call = frame(client)?;
     }
     answers.lock().expect("the client's half").1 = true;
-    server.shutdown(Shutdown::Both)?;
+    // A server that has ended the connection by itself is no fault here.
+    let _ = server.shutdown(Shutdown::Both);
     loop {
         let answer = match call[3..5] {
             // Headers, each call's own: the refusal, in headers that end the stream.
