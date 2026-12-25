@@ -377,7 +377,8 @@ each further making or take it also looks for an entry at the result's path, by 
 followed, and once one stands there, the update's own result or another's entry, the attempt starts
 no command and fails. So a command starts behind its update's end only where its making had passed
 that look when the result was linked, or where no entry stands at the path of the ended update, as
-behind a termination or where its result was moved away, and then the engine's word alone stops it,
+behind a termination or where its result was moved away, and then the engine's word alone stops an
+attempt that entered its stage by its latest start (below),
 about a second behind the end, and later where that answer is late or, as "The worker and its stop"
 has it, where the worker of the activities has failed. Where the update closed (below), the close's
 install, where it returned, has the target refuse a late install or application, as an applier
