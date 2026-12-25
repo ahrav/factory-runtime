@@ -5793,14 +5793,21 @@ impl std::io::Read for Verdicts<'_> {
     }
 }
 
+/// The new directory `$TMPDIR/<name>` where the environment's `READ_IN_VERDICTS` gives a name: one
+/// plain name of nothing that stands, so a run writes over no earlier one's verdicts.
+fn verdicts_dir() -> Option<PathBuf> {
+    let name = PathBuf::from(std::env::var_os("READ_IN_VERDICTS")?);
+    let plain = name.file_name() == Some(name.as_os_str());
+    assert!(plain, "READ_IN_VERDICTS gives no plain name: {name:?}");
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("READ_IN_VERDICTS: {dir:?}: {e}"));
+    Some(dir)
+}
+
 /// The kept file's line `line`: its name, the count of `texts`, the count refused, and the SHA-256
-/// of their verdicts.
-fn judged<'a>(line: &str, texts: impl Iterator<Item = String> + 'a) -> String {
-    let copy = std::env::var_os("READ_IN_VERDICTS").map(|name| {
-        let dir = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&dir).expect("the directory of the verdicts");
-        File::create(dir.join(line)).expect("a file of the verdicts")
-    });
+/// of their verdicts, which a file of `dir` takes as well where one is given.
+fn judged<'a>(line: &str, texts: impl Iterator<Item = String> + 'a, dir: Option<&Path>) -> String {
+    let copy = dir.map(|dir| File::create_new(dir.join(line)).expect("a new file of the verdicts"));
     let mut verdicts = Verdicts {
         texts: Box::new(texts),
         left: Cursor::default(),
@@ -5878,6 +5885,7 @@ fn moved_often() -> Record {
 /// walk of the lists merged by their moments.
 #[test]
 fn every_text_of_the_walk_has_the_verdict_that_the_kept_file_holds() {
+    let dir = verdicts_dir();
     let texts = &every_order().texts;
     let started = Instant::now();
     let kinds = kinds();
@@ -5894,16 +5902,16 @@ fn every_text_of_the_walk_has_the_verdict_that_the_kept_file_holds() {
         turns[kind.expect("each text has a member to take out")].push(n);
     }
     let made: Vec<String> = thread::scope(|scope| {
-        let (edited, kinds) = (&edited, &kinds);
+        let (edited, kinds, dir) = (&edited, &kinds, dir.as_deref());
         let names = ["as-it-stands", "three-versions-at-one-moment"];
         let as_they_stand = names.into_iter().zip(&plain).map(|(line, of)| {
             let texts = of.iter().map(|n| texts[*n].to_string());
-            scope.spawn(move || judged(line, texts))
+            scope.spawn(move || judged(line, texts, dir))
         });
         let mut lines: Vec<_> = as_they_stand.collect();
         for (kind, of) in turns.iter().enumerate() {
             let again = move |n: &usize| edited(kind, *n, &texts[*n], newest);
-            let line = move || judged(&kinds[kind].0, of.iter().filter_map(again));
+            let line = move || judged(&kinds[kind].0, of.iter().filter_map(again), dir);
             lines.push(scope.spawn(line));
         }
         lines.push(scope.spawn(move || {
@@ -5914,6 +5922,7 @@ fn every_text_of_the_walk_has_the_verdict_that_the_kept_file_holds() {
             judged(
                 "moved-2000-times",
                 std::iter::once(whole.clone()).chain(turns),
+                dir,
             )
         }));
         let join = |line: thread::ScopedJoinHandle<String>| line.join().expect("a line");
