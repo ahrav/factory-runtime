@@ -60,6 +60,9 @@ pub struct Refusal {
     /// The lay is sound and waits for a moment at which it cuts nothing.
     #[serde(default)]
     pub waits: bool,
+    /// The campaign changed the same file. The publisher joins the two, and the release has no fault.
+    #[serde(default)]
+    pub both: bool,
 }
 
 /// How a lay ended.
@@ -67,6 +70,9 @@ pub enum Lay {
     Done,
     /// The campaign has something in hand, in its own words.
     Waits(String),
+    /// The campaign changed a file that the release changes as well.
+    Both(String),
+    Fails(String),
 }
 
 /// The release that a directory holds, and what the campaign changed in it.
@@ -499,6 +505,14 @@ fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Takes a lay back that a kill cut off. No other one does it where none may follow.
+pub fn take_back_cut(top: &Top, join: &Join) -> Res<()> {
+    match &join.tree {
+        Some(dir) => undo(dir, &places(top, join)),
+        None => Ok(()),
+    }
+}
+
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether
 /// that differs from the last look.
 pub fn look(top: &Top, join: &Join) -> Res<bool> {
@@ -609,10 +623,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
     }
     if !both.is_empty() {
-        return Err(format!(
-            "the campaign and this release both changed {}",
-            list(&both)
-        ));
+        let both = list(&both);
+        let why = format!("the campaign and this release both changed {both}");
+        return Ok(Lay::Both(why));
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
     // the campaign's change shows that the word is wrong.
@@ -890,7 +903,13 @@ pub fn used(
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
-pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -> Res<()> {
+pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
+    let (why, waits, both) = match lay {
+        Lay::Done => return Ok(()),
+        Lay::Waits(why) => (why, true, false),
+        Lay::Both(why) => (why, false, true),
+        Lay::Fails(why) => (why, false, false),
+    };
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
@@ -906,6 +925,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -
         attempts: attempts.saturating_add(1),
         why: why.chars().take(2000).collect(),
         waits,
+        both,
     });
     files::save(&places.record, &held)
 }

@@ -20,6 +20,9 @@ use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
 const MAX_ENVELOPE: u64 = 64 * 1024;
+/// The length of a host's report and the number of them that a publisher reads.
+const MAX_REPORT: u64 = 256 * 1024;
+const MOST: usize = 200;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -439,6 +442,7 @@ impl Channel {
         };
         let when = When::over(&latest);
         let latest = latest?.map(|(parcel, _)| parcel);
+        let frozen = head.as_ref().and_then(|head| head.frozen.clone());
         let row = head.as_mut().map(|head| {
             // A kit that the head does not name yet stands at its newest release.
             let stands = latest.as_ref().map(|p| Named::of(&p.release));
@@ -450,6 +454,9 @@ impl Channel {
             return Err(format!(
                 "{kit}: the channel's head changed meanwhile. Ship this one again"
             ));
+        }
+        if let Some(frozen) = frozen.filter(|frozen| frozen.covers(kit)) {
+            return Err(format!("{kit}: {}. `lift` that first", frozen.sentence()));
         }
         // The last one that any host was given, a stopped one among them.
         let (last, stopped) = row.as_ref().map_or((None, false), |row| row.last());
@@ -514,6 +521,7 @@ impl Channel {
                 then: then.to_vec(),
                 since: release.ready_at.clone(),
                 uses: plan.uses,
+                rest: plan.rest,
             });
             let mut head = head.unwrap_or_default();
             head::sign(self, key, &mut head, over, scratch)?;
@@ -558,37 +566,67 @@ impl Channel {
             .map(|_| ())
     }
 
-    /// Every host's last report.
-    pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
-        let dir = match self.bucket() {
-            None => Path::new(&self.source).join("hosts"),
-            Some((bucket, prefix)) => {
-                let to = scratch.join("hosts");
-                files::remove(&to)?;
-                files::directory(&to)?;
-                let from = format!("s3://{bucket}/{prefix}/hosts/");
-                self.aws(&[
-                    "s3",
-                    "cp",
-                    "--recursive",
-                    "--only-show-errors",
-                    &from,
-                    &to.to_string_lossy(),
-                ])?;
-                to
+    /// The names of the reports, at most one more than MOST.
+    fn reporters(&self) -> Res<Vec<String>> {
+        let Some((bucket, prefix)) = self.bucket() else {
+            let dir = Path::new(&self.source).join("hosts");
+            if !dir.is_dir() {
+                return Ok(Vec::new());
             }
+            let all = fs::read_dir(&dir).at(dir.display())?.take(MOST + 1);
+            let name = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
+            return Ok(all.flatten().map(name).collect());
         };
-        if !dir.is_dir() {
-            return Ok(Vec::new());
+        let (below, most) = (format!("{prefix}/hosts/"), (MOST + 1).to_string());
+        let mut words = vec!["s3api", "list-objects-v2", "--bucket", bucket];
+        words.extend(["--prefix", &below, "--max-items", &most, "--output", "json"]);
+        let said: serde_json::Value = serde_json::from_slice(&self.aws(&words)?).at("hosts")?;
+        let all = said["Contents"].as_array().into_iter().flatten();
+        let name = |object: &serde_json::Value| {
+            let name = object["Key"].as_str()?.strip_prefix(&below)?;
+            // A place can have an object of its own name, which is no report.
+            (!name.is_empty()).then(|| name.to_owned())
+        };
+        Ok(all.filter_map(name).collect())
+    }
+
+    /// Every host's last report. Each host can write there, so their number and the length of each are bounded.
+    pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
+        let mut names = self.reporters()?;
+        if names.len() > MOST {
+            return Err(format!(
+                "the channel has more than {MOST} reports under hosts/"
+            ));
         }
-        let mut paths: Vec<_> = fs::read_dir(&dir)
-            .at(dir.display())?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        paths.sort();
+        names.sort();
+        let names: Vec<_> = names.into_iter().enumerate().collect();
+        let one = |(at, name): &(usize, String)| {
+            // The name is the writer's, so no file here has it.
+            let file = scratch.join(format!("report-{at}"));
+            let object = format!("hosts/{name}");
+            self.get(&object, &file, MAX_REPORT)?
+                .ok_or_else(|| format!("{object}: it is gone"))?;
+            if file.metadata().at(&object)?.len() > MAX_REPORT {
+                return Err(format!(
+                    "{object}: a report has at most {} KiB",
+                    MAX_REPORT / 1024
+                ));
+            }
+            files::read(&file).map_err(|why| format!("{object}: {why}"))
+        };
+        let mut all = Vec::new();
+        for some in names.chunks(8) {
+            all.extend(std::thread::scope(|scope| {
+                let started: Vec<_> = some.iter().map(|name| scope.spawn(|| one(name))).collect();
+                let ended = |_| Err("a report was not read to its end".to_owned());
+                let read = started
+                    .into_iter()
+                    .map(|one| one.join().unwrap_or_else(ended));
+                read.collect::<Vec<_>>()
+            }));
+        }
         // One report that does not read hides no other.
-        Ok(paths.iter().map(|p| files::read(p)).collect())
+        Ok(all)
     }
 }
 

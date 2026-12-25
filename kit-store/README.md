@@ -20,7 +20,8 @@ Setup lays the store, enrolls the campaigns, takes the newest releases and start
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
 use stays, and where it lacks a program that the join now names, the campaign's own copy starts. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
-still runs from a release keeps the directory; the same call behind that job's end deletes it.
+still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
+the channel then says that its store was removed, and no stage waits for it.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
@@ -97,8 +98,8 @@ holds the stage. Behind the last stage the release stands: every other host take
 |---|---|
 | `used` in the join | what that program prints |
 | `units` | the last start of the unit, looked at once a pass, where it ended with success |
-| `programs` | a start that ended. Nothing says how it ended, so name `used` where that matters |
-| `tree` without `used` | nothing, so the release stays on trial until its successor or a `stop` |
+| `programs` | a start that ended. The launcher becomes the job, so only the job's own caller learns how it ended. A crash counts as a use, so name `used` where that matters |
+| `tree` without `used` | nothing. `--rest MINUTES` lets the release pass once its files have stood that long without a fault |
 | the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it |
 
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
@@ -108,19 +109,39 @@ that took the release go back to the tree that they ran ahead of it, with what t
 other hosts see nothing of it. A kit's first release has nothing behind it, so its hosts keep it until the next one
 or a `leave`.
 
+A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
+`after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
+anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.
+Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
+has no fault, and the other campaigns keep it.
+
 A release that is shipped while another is on trial takes its place. The hosts that run the earlier one keep it
 until their stage comes.
 
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
-last head beside its key and goes on from that, whatever the channel shows. Keep the two together.
+last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
+where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
+
+```sh
+kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
+kit-store lift CHANNEL.json KEY                           # and the end of it
+```
+
+Under a freeze a host takes no release, tries none again, lays none that waits and changes no program of the store.
+`ship` refuses the kit, and `advance` moves nothing on. A campaign's own revisions go on, and so does the way back to
+what a host ran ahead of a stopped release. Each host keeps the freeze of the last valid head that it saw. So an older
+head or none does not lift it; `lift` does.
 
 `kit-store serial CHANNEL.json` prints the number of the head. As `"least"` in the `CHANNEL.json` of a new host it
 keeps an older head from that host.
 
 One release can go through the hosts of several channels. Each of these commands takes their files as one word,
 with a comma between them, and a stage names hosts of any of them. A channel without a head works without stages.
-An earlier build of the store reads no head. It takes each release behind its last stage, and it counts for no `*`.
+An earlier build of the store reads no head. It takes each release behind its last stage, and it counts for no `*`. A
+build that reads a head and knows no freeze refuses a frozen head whole, so it takes nothing of any kit, and no way
+back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
+would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it.
 
 ## A kit whose programs work inside the campaign's directory
 
@@ -218,5 +239,5 @@ start, so a campaign's sandbox shows this place read-only or not at all. `--top 
 whose last name is also the name of its units.
 
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
-`kit-store/rehearse-stages.sh PROGRAM` a good and a bad release through five hosts.
+`kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one and a freeze through five hosts.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

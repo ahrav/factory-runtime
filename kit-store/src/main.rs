@@ -38,11 +38,13 @@ At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
   kit-store sign CHANNEL.json KEY [KIT ...]      sign the channel's head; each new KIT stands at its newest release
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages 'HOST ... / HOST ... / *'] [--uses N]
+                 [--stages 'HOST ... / HOST ... / *'] [--uses N] [--rest MINUTES]
                                                  sign TREE and lay it in the channel; it holds each REVISION.
                                                  Where a head stands, it goes on trial at the first stage
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT WHY        take the release on trial back
+  kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
+  kit-store lift CHANNEL.json KEY                end the freeze
   kit-store fleet CHANNEL.json                   what is in force, and the last report of every host
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
 Each of these takes several channels as one word, with a comma between their files.
@@ -134,11 +136,13 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     let stages = option(&mut words, "--stages")?;
     let uses = option(&mut words, "--uses")?;
     let uses = uses.map(|n| n.parse().at("--uses")).transpose()?;
+    let rest = option(&mut words, "--rest")?;
+    let rest = rest.map(|n| n.parse().at("--rest")).transpose()?;
     let [files, key, kit, contract, tree, checks, from @ ..] = &words[..] else {
         return usage();
     };
     let channels = channels(files)?;
-    let plan = within(|scratch| head::plan(&channels, kit, stages, uses, scratch))?;
+    let plan = within(|scratch| head::plan(&channels, kit, stages, uses, rest, scratch))?;
     for channel in &channels {
         let wanted = Shipment {
             kit,
@@ -166,6 +170,15 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Says what a call did in each channel, and ends with the channels that did not go.
+fn each((said, faults): (Vec<String>, Vec<String>)) -> Res<()> {
+    tell(&said);
+    match faults.is_empty() {
+        true => Ok(()),
+        false => Err(faults.join("; ")),
+    }
+}
+
 fn tell(lines: &[String]) {
     for line in lines {
         say(&shown(line));
@@ -187,6 +200,11 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
             }
         };
         let text = |name: &str| report[name].as_str().unwrap_or("none").to_owned();
+        if report["removed"].is_string() {
+            let (host, at) = (text("host"), text("removed"));
+            say(&shown(&format!("{host}: its store was removed at {at}")));
+            continue;
+        }
         let program = text("program").chars().take(12).collect::<String>();
         say(&shown(&format!(
             "{}: {}, program {program}",
@@ -312,12 +330,23 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["advance", files, key] => {
             let channels = channels(files)?;
-            let (said, faults) =
-                within(|scratch| head::advance(&channels, Path::new(key), scratch))?;
-            tell(&said);
-            if !faults.is_empty() {
-                return Err(faults.join("; "));
-            }
+            each(within(|scratch| {
+                head::advance(&channels, Path::new(key), scratch)
+            })?)?;
+        }
+        ["freeze", files, key, why, kits @ ..] => {
+            let (channels, why) = (channels(files)?, Some(*why));
+            let key = Path::new(key);
+            each(within(|scratch| {
+                head::freeze(&channels, key, why, kits, scratch)
+            })?)?;
+        }
+        ["lift", files, key] => {
+            let channels = channels(files)?;
+            let key = Path::new(key);
+            each(within(|scratch| {
+                head::freeze(&channels, key, None, &[], scratch)
+            })?)?;
         }
         ["stop", files, key, kit, why] => {
             let channels = channels(files)?;

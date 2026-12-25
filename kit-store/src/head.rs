@@ -25,7 +25,11 @@ const ALL: &str = "*";
 const USES: u64 = 5;
 const PASSES: u64 = 10;
 
-/// A field that this build does not know can narrow what a host may take, so it refuses such a head.
+/// The time ahead of a head's end at which the fleet warns.
+const SOON: Duration = Duration::from_secs(12 * 3600);
+
+/// A field that this build does not know can narrow what a host may take, so it refuses such a head. A later field
+/// is left out where it says nothing, and an earlier build then reads the head as before.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Head {
@@ -34,6 +38,32 @@ pub struct Head {
     pub expires: String,
     pub source: String,
     pub kits: BTreeMap<String, Row>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<Frozen>,
+}
+
+/// The kits of which no host takes anything that it does not run already.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frozen {
+    pub kits: BTreeSet<String>,
+    pub at: String,
+    pub why: String,
+}
+
+impl Frozen {
+    pub fn covers(&self, kit: &str) -> bool {
+        self.kits.contains(ALL) || self.kits.contains(kit)
+    }
+
+    pub fn sentence(&self) -> String {
+        format!(
+            "frozen since {} for {}: {}",
+            self.at,
+            names(&self.kits),
+            self.why
+        )
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -73,6 +103,9 @@ pub struct Staged {
     pub then: Vec<BTreeSet<String>>,
     pub since: String,
     pub uses: u64,
+    /// The minutes for which the files of a join that counts no use stand without a fault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -153,8 +186,25 @@ impl Row {
     }
 }
 
-/// The head that is in force for this host. None: the channel has none, and this host has seen none.
-pub fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
+/// What is in force for this host at one pass.
+pub struct Force {
+    /// None: the channel has no head, and this host has seen none.
+    pub head: Res<Option<Head>>,
+    /// The freeze of the last valid head. It holds where no head reads now, so nobody lifts it by removing one.
+    pub frozen: Option<Frozen>,
+}
+
+impl Force {
+    pub fn of(top: &Top, config: &Config) -> Force {
+        let head = of(top, config);
+        Force {
+            head,
+            frozen: frozen(top),
+        }
+    }
+}
+
+fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
     let least = seen(top, config)?;
     let Some((head, _)) = read(&config.channel, &top.scratch())? else {
         return match least {
@@ -176,10 +226,31 @@ pub fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
             head.serial, head.expires
         ));
     }
+    // The freeze goes ahead of the serial, so no kill between the two loses it.
+    if files::optional(&frozen_at(top)).as_ref() != Ok(&head.frozen) {
+        match &head.frozen {
+            Some(frozen) => files::save(&frozen_at(top), frozen)?,
+            None => files::remove(&frozen_at(top))?,
+        }
+    }
     if head.serial > least {
         files::save(&seen_at(top), &head.serial)?;
     }
     Ok(Some(head))
+}
+
+fn frozen_at(top: &Top) -> PathBuf {
+    top.at("joins").join("frozen")
+}
+
+pub fn frozen(top: &Top) -> Option<Frozen> {
+    files::optional(&frozen_at(top)).unwrap_or_else(|why| {
+        Some(Frozen {
+            kits: BTreeSet::from([ALL.to_owned()]),
+            at: "an unknown time".into(),
+            why,
+        })
+    })
 }
 
 /// It stands beside the records of the joins, where an earlier build of the store reads only `.json` and
@@ -281,6 +352,7 @@ pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) ->
 pub struct Plan {
     pub stages: Vec<BTreeSet<String>>,
     pub uses: u64,
+    pub rest: Option<u64>,
 }
 
 /// One channel as a call finds it.
@@ -290,10 +362,15 @@ struct Seen {
 }
 
 fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
-    Ok(Seen {
-        head: read(channel, scratch)?.map(|(head, _)| head),
-        reports: channel.reports(scratch)?,
-    })
+    let mut reports = channel.reports(scratch)?;
+    // A host whose store was removed takes nothing and holds no stage.
+    reports.retain(|report| {
+        !report
+            .as_ref()
+            .is_ok_and(|report| report["removed"].is_string())
+    });
+    let head = read(channel, scratch)?.map(|(head, _)| head);
+    Ok(Seen { head, reports })
 }
 
 fn host_of(report: &Value) -> &str {
@@ -314,6 +391,7 @@ pub fn plan(
     kit: &str,
     stages: Option<&str>,
     uses: Option<u64>,
+    rest: Option<u64>,
     scratch: &Path,
 ) -> Res<Plan> {
     let (mut reports, mut unread) = (Vec::new(), "");
@@ -366,8 +444,18 @@ pub fn plan(
     if stages.iter().any(BTreeSet::is_empty) {
         return Err("--stages: a stage names no host".into());
     }
+    // A store that does not know a rest refuses the whole head, and with it every kit.
+    let old = |report: &&Value| {
+        report.get("frozen").is_none() && age(report).is_some_and(|age| age < LASTS)
+    };
+    if let (Some(_), Some(old)) = (rest, reports.iter().find(old)) {
+        let host = host_of(old);
+        return Err(format!(
+            "--rest: the store of {host} does not know it. Ship {SELF} there first"
+        ));
+    }
     let uses = uses.unwrap_or(if kit == SELF { PASSES } else { USES });
-    Ok(Plan { stages, uses })
+    Ok(Plan { stages, uses, rest })
 }
 
 enum Stage {
@@ -491,6 +579,7 @@ fn step(
 ) -> Res<()> {
     let (head, over) = current(channel, key, scratch)?;
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
+    let frozen = head.frozen.clone();
     let mut changed = false;
     for (kit, row) in &mut head.kits {
         let Some(staged) = &row.staged else {
@@ -506,7 +595,13 @@ fn step(
             }
             Stage::Failed(why) => stop_row(channel, key, kit, &mut new, &why, scratch)
                 .map(|()| format!("is stopped: {why}")),
-            Stage::Passed => go_on(channel, kit, &mut new, scratch),
+            Stage::Passed => match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
+                Some(frozen) => {
+                    said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                    continue;
+                }
+                None => go_on(channel, kit, &mut new, scratch),
+            },
         };
         match moved {
             Ok(word) => {
@@ -554,6 +649,68 @@ fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<Str
         ..Row::default()
     };
     Ok("stands".into())
+}
+
+/// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
+/// that does not answer holds up no other. Its head stands beside the key, and the next `advance` lays it there.
+pub fn freeze(
+    channels: &[Channel],
+    key: &Path,
+    why: Option<&str>,
+    kits: &[&str],
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    let _turn = turn(key)?;
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    for channel in channels {
+        match freeze_one(channel, key, why, kits, scratch) {
+            Ok(word) => said.push(format!("{}: {word}", channel.source)),
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
+    }
+    Ok((said, faults))
+}
+
+fn freeze_one(
+    channel: &Channel,
+    key: &Path,
+    why: Option<&str>,
+    kits: &[&str],
+    scratch: &Path,
+) -> Res<String> {
+    let (head, over) = current(channel, key, scratch)?;
+    let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
+    if let Some(kit) = kits.iter().find(|kit| !head.kits.contains_key(**kit)) {
+        return Err(format!("its head names no kit {kit}"));
+    }
+    let word = match why {
+        None => match head.frozen.take() {
+            None => return Ok("no freeze stands".into()),
+            Some(frozen) => format!("lifted, {}", frozen.sentence()),
+        },
+        Some(why) => {
+            let named = match kits {
+                [] => BTreeSet::from([ALL.to_owned()]),
+                kits => kits.iter().map(|kit| (*kit).to_owned()).collect(),
+            };
+            // A second freeze takes nothing out of the first.
+            let mut kits = head
+                .frozen
+                .take()
+                .map_or(BTreeSet::new(), |frozen| frozen.kits);
+            kits.extend(named);
+            let frozen = Frozen {
+                kits,
+                at: rfc3339(SystemTime::now()),
+                why: why.to_owned(),
+            };
+            let word = frozen.sentence();
+            head.frozen = Some(frozen);
+            word
+        }
+    };
+    sign(channel, key, &mut head, over, scratch)?;
+    Ok(word)
 }
 
 /// Takes the release of KIT back that is on trial, by the publisher's own word.
@@ -638,18 +795,28 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             Ok(Some(head)) => head,
         };
         let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
-        let late = old.is_none_or(|old| old > RENEW * 3);
-        said.push(format!(
-            "{source}: head {} of {} holds until {}{}",
-            head.serial,
-            head.at,
-            head.expires,
-            if late {
-                ". LATE: the publisher's `advance` does not run"
-            } else {
-                ""
+        let left = parse_rfc3339(&head.expires);
+        let left = left.and_then(|end| end.duration_since(SystemTime::now()).ok());
+        let hours = |time: Duration| time.as_secs() / 3600;
+        let mut line = format!("{source}: head {} of {}", head.serial, head.at);
+        line += &match left {
+            None => format!(" ENDED at {}. No host takes a release", head.expires),
+            Some(left) if left < SOON => {
+                format!(
+                    " ENDS IN {} HOURS. No host takes a release then",
+                    hours(left)
+                )
             }
-        ));
+            Some(_) => format!(" holds until {}", head.expires),
+        };
+        if let Some(old) = old.filter(|old| *old >= RENEW * 3) {
+            line += &format!(". LATE: `advance` has not run for {} hours", hours(old));
+        }
+        said.push(line);
+        if let Some(frozen) = &head.frozen {
+            let sentence = frozen.sentence().replacen("frozen", "FROZEN", 1);
+            said.push(format!("  {sentence}"));
+        }
         for (kit, row) in &head.kits {
             if let Some(back) = &row.back {
                 said.push(format!(

@@ -2,8 +2,9 @@
 # A bad release on five made hosts: rehearse-stages.sh PROGRAM. PROGRAM is a build of kit-store. Each host is a
 # store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds.
 # A good release goes from stage to stage. A bad one passes its checks, fails the first host's ordinary job, and is
-# taken back while the other four go on with the last good one. The script starts the passes itself, one behind the
-# other, so it takes about a minute. It touches no store and no unit but its own.
+# taken back while the other four go on with the last good one. A freeze then holds the next release on every host,
+# also where someone puts the older head back or takes it away, until it is lifted. The script starts the passes
+# itself, one behind the other, so it takes about two minutes. It touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-stages-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
@@ -65,5 +66,19 @@ for n in $hosts; do say "host-$n: $(grep -c '^bad$' "$dir/ticks-$n" || true) job
 [ "$(grep -l '^bad$' "$dir"/ticks-*)" = "$dir/ticks-1" ]
 [ "$(for n in $hosts; do tail -n 1 "$dir/ticks-$n"; done | sort | uniq -c | tr -s ' ')" = ' 5 good' ]
 ship better '' "${stages[@]}"; until_advance 'stands'; sleep 3; say "its successor takes the same road:"; runs
+
+# The timers rest, so that no pass comes between the next release and the freeze.
+for n in $hosts; do s stop "$name-$n.timer"; done
+everywhere() { [ "$(for n in $hosts; do tail -n 1 "$dir/ticks-$n"; done | sort | uniq -c | tr -s ' ')" = " 5 $1" ]; }
+holds() { round; sleep 3; say "$1:"; runs; everywhere better; { "$program" status "$base-5" || true; } | grep -oE 'the channel (is frozen|shows its head|has no head).*' | sed 's/^/         host-5: /' | sort -u; }
+head=$dir/channel/head.json
+ship next '' --stages '*' --uses 3; cp "$head" "$dir/open"
+"$program" freeze "$dir/channel.json" "$key" "a bad week" > /dev/null
+holds "a release for every host is in the channel, and the channel is frozen"
+cp "$dir/open" "$head"; holds "someone put the head from before the freeze back"
+rm "$head"; holds "someone took the head away"
+"$program" advance "$dir/channel.json" "$key" > /dev/null; holds "the publisher's next call laid the frozen head again"
+"$program" fleet "$dir/channel.json" | grep FROZEN
+"$program" lift "$dir/channel.json" "$key" > /dev/null; round; sleep 3; say "the freeze is lifted:"; runs; everywhere next
 for n in $hosts; do "$base-$n/program" --top "$base-$n" remove > /dev/null; done
 sleep 3; say "the stores are removed:"; runs

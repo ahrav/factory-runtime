@@ -2731,7 +2731,10 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
 /// changes behind each read.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
-if [ "$1 $2 $3" = "s3 cp --recursive" ]; then b=$root/${5#s3://}; [ ! -d "$b" ] || cp "$b"* "$6"; exit; fi
+if [ "$2" = list-objects-v2 ]; then
+  printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; ls -d "$6" "$6"* | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
+  echo '}'; exit
+fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
 while [ $# -gt 0 ]; do case $1 in
   --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
@@ -3363,6 +3366,17 @@ impl Fleet {
 
     fn advance(&self) -> String {
         self.publish("advance", &[])
+    }
+
+    /// What `fleet` says where it ends with STATUS.
+    fn says_with(&self, status: i32) -> String {
+        let mut command = self.host.command();
+        let out = command
+            .args(["fleet", &self.host.path("channel.json")])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        text(&[out.stdout, out.stderr].concat())
     }
 
     /// What `fleet` says of the head, ahead of the hosts' own lines.
@@ -4691,4 +4705,632 @@ fn a_campaign_behind_a_launcher_can_count_its_own_uses() {
         said.contains("release 2 passed its trial here: 5 of 5 uses"),
         "{said}"
     );
+}
+
+/// Changes the JSON in the file at PATH.
+fn change(path: &Path, change: impl Fn(&mut Value)) {
+    let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    change(&mut value);
+    fs::write(path, value.to_string()).unwrap();
+}
+
+#[test]
+fn a_freeze_holds_on_every_host_and_no_writer_of_the_channel_lifts_it() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    // The head that would send the next release to every host.
+    fleet.ship(3, "*");
+    let open = fs::read(&head).unwrap();
+    let said = fleet.publish("freeze", &["a bad week"]);
+    assert!(
+        said.contains("frozen since") && said.contains("for *: a bad week"),
+        "{said}"
+    );
+    let holds = |why: &str| {
+        for n in 1..=5 {
+            let said = fleet.pass(n);
+            assert!(said.contains("the channel is frozen since "), "{said}");
+            // Not even its store holds the next one.
+            assert!(said.contains(&format!("c{n} tool: runs release")), "{said}");
+            assert!(!said.contains("has arrived and takes its turn"), "{said}");
+            assert!(said.contains(why), "{why}: {said}");
+        }
+        assert_eq!(fleet.runs(), [2, 1, 1, 1, 1]);
+    };
+    holds("a bad week");
+    fs::write(&head, open).unwrap();
+    holds("the channel shows its head 3, and this host has seen its head 4");
+    fs::remove_file(&head).unwrap();
+    holds("the channel has no head");
+    // The publisher ships nothing and moves nothing on, and signs the freeze again above what was put there.
+    let said = fleet.advance();
+    assert!(said.contains("head 5 is signed"), "{said}");
+    holds("a bad week");
+    let tree = fleet.host.dir.join("frozen");
+    script(&tree.join("bin/tool"), "echo release frozen");
+    let words = [
+        "tool",
+        "v1",
+        tree.to_str().unwrap(),
+        "says",
+        "--stages",
+        "h1",
+    ];
+    let out = fleet.call("ship", &words);
+    assert!(text(&out.stderr).contains("tool: frozen since "), "{out:?}");
+    assert!(text(&out.stderr).contains("`lift` that first"), "{out:?}");
+    assert!(fleet.says().contains("  FROZEN since "));
+    // A record of the freeze that does not read holds until the next valid head.
+    let record = fleet.host.dir.join("store-2/joins/frozen");
+    fs::write(&record, "{").unwrap();
+    fs::rename(&head, head.with_extension("away")).unwrap();
+    assert!(fleet
+        .pass(2)
+        .contains("the channel is frozen since an unknown time"));
+    fs::rename(head.with_extension("away"), &head).unwrap();
+    let said = fleet.publish("lift", &[]);
+    assert!(said.contains("lifted, frozen since "), "{said}");
+    fleet.round();
+    assert_eq!(fleet.runs(), [3, 3, 3, 3, 3]);
+    assert!(!fleet.pass(2).contains("frozen"));
+    assert!(fleet.publish("lift", &[]).contains("no freeze stands"));
+}
+
+#[test]
+fn a_freeze_of_one_kit_leaves_the_others_and_moves_no_release_to_its_next_stage() {
+    let fleet = Fleet::new();
+    let file = fleet.host.dir.join("other.json");
+    let join =
+        json!({"campaign": "c1", "kit": "other", "contract": "v1", "checks": {"says": "says"}});
+    fs::write(&file, join.to_string()).unwrap();
+    let tree = fleet.host.dir.join("other-kit");
+    script(&tree.join("bin/tool"), "echo release other");
+    fleet.publish("ship", &["other", "v1", tree.to_str().unwrap(), "says"]);
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    let out = fleet.call("freeze", &["a doubt", "tol"]);
+    assert!(
+        text(&out.stderr).contains("its head names no kit tol"),
+        "{out:?}"
+    );
+    fleet.publish("freeze", &["a doubt", "tool"]);
+    let said = fleet.advance();
+    assert!(
+        said.contains("tool release 2 waits: it is frozen since"),
+        "{said}"
+    );
+    fleet.on(1, &["join", file.to_str().unwrap()]);
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("c1 other: runs release 1, the newest"),
+        "{said}"
+    );
+    // A second freeze takes nothing out of the first.
+    let said = fleet.publish("freeze", &["and a second doubt", "other"]);
+    assert!(
+        said.contains("for other tool: and a second doubt"),
+        "{said}"
+    );
+    fleet.publish("lift", &[]);
+    assert!(fleet.advance().contains("tool release 2 goes on to *"));
+}
+
+#[test]
+fn a_freeze_lets_the_way_back_pass_to_what_a_host_ran_and_to_nothing_else() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "*");
+    fleet.pass(1);
+    // This host has run nothing ahead of the release on trial.
+    fleet.add(6, "channel.json");
+    fleet.publish("freeze", &["a doubt"]);
+    fleet.publish("stop", &["tool", "it ends every job"]);
+    for (n, first) in [(1, "release 1 x"), (2, "release 1 x"), (6, "release 2 x")] {
+        fleet.pass(n);
+        assert_eq!(fleet.work(n, 1), first);
+    }
+    fleet.publish("lift", &[]);
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 1 x");
+}
+
+#[test]
+fn a_freeze_stops_the_retry_of_a_release_that_failed_and_an_exercise_that_was_cut() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    publish(&["sign", "tool"]);
+    let good = host.path("good");
+    host.ship(&format!("[ -e {good} ] || exit 4; echo release 2 \"$@\""));
+    assert!(host.pass().contains("release 2 failed once"));
+    let head = host.dir.join("channel/head.json");
+    let open = fs::read(&head).unwrap();
+    publish(&["freeze", "a doubt"]);
+    host.pass();
+    // Its cause is gone and its wait is over.
+    fs::write(&good, "").unwrap();
+    let record = host
+        .dir
+        .join("store/store/made.tool/subscriptions/made/tool/selection.json");
+    let later = || change(&record, |held| held["failure"]["at"] = ago(120).into());
+    for state in ["the head", "an older head", "no head"] {
+        match state {
+            "an older head" => fs::write(&head, &open).unwrap(),
+            "no head" => fs::remove_file(&head).unwrap(),
+            _ => {}
+        }
+        later();
+        host.pass();
+        assert_eq!(host.start(), "release 1 x", "{state}");
+    }
+    publish(&["lift"]);
+    later();
+    host.pass();
+    assert_eq!(host.start(), "release 2 x");
+    // The same for one whose checks a kill cut, which has no wait.
+    gated(&host);
+    host.ship("echo release 3 \"$@\"");
+    assert!(cut(&host));
+    publish(&["freeze", "a doubt"]);
+    host.pass();
+    assert_eq!(host.start(), "release 2 x");
+    publish(&["lift"]);
+    host.pass();
+    assert_eq!(host.start(), "release 3 x");
+}
+
+#[test]
+fn a_freeze_holds_a_lay_and_leaves_the_campaign_its_own_revisions() {
+    let whole = counted();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick, ("a", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    // The next release has passed its checks and waits for the campaign's moment.
+    whole.test("ready", "echo at work; exit 1");
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "1")]);
+    assert!(whole
+        .host
+        .pass()
+        .contains("wait for a moment that cuts nothing"));
+    whole.publish(&["freeze", "a doubt"]);
+    whole.test("ready", "exit 0");
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    // A lay that a kill cut off goes back under a freeze as it does without one.
+    let after = whole.host.dir.join("store/checks/whole/camp/after");
+    script(&after, "kill -9 $PPID");
+    let store = whole.host.path("store");
+    whole.publish(&["lift"]);
+    let cut = whole
+        .host
+        .command()
+        .args(["pass", &store])
+        .status()
+        .unwrap();
+    assert_eq!(cut.signal(), Some(9));
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    script(&after, "exit 0");
+    whole.publish(&["freeze", "a doubt"]);
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    whole.publish(&["lift"]);
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    whole.publish(&["freeze", "another doubt"]);
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_freeze_stops_the_stores_own_program_where_it_is() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    let pass = || {
+        let mut command = host.command().arg0_program(&host.dir.join("store/program"));
+        command
+            .args(["pass", &host.path("store")])
+            .output()
+            .unwrap()
+    };
+    ship_self(&host, |p| File::append(p, b"one"));
+    pass();
+    publish(&["sign", "kit-store"]);
+    let first = program(&host);
+    ship_self(&host, |p| File::append(p, b"two"));
+    publish(&["freeze", "a doubt"]);
+    pass();
+    assert_eq!(program(&host), first);
+    publish(&["lift"]);
+    pass();
+    let second = program(&host);
+    assert_ne!(second, first);
+    pass();
+    // A program that failed its first pass has a later try, and a freeze takes that away.
+    ship_self(&host, |p| {
+        let real = p.with_file_name("real");
+        fs::rename(p, &real).unwrap();
+        let body = format!(
+            "#!/bin/sh\n[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n",
+            host.path("store")
+        );
+        fs::write(p, body).unwrap();
+        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+    });
+    pass();
+    assert_eq!(pass().status.code(), Some(5));
+    let back = Command::new(host.dir.join("store/previous"))
+        .args(["back", &host.path("store")])
+        .output();
+    assert!(back.unwrap().status.success());
+    let later = || {
+        change(&host.dir.join("store/state.json"), |state| {
+            for (_, failed) in state["failed"].as_object_mut().unwrap() {
+                failed[0] = ago(60).into();
+            }
+        });
+    };
+    publish(&["freeze", "another doubt"]);
+    later();
+    pass();
+    assert_eq!(program(&host), second);
+    publish(&["lift"]);
+    later();
+    pass();
+    assert_ne!(program(&host), second);
+}
+
+#[test]
+fn a_build_of_the_stages_alone_takes_nothing_under_a_freeze_and_goes_on_behind_the_lift() {
+    // The build at the commit before the freeze. Without one the case holds what such a build refuses.
+    let earlier = std::env::var_os("KIT_STORE_STAGES").map(PathBuf::from);
+    let fleet = Fleet::new();
+    let old = || {
+        let Some(program) = &earlier else {
+            return String::new();
+        };
+        let store = fleet.host.path("store-5");
+        fleet
+            .host
+            .command()
+            .arg0_program(program)
+            .args(["pass", &store])
+            .output()
+            .unwrap();
+        let out = fleet
+            .host
+            .command()
+            .arg0_program(program)
+            .args(["status", &store])
+            .output();
+        text(&out.unwrap().stdout)
+    };
+    fleet.ship(2, "*");
+    // A head without a freeze has no word that such a build does not know.
+    let head = fleet.host.dir.join("channel/head.json");
+    let names = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let known = ["at", "expires", "kits", "serial", "source"];
+    assert_eq!(names(&body(&head)), known);
+    let staged = ["hosts", "release", "since", "then", "uses"];
+    assert_eq!(names(&body(&head)["kits"]["tool"]["staged"]), staged);
+    fleet.publish("freeze", &["a doubt"]);
+    assert!(names(&body(&head)).contains(&"frozen".to_owned()));
+    let said = old();
+    if earlier.is_some() {
+        assert!(
+            said.contains("the channel's head: unknown field `frozen`"),
+            "{said}"
+        );
+        assert!(
+            said.contains("c5 tool: runs release 1, the newest"),
+            "{said}"
+        );
+        println!("{said}");
+    }
+    fleet.publish("lift", &[]);
+    assert_eq!(names(&body(&head)), known);
+    let said = old();
+    if earlier.is_some() {
+        assert!(
+            said.contains("c5 tool: runs release 2, the newest"),
+            "{said}"
+        );
+        assert!(!said.contains("fault"), "{said}");
+    }
+}
+
+#[test]
+fn a_freeze_reaches_each_channel_that_answers_and_the_others_with_the_next_call() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let call = |word: &str, more: &[&str]| {
+        let key = host.path("key");
+        let words = [&[word, &both, &key][..], more].concat();
+        host.command().args(words).output().unwrap()
+    };
+    assert!(text(&call("freeze", &["a doubt"]).stderr).contains("it has no head yet"));
+    assert!(call("sign", &[]).status.success());
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let out = call("freeze", &["a doubt"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(body(&host.dir.join("other/head.json"))["frozen"].is_object());
+    fs::rename(&away, &here).unwrap();
+    assert!(body(&here.join("head.json"))["frozen"].is_null());
+    assert!(call("advance", &[]).status.success());
+    assert!(body(&here.join("head.json"))["frozen"].is_object());
+}
+
+/// Hosts with campaigns that hold one page of text each, on one channel with a head.
+fn pages(hosts: &[&[&str]]) -> Fleet {
+    let fleet = Fleet { host: Host::bare() };
+    let dir = &fleet.host.dir;
+    script(&dir.join("reads"), "test -s \"$TREE/PAGE.md\"");
+    script(
+        &dir.join("after"),
+        "! grep -q wrong PAGE.md || { echo a wrong page; exit 1; }",
+    );
+    fleet.publish("sign", &[]);
+    for (n, campaigns) in hosts.iter().enumerate() {
+        let mut words = vec!["setup".to_owned(), fleet.host.path("channel.json")];
+        for campaign in *campaigns {
+            let place = dir.join(format!("text/{campaign}"));
+            fs::create_dir_all(&place).unwrap();
+            let join = json!({"campaign": campaign, "kit": "page", "contract": "v1",
+                "checks": {"reads": "reads"}, "after": "after", "tree": place.join("page")});
+            fs::write(dir.join(format!("{campaign}.json")), join.to_string()).unwrap();
+            words.push(fleet.host.path(&format!("{campaign}.json")));
+        }
+        let words: Vec<_> = words.iter().map(String::as_str).collect();
+        fleet.on(n as u32 + 1, &words);
+    }
+    fleet
+}
+
+impl Fleet {
+    fn ship_page(&self, text: &str, stages: &[&str]) -> Output {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tree = self.host.dir.join(format!("page-{n}"));
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("PAGE.md"), text).unwrap();
+        let words = ["page", "v1", tree.to_str().unwrap(), "reads"];
+        self.call("ship", &[&words[..], stages].concat())
+    }
+
+    fn page(&self, campaign: &str) -> String {
+        let path = self.host.dir.join(format!("text/{campaign}/page/PAGE.md"));
+        fs::read_to_string(path).unwrap_or_else(|_| "absent".into())
+    }
+
+    /// Lets the trials of host N begin MINUTES earlier.
+    fn age(&self, n: u32, minutes: i64) {
+        change(
+            &self.host.dir.join(format!("store-{n}/state.json")),
+            |state| {
+                for (_, trial) in state["trials"].as_object_mut().unwrap() {
+                    trial["since"] = ago(minutes).into();
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn a_page_of_text_goes_through_many_campaigns_by_its_lay_and_a_time_without_a_fault() {
+    let fleet = pages(&[&["one", "two"], &["three"], &["four"]]);
+    let all = || ["one", "two", "three", "four"].map(|campaign| fleet.page(campaign));
+    let stages = ["--stages", "h1 / *", "--rest", "60"];
+    let round = || {
+        for n in 1..=3 {
+            fleet.pass(n);
+        }
+    };
+    assert!(fleet.ship_page("first", &stages).status.success());
+    round();
+    // A stage is a host, with every campaign on it.
+    assert_eq!(all(), ["first", "first", "absent", "absent"]);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 1 waits at h1: h1: its files stand since"),
+        "{said}"
+    );
+    assert!(
+        said.contains("60 minutes without a fault are asked, and nothing counts its uses"),
+        "{said}"
+    );
+    fleet.age(1, 61);
+    // A fault in that time lets it begin anew.
+    let record = fleet.host.dir.join("store-1/lays/two.page.json");
+    let kept = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    fleet.pass(1);
+    fs::write(&record, kept).unwrap();
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 waits at h1"));
+    fleet.age(1, 61);
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 goes on to *"));
+    round();
+    assert_eq!(all(), ["first", "first", "first", "first"]);
+    for n in 1..=3 {
+        fleet.age(n, 61);
+    }
+    round();
+    assert!(fleet.advance().contains("page release 1 stands"));
+    // A campaign that changed the page holds the stage. The release has no fault, so no other campaign loses it.
+    let mine = fleet.host.dir.join("text/three/page/PAGE.md");
+    fs::write(&mine, "mine").unwrap();
+    let everyone = ["--stages", "*", "--rest", "60"];
+    assert!(fleet.ship_page("second", &everyone).status.success());
+    round();
+    let said = fleet.advance();
+    assert!(
+        said.contains("h2: its files wait: the campaign and this release both changed PAGE.md"),
+        "{said}"
+    );
+    assert_eq!(all(), ["second", "second", "mine", "second"]);
+    fs::write(&mine, "first").unwrap();
+    // A page that a campaign's own test refuses is stopped for all of them.
+    assert!(fleet
+        .ship_page("wrong", &["--stages", "h3 / *", "--rest", "60"])
+        .status
+        .success());
+    round();
+    assert!(fleet
+        .advance()
+        .contains("page release 3 is stopped: h3: its files were not laid"));
+    round();
+    assert_eq!(all(), ["first", "first", "first", "first"]);
+    // Without a rest nothing ends the trial of such a kit, and the host says so.
+    assert!(fleet
+        .ship_page("third", &["--stages", "h1 / *"])
+        .status
+        .success());
+    round();
+    fleet.age(1, 6000);
+    assert!(fleet.pass(1).contains("its publisher named no --rest"));
+    // A store that does not know the word would refuse the whole head.
+    let report = fleet.host.dir.join("channel/hosts/h2.json");
+    change(&report, |report| {
+        report.as_object_mut().unwrap().remove("frozen");
+    });
+    let out = fleet.ship_page("fourth", &stages);
+    assert!(
+        text(&out.stderr).contains("--rest: the store of h2 does not know it"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_reports_that_a_publisher_reads_are_bounded_and_none_of_them_stops_the_hourly_head() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    let hosts = fleet.host.dir.join("channel/hosts");
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    // A report as long as its writer likes is named and not read.
+    fs::File::create(hosts.join("long.json"))
+        .unwrap()
+        .set_len(3 << 30)
+        .unwrap();
+    let said = fleet.says();
+    assert!(
+        said.contains("hosts/long.json: a report has at most 256 KiB"),
+        "{said}"
+    );
+    assert!(fleet.advance().contains("release 2 goes on to *"));
+    assert!(fleet
+        .advance()
+        .contains("a report does not read: hosts/long.json"));
+    fs::remove_file(hosts.join("long.json")).unwrap();
+    for n in 0..200 {
+        fs::write(hosts.join(format!("many-{n}.json")), "{}").unwrap();
+    }
+    let serial = body(&head)["serial"].as_u64().unwrap();
+    fs::remove_file(&head).unwrap();
+    let said = fleet.advance();
+    assert!(
+        said.contains("waits at") && said.contains("more than 200 reports"),
+        "{said}"
+    );
+    assert_eq!(body(&head)["serial"], serial + 1);
+    assert!(fleet.says_with(1).contains("more than 200 reports"));
+    // A head near its end, and one behind it.
+    for n in 0..200 {
+        fs::remove_file(hosts.join(format!("many-{n}.json"))).unwrap();
+    }
+    let mut now = body(&head);
+    for (left, words) in [
+        (13 * 60, "holds until"),
+        (11 * 60 + 30, "ENDS IN 11 HOURS"),
+        (-1, "ENDED at"),
+    ] {
+        now["at"] = ago(72 * 60 - left).into();
+        now["expires"] = ago(-left).into();
+        sign_head(&fleet.host, &now);
+        let said = fleet.says();
+        assert!(said.contains(words), "{words}: {said}");
+        assert!(
+            said.contains(&format!("has not run for {} hours", (72 * 60 - left) / 60)),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn a_store_that_is_removed_says_so_and_holds_no_stage() {
+    let fleet = Fleet::new();
+    let out = fleet.on(5, &["remove"]);
+    assert!(out.status.success(), "{out:?}");
+    let said = fleet.says();
+    assert!(said.contains("h5: its store was removed at "), "{said}");
+    assert!(!said.contains("c5"), "{said}");
+    fleet.ship(2, "*");
+    for n in 1..=4 {
+        fleet.pass(n);
+        fleet.work(n, 5);
+        fleet.pass(n);
+    }
+    assert!(fleet.advance().contains("release 2 stands"));
+    let tree = fleet.host.dir.join("three");
+    script(&tree.join("bin/tool"), "echo release three");
+    let words = [
+        "tool",
+        "v1",
+        tree.to_str().unwrap(),
+        "says",
+        "--stages",
+        "h5 / *",
+    ];
+    let out = fleet.call("ship", &words);
+    assert!(
+        text(&out.stderr).contains("no host h5 has reported"),
+        "{out:?}"
+    );
+    // The same host counts again behind its next setup.
+    fleet.add(5, "channel.json");
+    assert!(fleet.says().contains("c5 tool: runs release 2, the newest"));
+    // A channel that does not answer keeps no store in its place.
+    let (here, away) = (fleet.host.dir.join("channel"), fleet.host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let out = fleet.on(5, &["remove"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stdout).contains("its report stays in the channel: "),
+        "{out:?}"
+    );
+    assert!(!fleet.host.dir.join("store-5").exists());
+    fs::rename(&away, &here).unwrap();
 }

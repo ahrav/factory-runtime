@@ -778,6 +778,16 @@ fn enroll_self(top: &Top) -> Res<()> {
     files::remove(&staged)
 }
 
+// A host may write its own report and no more, so this one takes the place of the last.
+fn part(top: &Top, config: &Config) -> Res<()> {
+    let now = factory_runtime::update::rfc3339(std::time::SystemTime::now());
+    let file = top.at("tmp").join("removed.json");
+    files::directory(&top.at("tmp"))?;
+    let report = serde_json::json!({"host": config.host, "at": now, "removed": now});
+    files::save(&file, &report)?;
+    config.channel.report(&config.host, &file)
+}
+
 /// Removes the store. Every campaign starts its own programs again ahead of the first deletion.
 /// A release that a job still runs from keeps the directory, and the same call later ends it.
 pub fn remove(top: &Top) -> Res<Vec<String>> {
@@ -814,6 +824,10 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
             files::remove(&dir.join(name))?;
         }
         systemctl(&["daemon-reload"])?;
+    }
+    // No pass follows, so the host's last report says that. A channel that does not answer keeps no store.
+    if let Err(why) = part(top, &config) {
+        said.push(format!("its report stays in the channel: {why}"));
     }
     let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {
