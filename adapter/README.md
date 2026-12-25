@@ -542,8 +542,8 @@ of the profile ahead of `start`. With the pair as it stands, a worker's task beh
 hands the duty to `lin`. `bring` still brings an answer of `ada` at status 0, with the line that
 says that it counts for nothing once the instruction of `lin` stands laid; the next `deliver`
 carries that instruction to the place of `lin`; and with no answer of hers the update fails behind
-the 120 seconds, and `start` prints `request <id>: failed at assignment`, with the result's path,
-and ends at status 1.
+the 120 seconds, and `start` prints `request <id>: ended: failed at assignment; read the result
+<path>` and ends at status 1.
 
 ## 11. The limits
 
