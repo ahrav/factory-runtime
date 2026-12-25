@@ -75,7 +75,8 @@ Meanwhile `record` and `export` each end at status 3 with the one line that says
 and none of the three ends a worker of that build, where the input is no reference to the library's
 external storage, which fails ahead of the workflow's own code. Under a build ahead of it, `v0.2.0`
 among them, the first `record` or `export` of such an update whose workflow run holds a completed
-task ends the worker that takes it, and with it that worker's service of every other update. The rule above keeps
+task ends the worker that takes it, and with it that worker's service of every other update. No build
+cuts a history yet, so no such workflow run stands unless another client starts one. The rule above keeps
 an open update from crossing so, and no ended one: `record` and `export` replay an ended update's
 history as well, so take the ones you need ahead of a rollback to such a build. A start that is not
 one JSON payload is no carried record, whatever its first payload holds: under the build of issue
@@ -411,23 +412,10 @@ contract.
 
 ## From v0.1.0 to v0.2.0 and back
 
-`v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name
-but those of the changes listed below, so "a later build" and "this build" read as `v0.2.0` here,
-save where the text speaks of one of these changes:
-
-- **The lines where two builds meet (issue 188)** stand on `main` behind the tag `v0.2.0` and in no
-  release. This document names them in "Two builds serve one queue", among the signs of an update
-  that does not replay and in the line on a query that the server refuses, and in step 4 of "The
-  order of a move", in what a worker says at its start. REPLAY-BREAKS.md names their stack case, in
-  the first row of 30 and in 182's row on a repeated field. `v0.2.0` is a build ahead of that change.
-- **The refusal of a carried input (issue 292)** stands on `main` behind the tag `v0.2.0` and in no
-  release. This document names it in "Two builds serve one queue", in the paragraph on a carried
-  record, and at the end of "The order of a move", in what ends a worker. `v0.2.0` does not know the
-  member `carried`: the first `record` or `export` of a workflow run from a carried record, once that
-  workflow run holds a completed task, ends the worker of `v0.2.0` that takes it. A build of `main`
-  that holds the change refuses such a workflow run and loses no worker to it. No build cuts a
-  history yet, so no such workflow run stands unless another client starts one.
-
+`v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
+so "a later build" and "this build" read as `v0.2.0` here. Behind `v0.2.0` these changes landed,
+which this document or REPLAY-BREAKS.md names and which `v0.2.0` does not hold: the lines where two
+builds meet (issue 188); the refusal of a carried input (issue 292).
 No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
