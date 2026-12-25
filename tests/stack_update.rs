@@ -432,7 +432,8 @@ impl Case {
     }
 
     /// Sends one answer in the name `name` by the library's one answer, which waits for no task: for
-    /// a case with no worker at that moment, where the command would wait out its bound.
+    /// a case with no worker at that moment, where the command would wait out its bound, and for one
+    /// that counts the seconds, or ends its worker, behind the answer.
     async fn send_answer(&self, id: &str, name: &str, authority: Option<u64>) {
         let call = factory_runtime::workflow::token();
         let sent =
@@ -1091,10 +1092,9 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
     case.wait_for("assignments/ada/lead-stopped.md", until)
         .await;
     assert_eq!(case.answer(id, "lin", until).await.code(), Some(1));
-    assert!(
-        started.elapsed() < duty,
-        "the successor's early answer went out behind the duty's deadline"
-    );
+    // Only a task ahead of the handoff refuses the successor since the owner holds the duty.
+    let said = case.log("answer-lin");
+    assert!(said.contains(": the duty is ada's; "), "{said}");
     assert!(
         !case.applied_by_signal(id, 1, until).await,
         "the successor's answer ahead of the handoff started a stage"

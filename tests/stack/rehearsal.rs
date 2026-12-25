@@ -40,7 +40,12 @@ change=$(field change "$1")
 printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field target "$1")/dashboard.md"
 [ ! -e "$here/appended" ] || exit 0
 cp -- "$1" "$here/late.md"
-until [ -e "$here/answered" ]; do sleep 0.01; done
+n=0
+until [ -e "$here/answered" ]; do
+    [ "$n" -lt 400 ] || exit 1
+    n=$((n + 1))
+    sleep 0.1
+done
 own_worker
 : >"$here/appended"
 kill -KILL "$worker"

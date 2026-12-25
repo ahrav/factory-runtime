@@ -64,7 +64,7 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.answer_as(id, "ada", 1, until).await;
+    case.send_answer(id, "ada", Some(1)).await;
     let late = format!("runs/{id}/apply/attempt-1");
     case.wait_for(&format!("{late}/instruction.md"), until)
         .await;

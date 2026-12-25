@@ -209,11 +209,12 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
     );
 }
 
-/// A made applier that appends the request's line with no look at the target, two seconds
-/// behind its start (the made delay that keeps the update open behind a second answer), and
-/// writes its evidence.
+/// A made applier that appends the request's line with no look at the target, once the case wrote the
+/// file `second` behind the second answer, which so meets an open update however long its command
+/// takes, or 20 seconds behind its start, and writes its evidence.
 const BLIND_APPLIER: &str = "#!/bin/sh
-sleep 2
+n=0
+while [ ! -e second ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
 field() { sed -n \"s/^- $1: //p\" \"$2\" | head -n 1; }
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\
     >>\"$(field target \"$1\")/dashboard.md\"
@@ -245,6 +246,7 @@ async fn the_same_answer_twice_applies_the_change_once() {
         address()
     );
     assert_eq!(case.log("answer-ada"), same);
+    case.dir.write("second", "");
     let twice = |out: &Value| answers(out).len() == 2 && at_rest(out);
     let out = read_out(&case, id, twice, until).await;
     let read = [("ada", "counted"), ("ada", "refused")].map(|(n, v)| (n.into(), v.into()));
@@ -1102,7 +1104,7 @@ async fn beside_the_applications_end(id: &str, first: First) {
     let until = started + deadline;
 
     case.instruction(id, "ada", until).await;
-    case.answer_as(id, "ada", 1, until).await;
+    case.send_answer(id, "ada", Some(1)).await;
     case.reached(id, EventType::ActivityTaskScheduled, 2, until)
         .await;
     drop(workflows);
