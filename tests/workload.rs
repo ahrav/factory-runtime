@@ -6110,10 +6110,17 @@ where
     judged(tag, no_verdict, run).await
 }
 
+/// The most runs that [`judged`] makes for one end. On a host with few processors the readings of
+/// a recovery's kill stand past their bound in a good part of the runs, whatever runs beside them:
+/// the signal wakes every thread of the killed worker, and the killer's thread waits for its
+/// processor behind them. Three such runs in a row failed a case on a change that it does not
+/// read; at the rate at which one refused run follows another, ten in a row are rare.
+const RUNS: u32 = 10;
+
 /// The end of a run by `run`, which takes the run's namespace, and that namespace. A run with a
 /// fault that `no_verdict` holds, one that a busy host gives, is no verdict of a case and runs again
-/// in a namespace of its own, three runs at the most; the third's end, and any other, is the case's
-/// to judge.
+/// a second later in a namespace of its own, [`RUNS`] runs at the most; the last's end, and any
+/// other, is the case's to judge.
 async fn judged<F>(
     tag: &str,
     no_verdict: fn(&str) -> bool,
@@ -6133,9 +6140,10 @@ where
         let namespace = format!("{base}-{nanos}");
         let ran = run(namespace.clone()).await;
         match &ran {
-            Err(fault) if nth < 3 && no_verdict(&fault.0) => {
+            Err(fault) if nth < RUNS && no_verdict(&fault.0) => {
                 eprintln!("{tag}: run {nth} is no verdict: {fault}");
                 nth += 1;
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
             _ => return (ran, namespace),
         }
