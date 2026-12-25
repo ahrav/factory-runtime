@@ -401,7 +401,8 @@ The declared breaks of the pair, each with its direction, by the rows of REPLAY-
   retry.
 - **A duty left `moving` behind three failed installs (30), both ways**, and **the reply of a failed
   application or verification (30), forward**, whose earlier form states no effect.
-- **The wait between two attempts (135), both ways**, which is a timer in the history.
+- **The wait between two attempts (135), back**, which is a timer in the history. `v0.1.0` leaves the
+  tries of one install or read to the engine, so its own updates hold no such attempt.
 - **The token of a transfer's call (153), forward.**
 - **A cancel request in the history (185), both ways.**
 - **A holder's name of over 200 bytes (71, and 182's resolved pair), forward**; **a line break in a

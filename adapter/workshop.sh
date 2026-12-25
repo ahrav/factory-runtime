@@ -140,15 +140,6 @@ read_profile() { # <profile>
     found=$(sha256sum <"$binary") || refuse "the binary $binary cannot be read"
     [ "${found%% *}" = "$sum" ] ||
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
-    # The first line of the binary's own word. A build of `main` behind the tag reads the same number,
-    # so the word finds a binary of another release and proves no origin.
-    wanted="factory-runtime ${RELEASE#v}"
-    word=$("$binary" --version 2>/dev/null) || word=''
-    word=${word%%"$NEWLINE"*}
-    case $word in
-    "$wanted" | "$wanted+"*) ;;
-    *) refuse "the binary $binary names itself \`$word\`, and this adapter wants \`$wanted\`" ;;
-    esac
     [ -z "$later" ] || refuse "the profile $1 holds $later"
 
     given=$work
@@ -162,6 +153,15 @@ read_profile() { # <profile>
     outside 'the field `table.file`' "$table"
     outside 'the field `holders.file`' "$holders"
     outside 'the field `target`' "$target"
+    # The first line of the binary's own word. A build of `main` behind the tag reads the same number,
+    # so the word finds a binary of another release and proves no origin.
+    wanted="factory-runtime ${RELEASE#v}"
+    word=$("$binary" --version 2>/dev/null) || word=''
+    word=${word%%"$NEWLINE"*}
+    case $word in
+    "$wanted" | "$wanted+"?*) ;;
+    *) refuse "the binary $binary names itself \`$word\`, and this adapter wants \`$wanted\`" ;;
+    esac
 }
 
 # Prints the cell under <column> of the one line of a tab-separated table, the text on the input,

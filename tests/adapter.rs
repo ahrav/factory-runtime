@@ -392,6 +392,7 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
                 for end in [shop.start(), shop.deliver(), shop.bring()] {
                     refused(&end, 3, &words);
                     assert_eq!(shop.calls(), "");
+                    assert!(!shop.path("asked").exists());
                     assert!(!shop.path("work").exists());
                     assert!(shop.names("places/ada").is_empty());
                     assert!(shop.names("places/lin").is_empty());
@@ -596,6 +597,8 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
         // By hand: the places inside the work directory, the work directory, the target and the
         // profile's own directory inside the places, the first of them through a link; and the root,
         // which holds every path, as the places and as the work directory.
+        // No binary runs ahead of these checks, one inside the places least of all.
+        let _ = fs::remove_file(shop.path("asked"));
         symlink(shop.path("places"), shop.path("spot")).expect("lay a link");
         let inside: [(Edit, &str); 6] = [
             (|p| p["places"] = json!("/"), "`places`, /\n"),
@@ -645,6 +648,7 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
             let field = format!("the field `{}`", at[1..].replace('/', "."));
             holds(shop.start(), &[&field, "inside the field `places`"]);
         }
+        assert!(!shop.path("asked").exists());
         shop.profile(|_| {});
         for own in [
             "places/out/profile.json",

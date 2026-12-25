@@ -86,8 +86,8 @@ with two targets keeps a profile for each, with a table that holds that target's
 
 **The table and the holders' file.** Each is lines that end in a line feed, tabs between the cells
 and no quoting, under a first line of column names. A carriage return in the cell under `change`
-passes the adapter, and the runtime's reader refuses it at status 1. The made-up factory's stand
-as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv). A column that the
+passes the adapter, and the runtime's reader refuses it, so `start` ends at status 1. The made-up
+factory's stand as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv). A column that the
 profile names stands there once, and other columns are not read. A cell is compared as text, whole:
 a cell that lists two roles is one role, which finds a holder only where the holders' file gives
 that whole text on one line. Neither file
@@ -97,7 +97,8 @@ with one can reach the request as another name.
 **Names.** An `<id>` and a holder's name are 1 to 200 ASCII letters, digits, `-` and `_`, since each
 names a directory. Together they are short enough that the answer line of part 6, with an authority
 of 18 digits, takes at most 256 bytes. A responsibility and the `scope` are names of the same
-letters; the runtime's reader refuses another form of these two at status 1. A table that states
+letters; the runtime's reader refuses another form of these two, and `start` ends at status 1. A
+table that states
 what is owed in words therefore gives the profile a column of names beside it, and the words reach
 no request and no instruction. A holders' file that states its holders in words does the same: the
 name in that column, and not the words, stands in the request, the place, the answer line and the
@@ -112,8 +113,8 @@ delivered and its standing answer is brought, and other bytes are passed over at
 refuses an empty cell under either column, and a role that the holders' file lacks or gives on two
 lines, at status 3. The adapter chooses between no two holders, so a factory whose role has two
 gives its holders' file a column in which each role stands on one line, and names that column as
-`holders.role`. Where both roles have one holder, the runtime's reader refuses the request at
-status 1, since a request names an owner and a successor of two different names, and `request.json`
+`holders.role`. Where both roles have one holder, the runtime's reader refuses the request and
+`start` ends at status 1, since a request names an owner and a successor of two different names, and `request.json`
 stays (part 4).
 
 **The deadlines.** No deadline is read from the table. The factory states two whole numbers of
@@ -124,7 +125,8 @@ at the stage then open, the application and the verification among them. An entr
 gives both numbers. An entry whose name no line of the table holds is held to this form and used for
 no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
 The adapter refuses any pair of another shape or kind at status 3; the runtime refuses the one pair
-that `start` sends outside the range, or with a fraction, at status 1, and `request.json` stays.
+that `start` sends outside the range, or with a fraction; `start` then ends at status 1, and
+`request.json` stays.
 
 **What stands ahead of a command.** The profile and the binary stand ahead of every command but
 `version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
@@ -180,7 +182,8 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 
 `version` reads no profile and refuses nothing. Each other command refuses in this order: the
 `PATH`, a profile that does not stand or is no JSON, its release, the rest of its `runtime`, the
-binary, its other fields, the paths, the `<id>`, and then what the command itself reads.
+binary's sum, its other fields, the paths, the binary's own word, the `<id>`, and then what the
+command itself reads.
 
 A call of `answer` that fails ends the run of `bring` at 1 at once, and a receipt that cannot be
 written ends it at 3; its other answers wait for the next run. Its line for a
@@ -195,8 +198,8 @@ With a notice that names no one version `deliver` refuses the `<id>` at status 3
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
 then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`, behind a line of
-the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and is refused above
-it at status 1.
+the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and above it the
+runtime refuses the request and `start` ends at status 1.
 
 **The streams.** Each line of the adapter's but the usage begins `workshop.sh: `, and this document
 quotes them without that head. On the standard output the adapter prints the lines of what was done:
@@ -205,7 +208,9 @@ quotes them without that head. On the standard output the adapter prints the lin
 other lines go to the standard error. The runtime's lines stay on the streams the runtime gave them,
 ahead of the adapter's, so a log that keeps one stream loses the other's lines. The line of an
 update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:
-completed; result <path>` or `request <id>: failed at <stage>; result <path>`.
+completed; result <path>`, `request <id>: ended: failed at assignment; read the result <path>` or, at
+the two other stages, `request <id>: ended: failed at <stage>, effect <effect>; read the result
+<path>`.
 
 These refusals are all on the standard error. The first three end `start` at status 3, over the
 table or over the holders' file, which the script calls the table as well and names by its path, as
@@ -232,10 +237,11 @@ in `the table <holders' file> holds 2 lines with <role> under <column>`:
 
 **A start that started nothing.** Equal bytes of `request.json` count as written, so `start` with
 the same words over the same files calls the runtime again, which starts the update where none was
-started and refuses it at status 1 where one was. A request that the
+started; where one was, the runtime refuses it at status 3 and `start` ends at 1. A request that the
 runtime's reader refused started nothing, but `request.json` stays, so a corrected `start` under
 that `<id>` ends at status 3. The factory takes another id, or first removes `<work>/<id>/` where
-the runtime's line at status 1 named the request file and a field. Any other status 1 of `start` is
+the runtime's line named the request file and a field and the adapter's line reads `the runtime's
+request ended at status 3`. Any other status 1 of `start` is
 no proof that the server took nothing, so the factory keeps that id in its rounds and starts the
 duty under no other id until the end of that update is known.
 
@@ -261,8 +267,9 @@ under others can leave a receipt that stops the right one (part 7). `start` reac
 server, and so does a `bring` that finds an answer, and both need the two set.
 `deliver` reaches none, so a schedule with
 neither variable set runs clean until the first answer. With no worker in the namespace `start`
-prints nothing and does not end, also behind both deadlines, while `deliver` and `bring` end at
-status 0 with no line.
+prints the runtime's line that the update started, and ends at status 1 about 12 seconds behind
+`deadline_seconds`, where the runtime's `request` ends at status 3. The update stays open. `deliver`
+and `bring` end at status 0 with no line.
 
 ## 5. The tools
 
