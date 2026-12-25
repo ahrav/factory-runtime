@@ -268,6 +268,11 @@ impl Channel {
         }
     }
 
+    pub fn version(&self, name: &str, scratch: &Path) -> Res<When> {
+        let seen = self.get(name, &scratch.join("seen"), 0)?;
+        Ok(seen.map_or(When::Absent, When::Still))
+    }
+
     fn pair(&self, key: &Path) -> Res<Ed25519KeyPair> {
         let pair =
             Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;

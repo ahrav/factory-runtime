@@ -695,12 +695,13 @@ fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<Str
         return Ok(word);
     }
     channel.numbered(kit, &staged.release, scratch)?;
-    let file = format!("{kit}.releases.{}.json", staged.release.generation);
-    channel.put(
-        &scratch.join(file),
-        &format!("{kit}/latest.json"),
-        When::Always,
-    )?;
+    let file = scratch.join(format!("{kit}.releases.{}.json", staged.release.generation));
+    let latest = format!("{kit}/latest.json");
+    // `channel.put` updates `latest` only if its version still matches `over`.
+    let over = channel.version(&latest, scratch)?;
+    if !channel.put(&file, &latest, over)? {
+        return Err("another call changed the newest release meanwhile. Run this one again".into());
+    }
     *row = Row {
         stands: Some(staged.release),
         ..Row::default()

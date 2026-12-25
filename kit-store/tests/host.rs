@@ -5715,3 +5715,104 @@ fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
     let (_, said) = call("advance", &[]);
     assert!(row("other")["staged"].is_object(), "{said}");
 }
+
+/// The last stage of a release in a bucket, whose call is killed at its write of the newest release.
+#[test]
+fn the_late_write_of_a_killed_last_stage_puts_no_older_release_back() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    host.own("own");
+    host.join_file("made", "v1", &json!({"says": "says"}));
+    let (place, key, store) = (
+        host.path("channel.json"),
+        host.path("key"),
+        host.path("store"),
+    );
+    let command = |words: &[&str], hold: &str, race: &str| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", hold).env("MADE_RACE", race);
+        command.args(words);
+        command
+    };
+    let run = |words: &[&str]| {
+        let out = command(words, "none", "none").output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let ship = |n: u32| {
+        let tree = host.dir.join(format!("last-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let words = [
+            "ship",
+            &place,
+            &key,
+            "tool",
+            "v1",
+            tree.to_str().unwrap(),
+            "says",
+        ];
+        run(&[&words[..], &["--uses", "1"]].concat());
+    };
+    let used = |n: u32| {
+        run(&["pass", &store]);
+        assert_eq!(host.start(), format!("release {n}"));
+        run(&["pass", &store]);
+    };
+    let object = |name: &str| body(&root.join("made/channel").join(name));
+    let newest = || object("tool/latest.json")["release"]["generation"].clone();
+    let made = host.path("made.json");
+    run(&[
+        "--no-units",
+        "--top",
+        &store,
+        "--host",
+        "h",
+        "setup",
+        &place,
+        &made,
+    ]);
+    ship(1);
+    run(&["sign", &place, &key, "tool"]);
+    ship(2);
+    used(2);
+    let mut killed = command(&["advance", &place, &key], "latest.json", "none");
+    let mut killed = killed.spawn().unwrap();
+    let wait_for = |name: &str| {
+        for _ in 0..1000 {
+            if root.join(name).exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {name}");
+    };
+    wait_for("held");
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert!(run(&["advance", &place, &key]).contains("release 2 stands"));
+    ship(3);
+    used(3);
+    // Another writer is ahead of this call, and the release stays on trial in the signed head.
+    let serial = object("head.json")["serial"].clone();
+    let raced = command(&["advance", &place, &key], "none", "latest.json").output();
+    let raced = raced.unwrap();
+    assert!(
+        text(&raced.stderr).contains("another call changed the newest release meanwhile"),
+        "{raced:?}"
+    );
+    let head = object("head.json");
+    assert_eq!(head["serial"], serial);
+    assert!(head["kits"]["tool"]["staged"].is_object());
+    assert!(run(&["advance", &place, &key]).contains("release 3 stands"));
+    assert_eq!(newest(), 3);
+    fs::write(root.join("gate"), "").unwrap();
+    wait_for("landed");
+    assert_eq!(newest(), 3);
+}
