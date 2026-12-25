@@ -30,7 +30,7 @@ outside it: a measurement, a probe and an edit of a file are done in Rust or
 shell as well. Each prompt a session writes for a subagent carries this
 paragraph.
 
-`tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
+`kit-store/tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
 each clone, `git config core.hooksPath hooks` enables `hooks/pre-commit`,
 which refuses a commit that adds a Python file.
 

@@ -3,11 +3,11 @@
 
 use crate::attach::Laid;
 use crate::channel::{make_key, Channel, Shipment};
+use crate::deployment::{self, bundle, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::Plan;
 use crate::host::{remove, setup, Config, Top, HOST};
 use crate::pass::{pass, State};
-use factory_runtime::deployment::{self, bundle, Subscription};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;

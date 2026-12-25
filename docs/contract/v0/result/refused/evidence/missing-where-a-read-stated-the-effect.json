@@ -1,9 +1,0 @@
-{
-  "version": 0,
-  "id": "dashboard-update-1",
-  "outcome": "failed",
-  "failed_stage": "application",
-  "answered_by": "ada",
-  "effect": "absent",
-  "live_adoption": "pending"
-}

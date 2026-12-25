@@ -5,8 +5,7 @@ last release that passed its checks, and starts its own copy of a program where 
 give one. No person and no agent takes part in an ordinary update.
 
 One store serves one host. It runs as a timer of the login's service manager and needs no server.
-Each join's store has the form of [kit adoption](../docs/KIT-ADOPTION.md), so the Temporal worker of that
-document can serve it as well. The host needs `aws` for an S3 channel, `tar` and `zstd`.
+The host needs `aws` for an S3 channel, `tar` and `zstd`.
 
 ## Set up a host
 

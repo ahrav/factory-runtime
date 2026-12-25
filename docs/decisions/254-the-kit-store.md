@@ -3,8 +3,7 @@
 **Decision:** a package of this workspace, `kit-store`, brings releases of kits
 into the campaigns of a host. It holds setup, removal, the start of a campaign's
 programs, the delivery from the publisher to each host, the cleanup and its own
-updates. It uses this library's deployment records without the Temporal client,
-which the feature `temporal` now holds and which stays on by default. One
+updates. Its deployment records are its own (`kit-store/src/deployment/`). One
 installation serves one host, with a store for each campaign's use of a kit.
 
 A start becomes the program of the last release that passed, and the campaign's
@@ -23,7 +22,7 @@ revision. For a kit that is laid as files, the store refuses that statement wher
 file of the release is again as it was ahead of the campaign's change. For any other
 kit the statement alone decides.
 
-**Reason:** a campaign's host has no server of Temporal, and an update must
+**Reason:** a campaign's host has no server, and an update must
 arrive there while the campaign's own kit is broken. A copy of this code inside
 each kit would change with that kit. The factory publishes and the runtime
 adopts, and both need the same record of what a host runs.

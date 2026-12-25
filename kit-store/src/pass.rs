@@ -4,15 +4,15 @@
 
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
+use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay};
 use crate::rotate;
+use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Look, Trial, Verdict};
 use crate::units;
-use factory_runtime::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
-use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -943,7 +943,7 @@ fn advance(top: &Top, join: &Join, read: bool, held: bool) -> Res<()> {
         let from = in_use(top, join)?.map(|(generation, _)| generation);
         let may = |to| goes(top, key, held, from, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, &join.since, may) {
+        if let Err(error) = deployment::reconcile(&store, &verifier, key, &join.since, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }

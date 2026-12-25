@@ -6365,6 +6365,32 @@ fn a_new_directory_is_open_to_every_login_and_a_standing_one_keeps_its_mode() {
     assert_eq!(top & 0o7777, 0o755);
 }
 
+/// Whether a program of this host opens each file that someone wrote, as a scanner for malware does. The cases that
+/// watch a closed file cannot tell its open from the store's. The hosted checks have none, so the cases hold there.
+fn scanned() -> bool {
+    use rustix::fs::inotify;
+    static SCANNED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let made = std::env::temp_dir().join(format!("kit-store-scanned-{}", std::process::id()));
+        fs::create_dir(&made).unwrap();
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(made.join(name), "a file").unwrap();
+            inotify::add_watch(&watch, made.join(name), inotify::WatchFlags::OPEN).unwrap();
+        }
+        let opened = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            rustix::io::read(&watch, &mut [0; 1024][..]).is_ok()
+        });
+        fs::remove_dir_all(&made).unwrap();
+        assert!(
+            !opened || std::env::var_os("CI").is_none(),
+            "a scanner opens each file, and the hosted checks need a host without one"
+        );
+        opened
+    });
+    *SCANNED
+}
+
 #[test]
 fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
     use rustix::fs::inotify;
@@ -6405,7 +6431,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
         said.contains("with 2 changed by the campaign: a (closed), b (closed)"),
         "{said}"
     );
-    assert!(!opened());
+    assert!(scanned() || !opened());
     // They are in no copy for the publisher and in no revision, which holds the release's own files there.
     let copies = whole.host.dir.join("copies");
     let said = whole
@@ -6422,7 +6448,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
         .join(revision);
     let made = ["a", "b", "c"].map(|path| fs::read_to_string(made.join(path)).unwrap());
     assert_eq!(made, ["1", "1", "mine"]);
-    assert!(!opened());
+    assert!(scanned() || !opened());
     // A release that leaves them as they were goes in, with the revision carried forward.
     whole.ship(&[
         lead,
@@ -6442,7 +6468,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
         (whole.read("early"), whole.mode("early")),
         ("f".into(), 0o600)
     );
-    assert!(!opened());
+    assert!(scanned() || !opened());
     // One that changes such a file waits and names it.
     whole.ship(&[
         lead,
@@ -6458,7 +6484,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
         said.contains("this release both changed a (closed)"),
         "{said}"
     );
-    assert!(!opened());
+    assert!(scanned() || !opened());
     assert_eq!((whole.mode("a"), whole.mode("b")), (0o600, 0o000));
 }
 
@@ -6507,7 +6533,7 @@ fn a_file_that_the_campaign_closes_during_a_lay_is_not_opened_and_stays() {
         whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "2")]);
         let (said, opened) = closed_meanwhile(&whole, word, status);
         assert!(said.contains(why), "{said}");
-        assert!(!opened, "{word}: {said}");
+        assert!(scanned() || !opened, "{word}: {said}");
         assert_eq!(whole.read("LEAD.md"), "read this\n");
         assert_eq!(
             (whole.read("a"), whole.mode("a")),
@@ -6549,7 +6575,7 @@ fn a_file_that_the_campaign_closes_during_the_first_look_is_not_read_for_the_way
     let read = rustix::io::read(&read, &mut [0; 1024][..]).is_ok();
     let said = whole.host.ok(&["status", &store]);
     assert!(said.contains("a changed during the lay"), "{said}");
-    assert!(!read, "the store read a closed file: {said}");
+    assert!(scanned() || !read, "the store read a closed file: {said}");
     assert_eq!(
         (whole.read("a"), whole.mode("a")),
         ("a secret".into(), 0o600)

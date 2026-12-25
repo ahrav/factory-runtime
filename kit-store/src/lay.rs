@@ -11,12 +11,12 @@
 //! The campaign's jobs go on during a lay and can put a link in the place of a file or a directory. The lay
 //! and its way back follow none: such a link is an entry of the campaign and stays.
 
+use crate::deployment::PinnedRelease;
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
-use factory_runtime::checkpoint::sha256;
-use factory_runtime::deployment::PinnedRelease;
-use factory_runtime::update::{parse_rfc3339, rfc3339};
+use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
     FileType, Mode, OFlags, CWD,

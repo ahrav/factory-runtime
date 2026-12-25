@@ -4,11 +4,11 @@
 //! it in ordinary work, and takes it back where one of them has not.
 
 use crate::channel::{turn, Channel, Parcel, Release, When};
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
+use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Trial, Verdict};
-use factory_runtime::checkpoint::sha256;
-use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,0 +1,26 @@
+## 2026-12-25: How a change lands
+
+This takes the place of every earlier entry on merges, hosted checks and approvals. The earlier texts stand at
+the tag `temporal-part`.
+
+**Decision:** a change lands by a pull request whose head has the job `checks` green and no open thread.
+
+- The job `checks` of `.github/workflows/checks.yml` runs every check of the README on arm64, whatever the
+  change. `main` runs the same job on amd64 as well.
+- A merge queue lands such a head every five minutes by `.github/merge.sh`. A pull request that should wait is a
+  draft. A change of `.github/` is landed by its author with the same command, since it can change what a green
+  check means.
+- `merge.sh` reads every check of the exact head right ahead of the merge and hands the code host that commit.
+  A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
+- No merge waits for the owner's word or act, a change of `AGENTS.md`, of a decision or of a workflow
+  among them.
+- A run of `main` is never cancelled: the queue reads it.
+
+**Reason:** the repository has no branch protection, so the command is what holds a red head back. The owner
+asked on 25 December 2026 for one merge program for every repository, for all checks on every pull request,
+and for no approval of his.
+
+**The price:** a fault that amd64 alone shows is found on `main`, behind the merge. The queue then takes the
+landings back that stand behind the last green commit.
+
+**What would change it:** branch protection on `main`, which would refuse a red head for every caller.

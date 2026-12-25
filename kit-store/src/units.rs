@@ -1,9 +1,9 @@
 //! `setup` installs the store's systemd user units. At the end of each successful pass, the running program updates
 //! units that `as_laid` recognizes.
 
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{systemctl, unit_directory, Top};
-use factory_runtime::checkpoint::sha256;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

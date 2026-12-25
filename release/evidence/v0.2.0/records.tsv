@@ -1,6 +1,0 @@
-kind	version	commit	platform	record
-local checks	0.2.0	be960974a0460be2aede583bb8191eed49fefda1	Linux aarch64	checks.md
-recovery	0.2.0	be960974a0460be2aede583bb8191eed49fefda1	Linux aarch64	recovery.md
-rollback	0.2.0	be960974a0460be2aede583bb8191eed49fefda1	Linux aarch64	rollback.md
-budgets	0.2.0	be960974a0460be2aede583bb8191eed49fefda1	Linux aarch64	budgets.md
-rollback rehearsal	0.2.0	be960974a0460be2aede583bb8191eed49fefda1	Linux aarch64	rehearsal.md
