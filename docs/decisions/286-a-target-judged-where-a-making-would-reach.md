@@ -30,8 +30,10 @@ stand, and no longer prefix by prefix. An output of
 file before and is refused now.
 
 No command, timer or signal of the workflow and no message's payload changes, so
-each history replays under either build. `docs/UPGRADING.md` says how an open
-update ends whose `target` an earlier build took in one of these forms.
+each history replays under either build. This change stands on `main` behind the
+tag `v0.2.0` and in no release, and `docs/UPGRADING.md` says how an open update
+ends that `v0.2.0` or a build ahead of it took with a `target` in one of these
+forms.
 
 **Reason:** the check took a path's longest part that stands and folded the rest
 as text. Three kinds of `target` passed it and led a stage's command into the

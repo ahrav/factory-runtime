@@ -206,23 +206,25 @@ its letter case that the earlier build takes. A worker of the earlier build carr
 to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
 case runs it across two builds.
 
-An update whose `target` an earlier build took though it leads into one of those three once the
-directories missing on it are made replays on a later build that judges a path by that place: a
-`target` through a link to a directory that did not stand yet, one that is itself a link to a name
-that did not stand yet, and one that names a link inside one of the three. So does one whose
-`target` or result's directory has links that do not end. Each activity that the later build runs for
-it, save the resolution of an address, is refused, its reply among them, so the update ends failed
-with no result, and what the earlier build laid, its hold and what an application changed stay. Let
-such an update end on the earlier build first. This is as the code reads, and no case runs it across
-two builds.
+An update that `v0.2.0` or a build ahead of it took though its `target` leads into one of those
+three once the directories missing on it are made replays on a build that judges a path by that
+place, which is one of `main` behind the tag `v0.2.0` and in no release: a `target` through a link
+to a directory that did not stand yet, one that is itself a link to a name that did not stand yet,
+and one that names a link inside one of the three. So does one whose `target` or result's directory
+has links that do not end. Each activity that the build behind the tag runs for it, save the
+resolution of an address, is refused, its reply among them, so the update ends failed with no
+result, and what the earlier build laid, its hold and what an application changed stay. Let such an
+update end on the earlier build first. This is as the code reads, and no case runs it across two
+builds.
 
-A later build that passes a failed lookup on, and does not read it as a name that does not stand,
-treats an update that an earlier build took in this way. Where the worker's user cannot search a
-directory on the `target`'s path, each laying is tried again to its bound and each install,
-application and verification fails its attempt, and the reply writes the failed result. Where it
-cannot search one on the path of the result's directory, the reply is tried again with no bound and
-the update stays open until that right is back. Give the worker's user that right ahead of the move.
-This is as the code reads, and no case runs it across two builds.
+A build of `main` behind the tag `v0.2.0`, in no release, that passes a failed lookup on, and does
+not read it as a name that does not stand, treats an update that `v0.2.0` or a build ahead of it
+took in this way. Where the worker's user cannot search a directory on the `target`'s path, each
+laying is tried again to its bound and each install, application and verification fails its attempt,
+and the reply writes the failed result. Where it cannot search one on the path of the result's
+directory, the reply is tried again with no bound and the update stays open until that right is
+back. Give the worker's user that right ahead of the move. This is as the code reads, and no case
+runs it across two builds.
 
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
@@ -403,8 +405,9 @@ contract.
 
 ## From v0.1.0 to v0.2.0 and back
 
-`v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
-so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
+`v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name
+but those that they name as behind the tag `v0.2.0`, so "a later build" and "this build" read as
+`v0.2.0` here. No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
 is left open across the move waits past its deadlines until a worker of its own release runs again.
