@@ -1328,7 +1328,9 @@ fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands
             instruction("ada", 1)
         );
         // One answer line whose line feed is cut off, and a second one whose line feed is.
-        let cut = instruction("ada", 1).trim_end().to_owned();
+        let whole = instruction("ada", 1);
+        let (ahead, _) = whole.split_once(LINE).expect("the answer's line");
+        let cut = format!("{ahead}{}", LINE.trim_end());
         let two_cut = two.trim_end().to_owned();
         let scratch = shop.path("places/ada/report-7.1.tmp");
         for copy in [none, two, cut, two_cut] {
