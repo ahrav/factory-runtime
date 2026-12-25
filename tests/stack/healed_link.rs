@@ -313,8 +313,9 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
         assert!(Instant::now() < until, "no install waits for a worker");
         tokio::time::sleep(POLL).await;
     }
-    assert!(case.answer(&moved, "bea", until).await.success());
-    case.answer_as(&moved, "noor", 2, until).await;
+    assert_eq!(case.answer(&moved, "bea", until).await.code(), Some(1));
+    let early = case.answer_under(&moved, "noor", 2, until).await;
+    assert_eq!(early.code(), Some(1), "{}", case.log("answer-noor"));
     let out = read_out(
         &case,
         &moved,
