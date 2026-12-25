@@ -1423,7 +1423,8 @@ impl Repository {
     }
 
     /// Runs `program` in the repository with no variable of the caller's but those by which a
-    /// program and cargo's toolchain are found, and `vars`.
+    /// program and cargo's toolchain are found, and `vars`. Its `TMPDIR`, under which the script
+    /// lays and runs the programs it builds, is a directory where files run.
     fn run(
         &self,
         program: &str,
@@ -1446,7 +1447,7 @@ impl Repository {
                 kept.iter()
                     .filter_map(|(name, value)| Some((name, value.as_ref()?))),
             )
-            .env("TMPDIR", self.0.path())
+            .env("TMPDIR", self.0.programs("tmp"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .envs(vars.iter().copied())
@@ -1460,9 +1461,11 @@ impl Repository {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// Commits a package with an empty library and no walk.
+    /// Commits a package with an empty library and no walk. The package is a workspace of its own,
+    /// as the tree's is, so a tree of it that is laid under another package's directory builds.
     fn package(&self) -> String {
-        let package = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        let package =
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n";
         self.0.write("repository/Cargo.toml", package);
         let lock = "version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.0.0\"\n";
         self.0.write("repository/Cargo.lock", lock);
