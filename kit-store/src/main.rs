@@ -46,6 +46,9 @@ At the publisher:
   kit-store stop CHANNEL.json KEY KIT WHY        take the release on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
   kit-store lift CHANNEL.json KEY                end the freeze
+  kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
+                                                 put the channel under NEW-KEY, which `key` made; KEY vouches for it.
+                                                 --stolen vouches for nothing, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json                   what is in force, and the last report of every host
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
 Each of these takes several channels as one word, with a comma between their files.
@@ -168,6 +171,25 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             release.generation, release.digest
         ));
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn rotate(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let gone = option(&mut words, "--gone")?.unwrap_or_default();
+    let stolen = words.iter().position(|word| *word == "--stolen");
+    let stolen = stolen.map(|at| words.remove(at)).is_some();
+    let [files, key, new] = words[..] else {
+        return usage();
+    };
+    let wanted = rotate::Wanted {
+        files: files.split(',').collect(),
+        key: Path::new(key),
+        new: Path::new(new),
+        stolen,
+        gone: gone.split_whitespace().map(str::to_owned).collect(),
+    };
+    each(within(|scratch| rotate::rotate(&wanted, scratch))?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -357,6 +379,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 head::freeze(&channels, key, None, &[], scratch)
             })?)?;
         }
+        ["rotate", rest @ ..] => return rotate(rest),
         ["stop", files, key, kit, why] => {
             let channels = channels(files)?;
             each(within(|scratch| {

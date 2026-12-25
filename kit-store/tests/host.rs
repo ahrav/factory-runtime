@@ -2732,6 +2732,9 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
 if [ "$2" = list-objects-v2 ]; then
+  if [ "$7" = --delimiter ]; then
+    cd "$root/$4/$6"; ls -d */ | sed "s|.*|{\"Prefix\": \"$6&\"}|" | paste -sd, | sed 's/.*/{"CommonPrefixes": [&]}/'; exit
+  fi
   printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; ls -d "$6" "$6"* | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
   echo '}'; exit
 fi
@@ -6257,4 +6260,739 @@ fn a_stop_reaches_each_channel_that_answers() {
     fs::rename(&away, &here).unwrap();
     assert!(call("stop", &["tool", "a doubt"]).status.success());
     assert!(staged(&here).is_null());
+}
+
+/// BODY in an envelope with the signature of each named key file.
+fn sealed(host: &Host, body: &str, keys: &[(&str, &str)]) -> String {
+    let mut envelope = json!({"body": body});
+    for (field, key) in keys {
+        let pair = Ed25519KeyPair::from_pkcs8(&fs::read(host.dir.join(key)).unwrap()).unwrap();
+        let signature = pair.sign(body.as_bytes());
+        let hex = signature.as_ref().iter().map(|b| format!("{b:02x}"));
+        envelope[*field] = hex.collect::<String>().into();
+    }
+    envelope.to_string()
+}
+
+/// Signs the text in the file at PATH again with the key file KEY.
+fn sign_again(host: &Host, path: &Path, key: &str) {
+    let text = body(path).to_string();
+    fs::write(path, sealed(host, &text, &[("signature", key)])).unwrap();
+}
+
+fn json_at(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+impl Fleet {
+    /// The channel under the key file KEY and then the one of NEXT, which this makes. The answer is its public half.
+    fn rotate(&self, key: &str, next: &str, more: &[&str]) -> String {
+        let public = self.host.ok(&["key", &self.host.path(next)]);
+        let out = self.try_rotate(key, next, more);
+        assert!(out.status.success(), "{out:?}");
+        public
+    }
+
+    fn try_rotate(&self, key: &str, next: &str, more: &[&str]) -> Output {
+        let host = &self.host;
+        let words = [
+            "rotate",
+            &host.path("channel.json"),
+            &host.path(key),
+            &host.path(next),
+        ];
+        host.command().args(words).args(more).output().unwrap()
+    }
+
+    /// A call of the publisher with the key file KEY.
+    fn by(&self, key: &str, word: &str, words: &[&str]) -> String {
+        let (channel, key) = (self.host.path("channel.json"), self.host.path(key));
+        self.host.ok(&[&[word, &channel, &key][..], words].concat())
+    }
+
+    fn ship_by(&self, key: &str, n: u32, stages: &str) -> String {
+        let tree = self.host.dir.join(format!("by-{key}-{n}"));
+        script(
+            &tree.join("bin/tool"),
+            &format!("echo release {n} \"$@\"\n"),
+        );
+        let tree = tree.to_str().unwrap();
+        self.by(
+            key,
+            "ship",
+            &["tool", "v1", tree, "says", "--stages", stages],
+        )
+    }
+
+    fn key_of(&self, n: u32) -> String {
+        let config = json_at(&self.host.dir.join(format!("store-{n}/config.json")));
+        config["channel"]["key"].as_str().unwrap().to_owned()
+    }
+
+    fn old_key(&self) -> String {
+        let channel = json_at(&self.host.dir.join("channel.json"));
+        channel["key"].as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn hosts_take_the_new_key_and_refuse_a_release_and_a_head_by_the_old_one() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let old = fleet.old_key();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("copy.json")).unwrap();
+    let new = fleet.rotate("key", "next", &[]);
+    assert_eq!(fleet.old_key(), new);
+    assert!(host.dir.join("key").exists());
+    let said = fleet.says();
+    assert_eq!(
+        said.matches("NOT ON THE PRESENT KEY but on").count(),
+        5,
+        "{said}"
+    );
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        assert!(!said.contains("fault"), "{said}");
+        assert_eq!(fleet.key_of(n), new);
+    }
+    let said = fleet.says();
+    assert_eq!(said.matches("on the present key").count(), 5, "{said}");
+    fleet.ship_by("next", 2, "*");
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+    // The holder of the old key signs the next release, and then the head.
+    fleet.ship_by("next", 3, "*");
+    let release = host.dir.join("channel/tool/releases/3.json");
+    let good = fs::read(&release).unwrap();
+    sign_again(host, &release, "key");
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        let why = "tool: releases/3 is not signed by the publisher";
+        assert!(said.contains(why), "{said}");
+    }
+    fs::write(&release, good).unwrap();
+    let head = host.dir.join("channel/head.json");
+    let good = fs::read(&head).unwrap();
+    let mut higher = body(&head);
+    higher["serial"] = 99.into();
+    let by_old = sealed(host, &higher.to_string(), &[("signature", "key")]);
+    fs::write(&head, by_old).unwrap();
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        let why = "the channel's head is not signed by the publisher";
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+    fs::write(&head, &good).unwrap();
+    // A timer that still has the old key and the old file lays nothing over what the new key signed.
+    let words = ["advance", &host.path("copy.json"), &host.path("key")];
+    let out = host.command().args(words).output().unwrap();
+    assert!(
+        text(&out.stderr).contains("the channel leads from this key to"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(&head).unwrap(), good);
+    fleet.round();
+    assert_eq!(fleet.runs(), [3, 3, 3, 3, 3]);
+    assert_ne!(old, new);
+}
+
+#[test]
+fn a_host_that_was_away_follows_the_key_when_it_returns() {
+    let fleet = Fleet::new();
+    let report = fleet.host.dir.join("channel/hosts/h5.json");
+    change(&report, |report| report["at"] = ago(25).into());
+    fleet.host.ok(&["key", &fleet.host.path("next")]);
+    let out = fleet.try_rotate("key", "next", &[]);
+    let said = text(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        said.contains("nothing is changed") && said.contains("h5: no report since"),
+        "{said}"
+    );
+    assert!(!fleet.host.dir.join("channel/keys").exists());
+    let out = fleet.try_rotate("key", "next", &["--gone", "h5"]);
+    assert!(out.status.success(), "{out:?}");
+    for n in 1..=4 {
+        fleet.pass(n);
+    }
+    fleet.ship_by("next", 2, "*");
+    let said = fleet.pass(5);
+    assert!(
+        said.contains("runs release 2") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(fleet.key_of(5), fleet.old_key());
+}
+
+#[test]
+fn a_host_follows_two_changes_of_the_key_behind_one_absence() {
+    let fleet = Fleet::new();
+    fleet.rotate("key", "next", &[]);
+    for n in 1..=4 {
+        fleet.pass(n);
+    }
+    let last = fleet.rotate("next", "third", &[]);
+    fleet.ship_by("third", 2, "*");
+    let said = fleet.pass(5);
+    assert!(
+        said.contains("runs release 2") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(fleet.key_of(5), last);
+    // A key that the channel has left never comes back.
+    let out = fleet.try_rotate("third", "key", &[]);
+    assert!(
+        text(&out.stderr).contains("it has left the new key once already"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_change_of_the_key_counts_only_with_both_signatures_and_for_its_own_channel_and_key() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let old = fleet.old_key();
+    let new = host.ok(&["key", &host.path("next")]);
+    let other = host.ok(&["key", &host.path("other")]);
+    let place = host.path("channel");
+    let named = |source: &str, old: &str| {
+        json!({"source": source, "old": old, "new": new.clone()}).to_string()
+    };
+    let right = named(&place, &old);
+    let both = [("old", "key"), ("new", "next")];
+    let object = host.dir.join(format!("channel/keys/{old}.json"));
+    fs::create_dir(object.parent().unwrap()).unwrap();
+    for (envelope, why) in [
+        (
+            sealed(host, &right, &[("old", "key"), ("new", "key")]),
+            "is not signed by the key that it leads to",
+        ),
+        (
+            sealed(host, &right, &[("old", "next"), ("new", "next")]),
+            "is not signed by the key that it leads from",
+        ),
+        (
+            sealed(host, &named("/elsewhere", &old), &both),
+            "was signed for /elsewhere",
+        ),
+        (
+            sealed(host, &named(&place, &other), &both),
+            "leads from another key",
+        ),
+        ("{}".to_owned(), "does not read"),
+    ] {
+        fs::write(&object, envelope).unwrap();
+        let said = fleet.pass(1);
+        assert!(
+            said.contains("in rotation: the change of the key"),
+            "{said}"
+        );
+        assert!(said.contains(why), "{why}: {said}");
+        assert_eq!(fleet.key_of(1), old, "{why}");
+    }
+    // It holds up nothing else, and the publisher's own object takes its place.
+    fleet.ship(2, "*");
+    assert!(fleet.pass(1).contains("c1 tool: runs release 2"));
+    let out = fleet.try_rotate("key", "next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(!fleet.pass(1).contains("fault"));
+    assert_eq!(fleet.key_of(1), new);
+}
+
+/// A made `aws` that kills its caller around the write whose number is in MADE_KILL.
+const KILLS: &str = r#"n=
+case "$*" in *put-object*|*"s3 cp"*) n=$(($(cat "$MADE_S3/count") + 1)); echo $n > "$MADE_S3/count" ;; esac
+[ "ahead $n" != "$MADE_KILL" ] || { kill -9 $PPID; exit 1; }
+"$(dirname "$0")/real" "$@"; end=$?
+[ "behind $n" != "$MADE_KILL" ] || kill -9 $PPID
+exit $end"#;
+
+#[test]
+fn a_change_of_the_key_killed_between_any_two_writes_is_finished_by_the_same_call() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/real"), AWS);
+    script(&host.dir.join("bin/aws"), KILLS);
+    let file = host.dir.join("channel.json");
+    change(&file, |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    host.own("own");
+    host.join_file("made", "v1", &json!({"says": "says"}));
+    let run = |words: &[&str], kill: &str| {
+        fs::write(root.join("count"), "0").unwrap();
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", "none").env("MADE_RACE", "none");
+        command.env("MADE_KILL", kill).args(words).output().unwrap()
+    };
+    let ok = |words: &[&str]| {
+        let out = run(words, "");
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let (place, key, next) = (
+        host.path("channel.json"),
+        host.path("key"),
+        host.path("next"),
+    );
+    let store = host.path("store");
+    let ahead = ["--no-units", "--top", &store, "--host", "h", "setup"];
+    ok(&[&ahead[..], &[&place, &host.path("made.json")]].concat());
+    let ship = |n: u32| {
+        let tree = host.dir.join(format!("bucket-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let tree = tree.to_str().unwrap();
+        ok(&["ship", &place, &key, "tool", "v1", tree, "says"]);
+        ok(&["pass", &store]);
+    };
+    // One release stands, one was stopped, and one is on trial.
+    ship(1);
+    ok(&["sign", &place, &key, "tool"]);
+    ship(2);
+    ok(&["stop", &place, &key, "tool", "a doubt"]);
+    ok(&["pass", &store]);
+    ship(4);
+    let new = ok(&["key", &next]);
+    let kept = host.dir.join("kept");
+    let objects = root.join("made");
+    let copy = |from: &Path, to: &Path| {
+        let done = Command::new("cp").arg("-a").arg(from).arg(to).status();
+        assert!(done.unwrap().success());
+    };
+    fs::create_dir(&kept).unwrap();
+    copy(&objects, &kept.join("made"));
+    let own = |name: &str| name.starts_with("key.head") || name.starts_with("next.head");
+    let copies = || {
+        let all = fs::read_dir(&host.dir).unwrap().flatten();
+        let all = all.filter(|entry| own(&entry.file_name().to_string_lossy()));
+        all.map(|entry| entry.path()).collect::<Vec<_>>()
+    };
+    let locals: Vec<_> = [
+        file.clone(),
+        host.dir.join("store/config.json"),
+        host.dir.join("store/joins/head"),
+    ]
+    .into_iter()
+    .chain(copies())
+    .map(|path| (fs::read(&path).unwrap(), path))
+    .collect();
+    let call = ["rotate", &place, &key, &next];
+    let mut kills = 0;
+    for n in 1.. {
+        for side in ["ahead", "behind"] {
+            fs::remove_dir_all(&objects).unwrap();
+            copy(&kept.join("made"), &objects);
+            copies()
+                .into_iter()
+                .for_each(|path| fs::remove_file(path).unwrap());
+            for (bytes, path) in &locals {
+                fs::write(path, bytes).unwrap();
+            }
+            let out = run(&call, &format!("{side} {n}"));
+            let cut = out.status.signal() == Some(9);
+            assert!(cut || out.status.success(), "{side} {n}: {out:?}");
+            kills += u32::from(cut);
+            // A pass of the host comes between the two calls.
+            ok(&["pass", &store]);
+            let led = objects.join("channel/keys").exists();
+            assert_eq!(led, (side, n) != ("ahead", 1));
+            let said = ok(&call);
+            assert!(said.contains("names the new key"), "{side} {n}: {said}");
+            assert_eq!(json_at(&file)["key"], json!(new), "{side} {n}");
+            let said = ok(&["pass", &store]) + &ok(&["status", &store]);
+            assert!(said.contains("runs release 4"), "{side} {n}: {said}");
+            assert!(!said.contains("fault"), "{side} {n}: {said}");
+            // Every object that is still read is under the new key alone.
+            for name in [
+                "head",
+                "tool/latest",
+                "tool/releases/1",
+                "tool/releases/2",
+                "tool/releases/3",
+                "tool/releases/4",
+            ] {
+                let path = objects.join(format!("channel/{name}.json"));
+                let by_new = sealed(
+                    &host,
+                    json_at(&path)["body"].as_str().unwrap(),
+                    &[("signature", "next")],
+                );
+                let by_new: Value = serde_json::from_str(&by_new).unwrap();
+                assert_eq!(json_at(&path), by_new, "{side} {n}: {name}");
+            }
+            let row = &body(&objects.join("channel/head.json"))["kits"]["tool"];
+            assert_eq!(row["staged"]["release"]["generation"], 4, "{side} {n}");
+            if !cut {
+                // The object, five releases with the newest one among them, and the head.
+                assert_eq!(kills, 2 * (n - 1), "{side} {n}");
+                assert_eq!(n, 8);
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_channel_that_does_not_answer_gets_the_new_key_with_the_same_call_again() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let call = |word: &str, key: &str, more: &[&str]| {
+        let key = host.path(key);
+        let words = [&[word, &both, &key][..], more].concat();
+        host.command().args(words).output().unwrap()
+    };
+    let tree = |n: u32| {
+        let tree = host.dir.join(format!("both-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        tree.to_str().unwrap().to_owned()
+    };
+    let ship = |key: &str, n: u32, more: &[&str]| {
+        let tree = tree(n);
+        let out = call(
+            "ship",
+            key,
+            &[&["tool", "v1", &tree, "says"][..], more].concat(),
+        );
+        assert!(out.status.success(), "{out:?}");
+    };
+    ship("key", 1, &[]);
+    assert!(call("sign", "key", &["tool"]).status.success());
+    let old = fleet.old_key();
+    let new = host.ok(&["key", &host.path("next")]);
+    let next = host.path("next");
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let out = call("rotate", "key", &[&next]);
+    assert!(!out.status.success(), "{out:?}");
+    let named = |file: &str| json_at(&host.dir.join(file))["key"].clone();
+    assert_eq!(
+        (named("channel.json"), named("other.json")),
+        (json!(old), json!(new))
+    );
+    fs::rename(&away, &here).unwrap();
+    for n in [1, 2] {
+        assert!(!fleet.pass(n).contains("fault"));
+    }
+    assert_eq!((fleet.key_of(1), fleet.key_of(2)), (old, new.clone()));
+    let out = call("rotate", "key", &[&next]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        (named("channel.json"), named("other.json")),
+        (json!(new), json!(new))
+    );
+    ship("next", 2, &["--stages", "*"]);
+    for n in [1, 2] {
+        let said = fleet.pass(n);
+        assert!(
+            said.contains("runs release 2") && !said.contains("fault"),
+            "{said}"
+        );
+        assert_eq!(fleet.key_of(n), new);
+    }
+}
+
+#[test]
+fn a_freeze_and_a_trial_go_through_a_change_of_the_key() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    fleet.publish("freeze", &["a bad week"]);
+    fleet.round();
+    let before = body(&head);
+    fleet.rotate("key", "next", &[]);
+    let after = body(&head);
+    assert_eq!(
+        (&after["kits"], &after["frozen"]),
+        (&before["kits"], &before["frozen"])
+    );
+    assert!(after["serial"].as_u64() > before["serial"].as_u64());
+    fleet.work(1, 5);
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        assert!(said.contains("the channel is frozen since"), "{said}");
+        assert!(!said.contains("fault"), "{said}");
+    }
+    assert_eq!(fleet.runs(), [2, 1, 1, 1, 1]);
+    assert!(fleet
+        .by("next", "advance", &[])
+        .contains("waits: it is frozen"));
+    fleet.by("next", "lift", &[]);
+    let said = fleet.by("next", "advance", &[]);
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+}
+
+#[test]
+fn a_stop_around_a_change_of_the_key_leads_back_to_the_release_before() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 h2 / *");
+    fleet.pass(1);
+    fleet.pass(2);
+    fleet.rotate("key", "next", &[]);
+    fleet.pass(1);
+    fleet.by("next", "stop", &["tool", "a doubt"]);
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("runs release 3") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(fleet.work(1, 1), "release 1 x");
+    // The second host comes only behind one more change of the key, and finds the way back there too.
+    fleet.rotate("next", "third", &[]);
+    let said = fleet.pass(2);
+    assert!(
+        said.contains("runs release 3") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(fleet.work(2, 1), "release 1 x");
+    fleet.ship_by("third", 4, "*");
+    fleet.round();
+    assert_eq!(fleet.runs(), [4, 4, 4, 4, 4]);
+}
+
+#[test]
+fn a_new_key_by_setup_holds_against_every_word_of_a_stolen_one() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let old = fleet.old_key();
+    fleet.publish("freeze", &["the key is stolen"]);
+    fleet.round();
+    // The thief leads the hosts to a key of his own and signs a head far above the publisher's.
+    let thief = host.ok(&["key", &host.path("thief")]);
+    let head = host.dir.join("channel/head.json");
+    let mut his = body(&head);
+    his["serial"] = 1000.into();
+    his["frozen"] = Value::Null;
+    fs::write(
+        &head,
+        sealed(host, &his.to_string(), &[("signature", "key")]),
+    )
+    .unwrap();
+    fleet.pass(1);
+    fleet.pass(2);
+    let led = json!({"source": host.path("channel"), "old": old, "new": thief}).to_string();
+    let led = sealed(host, &led, &[("old", "key"), ("new", "thief")]);
+    let object = host.dir.join(format!("channel/keys/{old}.json"));
+    fs::create_dir(object.parent().unwrap()).unwrap();
+    fs::write(&object, &led).unwrap();
+    fleet.pass(2);
+    assert_eq!(fleet.key_of(2), thief);
+    assert!(text(&fleet.call("advance", &[]).stderr).contains("someone else holds the key"));
+    let new = host.ok(&["key", &host.path("next")]);
+    let refused = fleet.try_rotate("key", "next", &[]);
+    assert!(
+        text(&refused.stderr).contains("it leads from the old key to"),
+        "{refused:?}"
+    );
+    // Reports are no ground to wait here.
+    fs::remove_file(host.dir.join("channel/hosts/h4.json")).unwrap();
+    let out = fleet.try_rotate("key", "next", &["--stolen"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stdout).contains("by an object that the old key signed"),
+        "{out:?}"
+    );
+    let keys = fs::read_dir(object.parent().unwrap()).unwrap().count();
+    assert_eq!((keys, fs::read_to_string(&object).unwrap()), (1, led));
+    assert!(body(&head)["serial"].as_u64().unwrap() > 1000);
+    // The store keeps its name, its campaign, its freeze and the greatest serial.
+    let seen = |n: u32| {
+        let at = host.dir.join(format!("store-{n}/joins/head"));
+        fs::read_to_string(at).unwrap().parse::<u64>().unwrap()
+    };
+    assert_eq!(seen(1), 1000);
+    let said = fleet.says();
+    assert!(
+        said.contains("h2: last pass") && said.contains("NOT ON THE PRESENT KEY"),
+        "{said}"
+    );
+    fs::rename(&head, head.with_extension("away")).unwrap();
+    for n in 1..=5 {
+        let before = seen(n);
+        let store = host.path(&format!("store-{n}"));
+        let words = [
+            "--no-units",
+            "--top",
+            &store,
+            "setup",
+            &host.path("channel.json"),
+        ];
+        host.command().args(words).output().unwrap();
+        assert_eq!((seen(n), fleet.key_of(n)), (before, new.clone()));
+        let config = json_at(&host.dir.join(format!("store-{n}/config.json")));
+        assert_eq!(config["host"], format!("h{n}"));
+        let frozen = host.dir.join(format!("store-{n}/joins/frozen")).exists();
+        // The thief's head had ended the freeze at the first two.
+        assert_eq!(frozen, n > 2);
+    }
+    fs::rename(head.with_extension("away"), &head).unwrap();
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        assert!(said.contains("the channel is frozen since"), "{said}");
+        assert!(!said.contains("fault"), "{said}");
+        assert_eq!(fleet.key_of(n), new);
+        assert!(seen(n) > 1000);
+    }
+    let good = fs::read(&head).unwrap();
+    let mut his = body(&head);
+    his["serial"] = 9000.into();
+    fs::write(
+        &head,
+        sealed(host, &his.to_string(), &[("signature", "key")]),
+    )
+    .unwrap();
+    for n in 1..=5 {
+        assert!(fleet
+            .pass(n)
+            .contains("the channel's head is not signed by the publisher"));
+    }
+    fs::write(&head, good).unwrap();
+    fleet.by("next", "lift", &[]);
+    fleet.ship_by("next", 2, "*");
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+}
+
+#[test]
+fn a_stolen_keys_releases_are_signed_anew_only_where_the_publishers_head_names_them() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let tool = host.dir.join("channel/tool");
+    let forge = |path: &Path, digit: &str| {
+        let mut his = body(path);
+        his["release"]["digest"] = digit.repeat(64).into();
+        fs::write(
+            path,
+            sealed(host, &his.to_string(), &[("signature", "key")]),
+        )
+        .unwrap();
+    };
+    // One in the place of a release that the head names, and one of a kit that it does not name.
+    let release = tool.join("releases/1.json");
+    let good = fs::read(&release).unwrap();
+    forge(&release, "a");
+    let more = host.dir.join("channel/more");
+    fs::create_dir(&more).unwrap();
+    let mut his = body(&tool.join("latest.json"));
+    his["release"]["kit"] = "more".into();
+    let his = sealed(host, &his.to_string(), &[("signature", "key")]);
+    fs::write(more.join("latest.json"), &his).unwrap();
+    host.ok(&["key", &host.path("next")]);
+    let out = fleet.try_rotate("key", "next", &["--stolen"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr)
+            .contains("tool: releases/1 holds another tree than the publisher's head names"),
+        "{out:?}"
+    );
+    assert!(
+        text(&out.stdout).contains("more: the head does not name it"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read_to_string(more.join("latest.json")).unwrap(), his);
+    // Without the forged one the same tree goes out again, under a number that each host takes.
+    let forged = fs::read(&release).unwrap();
+    fs::remove_file(&release).unwrap();
+    let head = fs::read(host.dir.join("channel/head.json")).unwrap();
+    assert!(fleet
+        .ship_by("next", 1, "*")
+        .contains("tool release 2 on trial"));
+    fs::write(host.dir.join("channel/head.json"), head).unwrap();
+    fs::write(&release, forged).unwrap();
+    // The true release again, and a forged newest one, which gives way to what stands.
+    fs::write(&release, good).unwrap();
+    forge(&tool.join("latest.json"), "b");
+    let out = fleet.try_rotate("key", "next", &["--stolen"]);
+    assert!(out.status.success(), "{out:?}");
+    let digest = body(&release)["release"]["digest"].clone();
+    assert_eq!(body(&tool.join("latest.json"))["release"]["digest"], digest);
+    assert!(
+        text(&out.stdout).contains(digest.as_str().unwrap()),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_key_stays_while_a_hosts_report_shows_that_it_would_not_follow() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let report = host.dir.join("channel/hosts/h3.json");
+    let good = fs::read(&report).unwrap();
+    host.ok(&["key", &host.path("next")]);
+    let before = |name: &str| fs::read(host.dir.join(name)).unwrap();
+    let kept = [
+        "channel/head.json",
+        "channel/tool/latest.json",
+        "channel.json",
+    ]
+    .map(before);
+    for (field, value, why) in [
+        ("key", Value::Null, "h3: its store is an earlier build"),
+        ("at", ago(25).into(), "h3: no report since"),
+        (
+            "faults",
+            json!({"key": ["then", "AccessDenied"]}),
+            "h3: it cannot look for a new key: AccessDenied",
+        ),
+    ] {
+        fs::write(&report, &good).unwrap();
+        change(&report, |report| report[field] = value.clone());
+        let out = fleet.try_rotate("key", "next", &["--gone", "h2 h4"]);
+        assert!(!out.status.success(), "{why}: {out:?}");
+        assert!(text(&out.stderr).contains(why), "{why}: {out:?}");
+        assert!(!host.dir.join("channel/keys").exists(), "{why}");
+        let now = [
+            "channel/head.json",
+            "channel/tool/latest.json",
+            "channel.json",
+        ]
+        .map(before);
+        assert_eq!(now, kept, "{why}");
+    }
+    change(&report, |report| {
+        report.as_object_mut().unwrap().remove("key");
+    });
+    assert!(fleet.says().contains("an earlier build that names no key"));
+    fs::write(&report, "{").unwrap();
+    let out = fleet.try_rotate("key", "next", &[]);
+    assert!(
+        text(&out.stderr).contains("a report does not read: hosts/h3.json"),
+        "{out:?}"
+    );
+    let out = fleet.try_rotate("key", "next", &["--gone", "h3"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn a_channel_without_a_head_gets_the_new_key_and_its_first_head_later() {
+    let fleet = Fleet { host: Host::bare() };
+    fleet.add(1, "channel.json");
+    fleet.host.ship("echo release 1 \"$@\"");
+    fleet.pass(1);
+    let new = fleet.rotate("key", "next", &[]);
+    assert!(!fleet.host.dir.join("channel/head.json").exists());
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("runs release 1, the newest") && !said.contains("fault"),
+        "{said}"
+    );
+    assert_eq!(fleet.key_of(1), new);
+    // The first head names the newest release by its number, so that one is under the new key too.
+    fleet.by("next", "sign", &["tool"]);
+    fleet.ship_by("next", 2, "*");
+    assert!(fleet.pass(1).contains("runs release 2, the newest"));
 }

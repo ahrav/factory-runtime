@@ -92,6 +92,20 @@ fn unhex(text: &str) -> Res<Vec<u8>> {
         .collect()
 }
 
+/// The key pair in the file KEY.
+pub fn pair(key: &Path) -> Res<Ed25519KeyPair> {
+    Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())
+}
+
+/// The public half of PAIR as a channel names it.
+pub fn public(pair: &Ed25519KeyPair) -> String {
+    hex(pair.public_key().as_ref())
+}
+
+pub fn signature(pair: &Ed25519KeyPair, body: &str) -> String {
+    hex(pair.sign(body.as_bytes()).as_ref())
+}
+
 /// Whether SIGNATURE is the one of the public key KEY over BODY.
 pub fn verifies(key: &str, body: &str, signature: &str) -> bool {
     let (Ok(key), Ok(signature)) = (unhex(key), unhex(signature)) else {
@@ -109,7 +123,7 @@ pub fn make_key(path: &Path) -> Res<String> {
     let pair = Ed25519KeyPair::generate().at("key")?;
     let der = pair.to_pkcs8().at("key")?;
     files::write(path, der.as_ref(), 0o600)?;
-    Ok(hex(pair.public_key().as_ref()))
+    Ok(public(&pair))
 }
 
 /// One publisher works at a time, on whichever host holds the key.
@@ -283,9 +297,8 @@ impl Channel {
     }
 
     fn pair(&self, key: &Path) -> Res<Ed25519KeyPair> {
-        let pair =
-            Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
-        if hex(pair.public_key().as_ref()) != self.key {
+        let pair = pair(key)?;
+        if public(&pair) != self.key {
             return Err(format!(
                 "{}: it is not the key whose public half the channel's file holds",
                 key.display()
@@ -296,9 +309,18 @@ impl Channel {
 
     /// Signs VALUE with the key in the file KEY and writes it to TO.
     pub fn seal(&self, key: &Path, value: &impl Serialize, to: &Path) -> Res<()> {
-        let pair = self.pair(key)?;
         let body = serde_json::to_string(value).at("description")?;
-        let signature = hex(pair.sign(body.as_bytes()).as_ref());
+        self.seal_text(key, body, to)
+    }
+
+    /// Signs the text in the signed file AT again with the key in the file KEY, byte for byte.
+    pub fn seal_again(&self, key: &Path, at: &Path) -> Res<()> {
+        let envelope: Envelope = files::read(at)?;
+        self.seal_text(key, envelope.body, at)
+    }
+
+    fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
+        let signature = signature(&self.pair(key)?, &body);
         let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
         if sealed.len() as u64 > MAX_ENVELOPE {
             return Err("its description is too long to ship; name fewer revisions".into());
@@ -619,6 +641,36 @@ impl Channel {
         Ok(all.filter_map(name).collect())
     }
 
+    /// The places below the channel that can hold a kit.
+    pub fn kits(&self) -> Res<BTreeSet<String>> {
+        let named = |name: &String| check_id("kit", name).is_ok();
+        let kits: BTreeSet<_> = match self.bucket() {
+            None => {
+                let all = fs::read_dir(&self.source).at(&self.source)?.flatten();
+                let all = all.filter(|entry| entry.path().is_dir());
+                let all = all.map(|entry| entry.file_name().to_string_lossy().into_owned());
+                all.filter(named).collect()
+            }
+            Some((bucket, prefix)) => {
+                let below = format!("{prefix}/");
+                let mut words = vec!["s3api", "list-objects-v2", "--bucket", bucket];
+                words.extend(["--prefix", &below, "--delimiter", "/", "--output", "json"]);
+                let said: serde_json::Value =
+                    serde_json::from_slice(&self.aws(&words)?).at("kits")?;
+                let all = said["CommonPrefixes"].as_array().into_iter().flatten();
+                let name = |place: &serde_json::Value| {
+                    let name = place["Prefix"].as_str()?.strip_prefix(&below)?;
+                    Some(name.trim_end_matches('/').to_owned())
+                };
+                all.filter_map(name).filter(named).collect()
+            }
+        };
+        if kits.len() > MOST {
+            return Err(format!("the channel has more than {MOST} places of a kit"));
+        }
+        Ok(kits)
+    }
+
     /// Every host's last report. Each host can write there, so their number and the length of each are bounded.
     pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
         let mut names = self.reporters()?;
@@ -633,7 +685,8 @@ impl Channel {
             // The name is the writer's, so no file here has it.
             let file = scratch.join(format!("report-{at}"));
             let object = format!("hosts/{name}");
-            self.get(&object, &file, MAX_REPORT)?
+            self.get(&object, &file, MAX_REPORT)
+                .map_err(|why| format!("{object}: {why}"))?
                 .ok_or_else(|| format!("{object}: it is gone"))?;
             if file.metadata().at(&object)?.len() > MAX_REPORT {
                 return Err(format!(

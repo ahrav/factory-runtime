@@ -25,6 +25,9 @@ const ALL: &str = "*";
 /// The least ordinary uses at each host of a stage. The store's own are its passes.
 const USES: u64 = 5;
 const PASSES: u64 = 10;
+/// The holder of a stolen key can sign a head of the greatest number, and none could follow it. So a change of a stolen key
+/// counts no serial from here on.
+pub const GREATEST: u64 = 1 << 62;
 
 /// The time ahead of a head's end at which the fleet warns.
 const SOON: Duration = Duration::from_secs(12 * 3600);
@@ -149,6 +152,22 @@ impl Row {
             (None, Some(back)) => (Some(back.of), true),
             _ => (self.stands.as_ref().map(|named| named.generation), false),
         }
+    }
+
+    /// Each release that a host or a later call reads by its number, with its tree where the head names that.
+    pub fn names(&self) -> Vec<(u64, Option<String>)> {
+        let stands = self.stands.as_ref().map(|named| named.digest.clone());
+        let mut all: Vec<_> = (self.stands.iter())
+            .chain(self.staged.iter().map(|staged| &staged.release))
+            .map(|named| (named.generation, Some(named.digest.clone())))
+            .collect();
+        if let Some(back) = &self.back {
+            all.push((back.of, None));
+            if back.generation != back.of {
+                all.push((back.generation, stands));
+            }
+        }
+        all
     }
 
     /// What HOST takes, which has release HAS of this kit.
@@ -323,6 +342,7 @@ fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
+    crate::rotate::stands(channel, scratch)?;
     let own = saved(channel, key)?;
     let shown = read(channel, scratch);
     let when = When::over(&shown);
@@ -332,6 +352,51 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
     };
     let head = own.into_iter().chain(shown).max_by_key(|head| head.serial);
     Ok((head, when))
+}
+
+/// The head that goes over from the first of KEYS to the second, with the greatest serial that anyone has seen. LEAST is
+/// what the hosts have reported of that. Where the first key is STOLEN, a head by it in the channel counts for its
+/// serial alone, and the publisher's own copy says what is in force.
+pub fn handed(
+    keys: [(&Channel, &Path); 2],
+    stolen: bool,
+    least: u64,
+    scratch: &Path,
+) -> Res<(Option<Head>, When)> {
+    let [(old, key), (new, new_key)] = keys;
+    let (by_new, by_old) = (saved(new, new_key)?, saved(old, key)?);
+    let mut shown = read(new, scratch);
+    let changed = shown.is_ok();
+    if !changed {
+        shown = read(old, scratch);
+    }
+    let over = When::over(&shown);
+    let shown = match shown {
+        Err(why) if by_new.is_none() && by_old.is_none() => return Err(why),
+        shown => shown.ok().flatten().map(|(head, _)| head),
+    };
+    let all = [by_new.clone(), by_old.clone(), shown.clone()];
+    let serials = all.iter().flatten().map(|head| head.serial);
+    let serials = serials.filter(|serial| *serial < GREATEST);
+    let serial = serials.fold(least, u64::max);
+    let newest = |heads: &[Option<Head>]| {
+        let heads = heads.iter().flatten();
+        heads.max_by_key(|head| head.serial).cloned()
+    };
+    let head = match stolen {
+        false => newest(&all),
+        true => {
+            if !changed && shown.is_some() && by_new.is_none() && by_old.is_none() {
+                return Err(format!(
+                    "it shows a head, and no copy of the last one lies beside {}. Bring the copy there, or remove \
+                     head.json from the channel where the publisher signed none",
+                    key.display()
+                ));
+            }
+            newest(&[by_new, shown.filter(|_| changed)]).or(by_old)
+        }
+    };
+    Ok((head.map(|head| Head { serial, ..head }), over))
 }
 
 /// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
@@ -533,7 +598,7 @@ enum Stage {
     Failed(String),
 }
 
-fn age(report: &Value) -> Option<Duration> {
+pub fn age(report: &Value) -> Option<Duration> {
     parse_rfc3339(report["at"].as_str()?)?.elapsed().ok()
 }
 
