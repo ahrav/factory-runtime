@@ -78,8 +78,8 @@ fn look(channel: &Channel, scratch: &Path) -> Res<Option<(Res<String>, String)>>
 /// An error where the key of CHANNEL has a successor there. What it signs then, no host takes, and it would lie in
 /// the place of what the successor signed.
 pub fn stands(channel: &Channel, scratch: &Path) -> Res<()> {
-    match look(channel, scratch) {
-        Ok(Some((Ok(new), _))) => Err(format!(
+    match look(channel, scratch)? {
+        Some((Ok(new), _)) => Err(format!(
             "the channel leads from this key to {}. Run the same `rotate` again to finish it. Where the publisher \
              signed no such change, someone else holds the key",
             short(&new)

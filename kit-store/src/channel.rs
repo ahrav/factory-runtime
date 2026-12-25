@@ -244,17 +244,21 @@ impl Channel {
         let mut words = vec!["s3api", "get-object", "--bucket", bucket, "--key", &key];
         // The answer names the version, so its form is asked for and no profile decides it.
         words.extend(["--range", &range, "--output", "json", &to]);
-        match self.aws(&words) {
-            Ok(said) => {
-                let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
-                let tag = said["ETag"].as_str();
-                Ok(Some(
-                    tag.ok_or_else(|| format!("{name}: no version"))?.into(),
-                ))
+        let said = match self.aws(&words) {
+            Err(why) if why.contains("NoSuchKey") => return Ok(None),
+            // S3 returns `InvalidRange` for range requests on empty objects, so `head-object` supplies the `ETag`.
+            Err(why) if why.contains("InvalidRange") => {
+                File::create(Path::new(&*to)).at(&to)?;
+                let words = ["s3api", "head-object", "--bucket", bucket, "--key", &key];
+                self.aws(&[&words[..], &["--output", "json"]].concat())?
             }
-            Err(why) if why.contains("NoSuchKey") => Ok(None),
-            Err(why) => Err(why),
-        }
+            said => said?,
+        };
+        let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
+        let tag = said["ETag"].as_str();
+        Ok(Some(
+            tag.ok_or_else(|| format!("{name}: no version"))?.into(),
+        ))
     }
 
     /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and
@@ -346,19 +350,33 @@ impl Channel {
         what: &str,
         scratch: &Path,
     ) -> Res<Option<(T, String)>> {
+        match self.seen(name, what, scratch)? {
+            Some((value, version)) => Ok(Some((value?, version))),
+            None => Ok(None),
+        }
+    }
+
+    /// The outer result reports retrieval errors. The inner result preserves the version even when `opened` fails.
+    pub fn seen<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        what: &str,
+        scratch: &Path,
+    ) -> Res<Option<(Res<T>, String)>> {
         let file = scratch.join(name.replace('/', "."));
-        let Some(version) = self.get(name, &file, MAX_ENVELOPE)? else {
-            return Ok(None);
-        };
+        let version = self.get(name, &file, MAX_ENVELOPE)?;
+        Ok(version.map(|version| (self.opened(&file, what), version)))
+    }
+
+    fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str) -> Res<T> {
         if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
             return Err(format!("{what} is no signed release"));
         }
-        let envelope: Envelope = files::read(&file)?;
+        let envelope: Envelope = files::read(file)?;
         if !verifies(&self.key, &envelope.body, &envelope.signature) {
             return Err(format!("{what} is not signed by the publisher"));
         }
-        let value = serde_json::from_str(&envelope.body).at(what)?;
-        Ok(Some((value, version)))
+        serde_json::from_str(&envelope.body).at(what)
     }
 
     /// The newest release of KIT, its signature checked. SCRATCH holds the download.

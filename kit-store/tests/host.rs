@@ -2744,8 +2744,10 @@ while [ $# -gt 0 ]; do case $1 in
   --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
 o=$root/$b/$k; version() { printf '"%s"' "$(cksum < "$o" | tr -d ' ')"; }
+if [ "$verb" = head-object ]; then version | sed 's/"/\\"/g; s/.*/{"ETag": "&"}/'; exit; fi
 if [ "$verb" = get-object ]; then
   [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
+  [ -s "$o" ] || { echo InvalidRange >&2; exit 254; }
   case $k in *"$MADE_RACE") late=1 ;; *) late= ;; esac
   cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version
   [ -z "$late" ] || echo >> "$o"; exit
@@ -7754,4 +7756,64 @@ fn the_unfinished_report_of_a_killed_pass_is_no_second_host() {
     host.ship("echo release 2");
     host.pass();
     assert_eq!(host.start(), "release 2");
+}
+
+/// A publisher with the old key and the old file, whose reads of one object fail.
+#[test]
+fn a_failed_read_of_a_new_key_or_of_the_head_stops_a_call_of_the_publisher() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let head = host.dir.join("channel/head.json");
+    let closed = |path: &Path, mode: u32| {
+        fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    // The next head would replace one that the publisher has not read.
+    fleet.publish("freeze", &["a doubt"]);
+    let good = fs::read(&head).unwrap();
+    closed(&head, 0);
+    let out = fleet.call("lift", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    closed(&head, 0o600);
+    assert_eq!(fs::read(&head).unwrap(), good, "{out:?}");
+    fs::copy(host.dir.join("channel.json"), host.dir.join("copy.json")).unwrap();
+    fleet.rotate("key", "next", &[]);
+    let good = fs::read(&head).unwrap();
+    let keys = host.dir.join("channel/keys");
+    closed(&keys, 0);
+    let words = ["advance", &host.path("copy.json"), &host.path("key")];
+    let out = host.command().args(words).output().unwrap();
+    closed(&keys, 0o700);
+    assert_eq!(fs::read(&head).unwrap(), good, "{out:?}");
+    assert!(text(&out.stderr).contains("Permission denied"), "{out:?}");
+}
+
+/// S3 refuses a range of an object that holds nothing.
+#[test]
+fn an_empty_object_in_the_place_of_a_new_key_or_of_the_head_counts_for_nothing() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    let old = json_at(&host.dir.join("channel.json"))["key"].clone();
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    let sign = || {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", "none").env("MADE_RACE", "none");
+        let words = ["sign", &host.path("channel.json"), &host.path("key")];
+        let out = command.args(words).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    sign();
+    let place = root.join("made/channel");
+    let key = place.join(format!("keys/{}.json", old.as_str().unwrap()));
+    fs::create_dir(place.join("keys")).unwrap();
+    for empty in [key, place.join("head.json")] {
+        fs::write(&empty, "").unwrap();
+        sign();
+    }
+    assert_eq!(body(&place.join("head.json"))["serial"], 3);
 }

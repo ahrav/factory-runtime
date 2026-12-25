@@ -325,13 +325,26 @@ pub fn seen(top: &Top, config: &Config) -> Res<u64> {
 }
 
 pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
-    let seen = channel.signed::<Head>(HEAD, "the channel's head", scratch)?;
-    match &seen {
-        Some((head, _)) if head.source != channel.source => {
-            Err(format!("the channel's head was signed for {}", head.source))
-        }
-        _ => Ok(seen),
+    match shown(channel, scratch)? {
+        Some((head, version)) => Ok(Some((head?, version))),
+        None => Ok(None),
     }
+}
+
+/// The outer result reports retrieval errors. When the inner result is `Err`, `over` still uses the accompanying version
+/// for `When::Still`.
+fn shown(channel: &Channel, scratch: &Path) -> Res<Option<(Res<Head>, String)>> {
+    let seen = channel.seen::<Head>(HEAD, "the channel's head", scratch)?;
+    let of_this = |head: Head| match head.source == channel.source {
+        true => Ok(head),
+        false => Err(format!("the channel's head was signed for {}", head.source)),
+    };
+    Ok(seen.map(|(head, version)| (head.and_then(of_this), version)))
+}
+
+fn over(shown: &Option<(Res<Head>, String)>) -> When {
+    let version = shown.as_ref().map(|(_, version)| version.clone());
+    version.map_or(When::Absent, When::Still)
 }
 
 // If a channel writer restores an older head, the publisher uses its saved head as the signing baseline.
@@ -367,13 +380,13 @@ fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
+    let shown = shown(channel, scratch)?;
     crate::rotate::stands(channel, scratch)?;
     let own = saved(channel, key)?;
-    let shown = read(channel, scratch);
-    let when = When::over(&shown);
+    let when = over(&shown);
     let shown = match shown {
-        Err(why) if own.is_none() => return Err(why),
-        shown => shown.ok().flatten().map(|(head, _)| head),
+        Some((Err(why), _)) if own.is_none() => return Err(why),
+        shown => shown.and_then(|(head, _)| head.ok()),
     };
     let head = own.into_iter().chain(shown).max_by_key(|head| head.serial);
     Ok((head, when))
@@ -390,15 +403,15 @@ pub fn handed(
 ) -> Res<(Option<Head>, When)> {
     let [(old, key), (new, new_key)] = keys;
     let (by_new, by_old) = (saved(new, new_key)?, saved(old, key)?);
-    let mut shown = read(new, scratch);
-    let changed = shown.is_ok();
+    let mut seen = shown(new, scratch)?;
+    let changed = !matches!(seen, Some((Err(_), _)));
     if !changed {
-        shown = read(old, scratch);
+        seen = shown(old, scratch)?;
     }
-    let over = When::over(&shown);
-    let shown = match shown {
-        Err(why) if by_new.is_none() && by_old.is_none() => return Err(why),
-        shown => shown.ok().flatten().map(|(head, _)| head),
+    let over = over(&seen);
+    let shown = match seen {
+        Some((Err(why), _)) if by_new.is_none() && by_old.is_none() => return Err(why),
+        seen => seen.and_then(|(head, _)| head.ok()),
     };
     let all = [by_new.clone(), by_old.clone(), shown.clone()];
     let serials = all.iter().flatten().map(|head| head.serial);
