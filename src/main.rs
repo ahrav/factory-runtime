@@ -134,8 +134,9 @@ const USAGE: &str = "usage:
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
-server holds the namespace already, since no command creates one. The two options of worker
-and of answer go in either order, ahead of the optional one.
+server holds the namespace already, since no command creates one. The two options of worker,
+of answer and of record go in either order, as --request and --to of transfer do, ahead of
+the optional one and of --expect.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
@@ -301,10 +302,15 @@ async fn commands(args: &[&str]) -> Result<ExitCode, String> {
             | ["answer", "--as", name, "--request", id, "--authority", _],
             Some(n),
         ) => answer(id, name, Some(n)).await,
-        (["transfer", "--request", id, "--to", name, "--expect", _], Some(n)) => {
-            transfer(id, name, n).await
-        }
-        (["record", "--request", id, "--out", out], _) => record(id, Path::new(out)).await,
+        (
+            ["transfer", "--request", id, "--to", name, "--expect", _]
+            | ["transfer", "--to", name, "--request", id, "--expect", _],
+            Some(n),
+        ) => transfer(id, name, n).await,
+        (
+            ["record", "--request", id, "--out", out] | ["record", "--out", out, "--request", id],
+            _,
+        ) => record(id, Path::new(out)).await,
         (["export", "--request", id, "--to", to], _) => export(id, Path::new(to)).await,
         (["resume", "--from", dir], _) => resume(Path::new(dir)).await,
         (["allocate", "--file", file, "--expect", _], Some(n)) => {

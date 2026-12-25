@@ -43,8 +43,9 @@ const USAGE: &str = "usage:
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
-server holds the namespace already, since no command creates one. The two options of worker
-and of answer go in either order, ahead of the optional one.
+server holds the namespace already, since no command creates one. The two options of worker,
+of answer and of record go in either order, as --request and --to of transfer do, ahead of
+the optional one and of --expect.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
@@ -889,20 +890,43 @@ fn the_version_is_told_ahead_of_the_runtimes_start() {
     assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
 }
 
-/// The two options of `worker` and of `answer` are taken in either order, and `updates` with its
+/// The two options of `worker`, of `answer` and of `record` are taken in either order, as
+/// `--request` and `--to` of `transfer` are ahead of `--expect`, and `updates` with its
 /// option, of every kind of character that an id holds, or without: each command goes on
 /// to the connection, which the unset address ends at status 1. Rejects a command that takes
 /// the options in the usage's order alone, which ends at status 2, and a prefix's rule narrower
 /// than an id's.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 8] = [
+    let cases: [&[&str]; 12] = [
         &["updates"],
         &["updates", "--prefix", "_North-1"],
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
         &["answer", "--as", "ada", "--request", "an-id"],
+        // A file's name with a dot and a holder's with a blank are no ids: an order that hands
+        // either to `--request` is refused ahead of the connection.
+        &["record", "--request", "an-id", "--out", "r.json"],
+        &["record", "--out", "r.json", "--request", "an-id"],
+        &[
+            "transfer",
+            "--request",
+            "an-id",
+            "--to",
+            "kai b",
+            "--expect",
+            "1",
+        ],
+        &[
+            "transfer",
+            "--to",
+            "kai b",
+            "--request",
+            "an-id",
+            "--expect",
+            "1",
+        ],
         &[
             "answer",
             "--request",
@@ -930,6 +954,38 @@ fn the_options_of_a_command_are_taken_in_either_order() {
             stderr, "factory-runtime: TEMPORAL_ADDRESS is unset, empty or not Unicode\n",
             "{args:?}"
         );
+    }
+    // Each option of `record` and of `transfer` binds its own value in either order: the id that
+    // is none is named as `--request`'s. Rejects an order that swaps the two values.
+    let cases: [&[&str]; 4] = [
+        &["record", "--request", "an id", "--out", "an-id"],
+        &["record", "--out", "an-id", "--request", "an id"],
+        &[
+            "transfer",
+            "--request",
+            "an id",
+            "--to",
+            "kai",
+            "--expect",
+            "1",
+        ],
+        &[
+            "transfer",
+            "--to",
+            "kai",
+            "--request",
+            "an id",
+            "--expect",
+            "1",
+        ],
+    ];
+    for args in cases {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let told =
+            "factory-runtime: --request: field `id`: expected ASCII letters, digits, - and _ \
+                    alone, found \"an id\"\n";
+        assert_eq!(String::from_utf8_lossy(&output.stderr), told, "{args:?}");
     }
     // Each option of `worker` binds its own value in either order, with `--holders` behind them
     // or without: the empty command is named by its option ahead of the connection and the
