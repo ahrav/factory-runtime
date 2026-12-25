@@ -31,7 +31,9 @@ the `campaign` program built, and a program that says how a session ended.
 3. Run `kill.sh JOB campaign worker`. It waits for a worker of the campaign to be at its task and
    kills the driver. The next ask starts another one.
 4. When `tickets/<n>-<revision>/ready` stands, push that branch from `JOB/published.git` to the code host
-   and land it by the repository's own rules. The next ask reads the landing and returns it.
+   and land it by the repository's own rules, with its head kept as it is: more commits may stand on it. The
+   next ask reads the landing and returns it. `land-by` beside `ready` holds the time until which the
+   landing counts. Behind it the piece is a stop of the plan, and the rest goes on.
 5. When `keep.sh` ends, run `cargo run --example planned-job-proof -- JOB`.
 
 ## What holds it
@@ -39,13 +41,14 @@ the `campaign` program built, and a program that says how a session ended.
 - **The bill.** The driver reads the meter ahead of each session and every five minutes during one,
   and ends at the limit. `agent.sh` reads it ahead of each agent, also of a seat and a worker. `state` then
   reads `stopped`, so the runtime starts no driver. An amount is the client's price for a reply, which
-  can differ from the provider's bill.
+  can differ from the provider's bill. A ticket's session has no driver over it, so `ticket.sh` reads
+  the meter for it, as often, and ends it at the limit or at `STEP_SECONDS`.
 - **A stop of a provider.** The plugin's `hold.sh` stands in front of every agent. The work of a
   session that its provider ended is held for every later session, seat and model. Only an end that
   the settings' `ENDED` calls `transient` goes on, in the same session.
 - **The box.** An agent sees an empty home and no credential of the code host. It can write the
   job's directory but for the settings, the authority, the request, the meter and the runtime's
-  records. It reaches the network, since its model is there.
+  records. It reaches the network, since its model is there. `HIDE` empties further directories.
 - **Drivers that add nothing.** Behind three starts with no new event `state` reads `stopped`.
 
 ## What the check cannot show

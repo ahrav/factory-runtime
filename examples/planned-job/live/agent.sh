@@ -9,8 +9,8 @@
 # same work gets no further session. A session starts only while the spend is below the limit.
 #
 # The session runs in a box: the login's home and /run/user are empty but for the settings' READ
-# and WRITE, so an agent holds no credential of the code host; the job's authority, settings,
-# programs and meter are read-only. Its record is the directory sessions/<time>-<role>-<pid>: what it was
+# and WRITE, and the directories of HIDE are empty, so an agent holds no credential of the code host and
+# sees no other work of the host; the job's authority, settings, programs and meter are read-only. Its record is the directory sessions/<time>-<role>-<pid>: what it was
 # asked (start.json), the client's record of each reply (*.jsonl), and how it ended (end.json). The
 # client's own error stands at the end of the output, where hold.sh reads it.
 set -eu
@@ -65,6 +65,7 @@ box() {
     set -- --bind "$job" "$job" "$@"
     for path in $WRITE; do set -- --bind "$path" "$path" "$@"; done
     for path in $READ "$here"; do set -- --ro-bind "$path" "$path" "$@"; done
+    for path in ${HIDE:-}; do set -- --tmpfs "$path" "$@"; done
     login=$(readlink -f "$(getent passwd "$(id -u)" | cut -d: -f6)")
     bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /run/user --tmpfs "$login" \
         --setenv JOB_BOX 1 --setenv PI_CODING_AGENT_DIR "$job/client" --chdir "$PWD" --die-with-parent "$@"

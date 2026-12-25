@@ -1,5 +1,6 @@
-//! The meter and the agent's start of a live job, `examples/planned-job/live`: `spent.sh` and
-//! `agent.sh` over a job of made records, with a made client, a made hold and a made reader of ends.
+//! The meter, the agent's start and the ticket's return of a live job, `examples/planned-job/live`:
+//! `spent.sh`, `agent.sh` and `ticket.sh` over a job of made records, with a made client, a made hold, a
+//! made reader of ends and a made plan.
 //! Every expected word and amount is written here by hand.
 
 mod common;
@@ -11,15 +12,18 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The client: it takes the next line of the file `script`, which is the word its reply ends with, and
-/// writes one reply of 0.50 USD into its session's directory. It keeps its words in `asked`.
+/// writes one reply of 0.50 USD into its session's directory. It keeps its words in `asked`. At the word
+/// `dear` its reply costs 5 USD, and it goes on for a minute.
 const CLIENT: &str = r#"#!/bin/sh
 top=$(dirname "$0")
 echo "$*" >>"$top/asked"
 while [ "$1" != --session-dir ]; do shift; done
 end=$(sed -n 1p "$top/script"); sed -i 1d "$top/script"
-[ "$end" = fine ] && error=null || error="\"$end\""
-printf '{"type":"message","message":{"role":"assistant","errorMessage":%s,"usage":{"input":1,"cost":{"total":0.5}}}}\n' \
-    "$error" >>"$2/made.jsonl"
+case $end in fine | dear) error=null ;; *) error="\"$end\"" ;; esac
+[ "$end" = dear ] && usd=5 || usd=0.5
+printf '{"type":"message","message":{"role":"assistant","errorMessage":%s,"usage":{"input":1,"cost":{"total":%s}}}}\n' \
+    "$error" "$usd" >>"$2/made.jsonl"
+[ "$end" != dear ] || sleep 60
 "#;
 
 /// The hold: it runs its command. The reader of ends takes the last line that is not blank as the word.
@@ -181,4 +185,141 @@ fn no_session_starts_at_the_limit() {
     let done = job.run("agent.sh", &["step"]);
     assert_eq!(done.status.code(), Some(75));
     assert_eq!(job.read("asked").lines().count(), 1);
+}
+
+fn git(dir: &Path, words: &[&str]) -> String {
+    let done = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=made",
+            "-c",
+            "user.email=made@example.invalid",
+        ])
+        .args(words)
+        .output()
+        .expect("git starts");
+    assert!(done.status.success(), "{words:?}: {done:?}");
+    String::from_utf8_lossy(&done.stdout).trim().to_string()
+}
+
+impl Job {
+    /// A job whose plan has the piece `piece` out as the ticket 7 at revision 2. The plan's program keeps
+    /// the last event it was given as `applied`.
+    fn with_ticket() -> Job {
+        let job = Job::new();
+        let repo = job.top.join("repo");
+        for dir in ["nodes", "slices", "tickets"] {
+            fs::create_dir_all(repo.join("planning").join(dir)).expect("a directory of the plan");
+        }
+        fs::create_dir(job.top.join("tickets")).expect("the tickets of the job");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(
+            &repo,
+            &[
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "Start the repository",
+            ],
+        );
+        git(&job.top, &["init", "-q", "--bare", "published.git"]);
+        job.write("repo/planning/nodes/piece.json", r#"{"state": "released"}"#);
+        job.write(
+            "repo/planning/slices/piece.json",
+            r#"{"revision": 2, "sent": {"kind": "ticket", "ref": "tickets/7.md"}}"#,
+        );
+        job.write("repo/planning/tickets/7.md", "Repair it.\n");
+        job.write(
+            "plan",
+            "#!/bin/sh\ncp \"$3\" \"$(dirname \"$0\")/applied\"\n",
+        );
+        let at = job.top.display();
+        let commit = git(&repo, &["rev-parse", "HEAD"]);
+        let settings = job.read("settings")
+            + &format!(
+                "REPOSITORY={at}/repo\nCOMMIT={commit}\nLANDS_ON=main\nLANDED_CHECK=true\nLANDING_SECONDS=60\nSTEP_SECONDS=600\n\
+                 PLAN='sh {at}/plan'\nAGENT_PATH=\"$PATH\"\nAGENT_ENV='JOB_BOX=1'\nLOOK_SECONDS=1\nSPENT_SECONDS=0\nGRACE_SECONDS=1\n"
+            );
+        job.write("settings", &settings);
+        job
+    }
+
+    fn ticket(&self) -> String {
+        let done = self.run("ticket.sh", &[]);
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8_lossy(&done.stdout).to_string()
+    }
+}
+
+/// A built branch that has not landed is waited for until its time, and then its piece is a stop of the
+/// plan with the branch in its reason. Rejects a clock that ends the job and leaves the plan waiting.
+#[test]
+fn a_ticket_that_does_not_land_in_time_becomes_a_stop_of_the_plan() {
+    let job = Job::with_ticket();
+    job.write("script", "fine\n");
+    let dir = job.top.join("tickets/7-2");
+    fs::create_dir(&dir).expect("the ticket's directory");
+    let (repo, clone) = (job.top.join("repo"), dir.join("repo"));
+    git(&repo, &["clone", "-q", ".", &clone.to_string_lossy()]);
+    git(&clone, &["checkout", "-q", "-b", "campaign/ticket-7-2"]);
+    git(
+        &clone,
+        &["commit", "-q", "--allow-empty", "-m", "Repair it"],
+    );
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    job.write("tickets/7-2/ready", &format!("{head}\n"));
+    job.write("tickets/7-2/land-by", "2999-01-01T00:00:00Z\n");
+    job.ticket();
+    assert_eq!(job.read("applied"), "");
+
+    job.write("tickets/7-2/land-by", "2026-12-25T00:00:00Z\n");
+    job.ticket();
+    let event = read_json(&job.top.join("applied"));
+    assert_eq!(
+        (&event["type"], &event["node"]),
+        (&"stopped".into(), &"piece".into())
+    );
+    assert_eq!(
+        event["reason"],
+        format!("campaign/ticket-7-2 at {head} did not land on main by 2026-12-25T00:00:00Z.")
+    );
+    assert!(event["needs"]
+        .as_str()
+        .is_some_and(|needs| !needs.is_empty()));
+
+    // A head that landed ahead of the reading counts, also behind its time.
+    fs::remove_file(job.top.join("applied")).expect("the event");
+    git(&repo, &["fetch", "-q", &clone.to_string_lossy(), &head]);
+    git(&repo, &["merge", "-q", "--ff-only", &head]);
+    fs::create_dir(repo.join("planning/scope")).expect("the scopes");
+    job.write(
+        "repo/planning/scope/root.json",
+        r#"{"node": "root", "closure": [], "disciplines": {}}"#,
+    );
+    job.ticket();
+    let event = read_json(&job.top.join("applied"));
+    assert_eq!(
+        (&event["type"], &event["commit"]),
+        (&"result".into(), &head.into())
+    );
+}
+
+/// No driver watches a ticket's session, so ticket.sh reads the meter for it: 3 USD with 2 in reserve let
+/// it start, and its reply of 5 reaches the limit of 10. Rejects a session that runs past the limit.
+#[test]
+fn a_tickets_session_ends_once_the_spend_reaches_the_limit() {
+    let job = Job::with_ticket();
+    job.session("a", &reply("3"));
+    job.write("script", "dear\n");
+    let begun = std::time::Instant::now();
+    let said = job.ticket();
+    assert!(said.contains("its session ended at status 124"), "{said}");
+    assert!(begun.elapsed().as_secs() < 40, "{:?}", begun.elapsed());
+    assert!(job
+        .read("tickets/7-2/build.log")
+        .ends_with("the session was ended: the spend reached the limit or cannot be read\n"));
+    assert!(!job.top.join("tickets/7-2/ready").exists());
 }

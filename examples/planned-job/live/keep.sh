@@ -10,8 +10,10 @@
 # duty's owner at once. It starts no driver: the applier alone does. Beside each ask it runs ticket.sh,
 # for the plan's pieces that are out as tickets.
 #
-# It ends at 0 where the plan is closed, at 3 where only stops are left, the spend reached its limit, or
-# a ticket did not land within LANDING_SECONDS, and at 1 behind three failed asks in a row.
+# It ends at 0 where the plan is closed, at 3 where only stops are left or the spend reached its limit, and
+# at 1 behind three failed asks in a row. A ticket's own time is ticket.sh's to hold: a landing that
+# does not come becomes a stop of the plan. Where the plan waits longer than its two sessions and
+# LANDING_SECONDS can take, this ends at 3 as well.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 job=$(cd "$1" && pwd -P)
@@ -52,7 +54,7 @@ while :; do
         none:stopped | none:stuck) exit 3 ;;
         none:wait)
             waiting=${waiting:-$(date +%s)}
-            [ $(($(date +%s) - waiting)) -lt "$LANDING_SECONDS" ] || { say "a ticket did not land in time"; exit 3; }
+            [ $(($(date +%s) - waiting)) -lt $((LANDING_SECONDS + 3 * STEP_SECONDS)) ] || { say "the plan waited too long for a ticket"; exit 3; }
             ;;
         *) waiting= ;;
         esac

@@ -39,14 +39,16 @@ SEAT_SECONDS=900
 STEP_SECONDS=14400
 
 # What the agents reach: the PATH, the variables they get beside it, and the files and directories
-# of the login's home and of /run/user that stand in their box. Everything else there is empty.
+# of the login's home and of /run/user that stand in their box. Everything else there is empty, and so
+# is each directory of HIDE, such as the tree of another job on the host.
 AGENT_PATH=/tools/bin:/usr/bin:/bin
 AGENT_ENV='LANG=C.UTF-8'
 READ='/tools /home/me/.rustup'
 WRITE=''
+HIDE=''
 
 # The ticket: the branch on which its landing is read, the check that the landed commit passes, and
-# how long the clock waits for a landing while nothing else is left.
+# how long the built branch has to land before its piece becomes a stop of the plan.
 LANDS_ON=main
 LANDED_CHECK='cargo test --offline --locked'
 LANDING_SECONDS=86400
