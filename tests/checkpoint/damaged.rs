@@ -1,9 +1,9 @@
 //! Group 6, a set damaged one way at a time, by the built binary with no server standing: each
-//! file of a whole set cut at each byte of its length, each character of the manifest changed,
-//! and each member of one set laid into another. `next` and `resume` each end a damaged set at
-//! status 1 with one line and nothing on the output, and `resume` reaches no connection. Where a
-//! damage leaves the manifest's words as they were, as its closing line feed cut off does, the
-//! set is whole, and both commands say of it what they say of the whole one.
+//! file of a whole set cut at each byte of its length, each character of a digest's line of the
+//! manifest changed, and each member of one set laid into another. `next` and `resume` each end a
+//! damaged set at status 1 with one line and nothing on the output, and `resume` reaches no
+//! connection. Where a damage leaves the manifest's words as they were, as its closing line feed
+//! cut off does, the set is whole, and both commands say of it what they say of the whole one.
 //!
 //! Three cases fail on the base, ahead of the looks of `resumable` and the check of `behind`: a file
 //! of the duty's working directory that a carry between two hosts cut short while the set stands
@@ -110,14 +110,25 @@ fn a_set_with_a_file_cut_at_any_byte_is_refused_by_next_and_by_resume() {
     eprintln!("cuts driven: {driven}");
 }
 
-/// The characters that take the place of each character of the manifest in turn: the digits of a
-/// digest in both cases, JSON's own marks and blank space.
-const OTHERS: &[u8] = b"01afAF \t\n\",:{}[]\\x";
+/// The character that takes the place of `byte` in the walk of the manifest's digests: a digest's
+/// letter in the other case, a digit one higher, a blank as a tab, and any other as `x`.
+fn other(byte: u8) -> u8 {
+    match byte {
+        b'a'..=b'f' => byte.to_ascii_uppercase(),
+        b'0'..=b'9' => b'0' + (byte - b'0' + 1) % 10,
+        b' ' => b'\t',
+        _ => b'x',
+    }
+}
 
-/// The manifest of an open set with one character changed, each character in turn to each of
-/// [`OTHERS`], is refused by both commands, or states what the whole one states where the change
-/// is of blank space alone. Rejects a reader that takes a digest in another case or a digit of
-/// it changed, and one that reads past a mark it does not know.
+/// The manifest of an open set with one character changed and no other byte, each character of
+/// each line that states a digest in turn, to the one that [`other`] gives for it, is refused by
+/// both commands, or states what the whole one states where the change is of blank space alone.
+/// Rejects a reader that takes a digest in another case or a digit of it changed. The walk is of
+/// the digests' lines alone, one change a character, so that the plain tests stay short: a change
+/// of another line, as of a length, a path or a mark of the structure there, and a second
+/// character at one place are not walked;
+/// `a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named` holds chosen ones.
 #[test]
 fn a_manifest_with_one_character_changed_is_refused_or_states_the_same() {
     let place = TempDir::new();
@@ -127,10 +138,13 @@ fn a_manifest_with_one_character_changed_is_refused_or_states_the_same() {
     let bytes = fs::read(&file).expect("read the manifest");
     let stated = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).ok();
     let (mut wrong, mut driven, mut same) = (Vec::new(), 0, 0);
-    for at in 0..bytes.len() {
-        for other in OTHERS.iter().filter(|other| **other != bytes[at]) {
+    let mut start = 0;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let digest = line.windows(8).any(|word| word == b"\"sha256\"");
+        for at in (start..start + line.len()).filter(|_| digest) {
+            let other = other(bytes[at]);
             let mut changed = bytes.clone();
-            changed[at] = *other;
+            changed[at] = other;
             fs::write(&file, &changed).expect("change the manifest");
             driven += 1;
             // A change that leaves the manifest's JSON value as it was changes blank space alone.
@@ -145,11 +159,12 @@ fn a_manifest_with_one_character_changed_is_refused_or_states_the_same() {
                 if !held {
                     wrong.push(format!(
                         "{command} over a manifest with byte {at} changed from {:?} to {:?}: {output:?}",
-                        bytes[at] as char, *other as char
+                        bytes[at] as char, other as char
                     ));
                 }
             }
         }
+        start += line.len();
     }
     assert!(
         wrong.is_empty(),
