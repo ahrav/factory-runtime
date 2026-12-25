@@ -21,6 +21,8 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+# It has `git config` read another file than the clone's, and a partial clone would not show as one.
+unset GIT_CONFIG
 # Exported by the reader, or by a shell that exports each name it sets, one of these would hand a
 # whole file or a cell of one to each program, and none would start.
 set +a

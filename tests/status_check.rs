@@ -182,6 +182,8 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
+    /// It names an empty file for `git config` to read alone, and the check still reads the clone's
+    /// own configuration.
     /// It exports the names that the two scripts give a file's text or a part of it, and no program
     /// is handed that: the system bounds one string of an environment below the bound of a file. In
     /// one run of three the shell exports each name that the script sets as well.
@@ -204,6 +206,7 @@ impl World {
             println!("under {shell}, {path}: {arguments:?}");
             let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
+                .env("GIT_CONFIG", "/dev/null")
                 .envs(names.split(' ').map(|name| (name, "exported")))
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
