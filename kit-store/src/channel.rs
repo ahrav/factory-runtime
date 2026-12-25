@@ -452,6 +452,7 @@ impl Channel {
         let when = When::over(&latest);
         let latest = latest?.map(|(parcel, _)| parcel);
         let frozen = head.as_ref().and_then(|head| head.frozen.clone());
+        let named = head.as_ref().is_none_or(|h| h.kits.contains_key(kit));
         let row = head.as_mut().map(|head| {
             // A kit that the head does not name yet stands at its newest release.
             let stands = latest.as_ref().map(|p| Named::of(&p.release));
@@ -479,6 +480,10 @@ impl Channel {
         if let (Some(last), Some(parcel)) = (&last, &newest) {
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
             if same && !stopped && holds.is_subset(&parcel.holds) {
+                // A host takes a kit only where the signed head names it.
+                if let Some(head) = head.as_mut().filter(|_| !named) {
+                    head::sign(self, key, head, over, scratch)?;
+                }
                 return Ok((last.clone(), false));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {

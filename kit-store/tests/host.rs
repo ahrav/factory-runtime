@@ -5552,3 +5552,26 @@ fn a_numbered_release_is_taken_under_the_number_that_the_head_names_alone() {
         "{said}"
     );
 }
+
+#[test]
+fn the_same_tree_again_names_its_kit_in_a_head_that_lacks_it() {
+    let fleet = Fleet { host: Host::bare() };
+    let ship = || fleet.ship_text("#!/bin/sh\necho release one\n", &[]);
+    ship();
+    // No call has named the kit to this head.
+    fleet.publish("sign", &[]);
+    fleet.add(1, "channel.json");
+    assert!(fleet.pass(1).contains("no release has arrived yet"));
+    assert!(ship().contains("release 1 already the newest"));
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("c1 tool: runs release 1, the newest"),
+        "{said}"
+    );
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(head["serial"], 2);
+    // Nothing is left to sign for the third call.
+    ship();
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(head["serial"], 2);
+}
