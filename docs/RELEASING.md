@@ -232,13 +232,19 @@ no clock. `--platform` is the reader's target, spelled as "The records" gives a 
 and is compared byte for byte with the `platform` of the row of each kind asked for; with no kind
 it is compared with no record, and a line `platform:` says so. The check reads the repository that
 git names for the reader's directory, as the reader's git is configured, and takes no replacement
-object. A full ref name, one that begins with `refs/`, is read exactly, and a short one as the
+object. No program that it starts finds a table, a record or a cell of one in its environment, also
+under a shell that exports each name it sets. A full ref name, one that begins with `refs/`, is read
+exactly, and a short one as the
 remote-tracking branch of that name alone, `origin/main` as `refs/remotes/origin/main`. No check
 runs in a clone that git calls shallow, also where the fetched history is the whole
 history: a shallow clone's history ends at the commits that were fetched, and the commit at that
 end would read as each file's landing. The check ends at status 2, and
 `git fetch --unshallow` makes the clone full. Git older than 2.15 does not say whether a clone is
-shallow, and the check ends at status 2 there as well. So it does where the clone's grafts file, the
+shallow, and the check ends at status 2 there as well. No check runs in a partial clone either, one
+whose configuration names a remote that promises its objects: git would fetch what the clone lacks and
+write it there, or, with that remote out of reach, a table that stands would read as `missing`. The
+check ends at status 2, and a new clone made with no `--filter` is not partial. It ends at status 2 as
+well where the clone's grafts file, the
 one that `git rev-parse --git-path info/grafts` names, holds a line: a graft gives a commit other
 parents, and a landing would be read along them.
 The check prints, each instant as the committer's date

@@ -182,9 +182,9 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
-    /// It exports the names that the two scripts give a file's text, and no program is handed that
-    /// text: the system bounds one string of an environment below the bound of a file. In one run of
-    /// three of the maintainers' check the shell exports each name that the script sets as well.
+    /// It exports the names that the two scripts give a file's text or a part of it, and no program
+    /// is handed that: the system bounds one string of an environment below the bound of a file. In
+    /// one run of three the shell exports each name that the script sets as well.
     /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
@@ -197,16 +197,18 @@ impl World {
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
         let shells = SHELLS.iter().filter(|(shell, _)| stands(shell));
         let paths = ["LITERAL", "GLOB", "ICASE"];
+        let names = "text main table records record found failures issues limits state skip file \
+                     stated_commit made_at made_on stated_failure";
         let mut printed = Vec::new();
         for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
             println!("under {shell}, {path}: {arguments:?}");
             let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
-                .envs(["text", "main", "record"].map(|name| (name, "exported")))
+                .envs(names.split(' ').map(|name| (name, "exported")))
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
                 .args(*options)
-                .args((script == "release/withdrawals.sh" && path == "ICASE").then_some("-a"))
+                .args((path == "ICASE").then_some("-a"))
                 .arg(tree().join(script))
                 .args(arguments)
                 .output()
@@ -1423,6 +1425,36 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
     }
 }
 
+/// A cell of a row is a part of a file, up to the file's bound, and the system bounds one string of
+/// an environment at 131072 bytes on Linux. By hand, for a cell of 200000 bytes in the place of a
+/// row's issues, of a record's platform, commit and file: the first two state no fault, the others
+/// name no commit and no record of the kind, and the check of the next kind goes on. No program is
+/// handed the cell, though the caller exports each name that holds it.
+#[test]
+fn a_long_cell_of_a_row_keeps_no_program_from_its_start() {
+    let long = "7".repeat(200_000);
+    let world = World::new();
+    let (pin, current) = (world.pin.as_str(), world.current());
+    world.table(&[world.release("current", &long)], ANYONE);
+    world.holds("issues", &[], &["local checks"], 0, &current);
+    let sound = format!("local checks\t0.1.0\t{pin}\tLinux aarch64\tchecks.md");
+    let platform = sound.replace("Linux aarch64", &long);
+    let commit = sound.replace(pin, &long);
+    let file = format!("recovery\t0.1.0\t{pin}\tLinux aarch64\t{long}\n{sound}");
+    let kinds = ["recovery", "local checks"];
+    let missing = "result: missing. It grants no use.";
+    for (case, rows, kinds, status, result) in [
+        ("platform", platform, &kinds[1..], 0, current.as_str()),
+        ("commit", commit, &kinds[1..], 1, missing),
+        ("file", file, &kinds[..], 1, missing),
+    ] {
+        let records = format!("{RECORDS}\n{rows}\n");
+        world.write("release/evidence/v0.1.0/records.tsv", &records);
+        world.land(ANYONE);
+        world.holds(case, &[], kinds, status, result);
+    }
+}
+
 /// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
 /// not hold. By hand: a NUL and three backquotes are no fence in the record, so the heading
 /// `Commands` behind them stands, with `./check.sh` at status 1 under it; without the byte they
@@ -1478,6 +1510,41 @@ fn a_shallow_clone_runs_no_check() {
         shallow.git(ANYONE, &["fetch", "-q", "--unshallow"]);
         shallow.holds(depth, &[], &kinds[2..], 0, &world.current());
     }
+}
+
+/// In a partial clone git fetches each object that it reads and the clone lacks, and writes it there;
+/// with the remote out of reach, a table that stands at the view reads as `missing`. By hand: no
+/// check runs in one, whether the remote's own key or the older one of the repository names what
+/// promises its objects, one line says why, and the clone gains no object. A full clone reads.
+#[test]
+fn a_partial_clone_runs_no_check() {
+    let world = World::new();
+    world.git(ANYONE, &["config", "uploadpack.allowFilter", "true"]);
+    let source = format!("file://{}", world.dir.path().display());
+    let clone = |options: &[&str]| {
+        let (dir, pin) = (TempDir::new(), world.pin.clone());
+        let clone = World { dir, pin };
+        let call = [&["clone", "-q"], options, &[&source, "."]].concat();
+        clone.git(ANYONE, &call);
+        clone
+    };
+    let partial = clone(&["--no-checkout", "--filter=blob:none"]);
+    let objects = || partial.git(ANYONE, &["count-objects", "-v"]);
+    let (held, kinds) = (objects(), ["0.1.0", &world.pin, "local checks"]);
+    let due = "status.sh: this clone is partial, and the check reads a full one\n";
+    for (key, value) in [
+        ("remote.origin.url", source.as_str()),
+        ("extensions.partialclone", "origin"),
+        ("remote.origin.promisor", "false"),
+        ("remote.origin.url", "none"),
+    ] {
+        partial.git(ANYONE, &["config", key, value]);
+        for (output, errors) in partial.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{key}");
+        }
+        assert_eq!(objects(), held, "{key}: the clone gains no object");
+    }
+    clone(&[]).holds("a full clone", &[], &kinds[2..], 0, &world.current());
 }
 
 /// A graft gives a commit other parents than its own, and git walks them: with the view grafted to
