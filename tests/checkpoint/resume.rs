@@ -1610,7 +1610,7 @@ fn the_read_in_holds_what_a_resume_writes() {
 }
 
 /// Runs `resume` on `dir` with both connection variables unset.
-fn resume(dir: &Path) -> Output {
+pub(super) fn resume(dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
         .args(["resume", "--from"])
         .arg(dir)
@@ -1622,7 +1622,7 @@ fn resume(dir: &Path) -> Output {
 
 /// The checkpoint of `text` with `copies`, its request and files in the directory `updates` of
 /// `place` in the place of `/updates`.
-fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
+pub(super) fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
     let moved = |text: &str| text.replace("/updates/", &format!("{}/", place.path().display()));
     let copies: Vec<_> = copies.iter().map(|(p, c, t)| (moved(p), *c, *t)).collect();
     let copies: Vec<_> = copies

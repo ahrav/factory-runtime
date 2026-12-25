@@ -95,8 +95,14 @@
 //!
 //! Group 5, the resume with no server, in `checkpoint/resume.rs`: the texts that a resume writes,
 //! its results, its refusals by the caller's files, and the two forms of an update's input.
+//!
+//! Group 6, a set damaged one way at a time, in `checkpoint/damaged.rs`: each file cut at each
+//! byte, each character of the manifest changed, and each member of another set of the duty laid
+//! in, under `next` and `resume`.
 
 mod common;
+#[path = "checkpoint/damaged.rs"]
+mod damaged;
 #[path = "checkpoint/resume.rs"]
 mod resume;
 
