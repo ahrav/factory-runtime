@@ -2078,9 +2078,8 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
 
 Hosted CI runs all of this on Linux arm64 for a commit of `main`, and a second time on amd64
 (`.github/workflows/checks.yml`). Of several commits of `main` that wait, the newest gets the run. A pull
-request gets the one job `checks`, on arm64. It runs the plain checks for each change, and the stack's cases,
-the walks and the kit store's tests for a change that `.github/reach.sh` says can reach them. Both jobs build
-the package `factory-runtime` unoptimized, except for the walks. The three checks and `./check.sh cases`
+request gets the one job `checks`, on arm64, which leaves none of them out. Both jobs build the package
+`factory-runtime` unoptimized, except for the walks. The three checks and `./check.sh cases`
 are together what `./check.sh` runs: with the one word `cases` the command passes over the three plain
 checks and does the rest. `.github/merge.sh NUMBER` merges a pull request where `checks` and every other
 check on its exact head are green at that moment, and refuses any other.

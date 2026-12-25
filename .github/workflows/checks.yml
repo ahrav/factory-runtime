@@ -48,13 +48,10 @@ jobs:
           *) base=$(git merge-base HEAD origin/main) ;;
           esac
           echo "base=$base" >>"$GITHUB_OUTPUT"
-          [ "$EVENT" = pull_request ] || base=
-          .github/reach.sh "$base" | tee -a "$GITHUB_OUTPUT"
 
       - name: PostgreSQL 19 and strace
         id: postgres
         background: true
-        if: ${{ steps.change.outputs.stack == 'true' }}
         run: |
           conf=/etc/postgresql-common/createcluster.d
           sudo mkdir -p "$conf"
@@ -88,7 +85,6 @@ jobs:
 
       - name: The walks
         background: true
-        if: ${{ steps.change.outputs.walks == 'true' }}
         run: |
           nice -n 19 cargo \
             --config profile.dev.package.factory-runtime.opt-level=2 \
@@ -119,7 +115,6 @@ jobs:
 
       - name: The stack's cases
         background: true
-        if: ${{ steps.change.outputs.stack == 'true' }}
         env:
           RUST_TEST_THREADS: 8
         run: ./check.sh cases
@@ -137,7 +132,6 @@ jobs:
 
       - name: The kit store's tests
         background: true
-        if: ${{ steps.change.outputs.kit == 'true' }}
         run: nice -n 19 cargo test --workspace --all-features --locked --test host
 
       - wait-all:
