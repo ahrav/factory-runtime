@@ -66,6 +66,9 @@ pub struct State {
     /// What each join ran ahead of the release on trial, by its digest. A stop brings that tree back.
     #[serde(default)]
     pub before: BTreeMap<String, String>,
+    /// For each join on trial, `ran` records the release number and the digest of the tree the join ran.
+    #[serde(default)]
+    pub ran: BTreeMap<String, (u64, String)>,
     /// What this host saw of each release on trial.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
@@ -311,6 +314,9 @@ fn take(
     let part = part_of(join);
     let release = parcel.release.generation;
     let before = stopped.and_then(|_| state.before.get(&part)).cloned();
+    let ran = state.ran.get(&part).filter(|_| before.is_some());
+    let ran = ran.filter(|(release, _)| Some(*release) == stopped);
+    let ran = ran.and_then(|(_, digest)| kept(&store, &join.kit, digest));
     let mut own = None;
     if let Some((generation, digest)) = in_use(top, join)? {
         let held = match stopped {
@@ -361,11 +367,16 @@ fn take(
             None => carried(top, join, &parcel, &tree, &digest)?,
             // What the campaign changed since the stopped release stays.
             Some(of) => {
-                let object = format!("releases/{of}");
-                let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
-                let (of, _) = of.ok_or("the channel lacks the stopped release")?;
+                let base = match ran {
+                    Some(tree) => tree,
+                    None => {
+                        let object = format!("releases/{of}");
+                        let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+                        arrived(&of.ok_or("the channel lacks the stopped release")?.0)?
+                    }
+                };
                 let now = store.join("releases").join(&digest);
-                let merged = lay::carry(top, join, &tree, &now, &[arrived(&of)?])?;
+                let merged = lay::carry(top, join, &tree, &now, &[base])?;
                 merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
             }
         };
@@ -396,10 +407,22 @@ fn take(
         files::save(&back, &description.generation)?;
     }
     state.judged.remove(&part);
+    if stopped.is_none() && state.before.contains_key(&part) {
+        let ran = (release, description.digest.clone());
+        state.ran.insert(part, ran);
+        // Saving here preserves `before` and `ran` if the pass is killed during the checks.
+        files::save(&top.at("state.json"), state)?;
+    }
     let told = enter(top, join, &tree, &description);
     state.entered |= told.is_ok();
     files::remove(&tree)?;
     told
+}
+
+fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
+    let places = [store.join("releases"), store.join("registry").join(kit)];
+    let mut trees = places.into_iter().map(|place| place.join(digest));
+    trees.find(|tree| bundle::digest(tree).is_ok_and(|now| now == digest))
 }
 
 // Brings the campaign's own revision DIGEST forward into TREE, or says why it cannot.
@@ -732,7 +755,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let programs = [top.program(), top.previous()];
         let own = programs.iter().filter_map(|p| digest_of(p));
-        let own = own.chain(state.before.values().cloned()).collect();
+        let own = own.chain(state.before.values().cloned());
+        let own = own.chain(state.ran.values().map(|(_, digest)| digest.clone()));
+        let own = own.collect();
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
         let most = if join.links.is_empty() {
@@ -790,6 +815,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.sent.retain(|part, _| stands(part));
     state.judged.retain(|part, _| stands(part));
     state.before.retain(|part, _| stands(part));
+    state.ran.retain(|part, _| stands(part));
     let force = Force::of(top, &config);
     let frozen = force.frozen.as_ref();
     let mut newest = Newest::new();

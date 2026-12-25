@@ -5947,3 +5947,44 @@ fn one_pass_with_an_unread_join_loses_neither_the_way_back_nor_a_failed_trial() 
     let said = whole.host.pass();
     assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
 }
+
+#[test]
+fn a_pass_killed_in_the_checks_of_a_trial_keeps_the_tree_to_go_back_to() {
+    let whole = trial_of_a_held_change();
+    assert!(cut(&whole.host));
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+}
+
+/// Rejects a stop that compares the campaign's files with the release alone, which lacks what the join carried.
+#[test]
+fn a_stop_keeps_a_change_that_the_campaign_took_back_during_the_trial() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.host.config(0, 0);
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2"), ("c", "1")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "mine");
+    // Two revisions follow, so no record of the store names the joined tree any more.
+    fs::write(whole.at("c"), "mine too").unwrap();
+    whole.revise();
+    fs::write(whole.at("a"), "1").unwrap();
+    whole.revise();
+    whole.host.pass();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 3 in this"), "{said}");
+    let all = ["a", "b", "c"].map(|path| whole.read(path));
+    assert_eq!(all, ["1", "1", "mine too"], "{said}");
+}
