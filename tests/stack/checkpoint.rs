@@ -154,6 +154,7 @@ fn keeps(set: &Value, out: &Value) {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn three_duties_move_between_two_installations() {
+    let _turn = super::installation::turn().await;
     let mut cases = Vec::new();
     for id in ["moved", "behind"] {
         cases.push((
@@ -555,6 +556,7 @@ struct Carried {
 /// the second installation, no result, and no version stored at the target, as at the export: the
 /// first version has no install.
 async fn resumed_over(id: &'static str, damage: impl FnOnce(&Case) -> PathBuf) {
+    let _turn = super::installation::turn().await;
     let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
     let left = Installation::start().await;
     case.move_to(&left.address).await;
@@ -645,6 +647,7 @@ async fn a_resume_refuses_a_duty_whose_hold_the_carry_left_empty() {
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short() {
+    let _turn = super::installation::turn().await;
     let id = "moved-on";
     let held = Some(HELD_INSTALL);
     let mut case = Case::without_worker(Some(&request(id, 60, 120)), held).await;
