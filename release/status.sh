@@ -69,13 +69,15 @@ grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ -e "$grafts" ] &
 # In a partial clone git fetches what it reads and the clone lacks, the commit of a ref among it, so
 # no ref is read ahead of this look; with no remote in reach, a file that stands at the view would
 # read as missing. A remote's name can hold the word `true` as well, and only a value ends its line.
+# Git fetches from a remote that has a filter also where its key `promisor` is false.
 untold='git does not say whether this clone is partial'
 promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
 case $promisor in
 *' true' | *' true
 '*) promisor=yes ;;
-*) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
+*) promisor=$(git config --get-regexp '^remote\..*\.partialclonefilter$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
 esac
+[ -n "$promisor" ] || promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
 [ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # The id that the ref of this full name holds; by the name git could read a ref that ends in it.
 held() { git show-ref --verify --hash "$1" 2>/dev/null; }
