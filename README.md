@@ -1670,7 +1670,7 @@ the new version fences and what a result says.
      applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
      hour a `request` that still waits ends at status 3, and an action behind that point stays done
      at the target, while the new run's record does not hold it.
-9. **A server that lasts.** `./check.sh serve` keeps its stack for one run. For a server that lasts
+9. **A server that lasts.** `./check.sh stack` keeps its stack for one run. For a server that lasts
    on one host, `stack/keep.sh` makes one directory with the pinned server, a PostgreSQL cluster of
    its own that syncs its writes, a password file and the ports, all on the loopback address:
 
@@ -2231,8 +2231,8 @@ on arm64 for a pull request and on both for `main`, and rustfmt and clippy on ar
 
 ## Releases
 
-The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
+The package's version, `0.2.1`, names the release `v0.2.1`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.1.md](release/notes/v0.2.1.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2243,7 +2243,7 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+the worker's holders file stands in every release, and `export`, `next`, `resume` and the
 checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
 `allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,
