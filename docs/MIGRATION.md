@@ -979,10 +979,10 @@ behind the trees, and writes nothing. The file at the present holder's instructi
 the laying of the raised version judges it: nothing there, the request's own instruction of that
 version, and its own file of a lower one, an instruction or a notice, pass, and every other entry,
 a file cut short among them, is refused by `<file>: it is not the request's own file for the
-holder <name> under version <n> or a lower one, whole as the runtime laid it; the laying behind a
-resume would fail for good over it`. The hold of the result's path is read as the take reads it:
-nothing there and the one line of the request's id pass, and every other entry is refused by
-`<hold>: an entry that is no hold of this request stands there; the resumed update would lay,
+holder <name> under version <n> or a lower one, whole as the runtime laid it; a laying for <name>
+behind a resume would fail for good over it`. The hold of the result's path is read as the take
+reads it: nothing there and the one line of the request's id pass, and every other entry is refused
+by `<hold>: an entry that is no hold of this request stands there; the resumed update would lay,
 apply and write nothing over it`, or by the id of the request whose line it is. The id stays free.
 The request's own file of a higher version at the holder's path, as the notice that a raise
 behind the export lays there, is refused by `<file>: it is the request's own file of version <n>,
