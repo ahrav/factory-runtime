@@ -1718,11 +1718,12 @@ the new version fences and what a result says.
       answer that reads `refused`, is an answer in time that the worker read late: its task came
       late where the worker was stopped, since a deadline that passed meanwhile takes effect in
       the next worker's first task on the update (item 2), or where its rooms were full, since
-      the tasks of other updates then wait on the server for a free room ("The record").
+      the tasks of other updates then wait on the server for a free room ("The record"). The
+      event's names are the engine's and stand outside the contract, as item 7 says of its own.
     - **What the runtime does not give.** No read lists the updates that have ended: `updates`
       lists the open ones alone, so what passed among ended updates is that count over the lines
-      of their requests, or a `record` of each id. No line of the worker tells a handoff: it
-      writes one for a failed attempt alone (item 1).
+      of their requests, or a `record` of each id. No line of the worker tells a handoff: of an
+      update it writes a line for a failed attempt alone (item 1).
 
 ## The allocation
 
