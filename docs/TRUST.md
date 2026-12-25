@@ -109,8 +109,8 @@ The kit store (`kit-store/README.md`) adds a channel that lies outside the host.
 can write to it, so nothing in it is trusted for its place. A host takes a release only where the
 description verifies with the key in the store's own `config.json` and names this channel and this
 kit, and where the archive has the length and the digest that the description signs. Under a head the description
-also has the number and the digest that the head names. The key is never read
-from the channel. A second `setup` replaces it with the key of the file that its caller gives.
+also has the number and the digest that the head names. A host changes that key in
+two ways alone: a second `setup` gives it another, or the channel holds a change that the present key signed.
 
 - **The holder of the key runs code as the login of each host.** That covers a release's checks and
   programs and the store's own next program. They run with `HOME` and in no sandbox, so they reach what
@@ -124,6 +124,15 @@ from the channel. A second `setup` replaces it with the key of the file that its
   without one. A new host has seen none, so its `setup` gives it the least serial by a road outside the channel. A
   host whose clock is set back takes an ended head. A channel without a head has no such bound: a host refuses only
   what is older than its own release, and a new host, or a join behind a leave, takes any signed description.
+- **A planned change of the key goes through the channel.** The old key and the new one sign it together, for one channel. A
+  host checks both against the key that it has, saves the new one, and refuses the old one from then on. This protects
+  against an old key that is lost later: a copy of it moves no host that has followed.
+  - It does not protect a host that has not followed yet. That host still believes the old key. A writer of the channel
+    can keep it there by removing the change, and it then takes what the old key signs.
+  - The publisher learns from the reports who has followed, and nobody signs those.
+- **A planned change is no answer to a stolen key.** The thief can sign a change to a key of his own. So the publisher
+  brings the new key to each host by `setup`, over a road that the thief does not have. Until then the thief runs code there.
+  From then on no word of the old key moves that host. What he ran before stays: a new key cleans no host.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host takes
   what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs from its own
   copy of the last head, and never on top of what the channel shows where that is older.

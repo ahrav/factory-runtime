@@ -146,6 +146,51 @@ build that reads a head and knows no freeze refuses a frozen head whole, so it t
 back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
 would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it.
 
+## Change the publisher's key
+
+Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
+
+### On a plan, through the channel
+
+1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
+2. `kit-store key NEW-KEY` makes the new key.
+3. Stop the timer of `advance`.
+4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
+   both sign. The call signs the head and each release that is still read with the new key, and writes the new public key
+   into `CHANNEL.json`. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
+5. Start the timer again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
+6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
+   host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
+
+Each host looks for a change at each pass. It saves the new key and refuses all that the old one signs from then on. A
+host that was away through two changes follows both. A freeze stays, and a release on trial stays on trial.
+
+`rotate` changes nothing while a report shows an earlier build, a host that cannot read `keys/`, or no word for 20 minutes.
+It names those hosts. `--gone "HOST HOST"` goes on without them. A host with this build still follows when it returns; one
+with an earlier build needs `setup` with the new `CHANNEL.json`. The reports are unsigned, so this check finds an
+oversight and no lie.
+
+### A stolen key, outside the channel
+
+The thief can sign a change of the key too, so nothing in the channel helps. Until step 5 has reached a host, that host
+takes what the thief signs.
+
+1. Stop the timer of `advance`, and take the thief's access to the channel away where you can.
+2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
+3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
+   from the publisher's own copy of the head, which lies beside `KEY`.
+4. Read what it printed. It names each release that it signed, with its digest and its origin. A running `advance` can have
+   taken a head of the thief into that copy. Where a release is not yours, `ship` the right tree with `NEW-KEY` now. Where
+   it refused a release, remove that object from the channel and ship its tree again.
+5. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. It names no join: the campaigns, the freeze and the
+   greatest serial seen stay.
+6. `kit-store fleet CHANNEL.json`, until each host is on the present key. A host that never reported is not in that list.
+7. Start the timer with `NEW-KEY`, replace each other copy of `CHANNEL.json`, and destroy the old key. A `setup` with an
+   old copy would bring the stolen key back.
+
+A new key does not clean a host. Where a host ran a release of the thief, treat the login as his. That host also stays on a
+release whose number is above yours. `remove` the store there, clean the host, and set it up anew with its joins.
+
 ## A kit whose programs work inside the campaign's directory
 
 Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
@@ -243,4 +288,5 @@ whose last name is also the name of its units.
 
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one and a freeze through five hosts.
+`kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.
