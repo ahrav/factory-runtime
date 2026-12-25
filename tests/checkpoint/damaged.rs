@@ -5,16 +5,20 @@
 //! damage leaves the manifest's words as they were, as its closing line feed cut off does, the
 //! set is whole, and both commands say of it what they say of the whole one.
 //!
-//! Three cases stand marked `#[ignore]`, since they fail on the base: a file of the duty's working
-//! directory that a carry between two hosts cut short while the set stands whole. Two are the
-//! holder's instruction and the hold of the result's path: `resume` looks at neither and goes on
-//! to its connection; on the stack the update then fails at its first laying, or the engine ends
-//! it with no result (`tests/stack/checkpoint.rs`). The third is the instruction of an install
-//! that a raise behind the export made: cut short, it states a lower version or none, and
-//! `resume` takes a set that is behind.
+//! Three cases fail on the base, ahead of the looks of `resumable` and the check of `behind`: a file
+//! of the duty's working directory that a carry between two hosts cut short while the set stands
+//! whole. Two are the holder's instruction and the hold of the result's path: the base's `resume`
+//! looks at neither and goes on to its connection; on the stack the update then fails at its first
+//! laying, or the engine ends it with no result (`tests/stack/checkpoint.rs`). The third is the
+//! instruction of an install that a raise behind the export made: cut short, it states a lower
+//! version or none, and the base's `resume` takes a set that is behind. Two cases more hold the
+//! looks to the worker's: each state of the two files that the laying and the take accept is
+//! taken, and a whole instruction of an attempt as each release laid it is taken.
 
 use super::*;
-use factory_runtime::update::install_instruction;
+use factory_runtime::update::{
+    applier_instruction, assignment_instruction, install_instruction, moved_notice, Request, Terms,
+};
 
 /// What a command made of a set: `Ok` with what it printed where it ended as it does over a whole
 /// set, at status 0 or at the connection, and `Err` with the line where it refused by the files.
@@ -236,6 +240,14 @@ fn taken_over_a_cut(place: &TempDir, set: &TempDir, file: &str, whole: &str) -> 
     taken
 }
 
+/// The request of the record that the set at `set` holds, and the terms of its layings.
+fn asked(set: &TempDir) -> (Request, Terms) {
+    let record = fs::read_to_string(set.path().join("record.json")).expect("read the record");
+    let request = record::request_of(&record).expect("the request reads");
+    let read = Record::read_in(&record).expect("the record reads in");
+    (request, read.terms())
+}
+
 /// A carry between two hosts that is cut short leaves a file of the duty's working directory
 /// short at its path, while the set, carried whole, holds that file's copy under its digest. The
 /// holder's instruction is such a file: the laying behind a resume takes a file that stands there
@@ -243,12 +255,13 @@ fn taken_over_a_cut(place: &TempDir, set: &TempDir, file: &str, whole: &str) -> 
 /// the update for good over any other, as the case of `checkpoint/resume.rs` on a laying that
 /// fails for good behind a resume holds. So `resume` refuses, ahead of any connection and with
 /// the id free, a set whose holder's instruction stands at its path with other bytes than the
-/// set's copy of it, by one line that names the file, as it refuses an entry at the result's
-/// path. Rejects a resume that holds the copy to its digest and does not look at the file, which
-/// starts the update, raises the version at the target and leaves the update failed at its first
-/// laying.
+/// runtime laid there, by one line that names the file, as it refuses an entry at the result's
+/// path. The whole file is the holder's instruction as the runtime lays it, which the laying
+/// takes: the set's copy of it is not read, so the text that the other cases give that copy would
+/// itself be refused there. Rejects a resume that holds the copy to its digest and does not look
+/// at the file, which starts the update, raises the version at the target and leaves the update
+/// failed at its first laying.
 #[test]
-#[ignore = "fails on the base: resume looks at no file that the set holds a copy of"]
 fn a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path() {
     let place = TempDir::new();
     let files = [ADA_MD, LIN_MD, INSTALLED_MD];
@@ -256,9 +269,10 @@ fn a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path() {
     for (path, _, text) in files {
         resume::lay_at(&place, path.trim_start_matches("/updates/"), text);
     }
-    let (path, _, whole) = LIN_MD;
-    let file = path.trim_start_matches("/updates/");
-    let taken = taken_over_a_cut(&place, &set, file, whole);
+    let (request, terms) = asked(&set);
+    let whole = assignment_instruction(&request, "lin", 2, &terms);
+    let file = LIN_MD.0.trim_start_matches("/updates/");
+    let taken = taken_over_a_cut(&place, &set, file, &whole);
     assert!(
         taken.is_empty(),
         "{} cuts:\n{}",
@@ -274,7 +288,6 @@ fn a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path() {
 /// the hold, behind which the update is started, installs its version at the target, and is
 /// ended by the engine with no result and no reply.
 #[test]
-#[ignore = "fails on the base: resume does not look at the hold of the result's path"]
 fn a_resume_refuses_a_hold_that_stands_cut_short_at_its_path() {
     let place = TempDir::new();
     let set = resume::placed(&place, &handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
@@ -299,7 +312,6 @@ fn a_resume_refuses_a_hold_that_stands_cut_short_at_its_path() {
 /// where that install reached the target, the target admits the resume's as equal, and the duty
 /// goes back to the holder that the raise removed.
 #[test]
-#[ignore = "fails on the base: a cut instruction of the duty's trees states a lower version or none"]
 fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_trees() {
     let place = TempDir::new();
     let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
@@ -318,6 +330,115 @@ fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_tree
                 taken.push(format!("{cut} bytes: {output:?}"));
             }
         }
+    }
+    assert!(
+        taken.is_empty(),
+        "{} cuts:\n{}",
+        taken.len(),
+        taken.join("\n")
+    );
+}
+
+/// The two looks of `resume` held to the worker's, state by state, over a set that `lin` holds
+/// under version 2, so that the laying behind a resume is `lin`'s under version 3. The verdicts
+/// are written out from the rules of the laying and of the take: the laying leaves the
+/// instruction of its own version, replaces the request's own file of a lower one, an
+/// instruction or a notice, and refuses every other entry for good; the take passes the
+/// request's own line and refuses every other entry. A state that the worker takes goes on to
+/// the connection, and one that it refuses is refused by one line that names the file. The last
+/// two states are files that the set names and no look reads, a former holder's instruction and
+/// an install's evidence, each cut to half its copy: the worker reads neither behind a resume,
+/// and `resume` does not tell them. Rejects a look that holds the file to the set's copy, which
+/// refuses the lower version's instruction and the notice, and one that takes any file that
+/// states no higher version, which takes the notice of version 3 and another holder's text.
+#[test]
+fn a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_each_other() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
+    let (request, terms) = asked(&set);
+    let lin = |version| assignment_instruction(&request, "lin", version, &terms);
+    let notice = |version| moved_notice(&request, "lin", version, &terms);
+    let (holders, hold) = ("assignments/lin/form-1.md", "holds/result.json");
+    let half = |(path, _, text): (&'static str, &str, &str)| {
+        let file = path.trim_start_matches("/updates/");
+        (file, text[..text.len() / 2].to_owned(), true)
+    };
+    let states = [
+        (holders, lin(2), true),
+        (holders, lin(1), true),
+        (holders, notice(2), true),
+        (holders, notice(3), false),
+        (holders, lin(3), false),
+        (holders, lin(2) + "\n", false),
+        (
+            holders,
+            assignment_instruction(&request, "ada", 2, &terms),
+            false,
+        ),
+        (hold, "form-1\n".to_owned(), true),
+        (hold, "form-2\n".to_owned(), false),
+        (hold, "form-1\n\n".to_owned(), false),
+        half(ADA_MD),
+        half(INSTALLED_MD),
+    ];
+    let judged = |file: &str, taken: bool| {
+        let output = resume::resume(set.path());
+        let named = format!("factory-runtime: {}: ", place.path().join(file).display());
+        match end(&output) {
+            Some(Ok(_)) if taken => None,
+            Some(Err(line)) if !taken && line.starts_with(&named) => None,
+            _ => Some(format!("{output:?}")),
+        }
+    };
+    let mut wrong = Vec::new();
+    wrong.extend(judged(holders, true).map(|end| format!("neither file stands: {end}")));
+    for (file, bytes, taken) in &states {
+        resume::lay_at(&place, file, bytes);
+        wrong.extend(judged(file, *taken).map(|end| format!("{file} holding {bytes:?}: {end}")));
+        fs::remove_file(place.path().join(file)).expect("remove the file");
+    }
+    for file in [holders, hold] {
+        fs::create_dir_all(place.path().join(file)).expect("lay a directory");
+        wrong.extend(judged(file, false).map(|end| format!("{file}, a directory: {end}")));
+        fs::remove_dir(place.path().join(file)).expect("remove the directory");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An attempt's instruction is the runtime's own file, and an installation can hold one that an
+/// earlier release laid. Whole and under the set's version, each is taken: the application's as
+/// the release v0.1.0 laid it, written out here from that release's source, the application's as
+/// this build lays it, and the install's, whose text the releases share. Cut at each byte, each
+/// is refused by one line that names the file. Rejects a check by the whole text of this build's
+/// instruction, which refuses the whole file of v0.1.0, and one that reads a version from
+/// whatever bytes stand, which takes each cut.
+#[test]
+fn a_resume_takes_a_whole_instruction_of_an_attempt_as_each_release_laid_it() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
+    let (request, _) = asked(&set);
+    let earlier = format!(
+        "# Apply the change\n\nApply the change to the dashboard target once. Write as evidence \
+         what you changed, or that the target held the change already.\n\n- request: {}\n\
+         - target: {}\n- change: {}\n- authority: 1\n",
+        request.id(),
+        request.target().display(),
+        request.change()
+    );
+    let laid = [
+        ("runs/form-1/apply/attempt-1/instruction.md", earlier),
+        (
+            "runs/form-1/apply/attempt-2/instruction.md",
+            applier_instruction(&request, 1),
+        ),
+        (
+            "runs/form-1/install/attempt-1/instruction.md",
+            install_instruction(&request, 1),
+        ),
+    ];
+    let mut taken = Vec::new();
+    for (file, whole) in &laid {
+        taken.extend(taken_over_a_cut(&place, &set, file, whole));
     }
     assert!(
         taken.is_empty(),

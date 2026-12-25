@@ -1856,8 +1856,16 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
         "{said}"
     );
     let copies = [ADA_MD, LIN_MD, INSTALLED_MD];
-    // Files at version 2 show nothing against a set that stands at 2 itself.
+    // Files at version 2 show nothing against a set that stands at 2 itself. Its holder is `lin`,
+    // whose file the laying behind a resume judges: there it is the instruction as it was laid.
+    let lin = "assignments/lin/form-1.md";
+    lay_at(
+        &place,
+        lin,
+        &assignment_instruction(&request, "lin", 2, &terms),
+    );
     connects(&placed(&place, &handed(), &copies));
+    lay_at(&place, lin, "an instruction of no version\n");
     let text = closed_in_the_assignment(None);
     lay_at(
         &place,

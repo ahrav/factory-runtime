@@ -21,10 +21,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::update::hold::Hold;
 use crate::update::record::{self, shown, Event, Open, Record};
 use crate::update::{
-    refuse, rfc3339, stated_authority, sync, Durable, Fields, FormatError, Request, APPLY, INSTALL,
-    INSTRUCTION, VERSION,
+    own_file, refuse, rfc3339, standing, stated_authority, sync, Durable, Fields, FormatError, Own,
+    Request, APPLY, INSTALL, INSTRUCTION, VERSION,
 };
 
 /// The size of the pieces in which [`sha256`] reads.
@@ -382,8 +383,10 @@ pub fn next(
 /// paths [`Request::check_paths`] refuses here,
 /// as the laying would with the id spent,
 /// one with no result where an entry stands at the result's path, since the set is behind that
-/// result, and an open one that [`behind`] finds a higher version beside, with its lines. It
-/// reads the directory, looks up the request's paths and reads the duty's own trees.
+/// result, an open one that [`behind`] gives lines for, a higher version beside it or an attempt's
+/// instruction that is not whole, and last an open one over which a look of the worker behind the
+/// start would end the update, by [`worker_looks`]. It reads the directory, looks up the request's
+/// paths, and reads the duty's own trees, the present holder's instruction and the hold.
 pub fn resumable(dir: &Path) -> Result<Record, String> {
     let refused = |problem: String| fault(&dir.join("record.json"), problem);
     let record = check(dir)?;
@@ -405,14 +408,64 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fault(result, e)),
         _ => {}
     }
-    let lines = match record.stage() {
-        Some(_) => behind(&record)?,
-        None => Vec::new(),
-    };
-    match lines.is_empty() {
-        true => Ok(record),
-        false => Err(lines.join("\n")),
+    if record.stage().is_some() {
+        let lines = behind(&record)?;
+        if !lines.is_empty() {
+            return Err(lines.join("\n"));
+        }
+        // Behind the result and the trees, so a file that a raise rewrote is told as the raise.
+        worker_looks(&record)?;
     }
+    Ok(record)
+}
+
+/// The two looks that the worker makes behind a resume's start, made ahead of it for the open
+/// `record`, with nothing written; each refusal is one line that names the file, and a look that
+/// the system fails is its error. The file at the present holder's instruction is judged as the
+/// laying of the version that the resume raises judges it, by [`standing`] over [`own_file`]:
+/// nothing there, the request's own instruction of that version, and its own file of a lower one,
+/// an instruction or a notice, pass, and every other entry is refused. The hold of the result's
+/// path is read as the take reads it, by [`Hold::read`]: nothing there and the request's own line
+/// pass, and another request's line and an entry that is no hold are refused.
+fn worker_looks(record: &Record) -> Result<(), String> {
+    let (request, stands) = (record.request(), record.version());
+    if let Some(name) = record.holder() {
+        let (path, terms) = (request.instruction(name), record.terms());
+        let taken = |bytes: &[u8]| {
+            let own = own_file(request, name, &terms, bytes);
+            own.is_some_and(|own| own == Own::Instruction(stands + 1) || own.version() <= stands)
+        };
+        match standing(&path, &taken) {
+            Ok(_) => {}
+            Err(FormatError::Stands { .. }) => {
+                let problem = format!(
+                    "it is not the request's own file for the holder {name} under version \
+                     {stands} or a lower one, whole as the runtime laid it; the laying behind a \
+                     resume would fail for good over it"
+                );
+                return Err(fault(&path, problem));
+            }
+            Err(e) => return Err(shown(&e.to_string())),
+        }
+    }
+    let hold = request.hold();
+    let problem = match Hold::read(&hold) {
+        Hold::Of(id) if id != request.id() => format!("request {id} holds the result's path"),
+        Hold::Unread => "an entry that is no hold of this request stands there".to_owned(),
+        _ => return Ok(()),
+    };
+    let ends = "the resumed update would lay, apply and write nothing over it";
+    Err(fault(&hold, format!("{problem}; {ends}")))
+}
+
+/// Whether `text` ends as each instruction that the runtime lays for an attempt does, in this
+/// build and in the releases ahead of it: with a line feed behind its one line `- authority: <n>`,
+/// the last item of its list. No proper prefix of such a text does, since no other line of it
+/// begins as that item and each value of the list is one line.
+fn whole_attempt(text: &str) -> bool {
+    let item = |line: &&str| line.starts_with("- authority: ");
+    let last = |body: &str| body.rsplit('\n').next().and_then(stated_authority);
+    text.strip_suffix('\n').and_then(last).is_some() && text.lines().filter(item).count() == 1
 }
 
 /// One line for each instruction in the duty's two trees beside its result that states an
@@ -422,6 +475,9 @@ pub fn resumable(dir: &Path) -> Result<Record, String> {
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
 /// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
 /// tree or a file that does not stand is passed over, and one that does not read is the error.
+/// An attempt's instruction that is not whole, by [`whole_attempt`], gives a line as well, whatever
+/// number stands in it: a copy cut short states a lower version than the file was laid under, or
+/// none. A holder's file that states no version is passed over.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -449,8 +505,16 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
                 Err(e) => return Err(fault(&file, e)),
             };
-            let stated = stated_authority(&String::from_utf8_lossy(&text));
-            let Some(stated) = stated.filter(|stated| *stated > stands) else {
+            let text = String::from_utf8_lossy(&text);
+            if !holders && !whole_attempt(&text) {
+                let problem = "it does not end with its one line `- authority: <n>` and a line \
+                               feed, as each instruction that the runtime lays for an attempt \
+                               does; the version it was laid under is not read from it, so the \
+                               set can be behind";
+                stated_above.push((entry.file_name(), fault(&file, problem)));
+                continue;
+            }
+            let Some(stated) = stated_authority(&text).filter(|stated| *stated > stands) else {
                 continue;
             };
             let (written, accepted) = (rfc3339(written), rfc3339(record.accepted_at()));
