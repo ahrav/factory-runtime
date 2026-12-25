@@ -448,6 +448,12 @@ fn refusing<T: Send>(refused: &[(u32, u32)], threads: bool, work: impl FnOnce() 
     })
 }
 
+/// Runs `work` on a host that refuses the runner's signal to a command's group (`kill` with
+/// EPERM), as [`refusing`] does, for a case of another file.
+pub(super) fn unsignalled<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    refusing(&[(calls::KILL, EPERM)], false, work)
+}
+
 /// The kernel's answer to a call that the filter hands to a supervisor (`SECCOMP_RET_USER_NOTIF`),
 /// the call that sets that filter and returns the supervisor's descriptor, and the two requests
 /// of that descriptor: the next call held, and the answer to it.
@@ -808,20 +814,27 @@ fn a_start_refused_for_want_of_a_resource_whose_log_stays_is_made_again() {
 /// A making of an attempt's files that the system refuses names the path that the step met and
 /// keeps the error's kind (issue 296), each message by hand: over a stage's directory that does
 /// not stand, two levels below the first that does not, that first one, by a refused creation and
-/// by a plain file at its name, whose kind is another; over one that stands, that directory where
+/// by a plain file at its name, whose kind is another; where the creation gets partway, a first
+/// directory made and the name of the next too long for the file system, that next one, with the
+/// kind of a making that is not made again; over one that stands, that directory where
 /// the read for the attempts' numbers is refused, the attempt's directory where its creation is,
 /// the instruction where its write is, and the log where either of the runner's two lines is. The
-/// kernel refuses the call here (`mkdir`, `getdents64`, `write`). The creations of the two files
+/// kernel refuses the call here (`mkdir`, `getdents64`, `write`). Over a directory whose highest
+/// attempt holds the last number, 18,446,744,073,709,551,615, the runner's own refusal names that
+/// directory. The creations of the two files
 /// are `an_entry_the_runner_did_not_make_stands_behind_its_refused_making` (`tests/processes.rs`).
 /// Rejects the system's words alone, the stage's directory named where one above it could not be
-/// made, and an error rebuilt with another kind.
+/// made, a directory named that the creation made, an error rebuilt with another kind, and the
+/// runner's refusal with no path.
 #[test]
 fn a_refused_making_names_its_path_and_keeps_the_errors_kind() {
-    use std::io::ErrorKind::{NotADirectory, PermissionDenied};
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory, Other, PermissionDenied};
     let (dir, _) = request_in_a_directory("making");
     let (stands, file) = (dir.join("stands"), dir.join("file"));
+    let partway = format!("partway/{}", "d".repeat(300));
     fs::create_dir(&stands).unwrap();
     fs::write(&file, "").unwrap();
+    fs::create_dir_all(dir.join("full/attempt-18446744073709551615")).unwrap();
     let make = |stage: &Path| {
         let (limit, modes) = (ACTIVITY_TIMEOUT, (0o600, 0o700));
         run_numbered(&["true"], "# Stage\n", stage, limit, modes, true, &mut None)
@@ -843,6 +856,14 @@ fn a_refused_making_names_its_path_and_keeps_the_errors_kind() {
         (
             make(&file.join("runs/apply")),
             ("file", "Not a directory (os error 20)", NotADirectory),
+        ),
+        (
+            make(&dir.join(&partway).join("apply")),
+            (
+                partway.as_str(),
+                "File name too long (os error 36)",
+                InvalidFilename,
+            ),
         ),
         (
             refused(calls::GETDENTS64, &stands),
@@ -867,6 +888,14 @@ fn a_refused_making_names_its_path_and_keeps_the_errors_kind() {
         (
             later(calls::WRITE, 2),
             ("stands/attempt-1/output.log", unpermitted, PermissionDenied),
+        ),
+        (
+            make(&dir.join("full")),
+            (
+                "full",
+                "no attempt number stands past the highest in the directory",
+                Other,
+            ),
         ),
     ];
     fs::remove_dir_all(&dir).unwrap();

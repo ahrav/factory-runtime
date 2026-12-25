@@ -2179,21 +2179,23 @@ fn the_runners_line_names_a_working_directory_with_its_control_characters_escape
 }
 
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
-/// nothing, and a program that does not stand leaves in the attempt's output log, behind the
+/// nothing, and reads `the process cannot start: the command holds no word`, as ahead of issue
+/// 296, which moved those words from the error's display into the error; a program that does not
+/// stand leaves in the attempt's output log, behind the
 /// runner's first line, one with the program and the cause, and no argument; its error's text
 /// names the program and that log (issue 296). A directory that
 /// cannot be made is a system error
 /// ahead of the start. Rejects a run that cannot start read as a refused write, which the
-/// application tries again, and a log that holds no reason (issue 58's line on a command that did
-/// not start).
+/// application tries again, a log that holds no reason (issue 58's line on a command that did
+/// not start), and a command with no word that reads as no run that cannot start.
 #[test]
 fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     let dir = TempDir::new();
     let empty: [&str; 0] = [];
-    assert!(matches!(
-        run(&empty, "# Nothing\n", dir.path()),
-        Err(RunError::Unstartable(_))
-    ));
+    let wordless = run(&empty, "# Nothing\n", dir.path()).expect_err("a command with no word");
+    assert!(matches!(wordless, RunError::Unstartable(_)), "{wordless:?}");
+    let told = "the process cannot start: the command holds no word";
+    assert_eq!(wordless.to_string(), told);
     // A command with no word reaches no start, and leaves no attempt.
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let missing = dir.path().join("no-such-program");
@@ -2228,24 +2230,28 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
 
 /// The error of a program whose name no file system takes, 60,001 bytes here, holds the name's
 /// first 1,024 bytes at most, whole characters alone: the `/` and 511 of its two-byte letters,
-/// 1,023 bytes, by hand. The attempt's log holds the name whole. Rejects a message that carries the
-/// whole word, which each failed attempt adds to the update's history (issue 296's review, the two
-/// findings at high), and a cut inside a character.
+/// 1,023 bytes, by hand, and of a name of one-byte letters, 30,001 bytes, the `/` and 1,023 of
+/// them, the 1,024 bytes whole. The attempt's log holds the name whole. Rejects a message that
+/// carries the whole word, which each failed attempt adds to the update's history (issue 296's
+/// review, the two findings at high), a cut inside a character, and a bound one byte short.
 #[test]
 fn a_program_with_a_name_past_the_bound_is_named_by_its_first_bytes() {
-    let dir = TempDir::new();
-    let program = format!("/{}", "é".repeat(30_000));
-    let ended = run(&[&program], "# Nothing\n", dir.path());
-    let told = format!(
-        "the program /{} cannot start: File name too long (os error 36); its output stands in \
-         {}/attempt-1/output.log",
-        "é".repeat(511),
-        dir.path().display()
-    );
-    assert_eq!(ended.expect_err("no such program").to_string(), told);
-    let log = fs::read_to_string(dir.path().join("attempt-1/output.log")).unwrap();
-    let line = format!("the runner did not start {program}: File name too long (os error 36)\n");
-    assert!(log.ends_with(&line), "{} bytes of log", log.len());
+    for (letter, kept) in [("é", 511), ("a", 1_023)] {
+        let dir = TempDir::new();
+        let program = format!("/{}", letter.repeat(30_000));
+        let ended = run(&[&program], "# Nothing\n", dir.path());
+        let told = format!(
+            "the program /{} cannot start: File name too long (os error 36); its output stands in \
+             {}/attempt-1/output.log",
+            letter.repeat(kept),
+            dir.path().display()
+        );
+        assert_eq!(ended.expect_err("no such program").to_string(), told);
+        let log = fs::read_to_string(dir.path().join("attempt-1/output.log")).unwrap();
+        let line =
+            format!("the runner did not start {program}: File name too long (os error 36)\n");
+        assert!(log.ends_with(&line), "{} bytes of log", log.len());
+    }
 }
 
 /// The bytes of an entry that a party other than the runner lays in an attempt's directory.

@@ -2004,13 +2004,19 @@ mod tests {
     /// with none, one whose evidence, a link, cannot be synced and one at status 1 whose evidence
     /// states `absent` failed. A program that does not stand is named with its log, a limit of 100
     /// milliseconds stands to one decimal place, and a making refused by a file at the stage's
-    /// name names that path. Rejects a finding or a refusal told as a failure, a head that says
-    /// either where no evidence reads or is synced or where the record takes none, evidence that is
-    /// not named, the system's words alone, and the duration's own form.
+    /// name names that path. Four more ends read `failed`: a read whose evidence states `absent`
+    /// and is gone
+    /// when the stage reads it, a read whose evidence states no finding, an application at status 4
+    /// with evidence, and one at status 1 with evidence whose group took no signal, which the record
+    /// holds `unknown`. Rejects a finding or a refusal told as a failure, a head that says
+    /// either where no evidence reads or is synced or where the record takes none, a finding for
+    /// evidence that states nothing, a refusal at a status above 3 or for an unknown end, evidence
+    /// that is not named, the system's words alone, and the duration's own form.
     #[test]
     fn an_actions_line_tells_a_finding_and_a_refusal_from_a_failure() {
         let absent = r#"echo '- found: absent' >"$1"; exit "#;
         let present = r#"echo '- found: present' >"$1"; exit "#;
+        let unstated = r#"echo '- revision: r1' >"$1"; exit "#;
         let linked = r#"ln -s "$0" "$1"; exit "#;
         if let Some(dir) = child::root() {
             lines::open().expect("the thread of the lines");
@@ -2020,8 +2026,21 @@ mod tests {
                 vec!["sh".to_owned(), "-c".to_owned(), script]
             };
             let limit = ACTIVITY_TIMEOUT;
-            for command in [shell(absent, 1), shell(present, 1), shell("exit ", 1)] {
-                let ended = run_stage(&command, &request, VERIFY, None, "", limit, reading);
+            // The evidence that passed the runner's check and its syncs is gone at the read.
+            let gone = |evidence: PathBuf| {
+                fs::remove_file(&evidence).unwrap();
+                reading(evidence)
+            };
+            type Read = fn(PathBuf) -> Result<Reading, FormatError>;
+            let reads: [(Vec<String>, Read); 5] = [
+                (shell(absent, 1), reading),
+                (shell(present, 1), reading),
+                (shell("exit ", 1), reading),
+                (shell(absent, 1), gone),
+                (shell(unstated, 1), reading),
+            ];
+            for (command, read) in reads {
+                let ended = run_stage(&command, &request, VERIFY, None, "", limit, read);
                 assert!(ended.is_err(), "{ended:?}");
             }
             let act = |stage, command: Vec<String>, limit| {
@@ -2039,6 +2058,8 @@ mod tests {
                 shell("sleep 5; exit ", 0),
                 Duration::from_millis(100),
             );
+            act(APPLY, shell(absent, 4), limit);
+            ends::unsignalled(|| act(APPLY, shell(absent, 1), limit));
             fs::remove_dir_all(request.runs().join(INSTALL)).unwrap();
             fs::write(request.runs().join(INSTALL), "no directory\n").unwrap();
             act(INSTALL, shell(absent, 0), limit);
@@ -2061,6 +2082,12 @@ status: 1; its output stands in {runs}/verify/attempt-2/output.log and its evide
 {runs}/verify/attempt-2/evidence.md
 factory-runtime: request update-7: verify failed at attempt 3: the process ended with exit \
 status: 1 and wrote no evidence; its output stands in {runs}/verify/attempt-3/output.log
+factory-runtime: request update-7: verify failed at attempt 4: {runs}/verify/attempt-4/evidence.md: \
+No such file or directory (os error 2); the run: the process ended with exit status: 1; its output \
+stands in {runs}/verify/attempt-4/output.log
+factory-runtime: request update-7: verify failed at attempt 5: the process ended with exit \
+status: 1; its output stands in {runs}/verify/attempt-5/output.log and its evidence in \
+{runs}/verify/attempt-5/evidence.md
 factory-runtime: request update-7: install at attempt 1 was refused at the target: the process \
 ended with exit status: 3; its output stands in {runs}/install/attempt-1/output.log and its \
 evidence in {runs}/install/attempt-1/evidence.md
@@ -2080,6 +2107,12 @@ start: No such file or directory (os error 2); its output stands in \
 {runs}/apply/attempt-5/output.log
 factory-runtime: request update-7: apply failed at attempt 6: the process ran past its limit of \
 0.1 seconds and was stopped
+factory-runtime: request update-7: apply failed at attempt 7: the process ended with exit \
+status: 4; its output stands in {runs}/apply/attempt-7/output.log and its evidence in \
+{runs}/apply/attempt-7/evidence.md
+factory-runtime: request update-7: apply failed at attempt 8: the process ended with exit \
+status: 1, and its group took no signal: Operation not permitted (os error 1); its output stands \
+in {runs}/apply/attempt-8/output.log and its evidence in {runs}/apply/attempt-8/evidence.md
 factory-runtime: request update-7: install failed: the run failed: {runs}/install: File exists (os \
 error 17); the attempt left no directory
 "
@@ -2088,10 +2121,11 @@ error 17); the attempt left no directory
     }
 
     /// The number that an action's line takes: of the directory that its command started in, one
-    /// past an earlier attempt's 4, also where the program cannot start; none where the stage's
+    /// past an earlier attempt's 4, also where the program cannot start, which is made once though
+    /// the attempt's bound stands 10 seconds on; none where the stage's
     /// directory cannot be made; and behind a making whose directory the runner took back, that of
-    /// an earlier making whose directory stands. Rejects a count of the attempts, and a number
-    /// whose directory is gone.
+    /// an earlier making whose directory stands. Rejects a count of the attempts, a number
+    /// whose directory is gone, and a start that cannot be made, made again inside its attempt.
     #[test]
     fn an_action_is_numbered_by_the_directory_that_stands() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -2100,15 +2134,15 @@ error 17); the attempt left no directory
         let request = request_in(&dir, "result.json");
         fs::create_dir_all(request.runs().join("apply/attempt-4")).unwrap();
         fs::write(request.runs().join(INSTALL), "no directory\n").unwrap();
-        let numbered = |command: Vec<String>, stage| {
+        let numbered = |command: Vec<String>, stage, bound| {
             let mut stands = None;
             let limit = ACTIVITY_TIMEOUT;
-            let _ = staged(&command, &request, stage, None, "", limit, &mut stands);
+            let _ = staged(&command, &request, stage, bound, "", limit, &mut stands);
             stands
         };
-        let failed = numbered(noted(&dir, 1), APPLY);
-        let unstartable = numbered(vec!["/no/such/program".into()], APPLY);
-        let unmade = numbered(noted(&dir, 0), INSTALL);
+        let failed = numbered(noted(&dir, 1), APPLY, None);
+        let unstartable = numbered(vec!["/no/such/program".into()], APPLY, held(10_000));
+        let unmade = numbered(noted(&dir, 0), INSTALL, None);
         // A stage whose attempt's directory fits the longest path and whose instruction does not.
         let mut long = dir.clone();
         let spare = 4095 - "/attempt-1/".len();
