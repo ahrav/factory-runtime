@@ -54,18 +54,20 @@ async fn a_duty_moved_to_its_count_is_refused_one_move_more_and_ends_with_its_re
         assert_eq!(more.wait(until).await.code(), Some(1));
     }
     let refused = format!(
-        "factory-runtime: request {id}: no further move: under this request a history holds 49 \
-         moves with room for the reply, two applications or reads counted as one, inside the \
-         bounds of the engine, 52428800 bytes and 51200 events, and \
+        "factory-runtime: request {id}: invalid: no further move: under this request a history \
+         holds 49 moves with room for the reply, two applications or reads counted as one, inside \
+         the bounds of the engine, 52428800 bytes and 51200 events, and \
          the record opened 49 installs, 0 applications and 0 reads; the duty stays at version \
          50, the deadline of the duty alone still moves it, to the successor, and what remains \
-         is the answer of {holder} or the deadline of the request\n"
+         is the answer of {holder} or the deadline of the request; the same command again is \
+         refused alike\n"
     );
     assert_eq!(case.log("transfer-zoe"), refused.repeat(2));
     let mut stale = case.transfer(id, "mia", 49);
     assert_eq!(stale.wait(until).await.code(), Some(1));
     let stands = format!(
-        "factory-runtime: request {id}: expected version 49, the duty stands at version 50\n"
+        "factory-runtime: request {id}: stale: expected version 49, the duty stands at version 50; \
+         read the record and send the transfer at the version it reads\n"
     );
     assert_eq!(case.log("transfer-mia"), stands);
     assert_eq!(case.weight(id).await, weight, "a refusal left an event");
