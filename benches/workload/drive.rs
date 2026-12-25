@@ -957,7 +957,8 @@ const OUTPUT_BYTES: usize = 4096;
 
 /// The end of each `output.log` of the update that `fault` names, as the error stream gets it: a
 /// head line with the file's path in the run's directory `work`, then its last lines, each control
-/// character but the tab escaped; empty where the fault names no update. A fault of an update
+/// character but the tab escaped; empty where the fault names no update. A last line that alone
+/// holds more than [`OUTPUT_BYTES`] gives its own last bytes, up to that bound. A fault of an update
 /// begins `update <id>: `. The worker keeps that update's attempts below `<id>/runs/<id>`, as
 /// `<stage>/attempt-<n>/output.log`; every regular file of the name below it counts, no link is
 /// followed, and the files stand in the order of their paths. What does not read gives one line
@@ -998,8 +999,13 @@ pub fn outputs(work: &Path, fault: &Fault) -> String {
                     held <= OUTPUT_BYTES
                 };
                 let last = lines().rev().take(OUTPUT_LINES).take_while(fits);
-                let last: Vec<&[u8]> = last.collect();
-                part += &format!(", its last {} of {} lines:\n", last.len(), lines().count());
+                let mut last: Vec<&[u8]> = last.collect();
+                let mut what = format!("its last {}", last.len());
+                if let Some(line) = lines().next_back().filter(|line| line.len() > OUTPUT_BYTES) {
+                    last = vec![&line[line.len() - OUTPUT_BYTES..]];
+                    what = format!("the last {OUTPUT_BYTES} bytes of its last line,");
+                }
+                part += &format!(", {what} of {} lines:\n", lines().count());
                 for line in last.iter().rev() {
                     let line = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line));
                     let line: Vec<String> = line.split('\t').map(shown).collect();

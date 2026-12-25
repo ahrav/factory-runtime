@@ -451,8 +451,11 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
 /// attempts, laid here as the worker lays them, with the text for `u-1` written by hand. Rejects a
 /// build that prints a file's first lines, one that prints every update's files, one that prints
 /// each path whole, as the system holds it, and one that hands an escape character through; and, by
-/// `u-3`, whose last 4,096 bytes start inside its first line, one that has no bound of bytes. An
-/// update with no directory of attempts, and a fault that names no update, give no text.
+/// `u-3`, whose last 4,096 bytes start inside its first line, one that has no bound of bytes. The
+/// file of `u-5` is one line of 5,000 letters, of which the last 4,095 and the line feed are due: it
+/// rejects a build that cuts at a line's start alone, which prints `its last 0 of 1 lines` and
+/// nothing of the file. An update with no directory of attempts, and a fault that names no update,
+/// give no text.
 #[test]
 fn a_fault_of_an_update_shows_the_end_of_each_output_log_of_its_attempts() {
     let dir = TempDir::new();
@@ -474,6 +477,10 @@ fn a_fault_of_an_update_shows_the_end_of_each_output_log_of_its_attempts() {
         (
             "u-3/runs/u-3/apply/attempt-1/output.log",
             &["a", "b", "c"].map(long).concat(),
+        ),
+        (
+            "u-5/runs/u-5/apply/attempt-1/output.log",
+            &("a".repeat(905) + &"b".repeat(4_095) + "\n"),
         ),
     ] {
         let file = dir.path().join(path);
@@ -518,6 +525,14 @@ workload: update u-1: u-1/runs/u-1/verify/attempt-3/output.log, its last 1 of 1 
         "workload: update u-3: u-3/runs/u-3/apply/attempt-1/output.log, its last 2 of 3 lines:"
     );
     assert_eq!(kept, format!("    {}    {}", long("b"), long("c")));
+    let cut = shown("update u-5: no result");
+    let (head, kept) = cut.split_once('\n').expect("a head line");
+    assert_eq!(
+        head,
+        "workload: update u-5: u-5/runs/u-5/apply/attempt-1/output.log, the last 4096 bytes of its last \
+         line, of 1 lines:"
+    );
+    assert_eq!(kept, format!("    {}\n", "b".repeat(4_095)));
     assert_eq!(shown("update u-4: it did not start: refused"), "");
     assert_eq!(shown("the worker ended, exit status: 1"), "");
 }
