@@ -61,6 +61,9 @@ pub struct Refusal {
     /// The lay is sound and waits for a moment at which it cuts nothing.
     #[serde(default)]
     pub waits: bool,
+    /// The campaign changed the same file. The publisher joins the two, and the release has no fault.
+    #[serde(default)]
+    pub both: bool,
 }
 
 /// How a lay ended.
@@ -68,6 +71,9 @@ pub enum Lay {
     Done,
     /// The campaign has something in hand, in its own words.
     Waits(String),
+    /// The campaign changed a file that the release changes as well.
+    Both(String),
+    Fails(String),
 }
 
 /// The release that a directory holds, and what the campaign changed in it.
@@ -114,6 +120,9 @@ struct Step {
     /// A vacant directory gives way to the file.
     #[serde(default)]
     vacant: bool,
+    /// `cleared` records directory paths and their original permission modes, with parents before children.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cleared: Vec<(String, u32)>,
 }
 
 struct Places {
@@ -449,7 +458,7 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
                 done => done.at(path)?,
             }
         }
-        return Ok(());
+        return refill(dir, &step.cleared).at(path);
     };
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
@@ -466,6 +475,31 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
     }
     stage(&kept, &spot, &staged, *program, step.mode).at(path)?;
     spot.rename(&staged, spot.name).at(path)
+}
+
+/// `refill` restores child modes before parent modes so restrictive parent permissions cannot block access to children.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Result<(), Errno> {
+    for (path, _) in cleared {
+        let made =
+            Spot::of(dir, path, false).and_then(|spot| mkdirat(&spot.held, spot.name, Mode::RWXU));
+        match made {
+            Err(Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => {}
+            made => made?,
+        }
+    }
+    for (path, mode) in cleared.iter().rev() {
+        let held = Spot::of(dir, path, false)
+            .and_then(|spot| openat(&spot.held, spot.name, FOLDER, Mode::empty()));
+        match held {
+            Err(Errno::NOENT | Errno::NOTDIR) => {}
+            held => {
+                let held = held?;
+                fchmod(&held, Mode::from_bits_truncate(*mode as _))?;
+                fsync(&held)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ends a lay whose record stands. The directories that gave way go, and then the way back.
@@ -554,6 +588,14 @@ fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
     let read = file.read_at(&mut bytes, from)?;
     bytes.truncate(read);
     Ok(bytes)
+}
+
+/// Takes a lay back that a kill cut off. No other one does it where none may follow.
+pub fn take_back_cut(top: &Top, join: &Join) -> Res<()> {
+    match &join.tree {
+        Some(dir) => undo(dir, &places(top, join)),
+        None => Ok(()),
+    }
 }
 
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether
@@ -660,6 +702,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
                 from: now,
                 to: to.cloned(),
+                cleared: Vec::new(),
             });
         } else if to == old {
             // The campaign changed it and this release does not.
@@ -669,10 +712,9 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
     }
     if !both.is_empty() {
-        return Err(format!(
-            "the campaign and this release both changed {}",
-            list(&both)
-        ));
+        let both = list(&both);
+        let why = format!("the campaign and this release both changed {both}");
+        return Ok(Lay::Both(why));
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
     // the campaign's change shows that the word is wrong.
@@ -832,6 +874,22 @@ pub fn note(top: &Top, join: &Join, release: &Tree, tree: &Path, digest: &str) -
     files::save(&places.record, &held)
 }
 
+/// `origin` uses the lay record to reconstruct the release underlying the campaign revision `tree`.
+fn origin(top: &Top, join: &Join, mut tree: Tree) -> Res<Tree> {
+    for (path, entry) in record(top, join)?.unwrap_or_default().own {
+        match entry {
+            Some(entry) => tree.insert(path, entry),
+            None => tree.remove(&path),
+        };
+    }
+    Ok(tree)
+}
+
+pub fn note_revision(top: &Top, join: &Join, base: &Path, tree: &Path, digest: &str) -> Res<()> {
+    let release = origin(top, join, whole(base)?)?;
+    note(top, join, &release, tree, digest)
+}
+
 /// Joins into TREE, a release, the changes of the campaign's own revision that stands at NOW and that
 /// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
 /// does. Path by path, a file that the campaign changed and the release left as it was stays the
@@ -860,17 +918,7 @@ pub fn carry(
     let base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
-        None => {
-            let mut base = own.clone();
-            let held = record(top, join)?.unwrap_or_default();
-            for (path, entry) in held.own {
-                match entry {
-                    Some(entry) => base.insert(path, entry),
-                    None => base.remove(&path),
-                };
-            }
-            base
-        }
+        None => origin(top, join, own.clone())?,
     };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());
@@ -949,7 +997,13 @@ pub fn used(
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
-pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -> Res<()> {
+pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
+    let (why, waits, both) = match lay {
+        Lay::Done => return Ok(()),
+        Lay::Waits(why) => (why, true, false),
+        Lay::Both(why) => (why, false, true),
+        Lay::Fails(why) => (why, false, false),
+    };
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
@@ -965,6 +1019,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -
         attempts: attempts.saturating_add(1),
         why: why.chars().take(2000).collect(),
         waits,
+        both,
     });
     files::save(&places.record, &held)
 }
