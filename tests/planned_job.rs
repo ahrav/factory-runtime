@@ -162,14 +162,14 @@ fn an_application_under_an_older_version_is_refused_and_starts_nothing() {
 /// A stored version that is not one to eighteen digits and one line feed, byte for byte, admits
 /// nothing and starts nothing (issue 413). The store `1234` and its line feed is cut at each of
 /// its five proper prefixes, the one that lacks only the line feed and the empty one among them;
-/// beside them stand that line with a second line behind it and with a NUL byte inside it. Over
-/// each, an application and an install under 1233, which is above `1`, `12` and `123` and below
-/// the whole number, end at status 1 with no evidence and one line that names the store, and the
-/// store's bytes and the job's names stand as they were but for the lock, with no driver started.
-/// The control is the whole line: 1233 is refused at status 3, and 1234 and 1235 are admitted.
-/// Rejects a read that drops the store's last byte, as a command substitution does, which takes
-/// the cut `1`, `12` and `123` for versions below 1233, starts a driver and stores 1233 over a
-/// job that admitted 1234, and a read that drops a NUL byte, which takes `12`, NUL, `34` for 1234.
+/// beside them stand that line with a second line behind it, and `12` with a NUL byte ahead of
+/// its line feed. Over each, an application and an install under 1233, which is above `1`, `12`
+/// and `123` and below the whole number, end at status 1 with no evidence and one line that names
+/// the store, and the store's bytes and the job's names stand as they were but for the lock, with
+/// no driver started. The control is the whole line: 1233 is refused at status 3, and 1234 and
+/// 1235 are admitted. Rejects a read that drops the store's last byte, as a command substitution
+/// does, which takes the cut `1`, `12` and `123` for versions below 1233, starts a driver and
+/// stores 1233 over a job that admitted 1234, and a read that drops a NUL byte, which reads 12.
 #[test]
 fn a_stored_version_that_was_cut_short_admits_nothing_and_starts_nothing() {
     let whole = "1234\n";
@@ -177,7 +177,7 @@ fn a_stored_version_that_was_cut_short_admits_nothing_and_starts_nothing() {
     let cut = [1, 2, 3, 4, 0].map(|end| (&whole[..end], "is not one line with its line feed"));
     let odd = [
         ("1234\n5\n", "is not one line with its line feed"),
-        ("12\034\n", "is no whole number: 12^@34"),
+        ("12\0\n", "is no whole number: 12^@"),
     ];
     for (held, line) in cut.into_iter().chain(odd) {
         let job = Job::new();
