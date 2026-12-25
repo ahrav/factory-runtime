@@ -248,12 +248,12 @@ fn a_member_of_another_set_of_the_duty_is_refused_by_next_and_by_resume() {
 /// `resume` over `set`, whose record names its files in `place`, with the file at `file` there
 /// cut at each byte of `whole` in turn, the whole one laid first and last: with the whole file
 /// the resume goes on to its connection, and each cut that it does not refuse by one line which
-/// names the file.
+/// names the file. A cut is of bytes, so one inside a character of the text is laid as it falls.
 fn taken_over_a_cut(place: &TempDir, set: &TempDir, file: &str, whole: &str) -> Vec<String> {
     let named = format!("factory-runtime: {}: ", place.path().join(file).display());
     let mut taken = Vec::new();
     for length in (0..=whole.len()).rev() {
-        resume::lay_at(place, file, &whole[..length]);
+        resume::lay_bytes_at(place, file, &whole.as_bytes()[..length]);
         let output = resume::resume(set.path());
         let held = match end(&output) {
             Some(Ok(_)) => length == whole.len(),
@@ -352,7 +352,7 @@ fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_tree
     for version in [2, 12] {
         let whole = install_instruction(&request, version);
         for length in (0..=whole.len()).rev() {
-            resume::lay_at(&place, file, &whole[..length]);
+            resume::lay_bytes_at(&place, file, &whole.as_bytes()[..length]);
             let output = resume::resume(set.path());
             if !matches!(end(&output), Some(Err(line)) if line.starts_with(&named)) {
                 let cut = format!("version {version}, cut to {length} of {}", whole.len());

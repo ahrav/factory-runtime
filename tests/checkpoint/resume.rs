@@ -1760,9 +1760,14 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
 
 /// Lays `text` at `file` of `place`, last written at 150 s, behind the acceptance.
 pub(super) fn lay_at(place: &TempDir, file: &str, text: &str) {
+    lay_bytes_at(place, file, text.as_bytes());
+}
+
+/// Lays `bytes` at `file` of `place` as [`lay_at`] lays a text, also where they are no text.
+pub(super) fn lay_bytes_at(place: &TempDir, file: &str, bytes: &[u8]) {
     let path = place.path().join(file);
     fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
-    fs::write(&path, text).expect("write the file");
+    fs::write(&path, bytes).expect("write the file");
     let file = fs::File::options().write(true).open(&path);
     let written = file.and_then(|file| file.set_modified(moment(&t("150"))));
     written.expect("set the file's time");
