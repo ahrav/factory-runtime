@@ -5,7 +5,9 @@
 //! a duty's deadline that passes over the open install of a resume; a transfer sent ahead of
 //! the resumed duty's first task and again behind its install; and two duties whose working
 //! directory a carry damaged between the two installations, the owner's instruction cut short and
-//! the hold of the result's path left empty, whose two cases fail on the base. Every expected value
+//! the hold of the result's path left empty, each refused ahead of its start; and a duty that a
+//! transfer moved behind its export, refused by the cut instruction of the transfer's install.
+//! Every expected value
 //! comes from the checkpoint's files, the target's bytes, the version stored beside it, the
 //! result as its reader reads it and the published rules.
 
@@ -605,7 +607,7 @@ async fn resumed_over(id: &'static str, damage: impl FnOnce(&Case) -> PathBuf) {
 /// its read fails for good over the file, and the update ends `failed` at `assignment` with the
 /// target at version 2 and the holder never asked.
 #[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts; fails on the base"]
+#[ignore = "needs the stack that ./check.sh starts"]
 async fn a_resume_refuses_a_duty_whose_instruction_the_carry_cut_short() {
     resumed_over("cut", |case| {
         let file = case.path("assignments/ada/cut.md");
@@ -621,7 +623,7 @@ async fn a_resume_refuses_a_duty_whose_instruction_the_carry_cut_short() {
 /// it ends at status 0 with `version 2 is installed`, the laying and the reply each end at once
 /// over the hold, and the engine ends the update with no result and no reply.
 #[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts; fails on the base"]
+#[ignore = "needs the stack that ./check.sh starts"]
 async fn a_resume_refuses_a_duty_whose_hold_the_carry_left_empty() {
     resumed_over("unheld", |case| {
         let file = case.path("holds/result.json");
@@ -630,4 +632,68 @@ async fn a_resume_refuses_a_duty_whose_hold_the_carry_left_empty() {
         file
     })
     .await;
+}
+
+/// A duty that a transfer moved behind its export, in the window that stays open between the
+/// export and the stop of the workers: the first installation gave it to `kai` under version 2,
+/// and that version's install was open when the worker was stopped, so its instruction was the
+/// one file to state the version. The carry cut that file to half its length. `resume` refuses by
+/// the file, with nothing started. Rejects a resume that reads the version from whatever bytes
+/// stand: it takes the set, raises a version 2 of its own under the owner, which the target
+/// admits, and lays the owner's instruction anew, so the duty that the first installation gave
+/// to `kai` is the owner's again, under the number of the transfer's own version.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short() {
+    let id = "moved-on";
+    let held = Some(HELD_INSTALL);
+    let mut case = Case::without_worker(Some(&request(id, 60, 120)), held).await;
+    let left = Installation::start().await;
+    case.move_to(&left.address).await;
+    let mut duty = exported(case, id).await;
+    let until = duty.until;
+    duty.case.start_worker();
+    let _transfer = duty.case.transfer(id, "kai", 1);
+    let file = format!("runs/{id}/install/attempt-1/instruction.md");
+    duty.case.wait_for(&file, until).await;
+    let moved = |out: &Value| out["holder"] == "kai" && out["authority_version"] == 2;
+    let out = read_out(&duty.case, id, moved, until).await;
+    let first = format!("{:?}", versions(&out));
+    duty.case.worker = None;
+    drop(left);
+    let file = duty.case.path(&file);
+    let whole = fs::read(&file).expect("the install's instruction stands");
+    assert!(whole.ends_with(b"\n- authority: 2\n"), "the transfer's own");
+    fs::write(&file, &whole[..whole.len() / 2]).expect("cut the instruction");
+    assert_eq!(
+        duty.case.stored(id),
+        None,
+        "the held install reached the target"
+    );
+    // The second installation's install is under version 2 as well, and is not held.
+    duty.case.dir.write("go", "");
+    let fresh = Installation::start().await;
+    duty.case.move_to(&fresh.address).await;
+    duty.case.start_worker();
+    let case = &duty.case;
+    let (status, printed, said) = case.resume("resume", until).await;
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    let started = handle.describe(WorkflowDescribeOptions::default()).await;
+    let second = match started {
+        Err(_) => "none".to_owned(),
+        Ok(_) => {
+            let laid = |out: &Value| out["instructions"].as_array().map_or(0, Vec::len) == 2;
+            let out = read_out(case, id, laid, until).await;
+            format!("{:?}, the holder {}", versions(&out), out["holder"])
+        }
+    };
+    let named = format!("factory-runtime: {}: ", file.display());
+    let refused = status == Some(1) && printed.is_empty() && said.starts_with(&named);
+    let untouched = second == "none" && case.stored(id).is_none();
+    assert!(
+        refused && said.lines().count() == 1 && untouched,
+        "the first installation's versions: {first}; resume ended at {status:?} with {printed:?} \
+         and {said:?}; the second installation's versions: {second}; the target stores {:?}",
+        case.stored(id)
+    );
 }
