@@ -78,8 +78,10 @@ worker that takes it, and with it that worker's service of every other update. T
 an open update from crossing so, and no ended one: `record` and `export` replay an ended update's
 history as well, so take the ones you need ahead of a rollback to such a build. A start that is not
 one JSON payload is no carried record, whatever its first payload holds: `record` and `export` of it
-end at status 1 with the worker's refusal of an input that does not read or, where no record came, at
-status 3 with `record`'s line, never with a carried record's.
+end at status 1 with the worker's refusal of an input that does not read or, where no record came
+otherwise, at status 3: where the server refuses the query over the failed task, with the line that a
+worker that runs cannot serve the update, which gives the way back below, and where no worker
+answers, with the line that a running worker returns the record; never with a carried record's.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a

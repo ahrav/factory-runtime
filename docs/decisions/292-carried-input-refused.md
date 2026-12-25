@@ -23,12 +23,17 @@ of the workflow run's history, by the one question to the server that `request`
 asks behind a refused start, and for a carried record it ends with the line
 `request <id>: a later build started this update's run from a carried record,
 which this build does not read; a worker of that build carries it on`, at
-status 3, also where the update refused its query.
+status 3, also where the update refused its query or the server did over the
+update's failed task.
 Behind that line `record` says how the engine ended the update, where it did, as
-behind each other line at 3. A start that is not one JSON payload, whatever its
-first payload holds, is told as an input that does not read, by the worker's
-refusal at status 1, or, where no record came, by `record`'s line at status 3,
-and never as a carried record: the commands ask the worker's own test of a start,
+in each other line at 3 behind a query that brought no record. For a start that is
+not one JSON payload, whatever its first payload holds, both commands end at status
+1 with the worker's refusal, which says that the input does not read, or, where no
+record came otherwise, at status 3: with the line of a query that the server
+refuses over the update's failed task, which gives the way back
+(`188-lines-where-two-builds-meet.md`), or, where no worker answers, with the line
+that a running worker returns the record. They never end with a carried record's
+line: the commands ask the worker's own test of a start,
 by which a carried record is one JSON payload. Where the update's refusal of the
 query says
 that the start is a carried record, `export` takes that word as `record` does and

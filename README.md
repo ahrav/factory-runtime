@@ -1411,7 +1411,8 @@ no worker answers either read within its call timeout of 15 seconds, it ends at 
 `record`'s line, which says that a running worker returns the record, and leaves nothing new at
 `--to`. Where a worker does not serve the update's history, as one of another build, it ends as
 `record` does there as well, at status 1 or at status 3, with a line that gives the way back
-([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
+([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"), but for a workflow run from
+a carried record (below).
 It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
@@ -1422,7 +1423,8 @@ that came is of another request than `--request`, where a file the record names 
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It ends at status 3, also where no
-worker answers, where a later build started the update's workflow run from a carried record, which
+worker answers or the server refuses the query over the update's failed task, where a later build
+started the update's workflow run from a carried record, which
 this build does not read, and leaves nothing new at `--to`: the
 line is `request <id>: a later build started this update's run from a carried record, which this
 build does not read; a worker of that build carries it on`, with which `record` ends at status 3 as well
@@ -1577,8 +1579,10 @@ the new version fences and what a result says.
    ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). A start that is not one JSON
    payload is no carried record, whatever its first payload holds: `record` and `export` of it end
    at status 1 with the worker's refusal, which says that the input does not read, or, where no record
-   came, as by the engine's refusal of the query, at status 3 with `record`'s line, and never with a
-   carried record's.
+   came otherwise, at status 3: where the server refuses the query over the failed task, with the line
+   that a worker that runs cannot serve the update, which gives the way back, and where no worker
+   answers, with the line that a running worker returns the record; and never with a carried
+   record's.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. A cancel request is

@@ -144,13 +144,14 @@ async fn serves_on(case: &mut Case, id: &str, until: Instant) {
 /// payloads, and one of a request's whole object under another encoding than a JSON text's, fail
 /// their tasks by the reader's own words and stand open as well. So do one of the carried object
 /// given as two payloads and one of it under that other encoding: `record` and `export` of each end
-/// at 3 with one line, by the engine's refusal of the query, as they do for each input of no form
-/// there.
+/// at 3 with one line, that of a query which the engine refuses over the update's failed task and
+/// which gives the way back, as they do for each input of no form there.
 /// The worker that failed the tasks then carries another update to its result. Rejects a command
-/// that tells a start as a carried record by its first payload's bytes alone, a build that fails the
-/// workflow, one that takes the bytes for a request or for a resume's record, whose member the
-/// input holds as well, a `record` that keeps its line of no worker, a reader that takes each
-/// input it does not know for a carried record, a construction that reads a payload's data
+/// that tells a start as a carried record by its first payload's bytes alone, one that takes the
+/// engine's refusal over the failed task for its answer and asks for no first event, a build that
+/// fails the workflow, one that takes the bytes for a request or for a resume's record, whose
+/// member the input holds as well, a `record` that keeps its line of no worker, a reader that takes
+/// each input it does not know for a carried record, a construction that reads a payload's data
 /// whatever its encoding, a refusal behind a timer, and a start that hands the engine other bytes
 /// than the request's file as the one encoder writes it.
 #[tokio::test]
@@ -197,11 +198,13 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
     refuses_the_export(&case, id, "checkpoint", until).await;
     for id in ["carried-twice", "carried-bare"] {
         let read = format!(
-            "request {id}: no record came: Server error: code: \\'The system is not in a state \
-             required for the operation\\'s execution\\', message: \\\"Unable to query workflow due \
-             to Workflow Task in failed state.\\\"; a running worker of the namespace {} returns \
-             the record, of an ended update as well",
-            case.namespace
+            "request {id}: no record came: a worker that runs cannot serve this update, whose last \
+             tasks failed or were not returned (Unable to query workflow due to Workflow Task in \
+             failed state.); where that worker does not replay the history, stop each worker of the \
+             build that cannot replay the update, and start a worker of the build that carried it \
+             last, which is the one that started it unless it had crossed before; where its tasks \
+             fail under that build as well, the update has stopped, and item 8 of \"Operating a \
+             worker\" in the README says what ends it"
         );
         reads_no_input(&case, id, 3, (read.clone(), read), until).await;
     }
