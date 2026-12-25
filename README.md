@@ -163,7 +163,8 @@ repair of that loss, and
 `tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
 race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
 engine, so one that has started no script can start it behind its update's end, inside its own 60
-seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+seconds, where the look at the result's path lets it ("Attempts, the close and a rerun"). A worker
+that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -370,9 +371,20 @@ fails among them; a further try of it writes the hold's own line again and syncs
 no line that stood behind a failed sync as made. A fault beside an entry that stands at the
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
-that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
-second, and more where that answer is late, behind its update's end, and a result that reads
-`unread` covers it. The last of
+that its last heartbeat's answer brought, one heartbeat a second. At the stage's entry and ahead of
+each further making or take it also looks for an entry at the result's path, by name with no link
+followed, and once one stands there, the update's own result or another's entry, the attempt starts
+no command and fails. So a command starts behind its update's end only where its making had passed
+that look when the result was linked, or where no entry stands at the path of the ended update, as
+behind a termination or where its result was moved away, and then the engine's word alone stops it,
+about a second behind the end, and later where that answer is late or, as "The worker and its stop"
+has it, where the worker of the activities has failed. Where the update closed (below), the close's
+install, where it returned, has the target refuse a late install or application, as an applier
+refuses a lower version; a late read, which states no version, changes nothing and counts for
+nothing. Where that install did not return, a result that states the target reads `unread`, a
+failure at
+`assignment` states nothing of the target, and a duty that `resume` took up ends with no result
+where no install of its version returned ("The resume of a checkpoint"). The last of
 these checks stands ahead of the making of the attempt's files, with the syncs ahead of the
 command's start, so a making that takes long can
 start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
@@ -2131,13 +2143,13 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
-checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
+on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
-The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2148,9 +2160,9 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
-layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
-`resume` stands on `main` beside them and in no release,
+the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
+`allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
