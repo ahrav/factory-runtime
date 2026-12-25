@@ -118,7 +118,8 @@ or a `leave`.
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
 it. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
-host lays no other release of the kit, and `status` names the file until a head reads. A lay that a kill cut is taken
+host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
+the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
 back. A revision that the campaign makes then is one of the release that its directory holds.
 
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
