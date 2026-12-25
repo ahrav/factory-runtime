@@ -25,7 +25,9 @@ The host needs what `./check.sh stack` needs, and `bwrap`, `jq`, the client, the
 the `campaign` program built, and a program that says how a session ended.
 
 1. Fill a copy of `settings.example`, write the request in the requester's own words, and run
-   `sh lay.sh SETTINGS JOB`. A job has one request and one authority for its life.
+   `sh lay.sh SETTINGS JOB`. A job has one request and one authority for its life. The name of its directory begins
+   the id of each ask, so it holds ASCII letters, digits, `-` and `_` alone, and no other job of the same Temporal
+   namespace has it.
 2. Start the stack and a worker with `--apply "sh ../apply.sh"` and `--verify "sh ../verify.sh"`, by
    full paths. Then run `keep.sh JOB`. The first ask starts the driver. Each of the three
    outlives a login in a unit of its own; the worker's takes `KillMode=mixed`.

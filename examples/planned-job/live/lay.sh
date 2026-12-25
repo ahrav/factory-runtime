@@ -7,7 +7,8 @@
 # authority file, a clone of the repository at its commit, landing.git, by which ticket.sh reads what
 # landed, and the directories in which the job keeps its records. JOB must not stand yet: a job has one
 # request and one authority for its life.
-# It refuses a call from inside a job, so that no agent of a job writes the authority of another.
+# It refuses a call from inside a job, so that no agent of a job writes the authority of another. The names that go
+# into each request of the runtime are held to its rule here, ahead of the job.
 set -eu
 
 fail() { echo "lay.sh: $1" >&2; exit 2; }
@@ -20,6 +21,16 @@ case $2 in /*) job=$2 ;; *) job=$PWD/$2 ;; esac
 [ ! -e "$job" ] || fail "$job stands already; a new job takes a new directory"
 # shellcheck disable=SC1090 # The settings are the caller's.
 . "$settings"
+# keep.sh asks under the name of the job's directory with a number behind it, and an id has 200 bytes at most.
+named() {
+    case $2 in '' | *[!A-Za-z0-9_-]*) fail "$1 is \"$2\", and the runtime takes ASCII letters, digits, - and _ alone" ;; esac
+    [ ${#2} -le 190 ] || fail "$1 is longer than 190 bytes"
+}
+named "the name of the job's directory" "$(basename "$job")"
+named OWNER "$OWNER"
+named SUCCESSOR "$SUCCESSOR"
+[ "$OWNER" != "$SUCCESSOR" ] || fail "OWNER and SUCCESSOR are both $OWNER, and a duty has two holders"
+case $job in *[[:space:]\'\*\?\[]*) fail "$job holds a blank, a quote or a sign of a pattern, which the job's programs do not take" ;; esac
 # shellcheck disable=SC2086 # NEEDS is a list of files.
 for file in "$REQUEST" "$HOLD" "$ENDED" "$CLIENT" "$MODELS" ${NEEDS:-}; do
     [ -s "$file" ] || fail "$file is absent or empty"

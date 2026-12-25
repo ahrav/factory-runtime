@@ -49,3 +49,16 @@ An agent that had no part in it read its records. What it found is repaired here
 - The proof read the runner's first attempt alone. It reads each one.
 - Two readings of the meter at once could take a grown record for a lost one. The meter reads its highest earlier sum
   ahead of the records.
+
+**A second review** found four more, repaired here with their like, each with a case:
+
+- Two rows of the plan with one bar name wrote one log, so the first row's digest was false, and two rows of one scope both
+  ran the first one's check. Each row runs the check of its own obligation and has a log of its own, which begins with
+  the row, since the plan takes two outputs of the same bytes for one run.
+- The kill took a session that had no reply yet, one whose only reply was an error, and one that was gone without an
+  end on record. It waits for a reply with output in a session that runs, and the proof reads that the reply came first.
+- The watcher ended a session on paper that had ended by itself during its look, and its work was lost. The watcher looks
+  once more ahead of the signal. In the same way a landing could be late by the clock while nobody had read the branch: the
+  time of the reading counts now.
+- The launcher laid a job under a name that the runtime refuses in each ask. It holds the job's name and the duty's two
+  holders to the runtime's rule, and the path to what the job's programs take.

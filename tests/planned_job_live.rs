@@ -9,7 +9,7 @@ use common::{tree, TempDir};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 /// The client: it takes the next line of the file `script`, which is the word its reply ends with, and
 /// writes one reply of 0.50 USD into its session's directory. It keeps its words in `asked`. At the word
@@ -359,7 +359,7 @@ fn no_job_is_laid_with_a_file_to_write() {
     let settings = |write: &str, step: u32| {
         job.read("settings")
             + &format!(
-                "REQUEST={at}/brief.md\nMODELS={at}/brief.md\nPANEL=\nSTEP_SECONDS={step}\nWRITE='{write}'\n"
+                "REQUEST={at}/brief.md\nMODELS={at}/brief.md\nPANEL=\nOWNER=ada\nSUCCESSOR=ben\nSTEP_SECONDS={step}\nWRITE='{write}'\n"
             )
     };
     let lay = |write: &str, step: u32| {
@@ -533,6 +533,79 @@ fn a_tickets_session_ends_once_the_spend_reaches_the_limit() {
     assert!(!job.top.join("tickets/7-2/ready").exists());
 }
 
+/// A session that ended by itself during a look keeps its own status: in the watcher's pause, over which the time passed its
+/// limit, and while the watcher read the meter, which then reached its own. Rejects a watcher that throws away what
+/// such a session committed.
+#[test]
+fn a_session_that_ended_ahead_of_the_look_keeps_its_work() {
+    for (slow, settings, spent) in [
+        ("sleep", "STEP_SECONDS=1\nSPENT_SECONDS=600\n", "0.1"),
+        ("find", "", "7.7"),
+    ] {
+        let job = Job::with_ticket();
+        job.set(settings);
+        job.session("a", &reply(spent));
+        job.write("script", "fine\n");
+        // The program lasts until the session's end is on record, and 2 seconds more. The session goes on only once it runs.
+        let at = job.top.display();
+        let pause = host("sleep").expect("a sleep").display().to_string();
+        let program = host(slow).expect("the program").display().to_string();
+        job.write(
+            "act",
+            &format!(
+                "n=0\nuntil [ -e {at}/looks ] || [ $n -gt 600 ]; do {pause} 0.05; n=$((n + 1)); done\n\
+                 git -c user.name=made -c user.email=made@example.invalid commit -q --allow-empty -m 'Repair it'\n"
+            ),
+        );
+        job.program(
+            slow,
+            &format!(
+                "#!/bin/sh\nrunning() {{ ls {at}/sessions/*-ticket-*/start.json >/dev/null 2>&1; }}\n\
+                 case $1 in [0-9]*) ;; */sessions) running || exec {program} \"$@\" ;; *) exec {program} \"$@\" ;; esac\n\
+                 : >{at}/looks\nn=0\n\
+                 until ls {at}/sessions/*/end.json >/dev/null 2>&1 || [ $n -gt 600 ]; do {pause} 0.05; n=$((n + 1)); done\n{pause} 2\n\
+                 exec {program} \"$@\"\n"
+            ),
+        );
+        let said = job.ticket();
+        assert!(said.contains("ticket 7: built at"), "{slow}: {said}");
+        let log = job.read("tickets/7-2/build.log");
+        assert!(!log.contains("the session was ended"), "{slow}: {log}");
+    }
+}
+
+/// A landing is late by the last reading of the branch. Here another ticket's session runs behind that reading, and
+/// the head lands in time meanwhile. Rejects a stop of a piece whose landing nobody had looked for.
+#[test]
+fn a_landing_that_was_not_read_yet_is_not_late() {
+    let job = Job::with_ticket();
+    job.rows(&[]);
+    job.built();
+    job.write("repo/planning/nodes/early.json", r#"{"state": "released"}"#);
+    job.write(
+        "repo/planning/slices/early.json",
+        r#"{"revision": 1, "sent": {"kind": "ticket", "ref": "tickets/6.md"}}"#,
+    );
+    job.write("repo/planning/tickets/6.md", "Repair the other.\n");
+    job.write("script", "fine\n");
+    let at = job.top.display();
+    job.write(
+        "act",
+        &format!(
+            "sleep 1\ngit -C {at}/repo fetch -q ../tickets/7-2/repo campaign/ticket-7-2\ngit -C {at}/repo merge -q --ff-only FETCH_HEAD\n\
+             date -u +%Y-%m-%dT%H:%M:%SZ >{at}/tickets/7-2/land-by\n"
+        ),
+    );
+    job.ticket();
+    assert_eq!(job.read("applied"), "");
+    job.write("script", "fine\n");
+    job.write("act", "");
+    job.ticket();
+    assert!(job.top.join("tickets/7-2/returned").exists());
+    let event = read_json(&job.top.join("tickets/7-2/result.json"));
+    assert_eq!(event["passed"], true, "{event}");
+}
+
 /// An outage that outlasts its time is a stop of the ticket's piece at once, with the outage in its reason.
 /// Rejects a second session that waits again, and a failed result, which would count as a fault of the work.
 #[test]
@@ -648,6 +721,11 @@ fn a_step_that_reached_no_model_leaves_an_event_that_changes_nothing() {
 /// The words of lay.sh on a panel whose first two seats vote, by the names of their families and of the arbiter's,
 /// and the job that it laid.
 fn laid(families: [&str; 3], settings: &str) -> (Job, String) {
+    laid_as("laid", families, settings)
+}
+
+/// The same for a job's directory of another name.
+fn laid_as(name: &str, families: [&str; 3], settings: &str) -> (Job, String) {
     let job = Job::with_ticket();
     let at = job.top.display();
     let [a, b, c] = families;
@@ -662,13 +740,37 @@ fn laid(families: [&str; 3], settings: &str) -> (Job, String) {
     );
     let done = Command::new("sh")
         .arg(tree().join("examples/planned-job/live/lay.sh"))
-        .args([job.top.join("new-settings"), job.top.join("laid")])
+        .args([job.top.join("new-settings"), job.top.join(name)])
         .env("PATH", job.path())
         .output()
         .expect("the script starts");
     let said = String::from_utf8_lossy(&done.stderr).to_string();
     assert_eq!(done.status.success(), said.is_empty(), "{done:?}");
     (job, said)
+}
+
+/// The clock asks under the name of the job's directory, for the duty's two holders, and the runtime takes ASCII letters,
+/// digits, `-` and `_` alone, and 200 bytes. The job's programs hold its path between quotes. Rejects a launcher that lays
+/// a job whose every ask is refused.
+#[test]
+fn no_job_is_laid_under_a_name_that_the_runtime_refuses() {
+    let long = "a".repeat(191);
+    for (name, settings, told) in [
+        ("job.2026-12-25", "", "directory is \"job.2026-12-25\""),
+        ("jöb", "", "directory is \"jöb\""),
+        (&long, "", "directory is longer than 190 bytes"),
+        ("a b/job", "", "holds a blank"),
+        ("job", "OWNER=ada.l\n", "OWNER is \"ada.l\""),
+        ("job", "SUCCESSOR=\n", "SUCCESSOR is \"\""),
+        ("job", "SUCCESSOR=ada\n", "are both ada"),
+    ] {
+        let (job, said) = laid_as(name, ["fb", "fc", "fd"], settings);
+        assert!(said.contains(told), "{name}: {said}");
+        assert!(!job.top.join(name).exists(), "{name}");
+    }
+    let (job, said) = laid_as("Job_2026-12-25", ["fb", "fc", "fd"], "");
+    assert_eq!(said, "");
+    assert!(job.top.join("Job_2026-12-25/driver").exists());
 }
 
 /// The first two seats vote, and the third is asked at a split alone. Rejects a launcher that counts the arbiter's
@@ -715,8 +817,9 @@ printf -- '- driver: none\n- plan: %s\n' "$plan" >"$id/evidence.md"
 printf '{"evidence": "%s/evidence.md"}\n' "$id" >"$id/result.json"
 "#;
 
-/// The clock asks until the plan is done, over the two programs that lay.sh wrote. The kill waits for a session with a
-/// reply, records what stood, and ends the driver alone. Rejects a script of the two that a shell of the host does not take.
+/// The clock asks until the plan is done, over the two programs that lay.sh wrote. The kill waits for a session at
+/// work with a reply of its own, records what stood, and ends the driver alone. Rejects a script of the two that a shell of the
+/// host does not take, and a kill that comes ahead of the reply.
 #[test]
 fn the_clock_ends_with_the_plan_and_the_kill_ends_the_driver() {
     let (job, said) = laid(["fb", "fc", "fd"], "");
@@ -747,9 +850,7 @@ fn the_clock_ends_with_the_plan_and_the_kill_ends_the_driver() {
     let pid = driver.id();
     let start = common::start_of(rustix::process::Pid::from_child(&driver)).expect("its start");
     let drive = job.top.join("laid/repo/planning/.drive");
-    let session = job.top.join("laid/sessions/1-worker-1");
     fs::create_dir_all(&drive).expect("the driver's directory");
-    fs::create_dir_all(&session).expect("a session's directory");
     job.write("laid/driver.starts", &format!("made 0 {pid} {start}\n"));
     job.write("laid/repo/planning/events.jsonl", "ok\n");
     job.write("laid/repo/planning/.drive/session.json", "{}");
@@ -757,10 +858,46 @@ fn the_clock_ends_with_the_plan_and_the_kill_ends_the_driver() {
         "laid/repo/planning/.drive/step-001.md",
         "# Planning step 1: campaign suite\n",
     );
-    job.write("laid/sessions/1-worker-1/start.json", "{}");
-    job.write("laid/sessions/1-worker-1/r.jsonl", &reply("1"));
+    // Each of the four lacks one thing: a reply, one with output, one of its own model, or a process that runs.
+    job.write("agent.sh", "read -r _\n");
+    let mut agents: Vec<_> = (0..3)
+        .map(|_| {
+            let mut agent = Command::new("sh");
+            agent.arg(job.top.join("agent.sh")).stdin(Stdio::piped());
+            agent.spawn().expect("an agent")
+        })
+        .collect();
+    let mut names: Vec<_> = agents
+        .iter()
+        .map(|agent| format!("1-worker-{}", agent.id()))
+        .collect();
+    names.push("1-worker-4194305".to_string());
+    let answer = r#"{"type":"message","message":{"role":"assistant","usage":{"output":7}}}"#;
+    let error = r#"{"type":"message","message":{"role":"assistant","usage":{"output":0}}}"#;
+    let records = ["", "r.jsonl", "strays/r.jsonl", "r.jsonl"];
+    for ((name, record), text) in names.iter().zip(records).zip(["", error, answer, answer]) {
+        let dir = format!("laid/sessions/{name}");
+        fs::create_dir_all(job.top.join(&dir).join("strays")).expect("a session's directory");
+        job.write(&format!("{dir}/start.json"), "{}");
+        if !record.is_empty() {
+            job.write(&format!("{dir}/{record}"), &format!("{text}\n"));
+        }
+    }
+    // The first look comes ahead of the answer, which `sleep` writes.
+    job.program(
+        "sleep",
+        &format!(
+            "#!/bin/sh\necho '{answer}' >'{}/laid/sessions/{}/r.jsonl'\n",
+            job.top.display(),
+            names[0]
+        ),
+    );
     let done = run("kill.sh", &["campaign", "worker"]);
     assert!(done.status.success(), "{done:?}");
+    for agent in &mut agents {
+        drop(agent.stdin.take());
+        agent.wait().expect("an agent's end");
+    }
     let ended = driver.wait().expect("its end");
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&ended),
@@ -768,7 +905,7 @@ fn the_clock_ends_with_the_plan_and_the_kill_ends_the_driver() {
     );
     let kill = read_json(&job.top.join("laid/kills/1.json"));
     assert_eq!((&kill["pid"], &kill["steps"]), (&pid.into(), &1.into()));
-    assert_eq!(kill["sessions"], serde_json::json!(["1-worker-1"]));
+    assert_eq!(kill["sessions"], serde_json::json!([names[0]]));
     // The digest that `printf 'ok\n' | sha256sum` gives.
     let ok = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22";
     assert_eq!(
@@ -827,10 +964,11 @@ impl Job {
 
     /// The plan's scope: one row for each check, by its bar.
     fn rows(&self, checks: &[(&str, &str)]) {
-        let bars: Vec<_> = checks
+        let bars: serde_json::Map<_, _> = checks
             .iter()
             .map(|(bar, check)| {
-                serde_json::json!({"revision": 1, "bar": {"id": bar, "kind": "failing-check", "check": check}})
+                let entry = serde_json::json!({"revision": 1, "bar": {"id": bar, "kind": "failing-check", "check": check}});
+                (bar.to_string(), entry)
             })
             .collect();
         let closure: Vec<_> = checks
@@ -903,7 +1041,10 @@ fn what_an_agent_wrote_runs_in_the_box() {
     job.land(&["--ff-only"]);
     job.ticket();
     assert_eq!(job.evidence("landed-check"), "box 1\n");
-    assert_eq!(job.evidence("a"), "box 1\n");
+    assert_eq!(
+        job.evidence("1-a"),
+        format!("row 1, a of root: {mark}\nbox 1\n")
+    );
 
     let job = Job::with_ticket();
     job.write("script", "fine\n");
@@ -964,6 +1105,89 @@ fn a_check_that_is_a_procedure_comes_back_open() {
     }
 }
 
+/// Rows of two scopes and of one can name their bars alike, and a name can hold a `/`. Each row runs the check of its own
+/// obligation and keeps an output of its own, which no other row's equals: the plan takes two alike for one run. Rejects a
+/// log that a later row writes over, the first check of a name for each row of it, and a row with no log that reads open.
+#[test]
+fn each_row_keeps_an_output_of_its_own() {
+    let job = Job::with_ticket();
+    fs::create_dir_all(job.top.join("repo/planning/scope")).expect("the scopes");
+    let entry = |bar: &str, check: &str| serde_json::json!({"revision": 1, "bar": {"id": bar, "kind": "failing-check", "check": check}});
+    let row = |obligation: &str, bar: &str| serde_json::json!({"obligation": obligation, "bar": bar, "target": "t", "work_item": "piece"});
+    for (scope, closure, disciplines) in [
+        (
+            "one",
+            vec![
+                row("tests.unit", "tests"),
+                row("tests.integration", "tests"),
+                row("function", "a/../b c"),
+            ],
+            serde_json::json!({"tests": {"unit": entry("tests", "echo unit"), "integration": entry("tests", "echo whole")},
+                "function": entry("a/../b c", "false")}),
+        ),
+        (
+            "two",
+            vec![
+                row("tests.unit", "tests"),
+                row("function", "quiet"),
+                row("chaos", "quiet"),
+            ],
+            serde_json::json!({"tests": {"unit": entry("tests", "echo other")},
+                "function": entry("quiet", "true"), "chaos": entry("quiet", "true")}),
+        ),
+    ] {
+        let text =
+            serde_json::json!({"node": scope, "closure": closure, "disciplines": disciplines});
+        job.write(
+            &format!("repo/planning/scope/{scope}.json"),
+            &text.to_string(),
+        );
+    }
+    job.built();
+    job.land(&["--ff-only"]);
+    job.ticket();
+    let event = read_json(&job.top.join("applied"));
+    assert_eq!(event["passed"], false);
+    let rows = event["evidence"].as_array().expect("the evidence");
+    let told: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let output = row["output"].as_str().expect("an output");
+            let text = job.read(&format!("repo/planning/{output}"));
+            let sum = Command::new("sha256sum")
+                .arg(job.top.join("repo/planning").join(output))
+                .output()
+                .expect("a sum");
+            let sum = String::from_utf8_lossy(&sum.stdout)[..64].to_string();
+            assert_eq!(row["output_digest"], format!("sha256:{sum}"), "{output}");
+            let name = output.rsplit('/').next().unwrap_or_default().to_string();
+            (name, row["exit"].as_i64(), text)
+        })
+        .collect();
+    let expected = [
+        (
+            "1-tests.log",
+            0,
+            "row 1, tests.unit of one: echo unit\nunit\n",
+        ),
+        (
+            "2-tests.log",
+            0,
+            "row 2, tests.integration of one: echo whole\nwhole\n",
+        ),
+        ("3-a-..-b-c.log", 1, "row 3, function of one: false\n"),
+        (
+            "4-tests.log",
+            0,
+            "row 4, tests.unit of two: echo other\nother\n",
+        ),
+        ("5-quiet.log", 0, "row 5, function of two: true\n"),
+        ("6-quiet.log", 0, "row 6, chaos of two: true\n"),
+    ]
+    .map(|(name, exit, text)| (name.to_string(), Some(exit), text.to_string()));
+    assert_eq!(told, expected);
+}
+
 /// What a landing owes stands in the plan's scopes. While one does not read, or a row of it names no bar with a check, the
 /// result waits, and once it reads the ticket returns. Rejects a return that passes on the rows it could read.
 #[test]
@@ -981,7 +1205,7 @@ fn a_scope_that_does_not_read_holds_the_result_back() {
         (
             "no check",
             format!(
-                r#"{{"node": "z", {row}, "disciplines": [{{"bar": {{"id": "z", "kind": "failing-check"}}}}]}}"#
+                r#"{{"node": "z", {row}, "disciplines": {{"o": {{"bar": {{"id": "z", "kind": "failing-check"}}}}}}}}"#
             ),
         ),
     ] {

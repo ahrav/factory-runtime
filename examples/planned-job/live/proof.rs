@@ -22,12 +22,21 @@ struct Session {
     /// The client's version, which its record states in its first entry.
     client: Option<String>,
     replies: Vec<Value>,
+    /// When its first reply with output was recorded.
+    answered: Option<String>,
     commands: Vec<String>,
 }
 
 impl Session {
     fn told(&self, field: &str) -> &str {
         self.start[field].as_str().unwrap_or_default()
+    }
+
+    /// Whether a model had answered in it at the second `at`. The client writes the same form with a fraction behind it.
+    fn answered_by(&self, at: &str) -> bool {
+        self.answered
+            .as_deref()
+            .is_some_and(|told| told.get(..19).is_some() && told.get(..19) <= at.get(..19))
     }
 
     /// Whether models answered in it, each reply from the model that the job names.
@@ -147,6 +156,7 @@ fn told(named: &Path, start: Value, records: &[PathBuf]) -> Session {
         start,
         client: None,
         replies: Vec::new(),
+        answered: None,
         commands: Vec::new(),
     };
     for record in records {
@@ -158,6 +168,10 @@ fn told(named: &Path, start: Value, records: &[PathBuf]) -> Session {
                     if let Some(command) = part["arguments"]["command"].as_str() {
                         made.commands.push(command.to_string());
                     }
+                }
+                if made.answered.is_none() && entry["message"]["usage"]["output"].as_u64() > Some(0)
+                {
+                    made.answered = entry["timestamp"].as_str().map(str::to_string);
                 }
                 made.replies.push(entry["message"].clone());
             }
@@ -593,7 +607,7 @@ impl Job {
                     .filter(|name| {
                         self.sessions
                             .iter()
-                            .any(|s| s.name == text(name) && s.live())
+                            .any(|s| s.name == text(name) && s.live() && s.answered_by(at))
                     })
                     .count();
                 need(open > 0, "no session with a model's reply was open")?;
@@ -874,7 +888,7 @@ mod tests {
 
         fn session(&self, name: &str, start: Value, model: &str) {
             self.write(&format!("sessions/{name}/start.json"), &start.to_string());
-            let reply = json!({"type": "message", "message": {"role": "assistant", "model": model,
+            let reply = json!({"type": "message", "timestamp": "2026-01-01T00:00:10.500Z", "message": {"role": "assistant", "model": model,
                 "content": [{"type": "toolCall", "name": "bash", "arguments": {"command": "ls"}}],
                 "usage": {"input": 5, "output": 7, "cacheRead": 0, "cacheWrite": 0, "cost": {"total": 0.25}}}});
             self.write(
@@ -1033,7 +1047,7 @@ mod tests {
         assert_eq!(made("whole").read(), "yyyyyyy");
         let events = "repo/planning/events.jsonl";
         type Break<'a> = (&'a str, &'a str, &'a dyn Fn(&Made));
-        let breaks: [Break; 27] = [
+        let breaks: [Break; 28] = [
             ("another-request", "nyyyyyy", &|j| {
                 j.write("request.md", "Make it fast.\n")
             }),
@@ -1111,6 +1125,9 @@ mod tests {
             }),
             ("an-idle-kill", "yyyynyy", &|j| {
                 j.replace("kills/1.json", "\"s2\"", "\"s9\"")
+            }),
+            ("a-reply-behind-the-kill", "yyyynyy", &|j| {
+                j.replace("sessions/s2/r.jsonl", "00:00:10.500Z", "00:00:11.000Z")
             }),
             ("a-start-by-hand", "yyyynyy", &|j| {
                 j.write(

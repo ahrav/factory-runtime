@@ -4,7 +4,7 @@
 #   kill.sh JOB ACTION ROLE
 #
 # It waits for the step ACTION of the plan, such as `campaign`, and in it for a session of ROLE, such
-# as `worker`, that has a reply of its model on record and no end. Then it writes JOB/kills/<n>.json,
+# as `worker`, that still runs and has a reply of its model on record. Then it writes JOB/kills/<n>.json,
 # with the driver's process, the plan's log by its length and digest, and the open sessions, and sends
 # SIGKILL to the driver alone. The sessions are left as they are, as behind a crash of the driver. It
 # starts nothing: the runtime does.
@@ -20,12 +20,17 @@ $(tail -n 1 "$job/driver.starts")
 LINE
     [ "$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f20)" = "$start" ]
 }
+# The open sessions. A killed one leaves no end.json, so the process that the name ends with has to run still. A
+# reply is one with output in the session's own record: an error has none, and a client of the agent's own has
+# its record in a directory below.
 opened() {
     for dir in "$job"/sessions/*/; do
-        [ -f "$dir/start.json" ] && [ ! -f "$dir/end.json" ] || continue
-        find "$dir" -name '*.jsonl' -exec grep -l '"role":"assistant"' {} + >/dev/null 2>&1 && basename "$dir"
+        name=$(basename "$dir")
+        [ -f "$dir/start.json" ] && [ ! -f "$dir/end.json" ] && grep -qs 'agent\.sh' "/proc/${name##*-}/cmdline" || continue
+        cat "$dir"/*.jsonl 2>/dev/null | jq -enR '
+          any(inputs | fromjson? | .message? | select(.role? == "assistant"); .usage.output? > 0)' >/dev/null || continue
+        printf '%s\n' "$name"
     done
-    return 0
 }
 while :; do
     step=$(find "$drive" -name 'step-*.md' 2>/dev/null | sort | tail -n 1)

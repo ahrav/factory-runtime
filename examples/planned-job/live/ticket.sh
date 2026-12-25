@@ -20,7 +20,8 @@
 #    program, which refuses one of an older revision. A row's check can be a procedure in words, and the plan
 #    does not say which. Where its text is no command, nothing runs and the row stays open in the plan, with its
 #    name in the note: the result neither credits it nor fails by it. A check that ran counts by its status,
-#    whichever that is. Where a scope of the plan does not read, no result is written until it does.
+#    whichever that is. Each row has its output in a file of its own, whose first line names the row. Where a scope
+#    of the plan does not read, no result is written until it does.
 # 3. Where LANDING_SECONDS pass behind `ready` with no landing, it records a stop of the piece in the
 #    plan. The rest of the plan goes on, and a later landing takes a `refined` event of the piece.
 #
@@ -44,6 +45,9 @@ now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # The echo of some shells works out a backslash, and these lines hold the words of others.
 say() { printf '%s %s\n' "$(now)" "$1"; }
 if [ -z "${JOB_BOX:-}" ]; then
+    # A session can run for hours between this reading and the look at a landing's time.
+    LANDS_READ=$(date +%s)
+    export LANDS_READ
     git --git-dir="$job/landing.git" fetch -q "$REPOSITORY" "+refs/heads/$LANDS_ON:refs/heads/$LANDS_ON" || {
         say "$LANDS_ON of the repository could not be read, so the tickets wait for the next call"
         exit 0
@@ -68,7 +72,7 @@ affordable() {
 }
 
 # Runs a command in a process group of its own with its output in build.log, and prints its status: 124
-# where this function ended it.
+# where this function ended it. A command that ended by itself, also during the last look, keeps its own.
 watched() {
     setsid "$@" >"$dir/build.log" 2>&1 </dev/null &
     session=$! over='' begun=$(date +%s)
@@ -82,6 +86,7 @@ watched() {
             affordable || over='the spend reached the limit or cannot be read'
         fi
         [ -n "$over" ] || continue
+        kill -0 "$session" 2>/dev/null || { over=''; break; }
         # `kill -TERM -- -N` is no signal to a group in every shell; `kill -s TERM -- -N` is.
         kill -s TERM -- "-$session" 2>>"$dir/build.log" || true
         sleep "${GRACE_SECONDS:-10}"
@@ -157,14 +162,14 @@ if printf "%s\n" "$word" | grep -q "^[A-Za-z0-9_.-]*[,.:;]*$" && ! command -v --
     exit 1
 fi'
 
-# Runs the words of a shell $2 on the text $3 at the landed commit, with its output as $1.
+# Runs the words of a shell $2 on the text $3 at the landed commit, with its output at the end of $1.
 at_landed() {
     # shellcheck disable=SC2086
     (cd "$dir/landed-tree" && env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV JOB_BOX="$JOB_BOX" \
-        sh -c "$2" sh "$3") >"$planning/$1" 2>&1 </dev/null
+        sh -c "$2" sh "$3") >>"$planning/$1" 2>&1 </dev/null
 }
 
-# Runs the check $2 at the landed commit and keeps its output as $1. Prints the status with which it ended,
+# Runs the check $2 at the landed commit, with its output at the end of $1. Prints the status with which it ended,
 # whichever that is, or `open` where its text is no command and nothing ran.
 check() {
     code=0
@@ -177,14 +182,15 @@ check() {
     echo "$code"
 }
 
-# The rows of the plan's scopes that name the piece $1 or its ticket $2, each with the check of its bar. It
-# fails where a scope does not read or a row names no bar of it: what the landing owes is then unknown.
+# The rows of the plan's scopes that name the piece $1 or its ticket $2, each with the check of its bar. The bar is
+# the one of the row's own obligation, since two obligations can name theirs alike. It fails where a scope does not
+# read or a row names no bar of it: what the landing owes is then unknown.
 owed() {
     for scope in "$planning"/scope/*.json; do
         jq -nc --arg node "$1" --arg ticket "#$2" '[inputs] | if length == 1 then .[0] else error("it holds no one scope") end
             | . as $s | .closure[] | select(.work_item == $node or .work_item == $ticket)
-            | . as $row | ($s.disciplines | [.. | objects | select(.bar?.id? == $row.bar)] | first) as $entry
-            | if ($entry.bar.check? | type) != "string" and $entry.bar.kind? != "reviewed-artifact"
+            | . as $row | ($s.disciplines | getpath($row.obligation | split("."))) as $entry
+            | if $entry.bar.id? != $row.bar or (($entry.bar.check? | type) != "string" and $entry.bar.kind? != "reviewed-artifact")
               then error("the row of \($row.bar) names no bar with a check") else . end
             | select($entry.bar.kind != "reviewed-artifact")
             | {scope: $s.node, obligation: .obligation, bar: .bar, target: .target, revision: $entry.revision, command: $entry.bar.check}' "$scope" || {
@@ -200,7 +206,7 @@ give_back() {
     git -C "$dir/repo" fetch -q origin "+refs/heads/$LANDS_ON:refs/remotes/origin/$LANDS_ON"
     if [ ! -s "$dir/landed" ]; then
         if ! git -C "$dir/repo" merge-base --is-ancestor "$head" "origin/$LANDS_ON"; then
-            [ "$(date +%s)" -ge "$(date -d "$(cat "$dir/land-by")" +%s)" ] || return 0
+            [ "$LANDS_READ" -ge "$(date -d "$(cat "$dir/land-by")" +%s)" ] || return 0
             fields=$(jq -n --arg reason "campaign/ticket-$2-$4 at $head did not land on $LANDS_ON by $(cat "$dir/land-by")." \
                 --arg needs "Land that head, set the piece again with a refined event, and start the clock again." \
                 '{reason: $reason, needs: $needs}')
@@ -225,11 +231,17 @@ give_back() {
     evidence=evidence/ticket-$2-$4
     mkdir -p "$planning/$evidence"
     passed=true
+    : >"$planning/$evidence/landed-check.log"
     code=$(check "$evidence/landed-check.log" "$LANDED_CHECK")
     [ "$code" = 0 ] || passed=false
     : >"$dir/evidence.jsonl"
+    n=0
     while IFS= read -r row; do
-        log=$evidence/$(printf '%s' "$row" | jq -r .bar).log
+        # Two rows can name their bars alike, and a bar's name can hold a `/`. The plan takes two outputs of the
+        # same bytes for one run, so each begins with its row.
+        n=$((n + 1))
+        log=$evidence/$n-$(printf '%s' "$row" | jq -r .bar | tr -c 'A-Za-z0-9_.\n-' - | head -n 1 | cut -c1-80).log
+        printf '%s' "$row" | jq -r --arg n "$n" '"row \($n), \(.obligation) of \(.scope): \(.command)"' >"$planning/$log"
         code=$(check "$log" "$(printf '%s' "$row" | jq -r .command)")
         printf '%s' "$row" | jq -c --arg commit "$landed" --arg code "$code" --arg output "$log" \
             --arg digest "sha256:$(sha256sum "$planning/$log" | cut -d' ' -f1)" \
