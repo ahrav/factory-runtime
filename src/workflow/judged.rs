@@ -960,8 +960,14 @@ mod tests {
     /// eight: the entry of the answer, or of an equal one of its task, was dropped, and the later one
     /// stands in its place, so its verdict is told, or the places shift by it. In [`JOINED_EQUAL`] an
     /// earlier task read the equal answer, which the history puts at another millisecond and the record
-    /// took at this one.
-    fn left_out(course: &Course, n: usize, told: &Verdict) -> Option<&'static str> {
+    /// took at this one, and its entry stands: `stand` is the places of the answers whose entries the
+    /// read-out holds.
+    fn left_out(
+        course: &Course,
+        stand: &[usize],
+        n: usize,
+        told: &Verdict,
+    ) -> Option<&'static str> {
         let own = &course.answers[n];
         let moment = own.started()?;
         let shifts = matches!(told, Verdict::Dropped(_) | Verdict::Elsewhere);
@@ -974,8 +980,9 @@ mod tests {
         let gone = |(n, other): (usize, &Judged)| {
             other.task == own.task && other.word == own.word && dropped(n)
         };
-        let joined = |(_, other): (usize, &Judged)| {
-            other.task < own.task && reads(other) && other.started().as_deref() != Some(&*moment)
+        let joined = |(n, other): (usize, &Judged)| {
+            let elsewhere = other.started().is_some_and(|start| start != moment);
+            other.task < own.task && reads(other) && elsewhere && stand.contains(&n)
         };
         let later = answers().find(|(_, other)| behind(other) && reads(other));
         match later {
@@ -1100,7 +1107,7 @@ mod tests {
                 if holds {
                     continue;
                 }
-                let state = left_out(course, n, &told);
+                let state = left_out(course, &course.kept[without..], n, &told);
                 let state = state.filter(|_| !(shared || left_unread || crowded));
                 let state = state.unwrap_or_else(|| {
                     panic!(
