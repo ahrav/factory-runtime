@@ -65,6 +65,12 @@ opt-level = 2
 debug-assertions = false
 
 # The end-to-end workload of ./bench.sh, which cargo test does not run.
+# The program that reads the records of a live job of examples/planned-job.
+[[example]]
+name = "planned-job-proof"
+path = "examples/planned-job/live/proof.rs"
+test = true
+
 [[bench]]
 name = "workload"
 path = "benches/workload/main.rs"
