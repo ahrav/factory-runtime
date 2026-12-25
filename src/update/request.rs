@@ -392,8 +392,10 @@ impl Request {
     /// A listing that fails is the error. Where the names are one without regard to case a failed
     /// lookup, a parent that is no directory, or a directory whose rule cannot be read is the
     /// error, but for a result's directory plainly absent; under any name a lookup that fails
-    /// otherwise than by [`none_at`] is. Each such error names the directory it is of. Not told:
-    /// a pending result under a name that `Request::one_name` does not tell.
+    /// otherwise than by [`none_at`] is. The errors of the two directories' lookups and of the
+    /// listing name their directory, as does that of a rule that is not told; where the directory
+    /// cannot be opened for its rule, the error is the system's as it comes and names none. Not
+    /// told: a pending result under a name that `Request::one_name` does not tell.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         self.is_result_by(path, |at| fs::symlink_metadata(at), folds)
     }
