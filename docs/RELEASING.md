@@ -358,8 +358,8 @@ release before it.
 ## The cut
 
 One pull request cuts a release, on `main`. It holds no record and no row of `release/status.tsv`,
-and it leaves `docs/ADOPTION.md` as it stands: the records are made at the commit that the tag
-names, behind the tag, and step 5 of "Behind the landing" lays them.
+and it changes no row of `docs/ADOPTION.md` whose kind this repository records: those records are
+made at the commit that the tag names, behind the tag, and step 5 of "Behind the landing" lays them.
 
 1. The version: `version` in `Cargo.toml` takes the release's number. The pin at the head of
    `adapter/workshop.sh` takes the release's tag, `RELEASE`, and its contract's version, `CONTRACT`,
@@ -387,7 +387,7 @@ names, behind the tag, and step 5 of "Behind the landing" lays them.
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body. The cut asks no run of a second party of
    its own, since the head that is reviewed is the tree that lands, and it lifts no condition that
-   `docs/DECISIONS.md` sets for every merge, the independent party's run among them. Where `main`
+   `docs/DECISIONS.md` sets for every merge, the hosted job `checks` among them. Where `main`
    moves under the cut, the branch takes it in and each run stands again at the new head.
 6. The landing, by a merge commit, so that the head the author's run names stands in `main`'s
    history; a squash or a rebase leaves it out of that history.
@@ -414,6 +414,9 @@ lines at their head, in these words with the release's version:
 
 A maintainer makes these acts in this order. The pull request that cuts the release creates no
 tag and no release.
+Ahead of the tag, the hosted run of `main` at the landed commit has passed: a pull request's run is on
+arm64 alone, and this one is on amd64 as well. Nothing else lands until it has ended, since a run that
+waits gives way to a newer commit's.
 
 1. **The clean checkout.** A party that wrote none of the release clones the repository with no
    credential, checks the landed commit out by its id, and runs the README's prerequisites, the

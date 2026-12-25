@@ -20,26 +20,32 @@ once and ends. The adapter holds no wait, loop, retry or store of its own: the d
 runtime's, the repetition is the factory's schedule, and the files it keeps beside a request only
 stop a second act.
 
-It is pinned to the release `v0.1.0`, whose contract has the version 0, and its own version is
-`0.1.0`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
-"The contract" below is `docs/contract/v0.md` at the tag `v0.1.0`.
+It is pinned to the release `v0.2.1`, whose contract has the version 0, and its own version is
+`0.2.1`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
+"The contract" below is `docs/contract/v0.md` at the tag `v0.2.1`.
 
 ## 2. The pin and its check
 
 A factory builds the binary from the release's tag and writes the release's name into its profile as
-`runtime.release`, and the binary's sum, the 64 hex digits alone, as `runtime.sha256`. The tag's
-tree holds no `adapter/`, so the build has a worktree and a target directory of its own:
+`runtime.release`, and the binary's sum, the 64 hex digits alone, as `runtime.sha256`. The
+build has a worktree and a target directory of its own, and `FACTORY_RUNTIME_COMMIT` gives it the
+tag's commit, which `--version` then names:
 
-    git worktree add --detach ../runtime-v0.1.0 v0.1.0 && cd ../runtime-v0.1.0 &&
-        cargo build --locked --target-dir target && sha256sum target/debug/factory-runtime
+    git worktree add --detach ../runtime-v0.2.1 v0.2.1 && cd ../runtime-v0.2.1 &&
+        FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" cargo build --locked --target-dir target &&
+        sha256sum target/debug/factory-runtime
 
 Ahead of every file it makes, each command but `version` refuses at status 3:
 
 - a profile whose `release` is not the adapter's pin; the line names both releases;
-- a binary whose sum is not the profile's; the line names both sums and the release.
+- a binary whose sum is not the profile's; the line names both sums and the release;
+- a binary whose own word is not the pin's: the first line of `<binary> --version` is
+  `factory-runtime 0.2.1`, or that with a `+` and the build's commit behind it. The line names what it
+  found and what it wants. A binary that ends above status 0 there has no word.
 
-So the check finds a profile written for another release and a binary changed since the factory
-recorded it. It proves no origin: a binary that never was the release passes with its own sum. It
+So the check finds a profile written for another release, a binary changed since the factory
+recorded it and a binary of another number. It proves no origin: a plain build of `main` between this
+release and the next reads the same number, and passes with its own sum. It
 reads the binary of the adapter's own two calls, `request` and `answer`, and no worker. The factory
 starts its worker from the same binary, since two parties that exchange the contract's files run
 one release.
@@ -80,8 +86,8 @@ with two targets keeps a profile for each, with a table that holds that target's
 
 **The table and the holders' file.** Each is lines that end in a line feed, tabs between the cells
 and no quoting, under a first line of column names. A carriage return in the cell under `change`
-passes the adapter, and the runtime's reader refuses it at status 1. The made-up factory's stand
-as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv). A column that the
+passes the adapter, and the runtime's reader refuses it, so `start` ends at status 1. The made-up
+factory's stand as [duties.tsv](example/duties.tsv) and [holders.tsv](example/holders.tsv). A column that the
 profile names stands there once, and other columns are not read. A cell is compared as text, whole:
 a cell that lists two roles is one role, which finds a holder only where the holders' file gives
 that whole text on one line. Neither file
@@ -91,7 +97,8 @@ with one can reach the request as another name.
 **Names.** An `<id>` and a holder's name are 1 to 200 ASCII letters, digits, `-` and `_`, since each
 names a directory. Together they are short enough that the answer line of part 6, with an authority
 of 18 digits, takes at most 256 bytes. A responsibility and the `scope` are names of the same
-letters; the runtime's reader refuses another form of these two at status 1. A table that states
+letters; the runtime's reader refuses another form of these two, and `start` ends at status 1. A
+table that states
 what is owed in words therefore gives the profile a column of names beside it, and the words reach
 no request and no instruction. A holders' file that states its holders in words does the same: the
 name in that column, and not the words, stands in the request, the place, the answer line and the
@@ -106,8 +113,8 @@ delivered and its standing answer is brought, and other bytes are passed over at
 refuses an empty cell under either column, and a role that the holders' file lacks or gives on two
 lines, at status 3. The adapter chooses between no two holders, so a factory whose role has two
 gives its holders' file a column in which each role stands on one line, and names that column as
-`holders.role`. Where both roles have one holder, the runtime's reader refuses the request at
-status 1, since a request names an owner and a successor of two different names, and `request.json`
+`holders.role`. Where both roles have one holder, the runtime's reader refuses the request and
+`start` ends at status 1, since a request names an owner and a successor of two different names, and `request.json`
 stays (part 4).
 
 **The deadlines.** No deadline is read from the table. The factory states two whole numbers of
@@ -118,7 +125,8 @@ at the stage then open, the application and the verification among them. An entr
 gives both numbers. An entry whose name no line of the table holds is held to this form and used for
 no duty, with no line, so behind a misspelled name the profile's own pair stays in force.
 The adapter refuses any pair of another shape or kind at status 3; the runtime refuses the one pair
-that `start` sends outside the range, or with a fraction, at status 1, and `request.json` stays.
+that `start` sends outside the range, or with a fraction; `start` then ends at status 1, and
+`request.json` stays.
 
 **What stands ahead of a command.** The profile and the binary stand ahead of every command but
 `version`, and the table and the holders' file ahead of `start`, which alone reads them; `deliver`
@@ -174,23 +182,24 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 
 `version` reads no profile and refuses nothing. Each other command refuses in this order: the
 `PATH`, a profile that does not stand or is no JSON, its release, the rest of its `runtime`, the
-binary, its other fields, the paths, the `<id>`, and then what the command itself reads.
+binary's sum, its other fields, the paths, the binary's own word, the `<id>`, and then what the
+command itself reads.
 
 A call of `answer` that fails ends the run of `bring` at 1 at once, and a receipt that cannot be
 written ends it at 3; its other answers wait for the next run. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
 seconds and KILL 5 seconds behind it`.
 
-A file at a former holder's name under `run/assignments/` can be the notice that this tree's runtime,
-and not the pinned release, leaves there behind a move of the duty. `deliver` carries it to no place
+A file at a former holder's name under `run/assignments/` can be the notice that the runtime leaves
+there behind a move of the duty. `deliver` carries it to no place
 and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
 With a notice that names no one version `deliver` refuses the `<id>` at status 3.
 
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
 then fails, and `start` ends at status 3 with `cannot be carried as UTF-8 text`, behind a line of
-the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and is refused above
-it at status 1.
+the shell's. The request as a whole has the runtime's own bound, 196,608 bytes, and above it the
+runtime refuses the request and `start` ends at status 1.
 
 **The streams.** Each line of the adapter's but the usage begins `workshop.sh: `, and this document
 quotes them without that head. On the standard output the adapter prints the lines of what was done:
@@ -199,7 +208,9 @@ quotes them without that head. On the standard output the adapter prints the lin
 other lines go to the standard error. The runtime's lines stay on the streams the runtime gave them,
 ahead of the adapter's, so a log that keeps one stream loses the other's lines. The line of an
 update's end is the runtime's, on the standard output of `start`, with no such head: `request <id>:
-completed; result <path>` or `request <id>: failed at <stage>; result <path>`.
+completed; result <path>`, `request <id>: ended: failed at assignment; read the result <path>` or, at
+the two other stages, `request <id>: ended: failed at <stage>, effect <effect>; read the result
+<path>`.
 
 These refusals are all on the standard error. The first three end `start` at status 3, over the
 table or over the holders' file, which the script calls the table as well and names by its path, as
@@ -226,10 +237,11 @@ in `the table <holders' file> holds 2 lines with <role> under <column>`:
 
 **A start that started nothing.** Equal bytes of `request.json` count as written, so `start` with
 the same words over the same files calls the runtime again, which starts the update where none was
-started and refuses it at status 1 where one was. A request that the
+started; where one was, the runtime refuses it at status 3 and `start` ends at 1. A request that the
 runtime's reader refused started nothing, but `request.json` stays, so a corrected `start` under
 that `<id>` ends at status 3. The factory takes another id, or first removes `<work>/<id>/` where
-the runtime's line at status 1 named the request file and a field. Any other status 1 of `start` is
+the runtime's line named the request file and a field and the adapter's line reads `the runtime's
+request ended at status 3`. Any other status 1 of `start` is
 no proof that the server took nothing, so the factory keeps that id in its rounds and starts the
 duty under no other id until the end of that update is known.
 
@@ -255,8 +267,9 @@ under others can leave a receipt that stops the right one (part 7). `start` reac
 server, and so does a `bring` that finds an answer, and both need the two set.
 `deliver` reaches none, so a schedule with
 neither variable set runs clean until the first answer. With no worker in the namespace `start`
-prints nothing and does not end, also behind both deadlines, while `deliver` and `bring` end at
-status 0 with no line.
+prints the runtime's line that the update started, and ends at status 1 about 12 seconds behind
+`deadline_seconds`, where the runtime's `request` ends at status 3. The update stays open. `deliver`
+and `bring` end at status 0 with no line.
 
 ## 5. The tools
 
@@ -273,10 +286,14 @@ one, is the factory's own: none lies in the places, and no holder can write ther
 
 ## 6. A holder's part
 
-A factory can hand this part to its holders, with its own words for two things that the instruction
-leaves out: which duty it is, and what is changed. The text is the runtime's, byte for byte. It
-speaks of "the dashboard update" and gives the request's id and the cell under `change`, and neither
-the responsibility nor the target.
+A factory can hand this part to its holders, with its own words for the one thing that the
+instruction leaves out: which duty it is. The text is the runtime's, byte for byte. It gives the
+request's id, the target, the cell under `change`, the version, the result's path, the moment by
+which the holder answers and the moment the update ends, and names no responsibility.
+
+The text also names the command `factory-runtime record`, which a holder on a host that reaches the
+server can run to see who holds the duty. A holder that sees its place alone passes over that
+paragraph and answers by the file below.
 
 **The instruction** arrives in the holder's place as `<id>.<n>.md`, readable whatever the factory's
 umask. `<n>` is the authority version: 1 for the owner, and the next number for the holder that the
@@ -286,8 +303,8 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
-**The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the line that ends the
-instruction, the one under `The answer:`, with no blank ahead of it, one line feed behind it and
+**The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the instruction's line
+under `The answer:`, with no blank ahead of it, one line feed behind it and
 nothing else; the instruction shows that line behind four blanks. The holder does not run that line
 as a command, since `bring` runs the runtime's `answer` for a file that holds it. The holder writes
 the file whole under another name, readable by the adapter's user, and
@@ -375,7 +392,7 @@ answer counted, and an update completes by the verifier's read of the target alo
 instruction nobody answers goes to the successor at its deadline, and the update fails at
 `assignment` at the request's.
 
-The two commands that it does not call stand at the release outside its contract (part 7 there).
+The two commands that it does not call are commands of the contract (part 6 there).
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
 worker of the namespace returns it, with each answer the update read and whether it counted. A
@@ -409,9 +426,11 @@ applier's install fails, no instruction is laid for the successor, and the updat
 `assignment` at its deadline. The attempt's `output.log` tells the cause, for an application
 `<work>/<id>/run/runs/<id>/apply/attempt-1/output.log`.
 
-A serving worker of the release prints nothing, and SIGTERM or SIGINT ends it at status 0 once the
-commands it runs have ended. This tree's worker says on its standard error that it serves and that
-it stops.
+The worker says on its standard error that it serves, which build it is, why an attempt failed and
+that it stops. SIGTERM, SIGINT or SIGHUP ends it at status 0 once the commands it runs have ended.
+The server's dynamic configuration holds the key `frontend.enableCancelWorkerPollsOnShutdown`, as
+the repository's `stack/dynamic.yaml` has it: the key keeps a task that the server hands out in the
+moment of the stop.
 
 A factory writes the two for its own targets, by parts 4 and 5 of the contract, or keeps a target in
 the form of the reference client's two scripts, `apply.sh` and `verify.sh` of

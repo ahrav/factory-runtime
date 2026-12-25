@@ -32,9 +32,9 @@ export LC_ALL
 unset CDPATH
 
 # The pin: the release's tag, which never moves, and its contract's version; and the adapter's own.
-RELEASE=v0.1.0
+RELEASE=v0.2.1
 CONTRACT=0
-VERSION=0.1.0
+VERSION=0.2.1
 # Working values: how long one call of `answer` may take, since the pinned release's commands set
 # no bound of their own, and the longest answer file that is read as one.
 ANSWER_SECONDS=30
@@ -153,6 +153,15 @@ read_profile() { # <profile>
     outside 'the field `table.file`' "$table"
     outside 'the field `holders.file`' "$holders"
     outside 'the field `target`' "$target"
+    # The first line of the binary's own word. A build of `main` behind the tag reads the same number,
+    # so the word finds a binary of another release and proves no origin.
+    wanted="factory-runtime ${RELEASE#v}"
+    word=$("$binary" --version 2>/dev/null) || word=''
+    word=${word%%"$NEWLINE"*}
+    case $word in
+    "$wanted" | "$wanted+"?*) ;;
+    *) refuse "the binary $binary names itself \`$word\`, and this adapter wants \`$wanted\`" ;;
+    esac
 }
 
 # Prints the cell under <column> of the one line of a tab-separated table, the text on the input,

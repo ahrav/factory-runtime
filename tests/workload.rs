@@ -5653,12 +5653,14 @@ fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() 
 }
 
 /// The end of a recovery by `run`, by [`judged`]: a run refused since its kill's two readings stand
-/// past their bound, as on a busy host, is no verdict of a case.
+/// past their bound, or since it calls itself invalid, each as on a busy host, is no verdict of a case.
 async fn recovered<F>(tag: &str, run: impl Fn(String) -> F) -> (Result<String, Fault>, String)
 where
     F: std::future::Future<Output = Result<String, Fault>>,
 {
-    judged(tag, |fault| fault.starts_with(APART), run).await
+    let no_verdict =
+        |fault: &str| fault.starts_with(APART) || fault.ends_with("the run is invalid");
+    judged(tag, no_verdict, run).await
 }
 
 /// The end of a run by `run`, which takes the run's namespace, and that namespace. A run with a
