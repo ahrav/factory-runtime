@@ -82,6 +82,10 @@ them:
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
 
+A second example, [examples/planned-job](examples/planned-job/README.md), holds a duty that outlasts
+any application: the driver of a plan, which starts agents and campaigns for hours, runs until the
+plan has ended.
+
 ### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
@@ -2151,13 +2155,13 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
-checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
+on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
-The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2168,9 +2172,9 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
-layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
-`resume` stands on `main` beside them and in no release,
+the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
+`allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
@@ -2187,10 +2191,12 @@ prints one report over 5 runs:
 
 `./bench.sh --scenario idle` and `./bench.sh --scenario recovery` measure the idle cost and the
 recovery time, and `./bench.sh --against REVISION` compares the tree with the commit REVISION
-names. It needs the prerequisites of `./check.sh`. A comparison lays its commit's tree with a
-release build of it under `bench/<commit>/` of the cache directory, and keeps there the trees of
-the 3 commits compared against last, and an older one while another comparison runs; removing
-`bench/` clears them, and the next comparison lays and builds its own again.
+names. It needs the prerequisites of `./check.sh`. It runs the three checks of `./check.sh` ahead
+of the workload, and a report of the default workload holds 5 runs and a comparison 10. A
+comparison lays its commit's tree with a release build of it under `bench/<commit>/` of the cache
+directory, and keeps there the trees of the 3 commits compared against last, and an older one while
+another comparison runs; removing `bench/` clears them, and the next comparison lays and builds its
+own again.
 
 ## Public text
 
