@@ -159,7 +159,7 @@ async fn the_owners_answer_among_three_in_the_first_task_counts_and_each_action_
 
     case.accepted(id, until).await;
     for name in ["noor", "ada", "lin"] {
-        assert!(case.answer(id, name, until).await.success());
+        case.send_answer(id, name, None).await;
     }
     assert!(
         started.elapsed() < duty,
@@ -251,7 +251,7 @@ async fn the_owners_answer_in_the_task_of_the_fired_duty_timer_counts_for_nothin
     let until = started + deadline;
 
     stop_idle_worker(&mut case, id, started + duty).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     assert!(
         started.elapsed() < duty,
         "the owner's answer went out behind the duty's deadline"
@@ -297,7 +297,7 @@ async fn an_answer_in_the_task_of_the_fired_request_timer_fails_the_assignment()
 
     stop_idle_worker(&mut case, id, until).await;
     fired(&case, id, 2, until).await;
-    assert!(case.answer(id, "lin", until).await.success());
+    case.send_answer(id, "lin", None).await;
     case.start_worker();
     let status = request.wait(until).await;
 
