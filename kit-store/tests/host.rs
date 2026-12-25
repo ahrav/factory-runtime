@@ -6288,3 +6288,72 @@ fn a_freeze_holds_for_the_pass_that_cannot_save_it() {
     whole.host.pass();
     assert_eq!(whole.read("LEAD.md"), "read two\n");
 }
+
+/// Each call saves its head beside the key and fails at the write of the channel.
+#[test]
+fn a_call_that_did_not_reach_the_channel_is_finished_by_its_retry() {
+    let fleet = Fleet::new();
+    let channel = fleet.host.dir.join("channel");
+    let head = || body(&channel.join("head.json"));
+    let twice = |word: &str, words: &[&str]| {
+        let before = head()["serial"].clone();
+        fs::set_permissions(&channel, Permissions::from_mode(0o500)).unwrap();
+        let out = fleet.call(word, words);
+        assert!(!out.status.success(), "{word}: {out:?}");
+        fs::set_permissions(&channel, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(head()["serial"], before, "{word}");
+        let said = fleet.publish(word, words);
+        assert_ne!(head()["serial"], before, "{word}: {said}");
+        said
+    };
+    let staged = || head()["kits"]["tool"]["staged"].clone();
+    let tree = fleet.host.dir.join("retried");
+    script(&tree.join("bin/tool"), "echo release retried");
+    let words = [
+        "tool",
+        "v1",
+        tree.to_str().unwrap(),
+        "says",
+        "--stages",
+        "*",
+    ];
+    twice("ship", &words);
+    assert_eq!(staged()["release"]["generation"], 2);
+    twice("stop", &["tool", "a doubt"]);
+    assert!(staged().is_null());
+    twice("freeze", &["a doubt"]);
+    assert!(head()["frozen"].is_object());
+    let said = twice("lift", &[]);
+    assert!(said.contains("lifted"), "{said}");
+    assert!(head()["frozen"].is_null());
+    twice("sign", &[]);
+    // With nothing left to publish, a further call signs none.
+    let serial = head()["serial"].clone();
+    assert!(fleet.publish("lift", &[]).contains("no freeze stands"));
+    assert!(!fleet.call("stop", &["tool", "a doubt"]).status.success());
+    assert_eq!(head()["serial"], serial);
+}
+
+#[test]
+fn a_stage_ends_where_each_host_that_it_names_is_removed_and_the_last_one_needs_a_use() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    assert!(fleet.on(1, &["remove"]).status.success());
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+    for n in 2..=5 {
+        assert!(fleet.on(n, &["remove"]).status.success());
+    }
+    let said = fleet.advance();
+    assert!(said.contains("no host with tool has reported"), "{said}");
+    // One stage that is the last one as well.
+    fleet.add(2, "channel.json");
+    fleet.ship(3, "h2");
+    assert!(fleet.on(2, &["remove"]).status.success());
+    let said = fleet.advance();
+    assert!(said.contains("no host with tool has reported"), "{said}");
+    fleet.add(2, "channel.json");
+    fleet.work(2, 5);
+    fleet.pass(2);
+    assert!(fleet.advance().contains("release 3 stands"));
+}
