@@ -34,8 +34,9 @@ install, the one file that states the raised version until that install
 returns, the scan read a lower version or none and took a set that is behind.
 The looks are the worker's own functions, so a state that the worker takes is
 taken and one that it refuses for good is refused. A comparison with the set's
-copy would refuse the lower version's file and the notice, which the laying
-replaces, and would pass a file that was no instruction at the export. The
+copy would pass a file that was no instruction of the request at the export,
+and would not look at a holder's path for which the record names no laid
+file, as behind a laying that failed; the laying refuses both. The
 limits: these three files alone are told, and a former holder's file or an
 attempt's evidence that differs from its copy starts a resume. Where the
 duty's deadline hands the duty on in the resume's first task, the laying is
