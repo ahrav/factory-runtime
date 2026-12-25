@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -773,14 +774,15 @@ impl Arg0 for Command {
 fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     let host = Host::new();
     host.config(0, 0);
-    host.ship("echo release 0 \"$@\"");
+    // Each ship is the store's next release, and its program says that number.
+    let mut newest = 1;
+    host.ship("echo release 1 \"$@\"");
     host.pass();
-    let mut newest = 0;
     // The kills spread over the whole of a pass.
     for n in 1..60u32 {
         if n % 3 == 0 {
-            newest = n;
-            host.ship(&format!("echo release {n} \"$@\""));
+            newest += 1;
+            host.ship(&format!("echo release {newest} \"$@\""));
         }
         let mut pass = host
             .command()
@@ -788,7 +790,7 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_micros(u64::from(n) * 400));
+        std::thread::sleep(Duration::from_micros(u64::from(n) * 400));
         let _ = pass.kill();
         pass.wait().unwrap();
         let said = host.start();
@@ -797,12 +799,39 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
             .args(["-f", &host.path("store/store/made.tool/releases")])
             .status();
     }
-    let said = host.pass();
+    // A try that a kill cut counts for its release, which can then wait like a failed one. Its
+    // successor is tried at once, and this one ships behind the last kill.
+    newest += 1;
+    host.ship(&format!("echo release {newest} \"$@\""));
+    // A pass has one duty ahead of a newer release: it runs the checks again that a kill cut. The
+    // record names such a release as active and not yet exercised.
+    let data = host.ok(&["status", "--json", &host.path("store")]);
+    let data: Value = serde_json::from_str(&data).unwrap();
+    let seen = &data["campaigns"][0];
+    let cut = seen["active"].as_u64().unwrap() / 1000;
+    let mut said = host.pass();
+    if cut != seen["exercised"].as_u64().unwrap() / 1000 {
+        assert_eq!(host.start(), format!("release {cut} x"), "{said}");
+        said = host.pass();
+    }
     assert_eq!(host.start(), format!("release {newest} x"), "{said}");
     assert!(
         !said.contains("fault") && !said.contains("does not read"),
         "{said}"
     );
+    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and the
+    // cleanup removes it a day later. Each one gets that day here.
+    for entry in fs::read_dir(host.dir.join("store/store/made.tool/releases")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().len() != 64 {
+            let status = Command::new("touch")
+                .args(["-d", "25 hours ago"])
+                .arg(&path)
+                .status();
+            assert!(status.unwrap().success());
+        }
+    }
+    let said = host.pass();
     assert!(host.releases() <= 3, "{said}");
 }
 
@@ -1037,7 +1066,22 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
     whole
         .host
         .ok(&[&words[..], &[tree.to_str().unwrap(), "reads"][..]].concat());
-    let said = whole.host.pass();
+    // The umask of the host's login takes no permission from a release.
+    let out = Command::new("sh")
+        .args(["-c", "umask 077; exec \"$@\"", "sh", PROGRAM, "--no-units"])
+        .args([
+            "--top",
+            &whole.host.path("store"),
+            "--host",
+            "made-host",
+            "pass",
+        ])
+        .env("XDG_STATE_HOME", whole.host.dir.join("state"))
+        .env("TMPDIR", &whole.host.dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let said = whole.host.ok(&["status", &whole.host.path("store")]);
     assert!(
         said.contains("camp holds release 1") && !said.contains("changed"),
         "{said}"
@@ -1085,7 +1129,7 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_micros(u64::from(n) * 700));
+        std::thread::sleep(Duration::from_micros(u64::from(n) * 700));
         let _ = pass.kill();
         pass.wait().unwrap();
         // Right behind the kill each file is whole, of this release or of the one before it.
@@ -1374,7 +1418,7 @@ fn a_join_killed_at_any_step_is_finished_by_the_next_and_undone_by_a_leave() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_micros(n * 300));
+        std::thread::sleep(Duration::from_micros(n * 300));
         let _ = join.kill();
         join.wait().unwrap();
         let said = host.start();
@@ -1746,12 +1790,13 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
         fs::write(state, value.to_string()).unwrap();
         whole.host.pass()
     };
-    let age = |path: &str| {
-        let status = Command::new("touch")
-            .args(["-d", "1 hour ago"])
-            .arg(whole.at(path))
-            .status();
-        assert!(status.unwrap().success());
+    let age = |since: &str| {
+        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        let mut held: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+        held["changed_at"] = since.into();
+        fs::write(&record, held.to_string()).unwrap();
+        // A job that writes the same bytes anew.
+        fs::write(whole.at("LEAD.md"), whole.read("LEAD.md")).unwrap();
     };
     let said = read_again();
     assert!(
@@ -1759,7 +1804,17 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
         "{said}"
     );
     fs::write(whole.at("LEAD.md"), "repaired\n").unwrap();
-    age("LEAD.md");
+    let said = read_again();
+    assert!(said.contains("1 changed by the campaign"), "{said}");
+    // A record of an earlier build holds the change and no time.
+    age("");
+    read_again();
+    let said = whole.host.pass();
+    assert!(said.contains("1 changed by the campaign"), "{said}");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let held: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_ne!(held["changed_at"], "", "its rest never begins");
+    age("2026-12-01T00:00:00.000Z");
     read_again();
     let said = whole.host.pass();
     assert!(
@@ -1768,6 +1823,32 @@ fn changes_at_rest_become_a_revision_with_no_hand() {
     );
     assert!(!said.contains("changed by the campaign"), "{said}");
     assert_eq!(whole.read("LEAD.md"), "repaired\n");
+}
+
+#[test]
+fn a_release_that_leaves_a_change_as_it_was_takes_no_rest_from_it() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let since = || {
+        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        let held: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        held["changed_at"].as_str().unwrap().to_owned()
+    };
+    fs::write(whole.at("LEAD.md"), "mine\n").unwrap();
+    whole.ship(&[lead, tick, ("b", "1")]);
+    let said = whole.host.pass();
+    assert!(said.contains("release 2, with 1 changed"), "{said}");
+    let first = since();
+    whole.ship(&[lead, tick, ("b", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("release 3, with 1 changed"), "{said}");
+    assert_eq!(since(), first);
+    fs::write(whole.at("LEAD.md"), "mine again\n").unwrap();
+    whole.ship(&[lead, tick, ("b", "3")]);
+    whole.host.pass();
+    assert_ne!(since(), first);
 }
 
 #[test]
@@ -1907,7 +1988,7 @@ fn a_launcher_whose_store_and_whose_program_are_lost_ends() {
         if job.try_wait().unwrap().is_some() {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10));
     }
     let _ = job.kill();
     let out = job.wait_with_output().unwrap();
@@ -1985,6 +2066,11 @@ fn a_release_that_takes_a_named_revision_back_waits_and_says_which_file() {
 #[test]
 fn the_trees_of_a_join_with_links_outlive_a_leave_and_go_with_the_store() {
     let host = Host::new();
+    // The bound on unneeded trees is for a join that stands.
+    let path = host.dir.join("store/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["most"] = 0.into();
+    fs::write(&path, config.to_string()).unwrap();
     host.ship("echo release one \"$@\"");
     host.pass();
     host.top(&["leave", "made", "tool"], 0);
@@ -2290,9 +2376,45 @@ fn nothing_that_a_campaigns_test_started_writes_over_the_way_back() {
     whole.ship(&[("LEAD.md", "read two\n"), tick]);
     let said = whole.host.pass();
     assert!(said.contains("were not laid"), "{said}");
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(whole.read("LEAD.md"), "read this\n");
     assert_eq!(whole.read("late"), "absent");
+}
+
+#[test]
+fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first() {
+    let host = Host::new();
+    let path = host.dir.join("store/config.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(config["most"], 8);
+    config["most"] = 3.into();
+    fs::write(&path, config.to_string()).unwrap();
+    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
+    host.pass();
+    let mut job = Command::new(host.dir.join("work/tool"))
+        .arg("wait")
+        .spawn()
+        .unwrap();
+    while host.uses().is_empty() {
+        std::thread::yield_now();
+    }
+    for n in 2..9 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    // The one in use, the one before it, three more, and the first, from which a job runs.
+    assert_eq!(host.releases(), 6);
+    let trees = fs::read_dir(host.dir.join("store/store/made.tool/releases")).unwrap();
+    let held: Vec<_> = trees
+        .map(|tree| fs::read_to_string(tree.unwrap().path().join("bin/tool")).unwrap())
+        .collect();
+    for n in [1, 4, 5, 6, 7, 8] {
+        let word = format!("echo release {n} ");
+        assert!(held.iter().any(|text| text.contains(&word)), "release {n}");
+    }
+    assert!(job.try_wait().unwrap().is_none());
+    job.kill().unwrap();
+    job.wait().unwrap();
 }
 
 #[test]
@@ -2330,4 +2452,117 @@ fn the_self_test_takes_no_directory_that_stands() {
     assert_eq!(fs::read_to_string(&kept).unwrap(), "1");
     assert!(test("fresh").status.success());
     assert!(!host.dir.join("fresh").exists());
+}
+
+#[test]
+fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[
+        lead,
+        tick,
+        ("config/deep/default", "1"),
+        ("mine/default", "1"),
+    ]);
+    whole.host.pass();
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::write(whole.at("mine/notes"), "the campaign's").unwrap();
+    whole.ship(&[lead, tick, ("mine", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed mine"), "{said}");
+    assert_eq!(whole.read("mine/notes"), "the campaign's");
+    // A lay that goes back leaves the directories as they were.
+    let modes = || {
+        ["config", "config/deep"].map(|path| {
+            let kind = whole.at(path).symlink_metadata().unwrap();
+            (kind.is_dir(), kind.permissions().mode() & 0o777)
+        })
+    };
+    for (path, mode) in [("config/deep", 0o700), ("config", 0o750)] {
+        fs::set_permissions(whole.at(path), Permissions::from_mode(mode)).unwrap();
+    }
+    whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert_eq!(modes(), [(true, 0o750), (true, 0o700)]);
+    whole.ship(&[lead, tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 5"), "{said}");
+    assert_eq!(whole.read("config"), "2");
+}
+
+/// A made `aws` over a directory. With MADE_HOLD the write of the newest release waits for the gate.
+const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
+while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
+if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
+while [ $# -gt 0 ]; do case $1 in
+  --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
+  --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
+esac; done
+o=$root/$b/$k; version() { cksum < "$o" | tr -d ' '; }
+if [ "$verb" = get-object ]; then
+  [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
+  cp "$o" "$at"; [ $form = json ] && echo "{\"ETag\": \"$(version)\"}" || version; exit
+fi
+body=$(cat "$f")
+late=; case $MADE_HOLD$k in 1*latest.json) late=1; : > "$root/held"; until [ -e "$root/gate" ]; do sleep 0.02; done ;; esac
+end=0
+if { [ -n "$none" ] && [ -e "$o" ]; } || { [ -n "$if_match" ] && [ "$(version)" != "$if_match" ]; }; then
+  end=254
+else
+  mkdir -p "$(dirname "$o")"; printf %s "$body" > "$o"
+fi
+[ -z "$late" ] || : > "$root/landed"
+[ $end = 0 ] || echo PreconditionFailed >&2
+exit $end"#;
+
+#[test]
+fn the_late_write_of_a_killed_ship_leaves_the_newest_release_as_it_is() {
+    let host = Host::new();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    let mut channel: Value =
+        serde_json::from_slice(&fs::read(host.dir.join("channel.json")).unwrap()).unwrap();
+    channel["source"] = "s3://made/channel".into();
+    fs::write(host.dir.join("channel.json"), channel.to_string()).unwrap();
+    let ship = |n: u32| {
+        let tree = host.dir.join(format!("late-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let path = std::env::var("PATH").unwrap();
+        let mut command = host.command();
+        command
+            .env("PATH", format!("{}:{path}", host.path("bin")))
+            .env("MADE_S3", &root)
+            .env("MADE_HOLD", "")
+            .args(["ship", &host.path("channel.json"), &host.path("key")])
+            .args(["tool", "v1", tree.to_str().unwrap(), "says"]);
+        command
+    };
+    let newest = || {
+        let file = fs::read(root.join("made/channel/tool/latest.json")).unwrap();
+        let envelope: Value = serde_json::from_slice(&file).unwrap();
+        let body: Value = serde_json::from_str(envelope["body"].as_str().unwrap()).unwrap();
+        body["release"]["generation"].as_u64().unwrap()
+    };
+    assert!(ship(1).status().unwrap().success());
+    let mut second = ship(2).env("MADE_HOLD", "1").spawn().unwrap();
+    let wait_for = |name: &str| {
+        for _ in 0..1000 {
+            if root.join(name).exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {name}");
+    };
+    wait_for("held");
+    second.kill().unwrap();
+    second.wait().unwrap();
+    assert!(ship(3).status().unwrap().success());
+    assert_eq!(newest(), 3);
+    fs::write(root.join("gate"), "").unwrap();
+    wait_for("landed");
+    assert_eq!(newest(), 3);
 }
