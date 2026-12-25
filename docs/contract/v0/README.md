@@ -113,7 +113,10 @@ within a second beside the stopped application, as at a target whose installs ta
 
 A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
 one and a half times one measured run, and a fault whose window lies between two moments passes; a
-higher `TRIALS` sets the moments closer. A moment of case 6 at which the application had already
+higher `TRIALS` sets the moments closer. Where the host is busier at the moments than at that
+measure, each moment comes early in its application, and a fault late in the run passes: an applier
+with no lock passes case 6 where each moment comes ahead of its comparison. A moment of case 6 at
+which the application had already
 ended when the install returned counts as a moment and probes nothing. The cases do not see:
 
 - a lock released ahead of the store's sync, or behind it on an install's course;

@@ -19,6 +19,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 /// How each case's line begins behind its verdict.
@@ -75,10 +76,17 @@ fn reads(line: &str, verdict: &str, case: &str) -> bool {
     named.is_some_and(|named| named.starts_with(case))
 }
 
+/// Held shared by each run of the cases at 12 moments, and alone by a case that starts many
+/// commands at once. The cases spread their moments over one measured application, so a run keeps
+/// them beside a steady load alone: beside a burst that begins behind its measure, each moment can
+/// come ahead of the application's comparison, and an applier with no lock then passes case 6.
+static MOMENTS: RwLock<()> = RwLock::new(());
+
 /// Runs the cases against the dashboard's `apply` and `verify` at 12 moments and holds them to
 /// the status, to each case's verdict in turn, to the line of counts, and to the line that a
 /// failed case brings, which no other run prints.
 fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str; 8], last: &str) {
+    let _steady = MOMENTS.read().unwrap_or_else(PoisonError::into_inner);
     let fresh = sh(&dir.write("fresh.sh", FRESH));
     let (ended, printed) = cases(dir, &fresh, &sh(apply), &sh(verify), "12");
     let lines: Vec<&str> = printed.lines().collect();
@@ -212,7 +220,8 @@ const BARE: &str = r#"grep -v -e '^- revision: ' "$2.whole" >"$2"; exit "$status
 /// The applier's words that drop the directory which stands for its exclusion.
 const DROP: &str = r#"rmdir "$target/dashboard.held""#;
 
-/// The wrong pairs. `BLANK`, `DROP` and `LONG`, 250 letters, stand in a row for those words. Each
+/// The wrong pairs, the three that rest on moments first. `BLANK`, `DROP` and `LONG`, 250
+/// letters, stand in a row for those words. Each
 /// wrong applier breaks one sentence of part 4 at every moment or through most of its run, and
 /// none has a fault of a narrow window. A verdict is held where it does not rest on one moment's
 /// place: cases 1 to 4 stop nothing and start no two commands at once; case 5 is held where every
@@ -221,6 +230,17 @@ const DROP: &str = r#"rmdir "$target/dashboard.held""#;
 /// every run of their commands fails them.
 #[rustfmt::skip]
 const PAIRS: [Pair; 22] = [
+    ("the lock and the stored version stand in the command's directory",
+        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
+        [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
+    ("they stand in the command's directory, and the verifier states no revision",
+        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], BARE, "12",
+        [NOT, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
+    ("a killed applier leaves its exclusion, and the next applier ends on it",
+        &[("flock 9\n", "mkdir \"$target/dashboard.held\" 2>/dev/null || exit 1\ntrap - EXIT\n"),
+          (r#"trap 'rm -f -- "$staged"' EXIT"#, r#"trap 'rm -f -- "$staged"; DROP' EXIT"#),
+          ("trap - EXIT", "trap 'DROP' EXIT")], "", "12",
+        [OK, OK, OK, OK, FAILED, ANY, ANY, ANY]),
     ("a second application appends its line again, and the verifier states no revision",
         &[(r#"if [ "$held" -gt 0 ]; then"#, "if false; then")], BARE, "1",
         [FAILED, NOT, OK, OK, ANY, ANY, ANY, ANY]),
@@ -240,12 +260,6 @@ const PAIRS: [Pair; 22] = [
     ("an install leaves its evidence blank",
         &[(r#""$authority" "$id" >"$evidence""#, r#""$authority" "$id" BLANK"#)], "", "1",
         [OK, FAILED, FAILED, FAILED, ANY, FAILED, ANY, ANY]),
-    ("the lock and the stored version stand in the command's directory",
-        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
-        [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
-    ("they stand in the command's directory, and the verifier states no revision",
-        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], BARE, "12",
-        [NOT, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
     ("a refusal stores the lower version",
         &[("exit 3", r#"printf '%s\n' "$authority" >"$store_file"; exit 3"#)], "", "1",
         [OK, FAILED, OK, OK, ANY, ANY, ANY, ANY]),
@@ -261,11 +275,6 @@ const PAIRS: [Pair; 22] = [
     ("one stored version for all request ids",
         &[("/$id.authority", "/all.authority")], "", "1",
         [OK, OK, OK, FAILED, ANY, ANY, ANY, ANY]),
-    ("a killed applier leaves its exclusion, and the next applier ends on it",
-        &[("flock 9\n", "mkdir \"$target/dashboard.held\" 2>/dev/null || exit 1\ntrap - EXIT\n"),
-          (r#"trap 'rm -f -- "$staged"' EXIT"#, r#"trap 'rm -f -- "$staged"; DROP' EXIT"#),
-          ("trap - EXIT", "trap 'DROP' EXIT")], "", "12",
-        [OK, OK, OK, OK, FAILED, ANY, ANY, ANY]),
     ("a read that passes states no finding",
         &[], r#"grep -vx -e '- found: present' "$2.whole" >"$2"; exit "$status""#, "1",
         [NOT, OK, NOT, NOT, NOT, ANY, NOT, ANY]),
@@ -298,12 +307,14 @@ const PAIRS: [Pair; 22] = [
 /// fails; a read that passes with no finding leaves its case not judged; and a case that failed
 /// reads `FAILED` also where it lacks an item. Rejects a script of which one case asks less than
 /// its sentence: a status or evidence that is not asked, a change or a revision that is not
-/// compared, versions that text orders as numbers do, commands of one directory alone. Four pairs
-/// run at once, so that the cases of the tests beside this one keep their moments.
+/// compared, versions that text orders as numbers do, commands of one directory alone. The three
+/// pairs that rest on moments run beside each other alone, and then the others at once.
 #[test]
 fn each_case_names_the_pair_that_breaks_its_sentence() {
+    let _alone = MOMENTS.write().unwrap_or_else(PoisonError::into_inner);
     let shipped = fs::read_to_string(example("apply.sh")).expect("read the applier");
-    for pairs in PAIRS.chunks(4) {
+    let (at_moments, at_once) = PAIRS.split_at(3);
+    for pairs in [at_moments, at_once] {
         std::thread::scope(|scope| {
             for pair in pairs {
                 scope.spawn(|| shows(&shipped, *pair));
@@ -482,6 +493,7 @@ fn cases_that_cannot_run_end_at_status_2_with_their_reason_and_start_no_command(
 /// starts a command another way than the worker does.
 #[test]
 fn a_command_gets_what_the_worker_gives_it_and_leaves_no_process() {
+    let alone = MOMENTS.write().unwrap_or_else(PoisonError::into_inner);
     let dir = TempDir::new();
     let (notes, late) = (dir.path().join("notes"), dir.path().join("late"));
     let note = format!(
@@ -499,6 +511,7 @@ fn a_command_gets_what_the_worker_gives_it_and_leaves_no_process() {
         .stderr(Stdio::null())
         .output()
         .expect("run the cases");
+    drop(alone);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!late.exists(), "a process outlived its command's end");
