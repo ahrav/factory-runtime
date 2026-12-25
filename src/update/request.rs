@@ -1278,8 +1278,11 @@ mod tests {
         let of_the_parent = format!("/proc/{parent}/root{}", request.display());
         fs::create_dir(dir.join("sub")).unwrap();
         symlink("sub/../", dir.join("back")).unwrap();
-        // The kernel follows at most 40 links in one path.
-        let chain = dir.join("back/".repeat(30)).join("stdin");
+        // The kernel follows at most 40 links in one lookup, and counts on where it begins that
+        // lookup again, as it can where any file system of the host is mounted or unmounted
+        // meanwhile: three counts of these 12 stay below 40.
+        let back = "back/".repeat(12) + "stdin";
+        let chain = dir.join(&back);
         for (path, given) in [
             (Path::new("/dev/stdin"), (0o600, 0o700)),
             (Path::new("/dev/fd/0"), (0o600, 0o700)),
@@ -1304,6 +1307,15 @@ mod tests {
         let dir = dir.canonicalize().unwrap();
         assert!(passes_proc(&dir.join("plain"), &refused));
         assert!(!passes_proc(&dir.join("stdin"), &refused));
+        // By hand: the walk asks once for each of the 12 links. One that repeats the earlier links
+        // at each link asks 2^12 - 1 times.
+        let asked = std::cell::Cell::new(0);
+        let counted = |dir: &Path| {
+            asked.set(asked.get() + 1);
+            Ok(rustix::fs::statfs(dir)?.f_type)
+        };
+        assert!(!passes_proc(&dir.join(&back), &counted));
+        assert_eq!(asked.get(), 12);
         assert!(of_a_process(&dir.join("gone")), "a failed `read_link`");
         // The file holds a request's text from here on, as each maker of its entries asks.
         let text = r#"{"version": 0, "id": "update-7", "scope": "reports",
