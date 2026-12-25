@@ -491,8 +491,9 @@ schedule reaches no spent install and no refused answer.
 - A cancel request, and a timer other than the two deadlines' and those of a next install and a
   next read: neither schedule holds one, so a change of what a task gives behind either passes
   both cases. A cancel request is a row of the record (issue 185). Neither holds a laying open at
-  its crossing, so a change of a laying's input passes both cases as well, and is a row of the
-  record (issue 156).
+  its crossing, so a change of a laying's input passes both cases as well (issue 156), and so does
+  the cancel of a laying that the record stopped naming while it was open (issue 260); each is a
+  row of the record.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
@@ -548,7 +549,8 @@ number:
 
 1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
    with the owner `ada` and the successor `lin`.
-2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
+2. Once the history shows the task that took the end of the owner's laying, `first`'s `answer` in
+   the owner's name under version 1 ends at status 0.
 3. The applier changes the target and kills the worker: the worker ends with no status 0, the
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,

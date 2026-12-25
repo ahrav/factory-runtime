@@ -711,7 +711,12 @@ name for longer than an action's attempts fails the update at its stage, with th
 the read states, and a command that cannot start is counted as an attempt. An install or a read
 that the record no longer names is left to run: while the update waits for its reply,
 such an attempt can still make its files and start its command once a refused directory opens,
-inside its bound. A write that hangs has these limits at the hold, read and not run, and so has
+inside its bound. A laying that the record no longer names is cancelled: a try that waits is never
+made, an attempt in flight runs on, and the next holder's instruction waits for the end that the
+engine records of it, at one of the attempt's own timeouts at the latest, and for the task that
+reads that end, for which there is no bound (parts 4 and 5 of the contract). A write that hangs has
+these
+limits at the hold, read and not run, and so has
 one whose worker is stopped, or cut from the engine, past the heartbeat timeout: an attempt
 that hangs while it removes its hold, or while an application puts its hold's line written again in
 its place, keeps the lock of `holds` under which it looked at that hold, so it acts on no later
@@ -1077,7 +1082,8 @@ the list item `- authority: <n>`, and one with no change is an install. A versio
 or the handoff takes is installed at the target by the applier's command first: until that
 install has returned the duty is `moving`, and no instruction is laid, no answer counts and no
 application starts under the version; behind its return the duty is `held` and the holder's
-instruction is laid, unless a further version overtook it, whose own install opened at once;
+instruction is laid, once a cancelled laying of the update has ended, unless a further version
+overtook it, whose own install opened at once;
 behind a transfer over an open verification no instruction is laid, and the new holder holds the
 duty under that version, with no answer due, while the target is read again.
 An application or a verification that is open when the duty moves is left to run: its entry in
@@ -1377,10 +1383,10 @@ but `open` the order of its table in part 11:
   Two entries of one name share its one file, which holds at least the name's last `laid`
   version or the notice of a later one, another name's. A `failed` entry says that the record saw
   no file laid by the task that listed it;
-  such a laying, left to run, can still write its file. A laying that ends behind the task
+  an attempt of such a laying in flight can still write its file. A laying that ends behind the task
   that stopped naming it, the task of an answer that counted, of the handoff, of a transfer,
   of the request's deadline, of a cancel request or of a read that ended the duty while the
-  assignment was open again, as behind a transfer over an open application, is left to run and its
+  assignment was open again, as behind a transfer over an open application, is cancelled and its
   end stands in no entry; one that ends in that task is listed, and where that task read the
   deadline that bounds the laying's tries, or a cancel request, it lists the laying as `failed`, as
   it does a laying whose
@@ -2152,6 +2158,8 @@ The cases of the authority version:
 - a transfer that no worker takes within its call timeout;
 - a message that is no answer of the present form;
 - a failed laying in the task of the duty's timer;
+- a transfer over a laying that waits for its next try and over one in flight, and the duty's
+  deadline behind the latter;
 - a former holder's late application, which the target refuses behind a transfer;
 - an install that fails at each attempt, which fails the update at the request's deadline.
 
