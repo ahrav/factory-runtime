@@ -191,11 +191,12 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let entered = Instant::now();
         let request = admitted(&ctx, INSTALL, input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
-        heartbeating(&ctx, || {
+        heartbeating(&ctx, entered, || {
             run_applier(
                 &self.apply,
                 &request,
@@ -215,11 +216,12 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let entered = Instant::now();
         let request = admitted(&ctx, APPLY, input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
-        heartbeating(&ctx, || {
+        heartbeating(&ctx, entered, || {
             let taken = taken(&request, bound);
             let left = told(request.id(), APPLY, Attempt::Directory(None), taken)?;
             run_applier(&self.apply, &request, APPLY, bound, &instruction, left)
@@ -234,11 +236,12 @@ impl Activities {
         ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
+        let entered = Instant::now();
         let request = admitted(&ctx, VERIFY, file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
-        heartbeating(&ctx, || {
+        heartbeating(&ctx, entered, || {
             let (command, stage) = (&self.verify, VERIFY);
             run_stage(
                 command,
@@ -272,7 +275,8 @@ fn written(
     file: RequestFile,
     write: impl FnOnce(&Request) -> Result<(), ActivityError>,
 ) -> Result<(), ActivityError> {
-    heartbeating(ctx, || write(&admit(file).map_err(classified)?))
+    let entered = Instant::now();
+    heartbeating(ctx, entered, || write(&admit(file).map_err(classified)?))
 }
 
 /// What an attempt that an activity's own code failed is numbered by in the worker's line.
@@ -496,20 +500,24 @@ fn held_by(request: &Request) -> ActivityError {
 }
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
-/// every [`HEARTBEAT_INTERVAL`] until `work` returns, the first one an interval behind its own
+/// every [`HEARTBEAT_INTERVAL`] until `work` returns, the first one an interval behind `entered`,
+/// the moment its activity read at the attempt's entry, ahead of its admission, or at once where
+/// that moment has passed, behind an admission that took longer than that, at the thread's
 /// start: the engine counts a heartbeat timeout from the attempt's start until it records a
 /// heartbeat, so a heartbeat at the start would tell it nothing that the start has not told it,
 /// at the price of one more write of the update's state to the engine's database. The engine so
 /// sees the attempt alive while its process runs or its write is under way and ends it where the
-/// worker stops or dies, and work that ends inside the interval sends none.
-fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
+/// worker stops or dies, and work that ends inside an interval of its entry sends none.
+fn heartbeating<T>(ctx: &ActivityContext, entered: Instant, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
     let ctx = ctx.clone();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            while stop.recv_timeout(HEARTBEAT_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
+            let mut wait = HEARTBEAT_INTERVAL.saturating_sub(entered.elapsed());
+            while stop.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
                 let _ = runtime.block_on(ctx.record_heartbeat(()));
+                wait = HEARTBEAT_INTERVAL;
             }
         });
         let out = work();
