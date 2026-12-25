@@ -201,10 +201,15 @@ written() {
 # first line that begins with the name counts, less a carriage return ahead of its line feed, and
 # one above 256 bytes with its end states nothing. Nor does one with a NUL byte, which the shell
 # would drop from the value. The point added behind the evidence marks a last line that has no
-# line feed, whose carriage return belongs to the value.
+# line feed, whose carriage return belongs to the value. A value of white space alone states
+# nothing: $blank holds the bytes of each character that the worker's `trim` takes, the class for
+# ASCII's and then U+0085, U+00A0, U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and
+# U+3000. The evidence is UTF-8, in which no character's bytes begin another's, so a value that is
+# a row of these bytes to its end is a row of those characters.
 item() {
+    blank='[[:space:]]\|\xc2[\x85\xa0]\|\xe1\x9a\x80\|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]\|\xe2\x81\x9f\|\xe3\x80\x80'
     written && { cat -- "$ev" && echo .; } |
-        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;s/^- $1: //p;q;}"
+        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;/^- $1: \($blank\)*\$/q;s/^- $1: //p;q;}"
 }
 
 # look <id> <change> reads the target by the verifier. It leaves in $revision what the read
@@ -219,7 +224,6 @@ look() {
     [ "$status" != 137 ] ||
         bad="$bad; a read ended at status 137, as one stopped at its 60 seconds does"
     revision=$(item revision)
-    case $revision in *[![:space:]]*) ;; *) revision='' ;; esac
     case $status:$(item found) in
     0:present) found=present ;;
     0:*) found=passed ;;

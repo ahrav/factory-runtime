@@ -9,7 +9,9 @@ as one that states no `absent`. The script stands among the contract's
 fixtures, so each release cut behind it holds it, and `v0.2.0` and `v0.2.1` do
 not; the manifest stays as it is. A case that lacks an item of the verifier's
 evidence reads `not judged`, and never `ok`: part 4 lets a read state no
-finding and no revision. The script ends at status 3 where a case reads so and
+finding and no revision. A value of nothing but Unicode's white space states
+nothing, by the worker's own set of characters and not the shell's.
+The script ends at status 3 where a case reads so and
 none failed. A read that states no finding and ends above status 0 behind a
 completed application fails its case, also over a side of the target that lags.
 

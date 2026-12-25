@@ -226,7 +226,7 @@ const DROP: &str = r#"rmdir "$target/dashboard.held""#;
 /// install fails it, or every moment ahead of the application's change; and cases 7 and 8 where
 /// every run of their commands fails them.
 #[rustfmt::skip]
-const PAIRS: [Pair; 26] = [
+const PAIRS: [Pair; 30] = [
     ("the lock and the stored version stand in the command's directory",
         &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
         [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
@@ -281,6 +281,19 @@ const PAIRS: [Pair; 26] = [
     ("a revision of blanks",
         &[], r#"sed 's/^- revision: .*/- revision:  /' "$2.whole" >"$2"; exit "$status""#, "1",
         [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a revision of U+00A0 alone",
+        &[], r#"sed 's/^- revision: .*/- revision: \xc2\xa0/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a revision of U+2003 alone",
+        &[], r#"sed 's/^- revision: .*/- revision: \xe2\x80\x83/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a revision of U+3000 alone",
+        &[], r#"sed 's/^- revision: .*/- revision: \xe3\x80\x80/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a refusal appends an empty line to the target, and each revision ends in U+00A0",
+        &[("exit 3", r#"echo >>"$dashboard"; exit 3"#)],
+        r#"sed 's/^- revision: .*/&\xc2\xa0/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [OK, FAILED, OK, OK, ANY, ANY, ANY, ANY]),
     ("a revision's line above 256 bytes",
         &[], r#"sed 's/^- revision: .*/&LONG/' "$2.whole" >"$2"; exit "$status""#, "1",
         [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
@@ -311,11 +324,12 @@ const PAIRS: [Pair; 26] = [
 ];
 
 /// Each case names the pair that breaks its sentence, and reads a verifier's evidence and status
-/// as the worker does: an item of blanks, of a line above 256 bytes, behind such a first line or
-/// in a link states nothing, nor does a finding with a NUL byte or a carriage return that no line
-/// feed follows, where a last line with no end states its item; `present` counts on a read that passes alone and `absent` on one that
-/// fails; a read that passes with no finding leaves its case not judged; and a case that failed
-/// reads `FAILED` also where it lacks an item. Rejects a script of which one case asks less than
+/// as the worker does: an item of white space alone, Unicode's as well, of a line above 256 bytes,
+/// behind such a first line or in a link states nothing, nor does a finding with a NUL byte or a
+/// carriage return that no line feed follows, where a last line with no end states its item;
+/// `present` counts on a read that passes alone and `absent` on one that fails; a read that passes
+/// with no finding leaves its case not judged; and a case that failed reads `FAILED` also where it
+/// lacks an item. Rejects a script of which one case asks less than
 /// its sentence: a status or evidence that is not asked, a change or a revision that is not
 /// compared, versions that text orders as numbers do, commands of one directory alone. The three
 /// pairs that rest on moments run beside each other alone, and then the others at once.
@@ -360,6 +374,74 @@ fn shows(shipped: &str, (what, changes, words, trials, verdicts): Pair) {
     }
     let status = if verdicts.contains(&FAILED) { 1 } else { 3 };
     assert_eq!(ended, status, "{what}:\n{printed}");
+}
+
+/// The words of the script's function `name`, as they stand there.
+fn function(name: &str) -> String {
+    let script = tree().join("docs/contract/v0/fence/cases.sh");
+    let script = fs::read_to_string(script).expect("read the script");
+    let begins = format!("\n{name}() {{\n");
+    let (_, body) = script.split_once(&begins).expect("the function");
+    let (body, _) = body.split_once("\n}\n").expect("its end");
+    format!("{begins}{body}\n}}\n")
+}
+
+/// The revision that the script's `look` takes from each evidence under `locale`, empty where it
+/// takes none. Its functions run as they stand there, and the evidence stands in a command's place.
+fn revisions(locale: &str, evidence: &[String]) -> Vec<String> {
+    let dir = TempDir::new();
+    let files = evidence.iter().enumerate();
+    let files = files.map(|(at, text)| dir.write(&format!("{at}.md"), text));
+    let functions = ["written", "item", "look"].map(function).concat();
+    let words = format!(
+        "set -uf\nVERIFY=: ins=: last=: bad=''\ninstruct() {{ :; }}\nstart() {{ :; }}\n\
+         finish() {{ status=0; }}\n{functions}\
+         for ev in \"$@\"; do look id change; printf '%s\\000' \"$revision\"; done\n"
+    );
+    let ran = Command::new("sh")
+        .args(["-c", &words, "sh"])
+        .args(files)
+        .env("LC_ALL", locale)
+        .output()
+        .expect("run the functions");
+    assert!(ran.status.success(), "{ran:?}");
+    let read = String::from_utf8(ran.stdout).expect("the revisions are text");
+    let read: Vec<String> = read.split_terminator('\0').map(str::to_owned).collect();
+    assert_eq!(read.len(), evidence.len());
+    read
+}
+
+/// The worker takes a revision as stated where `str::trim` leaves something of it, so each
+/// character that `char::is_whitespace` takes states none, alone or among the others, and counts
+/// beside a letter, and each neighbor of one that is no white space counts alone. A line feed ends
+/// the line, so it stands in no value. Rejects a script that knows white space by the shell and
+/// its locale, and one that takes a byte of such a character, or a range about it, as blank.
+#[test]
+fn a_revision_of_unicode_white_space_alone_is_none_under_each_locale() {
+    let blanks: Vec<char> = ('\0'..=char::MAX)
+        .filter(|each| each.is_whitespace() && *each != '\n')
+        .collect();
+    let stated = |value: String| (value.clone(), value);
+    let mut values = vec![(blanks.iter().collect(), String::new())];
+    for blank in &blanks {
+        values.push((blank.to_string(), String::new()));
+        values.push(stated(format!("{blank}r{blank}")));
+        let code = u32::from(*blank);
+        for near in [code - 1, code + 1].map(char::from_u32) {
+            let near = near.expect("a neighbor");
+            if !near.is_whitespace() {
+                values.push(stated(near.to_string()));
+            }
+        }
+    }
+    // The carriage return ahead of the line feed is the line's end, and one more is the value's.
+    let evidence = |(value, _): &(String, String)| format!("- revision: {value}\r\n");
+    let evidence: Vec<String> = values.iter().map(evidence).collect();
+    for locale in ["C", "C.UTF-8"] {
+        for ((value, stated), read) in values.iter().zip(revisions(locale, &evidence)) {
+            assert_eq!(&read, stated, "of the revision {value:?} under {locale}");
+        }
+    }
 }
 
 /// A target's path of two lines would hand the applier the first line as its target. Rejects a
@@ -586,14 +668,6 @@ fn a_term_ends_the_cases_at_143_with_no_command_and_no_directory_left() {
 /// its own start it is killed. Rejects a script that signals whatever process has the number.
 #[test]
 fn a_number_that_another_process_took_gets_no_signal() {
-    let script = tree().join("docs/contract/v0/fence/cases.sh");
-    let script = fs::read_to_string(script).expect("read the script");
-    let function = |name: &str| {
-        let begins = format!("\n{name}() {{\n");
-        let (_, body) = script.split_once(&begins).expect("the function");
-        let (body, _) = body.split_once("\n}\n").expect("its end");
-        format!("{begins}{body}\n}}\n")
-    };
     let functions = ["born", "signal", "finish"].map(function).concat();
     let ends = |command: &str| {
         let words = format!(
