@@ -550,12 +550,18 @@ struct Carried {
 /// between two hosts that was cut short leaves it, and resumes the set on a second installation
 /// with a worker; `damage` returns that file. The case holds the resume to a refusal by that
 /// file: status 1 with one line that names it and nothing on the output, no update of the id on
-/// the second installation, no result, and the target at the checkpoint's version.
+/// the second installation, no result, and no version stored at the target, as at the export: the
+/// first version has no install.
 async fn resumed_over(id: &'static str, damage: impl FnOnce(&Case) -> PathBuf) {
     let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
     let left = Installation::start().await;
     case.move_to(&left.address).await;
     let mut duty = exported(case, id).await;
+    assert_eq!(
+        duty.case.stored(id),
+        None,
+        "an install ran ahead of the export"
+    );
     drop(left);
     let file = damage(&duty.case);
     let fresh = Installation::start().await;
@@ -587,9 +593,8 @@ async fn resumed_over(id: &'static str, damage: impl FnOnce(&Case) -> PathBuf) {
         && carried.printed.is_empty()
         && carried.said.starts_with(&named)
         && carried.said.lines().count() == 1;
-    let untouched = carried.update == "none"
-        && carried.result.is_none()
-        && carried.stored.as_deref() == Some("1\n");
+    let untouched =
+        carried.update == "none" && carried.result.is_none() && carried.stored.is_none();
     assert!(refused && untouched, "{}: {carried:?}", file.display());
 }
 
