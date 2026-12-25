@@ -1636,7 +1636,7 @@ the new version fences and what a result says.
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
    [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
-   holds one ("The allocation"), but for the two cases that "Two builds serve one queue" there names:
+   holds one ("The allocation"), but for the two cases that "Two builds in one namespace" there names:
    a workflow run on a queue that they do not poll, as the duties' queue of the earlier name, and a
    workflow run that a turn carried, where that build has no turn. `record` and `export` of an ended
    update replay its history as well: take the ones you need ahead of that stop.
@@ -1679,14 +1679,25 @@ the new version fences and what a result says.
      `nextPageToken`, the same call with that parameter gives the next page;
    - the workflows that run, the allocation among them: `GET .../workflows` with the `query`
      `ExecutionStatus="Running"`; this list trails a start, so look up one update by its id, with the
-     first call here;
+     first call here; where none runs the answer is `{}`, an object with no member `executions`;
    - the workers that polled one part of the updates' queue, each with its identity, its last poll and
-     its build id: `GET .../task-queues/factory-runtime-target-update`;
+     its build id: `GET .../task-queues/factory-runtime-target-update`, which reads workflow tasks
+     alone;
+   - on the pinned server, the workers that polled any part of that queue, for either type of task:
+     `GET .../task-queues/factory-runtime-target-update?apiMode=DESCRIBE_TASK_QUEUE_MODE_ENHANCED&reportPollers=true&taskQueueTypes=TASK_QUEUE_TYPE_WORKFLOW&taskQueueTypes=TASK_QUEUE_TYPE_ACTIVITY`,
+     which lists them under `.versionsInfo[].typesInfo`, where the member `"1"` holds the pollers for
+     workflow tasks and the member `"2"` those for activities; seconds behind a worker's clean stop
+     the call above can list no poller while this one still lists that worker under both;
    - a termination and a cancel request, which end an update as item 6 has it and each answer `{}`:
      `POST .../workflows/<id>/terminate` and `POST .../workflows/<id>/cancel`;
    - a further namespace, by its name and a retention, as `check.sh` registers `default`:
      `POST /api/v1/namespaces` with
-     `{"namespace":"<name>","workflowExecutionRetentionPeriod":"86400s"}`.
+     `{"namespace":"<name>","workflowExecutionRetentionPeriod":"86400s"}`;
+   - the namespace's description, which shows the server's key for a worker's stop ("The worker and
+     its stop") as the capability `.namespaceInfo.capabilities.workerPollCompleteOnShutdown`:
+     `GET /api/v1/namespaces/<namespace>`; the member reads `true` where the server holds the key,
+     and where it holds none the member is absent, among the capabilities that read `true`, and does
+     not read `false`.
 
    An update that ended by its reply reads `WORKFLOW_EXECUTION_STATUS_COMPLETED` whatever its result
    says, and an open one `WORKFLOW_EXECUTION_STATUS_RUNNING`.
@@ -1717,7 +1728,7 @@ the new version fences and what a result says.
      whose list lacks 5 can stop.
    - **What to do.** First rule out an update that a worker of another build took: its tasks fail
      alike, and it has a way back, a worker of the build that started or moved it
-     ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). One that still fails
+     ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds in one namespace"). One that still fails
      under that build has stopped: **terminate it** (item 6), which ends it with no result; `record`
      gives no record of it behind that either. Then read the target, where what its commands did
      stands, and have the caller send the change anew under a new `id`. The ended update still holds
@@ -2324,6 +2335,14 @@ comparison lays its commit's tree with a release build of it under `bench/<commi
 directory, and keeps there the trees of the 3 commits compared against last, and an older one while
 another comparison runs; removing `bench/` clears them, and the next comparison lays and builds its
 own again.
+
+The runtime relies on no value of the server's dynamic configuration key
+`history.shardIOConcurrency`, by which the server writes to a history shard one write at a time at
+its default. The local stack runs the server at that default, since `stack/dynamic.yaml` does not
+set the key, with 4 history shards (`numHistoryShards` in `stack/temporal.yaml`). The count of
+shards is fixed at a cluster's first start; the key is not, and can change on a cluster that holds
+data. What such a cluster kept up with on one host stands, with its runs, in
+[a comment on issue 14](https://github.com/ahrav/factory-runtime/issues/14#issuecomment-8048461864).
 
 ## Public text
 
