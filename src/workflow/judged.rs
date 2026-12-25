@@ -2,9 +2,10 @@
 
 use std::time::SystemTime;
 
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use temporalio_client::errors::WorkflowInteractionError;
 use temporalio_client::{Client, WorkflowFetchHistoryOptions};
+use temporalio_common::protos::temporal::api::enums::v1::EventType;
 use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::SignalDefinition;
@@ -14,8 +15,9 @@ use crate::update::record::{Event, Sent};
 
 /// Reads the history of the update `id` until it holds the answer sent under the signal request
 /// `request` and a completed workflow task behind it, and returns that answer in that task. It
-/// waits for further events with no bound of its own, and returns none where the update closed with
-/// no such task. It reads the run that stands.
+/// waits for further events with no bound of its own, and returns none where the history shows that
+/// answer and the update's close with no such task between them; a history that ends otherwise is an
+/// error. It reads the run that stands.
 pub async fn judged(
     client: &Client,
     id: &str,
@@ -25,17 +27,32 @@ pub async fn judged(
         .wait_new_event(true)
         .build();
     let handle = client.get_workflow_handle::<TargetUpdate>(id);
-    let mut read = handle.fetch_history(options);
+    judged_by(handle.fetch_history(options), request).await
+}
+
+/// [`judged`] over the events that `read` gives.
+async fn judged_by(
+    mut read: impl Stream<Item = Result<HistoryEvent, WorkflowInteractionError>> + Unpin,
+    request: &str,
+) -> Result<Option<Sent>, WorkflowInteractionError> {
     let (mut events, mut sent) = (Vec::new(), false);
     while let Some(event) = read.next().await {
         let event = event?;
-        sent |= signal(&event).is_some_and(|(of, _)| of == request);
+        sent = sent || signal(&event).is_some_and(|(of, _)| of == request);
+        let kind = event.event_type();
+        let closed = event.is_final_wf_execution_event();
         events.push(event);
-        if let Some(judged) = sent.then(|| judged_in(&events, request)).flatten() {
-            return Ok(Some(judged));
+        if sent && kind == EventType::WorkflowTaskCompleted {
+            if let Some(judged) = judged_in(&events, request) {
+                return Ok(Some(judged));
+            }
+        }
+        if sent && closed {
+            return Ok(None);
         }
     }
-    Ok(None)
+    let ended = "the history ended with neither a task behind the answer nor the update's close";
+    Err(WorkflowInteractionError::Other(ended.into()))
 }
 
 /// The request id of the answer's signal that `event` is, and the answer as its handler reads it.
@@ -114,13 +131,15 @@ mod tests {
     };
 
     /// An event of a made history: a task scheduled, started, completed or failed, each end by the
-    /// number of its start, and an answer's signal by its request id and its JSON text.
+    /// number of its start, an answer's signal by its request id and its JSON text, and the engine's
+    /// end of the update.
     enum Made {
         Scheduled,
         Started,
         Completed(i64),
         Failed(i64),
         Answer(&'static str, &'static str),
+        Terminated,
     }
     use Made::*;
 
@@ -134,6 +153,14 @@ mod tests {
     /// The history of `made`, numbered from 1.
     fn history(made: &[Made]) -> Vec<HistoryEvent> {
         let event = |(n, made): (i64, &Made)| {
+            let kind = match made {
+                Scheduled => EventType::WorkflowTaskScheduled,
+                Started => EventType::WorkflowTaskStarted,
+                Completed(_) => EventType::WorkflowTaskCompleted,
+                Failed(_) => EventType::WorkflowTaskFailed,
+                Answer(..) => EventType::WorkflowExecutionSignaled,
+                Terminated => EventType::WorkflowExecutionTerminated,
+            };
             let attributes = match made {
                 Scheduled => Attributes::WorkflowTaskScheduledEventAttributes(
                     WorkflowTaskScheduledEventAttributes::default(),
@@ -163,9 +190,13 @@ mod tests {
                         ..Default::default()
                     },
                 ),
+                Terminated => {
+                    Attributes::WorkflowExecutionTerminatedEventAttributes(Default::default())
+                }
             };
             HistoryEvent {
                 event_id: n,
+                event_type: kind as i32,
                 event_time: Some(at(n).into()),
                 attributes: Some(attributes),
                 ..Default::default()
@@ -245,6 +276,28 @@ mod tests {
         let record = record::task(record, answers.collect(), at(number));
         let text = record.read_out();
         (record, text)
+    }
+
+    /// The read of a made history: it ends at the judging task and asks for no event behind it; it
+    /// tells of a close with no such task only where the history shows the own answer ahead of it; and
+    /// a history that ends with neither is an error.
+    /// Rejects "it counted for nothing" of an answer that a later task can still read,
+    /// and of one that the history does not show.
+    #[tokio::test]
+    async fn a_history_that_ends_with_no_close_behind_the_answer_tells_of_no_end() {
+        let read = async |made: &[Made], request: &str| {
+            let events = futures::stream::iter(history(made).into_iter().map(Ok));
+            judged_by(events, request).await
+        };
+        let closed = [Scheduled, Started, Answer("own", ADA), Terminated];
+        assert_eq!(read(&closed, "own").await.unwrap(), None);
+        assert!(read(&closed, "other").await.is_err());
+        assert!(read(&closed[..3], "own").await.is_err());
+        let judged = [Answer("own", ADA), Scheduled, Started, Completed(3)];
+        let events = history(&judged).into_iter().map(Ok);
+        let waits = futures::stream::iter(events).chain(futures::stream::pending());
+        let found = judged_by(waits, "own").await.unwrap();
+        assert_eq!(found.map(|sent| sent.at), Some(at(3)));
     }
 
     /// Answers of equal bytes in one task are told apart by their place: the first counted, and

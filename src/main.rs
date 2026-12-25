@@ -1463,7 +1463,9 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 /// reads the record once, by [`record_query`], and takes the verdict of this answer's own entry,
 /// [`verdict_of`]. A name that no holder can have, by its length or its form, and the version 0 are
 /// refused ahead of the connection, since the record counts no such answer. Behind a not-found it
-/// asks the engine how the update stands, [`ask_end`], and ends as [`undelivered`] says.
+/// asks the engine how the update stands, [`ask_end`], and ends as [`undelivered`] says. A call
+/// that failed with no word of whether the server took the answer, [`may_have_gone`], is followed by
+/// the same look for its signal, and ends by the verdict where the history holds it.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1478,15 +1480,19 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     let (target, client) = connect().await?;
     let call = workflow::token();
     let sent = workflow::answer(&client, id, name.to_owned(), authority, call.clone()).await;
-    if let Err(e) = sent {
-        let standing = match &e {
-            WorkflowInteractionError::NotFound(_) => {
-                Some(ask_end(&client, id, RECORD_TIMEOUT).await)
-            }
-            _ => None,
-        };
-        return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
-    }
+    let lost = match sent {
+        Ok(()) => None,
+        Err(e) if may_have_gone(&e) => Some(e),
+        Err(e) => {
+            let standing = match &e {
+                WorkflowInteractionError::NotFound(_) => {
+                    Some(ask_end(&client, id, RECORD_TIMEOUT).await)
+                }
+                _ => None,
+            };
+            return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
+        }
+    };
     let answered = Answered {
         id,
         name,
@@ -1495,7 +1501,7 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     };
     let read = workflow::judged(&client, id, &call);
     Ok(tell(match judging(RECORD_TIMEOUT, read).await {
-        Err(unjudged) => answered.unjudged(unjudged),
+        Err(unjudged) => answered.unjudged(unjudged, lost.as_ref()),
         Ok(judged) => {
             let text = came(record_query(&client, id).await);
             answered.judged(&judged, text)
@@ -1503,8 +1509,8 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
     }))
 }
 
-/// Why no workflow task that judged an answer was read: the update closed with none, or none came
-/// in the wait, with why.
+/// Why no workflow task that judged an answer was read: the history shows the answer and the update's
+/// close with none, or none was seen in the wait, with why.
 #[derive(Debug, PartialEq)]
 enum Unjudged {
     Closed,
@@ -1556,8 +1562,17 @@ impl Answered<'_> {
         Told::unknown(self.id, line)
     }
 
-    /// The end of an answer behind which no task that judged it was read.
-    fn unjudged(&self, unjudged: Unjudged) -> Told {
+    /// The end of an answer behind which no task that judged it was read. Where the call was `lost`,
+    /// only a history that shows the answer tells that the server took it; else it ends at 1, by
+    /// [`undelivered`].
+    fn unjudged(&self, unjudged: Unjudged, lost: Option<&WorkflowInteractionError>) -> Told {
+        if let (Some(e), Unjudged::Unseen(_)) = (lost, &unjudged) {
+            return Told {
+                status: 1,
+                out: false,
+                line: undelivered(self.id, &self.target.namespace, e, None),
+            };
+        }
         let record = self.record();
         self.unread(match unjudged {
             Unjudged::Unseen(why) => format!(
@@ -1688,6 +1703,16 @@ fn step_of(reason: &str) -> (Word, &str, String) {
         _ => (Word::Invalid, "the same answer is refused alike"),
     };
     (word, reason, next.to_owned())
+}
+
+/// Whether the call's error `e` leaves open that the server took the answer: it is no not-found and
+/// no other code of [`states_refusal`].
+fn may_have_gone(e: &WorkflowInteractionError) -> bool {
+    match e {
+        WorkflowInteractionError::NotFound(_) => false,
+        WorkflowInteractionError::Rpc(status) => !states_refusal(status.code()),
+        _ => true,
+    }
 }
 
 /// The line of an answer that the call's error `e` kept from the update: by [`gone`] where the
@@ -4347,6 +4372,40 @@ mod tests {
         }
     }
 
+    /// A call that failed with no word of whether the server took the answer goes on to look for it,
+    /// by the codes that sort a start's, and no other failed call does. Where no task that read it was
+    /// seen it ends at 1 with the line of a lost call; where the history shows the answer and the
+    /// update's close behind it, at 3 as any answer that no task read. Rejects a second look behind a
+    /// refusal, and a line that says that an answer was taken which nothing shows.
+    #[test]
+    fn a_lost_call_goes_on_to_look_for_its_answer() {
+        let rpc = |code| WorkflowInteractionError::Rpc(tonic::Status::new(code, "no"));
+        for code in [
+            Code::Unavailable,
+            Code::DeadlineExceeded,
+            Code::ResourceExhausted,
+        ] {
+            assert!(may_have_gone(&rpc(code)), "{code:?}");
+        }
+        assert!(may_have_gone(&WorkflowInteractionError::Other(
+            "no answer".into()
+        )));
+        for code in [Code::InvalidArgument, Code::PermissionDenied] {
+            assert!(!may_have_gone(&rpc(code)), "{code:?}");
+        }
+        let missing = tonic::Status::not_found("no");
+        assert!(!may_have_gone(&WorkflowInteractionError::NotFound(missing)));
+
+        let lost = rpc(Code::Unavailable);
+        let unseen = Unjudged::Unseen(" in 15s".to_owned());
+        let told = by_ada(None, |t| t.unjudged(unseen, Some(&lost)));
+        let line = undelivered("u-1", "ns", &lost, None);
+        assert_eq!((told.status, told.out, told.line), (1, false, line));
+        let closed = |lost| by_ada(None, |t| t.unjudged(Unjudged::Closed, lost));
+        assert_eq!(closed(Some(&lost)), closed(None));
+        assert_eq!(closed(None).status, 3);
+    }
+
     /// An answer of ada's, as the server that serves at 127.0.0.1:7233 took it in the namespace `ns`.
     fn by_ada<T>(authority: Option<u64>, end: impl FnOnce(&Answered<'_>) -> T) -> T {
         let target = Target {
@@ -4582,7 +4641,7 @@ mod tests {
         let record = "`factory-runtime record --request u-1 --out -`";
         let told = [
             (
-                by_ada(None, |t| t.unjudged(unseen)),
+                by_ada(None, |t| t.unjudged(unseen, None)),
                 format!(
                     "no completed workflow task behind it was read in 50ms: the engine holds the \
                      answer, and {record}, once a worker of the namespace runs, shows its verdict \
@@ -4590,7 +4649,7 @@ mod tests {
                 ),
             ),
             (
-                by_ada(None, |t| t.unjudged(closed)),
+                by_ada(None, |t| t.unjudged(closed, None)),
                 format!(
                     "the engine ended the update with no workflow task that read it, so it counted \
                      for nothing: {record}, once a worker of the namespace runs, shows the update \
