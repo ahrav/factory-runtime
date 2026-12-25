@@ -163,7 +163,8 @@ repair of that loss, and
 `tests/stack/healed_link.rs` passes only while it stands: the case tries up to three times, since a
 race of the SDK's polls decides whether a try loses an attempt); and an open action hears no word of the
 engine, so one that has started no script can start it behind its update's end, inside its own 60
-seconds. A worker that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
+seconds, where the look at the result's path lets it ("Attempts, the close and a rerun"). A worker
+that ends by another cause than SIGTERM, SIGINT or SIGHUP starts
 nothing again by itself: until a worker of the namespace runs, the update stays open. A worker
 killed over an open
 laying of an instruction or an open reply loses that attempt alone: the engine ends it once 3
@@ -374,9 +375,20 @@ fails among them; a further try of it writes the hold's own line again and syncs
 no line that stood behind a failed sync as made. A fault beside an entry that stands at the
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
-that its last heartbeat's answer brought, one heartbeat a second; so a command can start about a
-second, and more where that answer is late, behind its update's end, and a result that reads
-`unread` covers it. The last of
+that its last heartbeat's answer brought, one heartbeat a second. At the stage's entry and ahead of
+each further making or take it also looks for an entry at the result's path, by name with no link
+followed, and once one stands there, the update's own result or another's entry, the attempt starts
+no command and fails. So a command starts behind its update's end only where its making had passed
+that look when the result was linked, or where no entry stands at the path of the ended update, as
+behind a termination or where its result was moved away, and then the engine's word alone stops it,
+about a second behind the end, and later where that answer is late or, as "The worker and its stop"
+has it, where the worker of the activities has failed. Where the update closed (below), the close's
+install, where it returned, has the target refuse a late install or application, as an applier
+refuses a lower version; a late read, which states no version, changes nothing and counts for
+nothing. Where that install did not return, a result that states the target reads `unread`, a
+failure at
+`assignment` states nothing of the target, and a duty that `resume` took up ends with no result
+where no install of its version returned ("The resume of a checkpoint"). The last of
 these checks stands ahead of the making of the attempt's files, with the syncs ahead of the
 command's start, so a making that takes long can
 start its command behind the allowance or an update's end. Ended at once, with the runner's report: a
@@ -2157,8 +2169,8 @@ file of the caller's git configuration or of the system's and with no line end c
 setting of the caller's; each ends where a tree that it lays would lack a path of its commit,
 and where the clone's own attributes file holds a byte or is no plain file.
 
-The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
-checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
+on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
