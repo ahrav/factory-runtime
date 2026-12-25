@@ -240,9 +240,15 @@ worker of the activities read it once, at their start, as a capability of its na
 key stands ahead of the workers' start.
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
-neither run nor given back, and the engine holds the attempt as started for its timeout, 60
-seconds for a script; behind it a verification takes its next attempt where one is left, and an
-application, which has one attempt, fails the update with no applier run. With the key the
+neither run nor given back, and the engine holds the attempt as started for its timeout, for a
+script its heartbeat timeout, counted from the attempt's recorded start, since no heartbeat came:
+3 seconds for an install or a read of the verifier, which is then tried again inside its count,
+and 30 seconds for an application, which has one attempt: it ends `unknown`, the read behind it
+finds the change absent, and the update, its answer counted, ends `failed` at `application` with
+the effect `absent` and no applier run. Two more courses lose an application so beside a worker
+that serves on, and the engine ends it 30 seconds behind its recorded start: the worker's link cut
+in the moment of the hand-out, and a server that ends behind its record of the application's start
+and ahead of the worker's receipt. The requester's way on is a new request. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll for the activities that the server ended as the end of them
