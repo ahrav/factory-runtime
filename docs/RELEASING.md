@@ -322,7 +322,9 @@ Neither number promises anything of the library's Rust items.
   `record` that `tests/read_out.rs` holds to their scripted courses and to part 11's tables, the
   script `fence/cases.sh`, by which a party holds its own applier and verifier to part 4's rules of
   the target's side, and the `README.md` that says how a reader of another party is held to the
-  files and how the script is run.
+  files and how the script is run. The script, what that `README.md` says of it and
+  `tests/fence_cases.rs`, which runs it, stand on `main` behind the tag `v0.2.0` and in no release
+  until a later release states them.
 - `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
   commands drive in the README's script and in the whole-run stack case.
 - `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.
