@@ -1,4 +1,4 @@
-//! The seven calls that the README's "Operating a worker", item 7, names for the engine's own view
+//! The nine calls that the README's "Operating a worker", item 7, names for the engine's own view
 //! (issue 274), each made by `curl` on the engine's HTTP interface as an operator makes it. Each
 //! call, each word that the case sends with one and what each answers stand here by hand, from the
 //! pinned interface's definition, the messages of `workflowservice/v1` at the server's version, and
@@ -17,15 +17,20 @@ const ABOVE: &str = "two ports above the server's address";
 /// What `...` stands for in a call, with the namespace asked in the place of `<namespace>`.
 const UNDER: &str = "/api/v1/namespaces/<namespace>";
 
-/// The seven calls as item 7 names them, in its order: a method and a path, in which `<id>` stands
-/// for an update's id.
+/// The nine calls as item 7 names them, in its order: a method and a path, in which `<id>` stands
+/// for an update's id. `EVERY_PART` is the pinned server's read of the pollers over every part of
+/// the queue and both types of task, and `NAMESPACE` the namespace's description.
 const DESCRIBE: &str = "GET .../workflows/<id>";
 const HISTORY: &str = "GET .../workflows/<id>/history";
 const RUNNING: &str = "GET .../workflows";
 const POLLERS: &str = "GET .../task-queues/factory-runtime-target-update";
+const EVERY_PART: &str = "GET .../task-queues/factory-runtime-target-update\
+    ?apiMode=DESCRIBE_TASK_QUEUE_MODE_ENHANCED&reportPollers=true\
+    &taskQueueTypes=TASK_QUEUE_TYPE_WORKFLOW&taskQueueTypes=TASK_QUEUE_TYPE_ACTIVITY";
 const TERMINATE: &str = "POST .../workflows/<id>/terminate";
 const CANCEL: &str = "POST .../workflows/<id>/cancel";
 const REGISTER: &str = "POST /api/v1/namespaces";
+const NAMESPACE: &str = "GET /api/v1/namespaces/<namespace>";
 
 /// What the case sends with a call: the query of the workflows that run, the parameter that names
 /// a history's next page, which an answer holds under the same name, and the body that registers
@@ -45,7 +50,7 @@ const ALLOCATION: [&str; 3] = [
     "factory-runtime-allocation",
 ];
 
-/// Makes `call`, a method and a path in the form of the seven above, of the namespace `namespace`
+/// Makes `call`, a method and a path in the form of the nine above, of the namespace `namespace`
 /// and the id `id`, by `curl` with `args`, and returns the JSON object that the engine answers; a
 /// call with no connection, or with a status outside the 200s, fails the case.
 fn engine(call: &str, namespace: &str, id: &str, args: &[&str], until: Instant) -> Value {
@@ -109,7 +114,7 @@ fn item_7() -> (Vec<String>, String) {
     (named.collect(), item)
 }
 
-/// Item 7 of the README names the seven calls in the forms that the case makes, in its order, and
+/// Item 7 of the README names the nine calls in the forms that the case makes, in its order, and
 /// no call beside them; and it names, between backquotes, each word that the case sends with a
 /// call or holds of an answer, and says how far above the server's port the engine answers.
 /// Rejects a README whose call, query, parameter, body, status or name is another than the one
@@ -126,7 +131,7 @@ fn item_7_of_the_readme_names_the_calls_and_the_words_that_the_case_runs() {
         .filter(|word| (word.contains('/') || word.contains("...")) && !no_call.contains(word));
     let calls: Vec<&str> = calls.collect();
     let made = [
-        DESCRIBE, HISTORY, RUNNING, POLLERS, TERMINATE, CANCEL, REGISTER,
+        DESCRIBE, HISTORY, RUNNING, POLLERS, EVERY_PART, TERMINATE, CANCEL, REGISTER, NAMESPACE,
     ];
     assert_eq!(calls, made, "the calls that item 7 names");
     let words = [UNDER, "query", RUNS, NEXT, BODY, "{}", OPEN, REPLIED];
@@ -137,21 +142,27 @@ fn item_7_of_the_readme_names_the_calls_and_the_words_that_the_case_runs() {
     assert!(item.contains(ABOVE), "item 7 does not say: {ABOVE}");
 }
 
-/// The engine's own view of one namespace, by the README's seven calls. Over an update open at its
+/// The engine's own view of one namespace, by the README's nine calls. Over an update open at its
 /// awaited answer, which its history shows by the completed task behind the laying's end: its
 /// description holds its type, its queue and the running status; its history begins with its
 /// start, and a page of it names the page behind; the list of what runs holds it, beside the
 /// allocation under its own type, id and queue, and no other; the pollers of the updates' queue
 /// hold the case's worker, by its identity, which is its process id and the host's name, with its
-/// last poll and the build id under test. A cancel request answers `{}`, and the update takes it as
+/// last poll and the build id under test, and the read over every part of that queue holds it for
+/// workflow tasks, under the member `"1"`, and for activities, under `"2"`. The namespace's
+/// description shows the server's key for a worker's stop, which the tree's stack sets, as the
+/// capability `workerPollCompleteOnShutdown`, which reads `true`. A cancel request answers `{}`,
+/// and the update takes it as
 /// its request's deadline: ahead of the duty's deadline and with no answer it fails at its
 /// assignment and ends by its reply, `request` ends at status 1, and the engine reads the update
 /// completed. A termination of a second update answers `{}`, and
 /// that update reads terminated. A third, which ends by its reply of a failed result, reads
 /// completed, and the list of what runs then holds the allocation alone. A further namespace is
 /// registered by its name and a retention, and the engine describes it. Rejects a port other than
-/// two above the server's, a server that lacks one of the seven calls or lists a workflow that
-/// has ended among those that run, a cancel request that ends the update with no reply or leaves
+/// two above the server's, a server that lacks one of the nine calls or lists a workflow that
+/// has ended among those that run, a read over every part that lists the worker for one type of
+/// task alone, a stack whose server holds no key, a cancel request that ends the update with no
+/// reply or leaves
 /// it to a deadline, and a worker whose polls name another build or none, or whose
 /// identity is another than its process id and the host's name.
 #[tokio::test]
@@ -241,6 +252,19 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
     .await;
     assert_eq!(poller["deploymentOptions"]["buildId"], version().as_str());
     assert!(poller["lastAccessTime"].is_string(), "{poller}");
+    let polls = |answer: &Value, kind: &str| {
+        let versions = answer["versionsInfo"].as_object()?;
+        let lists = |version: &Value| {
+            let pollers = version["typesInfo"][kind]["pollers"].as_array();
+            let ours = |poller: &Value| poller["identity"] == identity.as_str();
+            pollers.is_some_and(|pollers| pollers.iter().any(ours))
+        };
+        versions.values().any(lists).then_some(())
+    };
+    let each_type = |answer: &Value| polls(answer, "1").and(polls(answer, "2"));
+    shown(|| ask(EVERY_PART, "", &[]), until, each_type).await;
+    let capabilities = &ask(NAMESPACE, "", &[])["namespaceInfo"]["capabilities"];
+    assert_eq!(capabilities["workerPollCompleteOnShutdown"], true);
 
     let cancelled = ask(CANCEL, id, &[]);
     assert_eq!(cancelled, json!({}));
@@ -272,6 +296,6 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
     let body = BODY.replace("<name>", &further);
     let json = "Content-Type: application/json";
     ask(REGISTER, "", &["--header", json, "--data", &body]);
-    let described = engine("GET ...", &further, "", &[], until);
+    let described = engine(NAMESPACE, &further, "", &[], until);
     assert_eq!(described["namespaceInfo"]["name"], further.as_str());
 }

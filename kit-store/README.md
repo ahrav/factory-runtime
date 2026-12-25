@@ -18,9 +18,12 @@ kit-store/on-host.sh HOST remove                                  # and the way 
 
 Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
-use stays, and where it lacks a program that the join now names, the campaign's own copy starts. A setup or a join that fails leaves the campaign's files as they
+use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
+file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
+under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
-still runs from a release keeps the directory; the same call behind that job's end deletes it.
+still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
+the channel then says that its store was removed, and no stage waits for it.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
@@ -49,10 +52,10 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `units` | A unit starts the named program of the release in place of its own. Its other words stay. |
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
-| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. |
-| `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. |
-| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. |
-| `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. |
+| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. |
+| `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
+| `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
+| `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
@@ -71,14 +74,15 @@ kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c"
 Ship packs the tree, signs its description and lays both in the channel. Every host asks the channel
 once a minute, so a host that was away takes the newest release when it returns. Anyone who can write
 to the channel can put bytes there, and a host refuses what the key has not signed. The same tree again
-ships nothing. A later release keeps every check of the earlier ones.
+ships nothing. A later release keeps every check of the earlier ones. The names `hosts`, `keys`, `revisions` and
+`urgent` are places of the channel, and `ship` refuses a kit of such a name.
 
-To take a release back, ship the earlier tree again. It becomes the next generation. `stop` below takes back
-one that is still on trial.
+To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
+it to every host at once. `stop` takes back one that is still on trial.
 
 ## A release goes from host to host
 
-A channel with a head takes no release to every host at once. The head is one signed text, `head.json`. It
+A channel with a head takes a release to one host first. `--urgent` alone sends one to every host at once. The head is one signed text, `head.json`. It
 names for each kit the release that stands, the one on trial and the hosts that may take that one.
 
 ```sh
@@ -89,7 +93,8 @@ kit-store stop CHANNEL.json KEY editor "it loses rows"    # takes the release on
 ```
 
 A release takes the first stage at once. `*` is every host with the kit. A kit that more than one host has
-needs `--stages`. `advance` moves a release to the next stage once every host of the stages so far has used it in
+needs `--stages`, and its first stage is exactly one host. A kit on one host needs none: that host is its stage, and one
+that joins meanwhile takes the release once it stands. `advance` moves a release to the next stage once every host of the stages so far has used it in
 ordinary work, and `fleet` says what it waits for. A quiet host or one without a report of the last 20 minutes
 holds the stage. Behind the last stage the release stands: every other host takes it, and so does a new one.
 
@@ -97,30 +102,139 @@ holds the stage. Behind the last stage the release stands: every other host take
 |---|---|
 | `used` in the join | what that program prints |
 | `units` | the last start of the unit, looked at once a pass, where it ended with success |
-| `programs` | a start that ended. Nothing says how it ended, so name `used` where that matters |
-| `tree` without `used` | nothing, so the release stays on trial until its successor or a `stop` |
+| `programs` | a start that ended. The launcher becomes the job, so only the job's own caller learns how it ended. A crash counts as a use, so name `used` where that matters |
+| `tree` without `used` | nothing. `--rest MINUTES` lets the release pass once its files have stood that long without a fault |
 | the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it |
 
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
 store that failed its first pass. The head then names the way back, and `fleet` the host and its reason. The hosts
 that took the release go back to the tree that they ran ahead of it, with what the campaign changed since. The
-other hosts see nothing of it. A kit's first release has nothing behind it, so its hosts keep it until the next one
+other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
+the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
+number. A kit's first release has nothing behind it, so its hosts keep it until the next one
 or a `leave`.
+
+A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
+`after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
+anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.
+A host that reports a fault in `joins` holds the stage until the record of that join reads again.
+Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
+has no fault, and the other campaigns keep it.
 
 A release that is shipped while another is on trial takes its place. The hosts that run the earlier one keep it
 until their stage comes.
 
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
-last head beside its key and goes on from that, whatever the channel shows. Keep the two together.
+last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
+where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
+
+```sh
+kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
+kit-store lift CHANNEL.json KEY                           # and the end of it
+```
+
+Under a freeze a host takes no release, tries none again, lays none that waits and changes no program of the store.
+`ship` refuses the kit, and `advance` moves nothing on. A campaign's own revisions go on, and so does the way back to
+what a host ran ahead of a stopped release. Each host keeps the freeze of the last valid head that it saw. So an older
+head or none does not lift it; `lift` does.
 
 `kit-store serial CHANNEL.json` prints the number of the head. As `"least"` in the `CHANNEL.json` of a new host it
 keeps an older head from that host.
 
 One release can go through the hosts of several channels. Each of these commands takes their files as one word,
-with a comma between them, and a stage names hosts of any of them. A channel without a head works without stages.
-An earlier build of the store reads no head. It takes each release behind its last stage, and it counts for no `*`.
+with a comma between them, and a stage names hosts of any of them. The first stage is one host of all these channels
+together, so a name that two of them have cannot be it.
+
+A channel without a head has no stages. The first release of a kit goes to every host at once there, and nothing is
+logged. For a later one of a kit that more than one host has, `ship` asks for the head, which `sign` makes, or for
+`--urgent`.
+
+Where an `advance` or a `stop` reaches some of the channels alone, the next `advance` brings the others to the same
+end.
+An earlier build of the store reads no head. It takes each release, an urgent one too, once
+that stands, and it counts for no `*`. A build that reads a head and knows no freeze refuses a frozen head whole, so it takes nothing of any kit, and no way
+back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
+would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it.
+
+## An urgent fix
+
+```sh
+kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --urgent "release 7 loses rows"
+```
+
+Every host takes this release at its next pass. Its own checks run first, as for any release. The release is then on
+trial at every host, and one failure at one host stops it: each host goes back to what it ran before. A tree that is on
+trial at some hosts goes to all of them by the same call, under a new number. On a channel without a head there is no
+trial, so nothing takes the release back.
+
+Each use is logged ahead of the release, in two places. One is a line in `KEY.urgent.jsonl` beside the key. The other
+is a signed object below `urgent/` in the channel, and no later call writes over it. Both hold the time, the login and
+the host name of the publisher, the channel, the kit, the number and the digest of the release, and WHY. Where one of
+them cannot be written, `ship` ends and no host gets the release. With several channels in one call each of them has its
+own entry and release. A call that fails at the second channel leaves the first one's release in force. Every reader of
+the channel reads WHY, so it is no place for a secret.
+
+`fleet` prints the uses of the last 30 days. Behind a change of the key it cannot check the entries that the old key
+signed and says so for each; `OLD-KEY.urgent.jsonl` still holds them, so keep that file when the old key goes. A host's `status` gives the reason while it runs such a release. A call that
+was killed can leave an entry without a release, so an entry says that someone began this and not that it arrived.
+
+A freeze holds this road as well. `ship` then says how to go on: `lift`, `freeze` the other kits again, and ship. Each
+host can take what waited for it between the first two.
+
+Some releases still reach every host at once with no entry:
+
+- the first release of a kit in a channel without a head;
+- a kit that no host reports, since the publisher then knows no host to begin at;
+- one call for each channel, where each channel has one host with the kit. Name the channels in one call;
+- two hosts that report under one name, which count as one;
+- a release that an earlier build of the publisher's program sends, or one that it left on trial at `*`.
+
+## Change the publisher's key
+
+Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
+
+### On a plan, through the channel
+
+1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
+2. `kit-store key NEW-KEY` makes the new key.
+3. Stop the timer of `advance`.
+4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
+   both sign. The call signs the head and each release that is still read with the new key, and writes the new public key
+   into `CHANNEL.json`. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
+5. Start the timer again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
+6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
+   host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
+
+Each host looks for a change at each pass. It saves the new key and refuses all that the old one signs from then on. A
+host that was away through two changes follows both. A freeze stays, and a release on trial stays on trial.
+
+`rotate` changes nothing while a report shows an earlier build, a host that cannot read `keys/`, or no word for 20 minutes.
+It names those hosts. `--gone "HOST HOST"` goes on without them. A host with this build still follows when it returns; one
+with an earlier build needs `setup` with the new `CHANNEL.json`. The reports are unsigned, so this check finds an
+oversight and no lie.
+
+### A stolen key, outside the channel
+
+The thief can sign a change of the key too, so nothing in the channel helps. Until step 5 has reached a host, that host
+takes what the thief signs.
+
+1. Stop the timer of `advance`, and take the thief's access to the channel away where you can.
+2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
+3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
+   from the publisher's own copy of the head, which lies beside `KEY`.
+4. Read what it printed. It names each release that it signed, with its digest and its origin. A running `advance` can have
+   taken a head of the thief into that copy. Where a release is not yours, `ship` the right tree with `NEW-KEY` now. Where
+   it refused a release, remove that object from the channel and ship its tree again.
+5. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. It names no join: the campaigns, the freeze and the
+   greatest serial seen stay.
+6. `kit-store fleet CHANNEL.json`, until each host is on the present key. A host that never reported is not in that list.
+7. Start the timer with `NEW-KEY`, replace each other copy of `CHANNEL.json`, and destroy the old key. A `setup` with an
+   old copy would bring the stolen key back.
+
+A new key does not clean a host. Where a host ran a release of the thief, treat the login as his. That host also stays on a
+release whose number is above yours. `remove` the store there, clean the host, and set it up anew with its joins.
 
 ## A kit whose programs work inside the campaign's directory
 
@@ -140,6 +254,11 @@ comes from one sealed release.
 A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
+A file that others may not read (600, 640 or 000) is closed. Where the campaign closed it behind its lay, the store
+names it as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no
+revision, which holds the release's own file there. So a change that the campaign wants in the kit needs a file that
+others can read. A file that was closed ahead of the kit's first lay is read and keeps its mode.
+
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
 store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
 A file that the campaign has changed since that copy then stays and counts as its own change.
@@ -148,8 +267,13 @@ A file that the campaign has changed since that copy then stays and counts as it
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
-this by itself. A revision passes the same checks as a release, and
+this by itself. A revision passes the checks that the join names and those that the tree in use has a test for, and
 the campaign stays on the last good one where it fails them.
+
+A host counts upward alone. So a revision of release 1 that the campaign makes while release 2 is refused is named
+"release 2 in this campaign's own revision 1", and `status` adds "It is a revision of release 1". A freeze lets it
+pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2 again,
+with the campaign's changes in it.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
@@ -218,5 +342,6 @@ start, so a campaign's sandbox shows this place read-only or not at all. `--top 
 whose last name is also the name of its units.
 
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
-`kit-store/rehearse-stages.sh PROGRAM` a good and a bad release through five hosts.
+`kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
+`kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

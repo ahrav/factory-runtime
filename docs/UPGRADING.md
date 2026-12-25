@@ -5,18 +5,25 @@ to another and back, and what must finish ahead of each move. It grants no use o
 [docs/ADOPTION.md](ADOPTION.md) says which evidence each use rests on, and a factory's own check
 decides each one.
 
-## Two builds serve one queue
+## Two builds in one namespace
 
-Every worker of a namespace polls the one task queue of the workflow, and the worker names its
-build to the engine by the package's version, with the commit behind a `+` where the build was
-given one, and with no worker versioning, so the engine hands a
-task to whichever worker polls first, of either build. A worker of a build that holds the
-allocation polls a second task queue for it alone; a worker of a build that holds none, as
-v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
-then take a task
-of an update that a worker of the other build started, and it replays that update's history
-written by the other build. An update crosses between two builds only where each build replays
-the other's histories, and the commands and the payloads that an open update has met decide that.
+A move sets the workers of two builds in one namespace, one behind the other, and the engine's
+names decide which part of this section holds for the pair. A build behind the change of the
+engine's names (`docs/decisions/general-update-name.md`), this tree among them, and a build ahead
+of it, v0.1.0 among them, name two task queues for an update: "Two builds that name two queues"
+is for that pair, and holds the rule of every move, the names, the allocation and the read-outs
+of a closed duty. No task and no read of one build's update reaches a worker of the other there,
+so no crossing under "Two builds that share one queue" comes about between v0.1.0 and this tree. Two
+builds on one side of that change name one queue: v0.1.0 and each build of `main` ahead of the
+change, or two builds behind it. The rule holds for such a pair as well, and "Two builds that
+share one queue" says what a crossing against it meets.
+
+### Two builds that name two queues
+
+Across the change of the names a worker polls the queue of its own build's names alone, so an
+update goes on only while a worker of a build of its own names runs; and across any other change
+the runtime promises to replay an update's history only on the build that wrote it (README,
+"Operating a worker", item 5).
 
 So the rule of every move: **every open update ends under the build that started it, ahead of
 the other build's first poll**, in the move and again in its rollback. A worker of the next
@@ -63,6 +70,49 @@ first, stops it for good: it serves nothing more, writes nothing and does not en
 needs a kill, which loses nothing where it runs no script. While such a worker polls, a client of a
 later build may send both commands where the run stands on its own queue or none stands, and
 neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
+
+A worker reads a closed duty out by a replay of its history, and it is handed the read where it
+polls the queue of the duty's own names alone, so no worker of a build behind the change of the
+engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
+change, none of them a release, reads them in part: its worker reads out and exports those that
+completed or failed at the assignment, one that the duty's deadline handed to the successor at its
+assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
+completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
+application or verification; one whose address v0.1.0 resolved from a holders file to a name of
+over 200 bytes; one whose application an earlier build started on an answer that gives its name or
+its version twice; and one whose request the later build's reader refuses, as it
+refuses a result's path of more than one line. For these `record` and `export` end
+at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
+those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
+move.
+
+Beside these, step 5 of "The order of a move" says what a client of one of the two builds reads of
+a result that the other's worker wrote, and which commands reach a worker of the other build; and
+the paragraph on the names above says what a command of one build gets for an update of the
+other's names while no worker of those names runs. Where one runs, it answers a read in its own
+build's form, as the paragraph below on a duty read out in two texts says.
+
+### Two builds that share one queue
+
+This part is for two builds that name one task queue for an update, and v0.1.0 and this tree are no
+such pair. Each crossing that a paragraph below states between v0.1.0 and "a later build", "this
+build", "this one" or a build that it names by a change comes about only with a build
+of `main` ahead of the change of the engine's names, none of them a release, and with no build
+where its cause came to `main` behind that change, as with the two updates of issue 182 below: a
+build behind that
+change takes no task of an update of v0.1.0, and v0.1.0 none of its updates, so none of these
+crossings comes about between the two.
+
+Every worker of a namespace polls the one task queue of the workflow, and the worker names its
+build to the engine by the package's version, with the commit behind a `+` where the build was
+given one, and with no worker versioning, so the engine hands a
+task to whichever worker polls first, of either build. A worker of a build that holds the
+allocation polls a second task queue for it alone; a worker of a build that holds none, as
+v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
+then take a task
+of an update that a worker of the other build started, and it replays that update's history
+written by the other build. An update crosses between two builds only where each build replays
+the other's histories, and the commands and the payloads that an open update has met decide that.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
@@ -206,6 +256,26 @@ its letter case that the earlier build takes. A worker of the earlier build carr
 to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
 case runs it across two builds.
 
+An update that `v0.2.1`, `v0.2.0` or a build ahead of them took though its `target` leads into one of
+those three once the directories missing on it are made replays on a build that judges a path by
+that place, which is one of `main` behind the tag `v0.2.1` and in no release: a `target` through a
+link to a directory that did not stand yet, one that is itself a link to a name that did not stand
+yet, and one that names a link inside one of the three. So does one whose `target` or result's
+directory has links that do not end. Each activity that the build behind the tag runs for it, save the
+resolution of an address, is refused, its reply among them, so the update ends failed with no
+result, and what the earlier build laid, its hold and what an application changed stay. Let such an
+update end on the earlier build first. This is as the code reads, and no case runs it across two
+builds.
+
+A build of `main` behind the tag `v0.2.1`, in no release, that passes a failed lookup on, and does
+not read it as a name that does not stand, treats an update that `v0.2.1`, `v0.2.0` or a build ahead
+of them took in this way. Where the worker's user cannot search a directory on the `target`'s path, each
+laying is tried again to its bound and each install, application and verification fails its attempt,
+and the reply writes the failed result. Where it cannot search one on the path of the result's
+directory, the reply is tried again with no bound and the update stays open until that right is
+back. Give the worker's user that right ahead of the move. This is as the code reads, and no case
+runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
@@ -252,33 +322,40 @@ not, with `answers` or `refused` named, as the row of issue 233 there states, an
 resumed duty takes its input from the build that resumed it. A resumed duty whose own laying is open
 at the crossing is as any other here.
 
+Between a build that cancels a laying which its update left behind (part 4 of
+[the contract's document](contract/v0.md), issue 260), the first of which is a build of `main` behind
+the tag `v0.2.1` and in no release, and a build ahead of it, `v0.2.0` and `v0.2.1` among them, no
+history replays, in either direction, in which the record stopped naming a laying that was still
+open: a transfer, the handoff, an answer that counted, the request's deadline, a cancel request or a
+read that ended the update came
+over the owner's or a later holder's laying ahead of its end, as where that holder's directory
+refused its file for some seconds. The later build's history holds the laying's cancel at that task
+and lays for the next holder behind its end; the earlier build's holds no cancel and lays at the
+install's return. Each task of such an update fails on the other build's worker, open or closed, so
+the rule above holds for it: it ends under the build that started it, and its read-outs are taken
+there. A history in which each laying ended ahead of what moved the update on, or in the task of it,
+replays on both as far as this change goes, and so does one whose first task started a laying and
+moved past it, where that laying ended ahead of the next task or in it. The row of issue 260 in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
+
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
 directory, or its target in the `holds` beside its result, a later build's worker refuses each
 activity that writes by those paths, the laying and the reply among them, and the update ends with
 no result.
 
-A worker reads a duty out in the form of its own build, so while workers of v0.1.0 and of a later
-build serve one namespace, `record --out` gives one of two texts for one completed duty, by which
-worker answers, and `export` refuses that duty as a record that changed between its two reads
-where each build answers one of them; a duty held ahead of its answer reads in two texts as
-well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
-of an action that ended `unknown`, and v0.1.0 writes neither.
-
-A worker reads a closed duty out by a replay of its history, and it is handed the read where it
-polls the queue of the duty's own names alone, so no worker of a build behind the change of the
-engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
-change, none of them a release, reads them in part: its worker reads out and exports those that
-completed or failed at the assignment, one that the duty's deadline handed to the successor at its
-assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
-completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
-application or verification; one whose address v0.1.0 resolved from a holders file to a name of
-over 200 bytes; one whose application an earlier build started on an answer that gives its name or
-its version twice; and one whose request the later build's reader refuses, as it
-refuses a result's path of more than one line. For these `record` and `export` end
-at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
-those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
-move.
+A worker reads a duty out in the form of its own build, and it is handed the read where it polls
+the queue of the duty's own names alone. So while workers of v0.1.0 and of a later build of `main`
+ahead of the change of the engine's names serve one namespace, `record --out` gives one of two
+texts for one completed duty, by which worker answers, and `export` refuses that duty as a record
+that changed between its two reads where each build answers one of them; a duty held ahead of its
+answer reads in two texts as well, since a later build writes the `outcome` of each entry of
+`instructions` and the `reason` of an action that ended `unknown`, and v0.1.0 writes neither. While
+workers of v0.1.0 and of a build behind that change serve one namespace, a worker of the duty's own
+build answers each read, so `record --out` of either build gives one text for one duty, in the form
+of the build that ran it, and this build's `export` of a duty of v0.1.0 ends at status 1 at each
+repeat, with nothing written and the line that names the field `instructions` and
+``missing field `outcome` ``, as step 5 of "The order of a move" has it for a read-out.
 
 Of a closed duty that an earlier build ran, a worker of this build reads out more than that build
 did: each entry of `instructions` states its `outcome`, and a duty that closed behind a failed
@@ -294,6 +371,12 @@ owner's entry the same way as the code reads, and no case runs that across two b
 in a name of more than 200 bytes, which an earlier build's read-out gives with its name and the
 version it named, reads out under this build with neither, refused for that length or, where it
 was read behind the duty's close, as the duty is closed. No case runs that across two builds.
+
+`record --out` of a build of `main` that holds this rule, behind the tag `v0.2.1` and in no
+release, refuses, at status 1, a name that finds a published result of more than one link by a
+spelling that the directory joins to the result's and lowercasing does not, where that of `v0.2.1`,
+of `v0.2.0` and of the builds ahead of them replaced that result, and `export`, which writes over no
+entry under any of these builds, holds its `--to` to the same comparison; no history changes.
 
 ## What the replay's stage shows for a pair
 
@@ -383,6 +466,69 @@ The applier is the target's side and moves with no build: v0.1.0 and every later
 authority line that the example's applier reads, so no released build stands ahead of that
 contract.
 
+## From v0.1.0 to v0.2.0 and back
+
+`v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
+so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
+releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
+worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
+is left open across the move waits past its deadlines until a worker of its own release runs again.
+So an operator takes the order below as it stands: each open update ends under the release that
+started it, and each read-out that is needed of a closed duty is taken there, ahead of the stop.
+
+The declared breaks of the pair, each with its direction, by the rows of REPLAY-BREAKS.md:
+
+- **The engine's names (249), both ways.** It alone keeps every update from crossing, so the breaks
+  below are met by no worker of this pair. They tell which other build of `main` would meet them.
+- **A move over an open stage (30), both ways.** The two differ in what an update reads ahead of a
+  retry.
+- **A duty left `moving` behind three failed installs (30), both ways**, and **the reply of a failed
+  application or verification (30), forward**, whose earlier form states no effect.
+- **The wait between two attempts (135), back**, which is a timer in the history. `v0.1.0` leaves the
+  tries of one install or read to the engine, so its own updates hold no such attempt.
+- **The token of a transfer's call (153), forward.**
+- **A cancel request in the history (185), both ways.**
+- **A holder's name of over 200 bytes (71, and 182's resolved pair), forward**; **a line break in a
+  result's path (77), forward**; **a result's name that begins like a staging name in another letter
+  case (149), forward**; and **an answer that gives one field twice (182), forward.** The later
+  release's reader refuses each.
+- **The request's field `tell` (106), back.** The earlier release refuses the request.
+
+The rows of 52, 156, 233, 289 and 182's unit (c), and 185's row on a resumed duty, speak of builds
+of `main` between the two releases or of commands that `v0.1.0` has not.
+
+What each kind's command gives for the pair, with `v0.1.0` as the base, stands under "What the
+replay's stage shows for a pair": the replay's case ends at status 101 where the first task behind
+the stop goes to the queue of the other names, and the rehearsal's case ends at status 101 where a
+transfer between the two builds has no outcome. The two records of `v0.2.0` that state those ends
+stand on `main`, `release/evidence/v0.2.0/rollback.md` and `release/evidence/v0.2.0/rehearsal.md`.
+The rehearsal's three properties are at most one writer, a former holder's late action refused at
+the target, and an uncertain effect read ahead of a retry. No run shows them on a pair with
+`v0.1.0`. The clean checkout's run shows them on the release's commit and its first parent, which is
+one source under two numbers.
+
+The database moves as well: `v0.1.0` pins PostgreSQL 17 and `v0.2.0` pins 19
+([VERSIONS.md](VERSIONS.md)).
+The stack of `./check.sh stack` starts anew at each start and carries nothing over. An installation
+that keeps its histories moves its cluster by PostgreSQL's own means, with the server stopped.
+
+## From v0.2.0 to v0.2.1 and back
+
+No change behind `v0.2.0` breaks a replay, so an open update crosses in both directions, and
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) has no row between the two. The engine's names, the pins of the
+server and of PostgreSQL and the files of `version` 0 are the same. The order below still holds
+whole for a factory that keeps to the rule of every move. A factory that lets updates stay open
+stops a worker of `v0.2.0` by SIGTERM, waits for its end and starts the worker of `v0.2.1`, and the
+other way round in a rollback. The adapter's profile names the release and the binary's sum, so a
+round of the adapter over an open update takes the profile of the release whose adapter it runs.
+
+Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
+`v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
+entry told under another spelling (issue 186); a laying left behind cancelled (issue 260).
+
+The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
+`release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
+
 ## The order of a move
 
 "v0.1.0" is the release's tag, whose program has no `--version` and whose worker writes no line at
@@ -395,7 +541,8 @@ From the present build to the next one:
 1. The factory starts no further update on the present build: it holds back each `request` it
    would send, and each other client that starts updates on the workflow's queue in the
    namespace holds back its own, until step 5 has passed. Ahead of step 3's stop, while the workers
-   still run, the factory reads in the namespace's description at the server whether the server
+   still run, the factory reads in the namespace's description at the server, by the call that the
+   README gives for it ("Operating a worker", item 7), whether the server
    holds the key that step 4 names, so that it knows whether step 4 starts the server again. Callers
    of an earlier build's `allocate` stop here as well, also where no allocation stands: by a build
    that holds the allocation and gives it no queue of its own, a first change starts one on the
@@ -415,7 +562,11 @@ From the present build to the next one:
    stays open past its deadline until the error is cured or the update is ended from outside, and
    the move waits for it. An update that has stopped, as the README has it ("Operating a worker",
    item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
-   result, and the move goes on once the engine lists it no more.
+   result, and the move goes on once the engine lists it no more. So does the update that a duty
+   left open here, once a resume has installed the duty's raised version on another installation
+   ([docs/MIGRATION.md](MIGRATION.md), "The rule"): no worker of this installation carries it on,
+   and a termination ends it. The engine's list does not tell such an update from another: the
+   operator knows it from the migration.
 
    An operator who is not the caller, and so waits for no `request`, reads the open updates,
    where the present build has the command:
@@ -424,8 +575,9 @@ From the present build to the next one:
 
    It prints one line for each open update of the namespace and a last line with their count, from
    the engine alone, with no worker and without the allocation. v0.1.0 and the first builds behind
-   it have no such command: there the read is the engine's own list of that build's open updates, by
-   the names that "Two builds serve one queue" gives. One update that `updates` no longer lists is
+   it have no such command: there the read is the engine's own list of that build's open updates,
+   the workflows that run, by the call that item 7 of the README's "Operating a worker" gives and
+   by the names that "Two builds in one namespace" gives. One update that `updates` no longer lists is
    read by its id at the engine under any build (README, "Operating a worker", item 7).
 
    `updates` finds work and proves no drain. A run of it with no last line is no whole look, and a
@@ -467,7 +619,9 @@ From the present build to the next one:
    its id as closed. The move waits for the end of every worker of the present build, seen at its
    process, with its restart held, and waits on where the factory cannot tell the end of one. The
    engine's list of the queue's pollers finds a worker that the factory did not count. It is read
-   over every part of the queue, as the engine's own command-line tool reads it: the factory
+   over every part of the queue and for both types of task, by the pinned server's call that item 7
+   of the README's "Operating a worker" gives for it,
+   as the engine's own command-line tool reads it: the factory
    waits until that list is empty, or finds each entry's process among those it stopped. It is a
    cross-check and no proof of the stop: the engine drops an entry by its age, and a process id with
    a host name can come twice, as behind a restart in a container that keeps its host name. Where
@@ -485,7 +639,8 @@ From the present build to the next one:
    workflow task that one part's list holds, or `null`. It names no worker and no build, and a
    worker can stand in another part's list, so a `null` is a sign and no proof. Where the factory
    cannot read both the executions and the pollers, the move waits. Where the read finds an update
-   open, the move goes back to step 2: one that has stopped is terminated there, and for any other a
+   open, the move goes back to step 2: one that has stopped, or that a duty left behind a resume
+   on another installation, is terminated there, and for any other a
    worker of the
    present build starts once more, the one exception to the hold above, and carries the update
    to its end, and this step is taken anew. Behind the next build's first poll the same act
@@ -501,14 +656,34 @@ From the present build to the next one:
    database: `stack/temporal.yaml` of this tree names the file under `dynamicConfigClient`, and
    `stack/dynamic.yaml` holds the key; the factory reads there that an update it knows still
    stands, one inside the retention, by the engine's description of it by its id (README,
-   "Operating a worker", item 7), which shows it ended. Steps 2 and 3 ended every update, so an
+   "Operating a worker", item 7), which shows it ended. This tree's template reads three variables
+   that the template of v0.1.0 did not, so the restart hands them to the server beside those of
+   its first start: `STACK_DATABASE` and `STACK_VISIBILITY_DATABASE` hold the names of the server's
+   two databases, which v0.1.0 wrote into its template as `temporal` and `temporal_visibility`,
+   and `STACK_DYNAMIC_CONFIG` holds the path of the dynamic configuration file,
+   `stack/dynamic.yaml` of this tree. A start that lacks one of them ends at status 1, and neither
+   of the server's two lines names a variable: without the two names it says, with the two stores
+   in either order,
+   `Unable to load configuration: Persistence.DataStores[postgres-visibility](value).SQL.DatabaseName: zero value, Persistence.DataStores[postgres-default](value).SQL.DatabaseName: zero value.`,
+   and with them and without the path its line holds
+   `unable to create dynamic config client: unable to validate dynamic config: dynamic config: : stat : no such file or directory`.
+   The pinned major of PostgreSQL moved from 17 to 19 between v0.1.0 and this tree
+   ([docs/VERSIONS.md](VERSIONS.md)). This tree's `./check.sh` and `./check.sh stack` refuse the
+   programs of 17, with the line `check.sh: initdb is of PostgreSQL 17, where the pin is 19`. A
+   cluster that the programs of 17 made does not start under those of 19: `pg_ctl` ends at status 1
+   with `pg_ctl: control file appears to be corrupt`, and its log holds
+   `The data directory was initialized by PostgreSQL version 17, which is not compatible with this version 19.0.`
+   What this tree's checks hold is 19, on a cluster that `./check.sh` makes for one run, and they
+   move no cluster from one major to the next: "From v0.1.0 to v0.2.0 and back" above says how an
+   installation that keeps its histories moves its cluster. Steps 2 and 3 ended every update, so an
    empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves
    is removed at its stop with
    every history, and the stack of the next build's tree starts with an empty namespace. The
    allocation goes with the histories, so each caller of `allocate` and `allocation` stops ahead of
    that stop, as the README's "The allocation" states for a new one, and step 5 sends its first
    change. The
-   namespace's description at the server shows the key as the capability
+   namespace's description at the server (README, "Operating a worker", item 7, with its call)
+   shows the key as the capability
    `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
    workers' start; a worker says nothing of a server that lacks it.
 5. The next build's program is chosen ahead of its first worker. Both builds answer to the name
@@ -518,7 +693,13 @@ From the present build to the next one:
    build has it, and the worker's line at its start give the commit where the build was given one;
    two builds of one version with no commit print the same word, so the word alone proves no change
    of build. In each launcher's and caller's own environment the factory compares the file that the
-   name resolves to with the next build's program. Then the workers of the next build start, as the
+   name resolves to with the next build's program: the first command prints that file's path, and
+   the second prints nothing and ends at status 0 where the two files hold the same bytes.
+
+       command -v factory-runtime
+       cmp <the path that it printed> <the next build's program>
+
+   Then the workers of the next build start, as the
    README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
@@ -535,9 +716,14 @@ From the present build to the next one:
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
    `completed` result and one that failed at `assignment` read alike; one that failed at
-   `application` or `verification` does not. v0.1.0's reader refuses the later build's at its
+   `application` or `verification` does not. Where the later build stands ahead of the change of
+   the engine's names, so that a `request` of v0.1.0 can wait for its update, v0.1.0's reader
+   refuses the later build's at its
    `evidence` or its `effect`, and its `request` ends at status 1 with a line that names that
-   field and no outcome. A later build's reader refuses v0.1.0's, which states no `effect`, and
+   field and no outcome. Over a failed result of a build behind that change, this tree's among
+   them, no `request` of v0.1.0 waits: its `request` of the same file ends at status 1 with the
+   line `factory-runtime: <path>: a file stands at the result's path`, which says that the file
+   stands and reads none of its text. A later build's reader refuses v0.1.0's, which states no `effect`, and
    its `request` ends at status 3 and says that the update ended with no result of its own. So
    the factory reads a failed result of the build it leaves by the `request` of that build that
    started the update, or as a file.
@@ -546,9 +732,12 @@ From the present build to the next one:
    taken by the later build's worker, ends at status 1 with a line that names the field `token`,
    and moves nothing; the later build's, judged by a worker of v0.1.0, ends at status 3 with a line
    that names the same field and says that no outcome came, at each repeat, whether the duty moved
-   or not, so there the factory reads the version in the record. `answer`, `record` and the start
-   of a `request` cross both ways, where both builds read the request and the worker replays the
-   update.
+   or not, so there the factory reads the version in the record. `answer` and `record` cross both
+   ways, where both builds read the request and the worker replays the
+   update. The start of a `request` crosses between two builds of one group of names alone:
+   between v0.1.0 and a build behind the change of the engine's names, an update that the
+   `request` of one build starts waits on that build's own queue with its first task taken by
+   nobody while only workers of the other run, and lays nothing.
 
    A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
    whose entries of `instructions` state an `outcome` and one whose entries state none, `record`
@@ -580,7 +769,9 @@ From the present build to the next one:
 
 The rollback is the same order with the two builds' parts exchanged: no update that the next
 build started stands open ahead of the earlier build's first poll, and behind it the first
-update that the earlier build carries is read the same way. A worker that was killed, or that
+update that the earlier build carries is read the same way. On the way back to v0.1.0 step 4 meets
+the mirror of its PostgreSQL: the tag's `./check.sh stack` on a host with the programs of 19 ends
+with `check.sh: initdb is of PostgreSQL 19, where the pin is 17`. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
 the build that started them starts again and carries them to their end ahead of the move. A read can
 be such a cause. On the updates' queue, the first `record` or `export` whose question reaches this
@@ -600,7 +791,9 @@ factory sees that no script and no process that a script left still runs. A scri
 behind a killed worker leads its process group; a process that a script left keeps that group,
 whose leader has ended; each has the worker's working directory, unless it or its script changed
 it, and its parent is that script, the host's first process or the nearest reaper. The factory
-lists its user's processes with their parent, group and working directory and accounts for those
+lists its user's processes with their parent, group and working directory, by
+`ps -o pid,ppid,pgid,args -u <user>` and, for each process id of that list,
+`readlink /proc/<pid>/cwd`, and accounts for those
 of both kinds; one that changed both shows as neither, so where the factory cannot account for
 every script that a worker started, the move waits.
 

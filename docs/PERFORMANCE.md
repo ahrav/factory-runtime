@@ -224,7 +224,10 @@ Correctness is read from the files behind each run: every update started has its
 and every `completed` one has its request's line exactly once in its target; the target of a
 failed or timed-out update is asked nothing. A run that fails either names the update and the
 fault, prints no performance figure and ends the command above status 0, as an invalid run
-does.
+does. Each result, target and instruction is read in the directory that the run named for it: a
+directory of its path that resolves elsewhere at the read than at the run's preparation, as one
+that a command of the example replaced by a link does, is a fault of the run that names the
+directory.
 
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,
@@ -342,7 +345,9 @@ the one compared against and the 2 compared against last before it; an older one
 build once no other comparison runs, and a later comparison against it lays and builds it again.
 The path of the cache directory holds no quote, no backslash and no control character, or the
 comparison is refused. A revision with no workload
-is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
+is refused by name, and so is one that tracks a path at `target`, where the base arm's build
+stands, and one that tracks a symbolic link, through which the build can read out of the
+commit. The two arms run by turns on one stack, and the arm that goes first changes
 from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
 run is all that passes between them: the workload's identifier, the scenario with its
 parameters, the example's digest, the counts and each figure by name. Arms are compared only where
@@ -404,6 +409,14 @@ The worker's CPU time counts the programs that the example's commands start.
 The baseline's procedure for the stack's limit: the reference rate, then 4 updates a second
 and each doubling, one run a rung (`--rate R --runs 1`), up to the first rung where verified
 completions a second fall under 0.9 of the rate or the queue delay's p95 passes one second.
+
+A baseline runs on the stack's settings as the tree has them, `stack/temporal.yaml` and
+`stack/dynamic.yaml`: 4 history shards, and the server's default of one write to a shard at a time,
+since the stack does not set `history.shardIOConcurrency`, so that every baseline stays
+comparable. The limit that the ladder finds is the stack's and not that of the runtime's code: the
+stack is held at its last rung by how many commits one sync of the database's log carries, and the
+runtime's own syncs hold no rung, as a reading by measurement states with its runs and figures in
+[a comment on issue 14](https://github.com/ahrav/factory-runtime/issues/14#issuecomment-8048461864).
 
 ## The records
 

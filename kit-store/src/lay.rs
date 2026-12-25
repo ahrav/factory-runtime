@@ -14,6 +14,7 @@ use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
+use factory_runtime::deployment::PinnedRelease;
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
@@ -51,6 +52,19 @@ const LAST: u64 = 16 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Entry(String, bool);
 
+/// The sum of a file that the campaign closed to others behind its lay. The store does not open it.
+const CLOSED: &str = "closed";
+
+impl Entry {
+    fn closed(&self) -> bool {
+        self.0 == CLOSED
+    }
+}
+
+fn closed(mode: u32) -> bool {
+    mode & 0o004 == 0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Refusal {
     pub generation: u64,
@@ -61,6 +75,9 @@ pub struct Refusal {
     /// The lay is sound and waits for a moment at which it cuts nothing.
     #[serde(default)]
     pub waits: bool,
+    /// The campaign changed the same file. The publisher joins the two, and the release has no fault.
+    #[serde(default)]
+    pub both: bool,
 }
 
 /// How a lay ended.
@@ -68,6 +85,9 @@ pub enum Lay {
     Done,
     /// The campaign has something in hand, in its own words.
     Waits(String),
+    /// The campaign changed a file that the release changes as well.
+    Both(String),
+    Fails(String),
 }
 
 /// The release that a directory holds, and what the campaign changed in it.
@@ -79,9 +99,12 @@ pub struct Record {
     /// What the release brings for the store itself. An earlier build kept no record of it.
     #[serde(default)]
     kit: Option<BTreeMap<String, Entry>>,
-    /// Each file of the release that reads otherwise now. None: the file is gone or closed.
+    /// Each file of the release that reads otherwise now. None: the file is gone.
     #[serde(default)]
     pub changed: BTreeMap<String, Option<Entry>>,
+    /// Each file that others could not read when the release took it. The store goes on reading these.
+    #[serde(default)]
+    closed: BTreeSet<String>,
     /// The time at which `changed` last became what it is.
     #[serde(default)]
     changed_at: String,
@@ -94,6 +117,9 @@ pub struct Record {
     /// The tree that a stop brings back next, by its digest, with what is the campaign's own in it.
     #[serde(default)]
     next: Option<(String, BTreeMap<String, Option<Entry>>)>,
+    /// The same of the tree in use, where its files are not laid yet and `next` tells of a later tree.
+    #[serde(default)]
+    used: Option<(String, BTreeMap<String, Option<Entry>>)>,
 }
 
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
@@ -111,9 +137,30 @@ struct Step {
     /// The permissions of `from`.
     #[serde(default)]
     mode: Option<u32>,
+    /// Whether the store may read the file closed. The journal of an earlier build says it by `mode` alone.
+    #[serde(default)]
+    known: Option<bool>,
     /// A vacant directory gives way to the file.
     #[serde(default)]
     vacant: bool,
+    /// `cleared` records directory paths and their original permission modes, with parents before children.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cleared: Vec<(String, u32)>,
+}
+
+impl Record {
+    /// An earlier build laid this revision, and its record of what is the campaign's own can lack something: what the
+    /// campaign took back of a release that it was joined to, and what it changed while a newer release was refused.
+    pub fn earlier(&self) -> bool {
+        self.kit.is_none() && !self.generation.is_multiple_of(STEP)
+    }
+}
+
+impl Step {
+    /// Whether the campaign's file was closed to others ahead of the lay.
+    fn known(&self) -> bool {
+        self.known.unwrap_or(self.mode.is_some_and(closed))
+    }
 }
 
 struct Places {
@@ -148,13 +195,54 @@ fn regular(at: impl AsFd, name: impl rustix::path::Arg) -> std::io::Result<File>
     }
 }
 
+/// Makes the directory NAME in AT for every login to read, whatever the umask of this call. A release names no mode
+/// of a directory, as it names none of a file.
+pub fn new_directory(at: impl AsFd, name: impl rustix::path::Arg + Copy) -> Result<(), Errno> {
+    let mode = Mode::from_raw_mode(0o755);
+    mkdirat(&at, name, mode)?;
+    let dir = openat(at, name, FOLDER, Mode::empty())?;
+    // What the directory above hands on, such as its group, stays.
+    fchmod(&dir, Mode::from_raw_mode(fstat(&dir)?.st_mode) | mode)
+}
+
+/// The campaign's file NAME in AT to read. One that is closed to others is an error, unless KNOWN says that it was so
+/// ahead of the lay. The name can lead to another file by the time of the open, so the open file is asked again.
+fn open_to_read(
+    at: impl AsFd,
+    name: impl rustix::path::Arg + Copy,
+    known: bool,
+) -> std::io::Result<File> {
+    let refused = |mode| closed(mode) && !known;
+    if !refused(statat(&at, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) {
+        let file = regular(at, name)?;
+        if !refused(file.metadata()?.permissions().mode()) {
+            return Ok(file);
+        }
+    }
+    Err(ErrorKind::PermissionDenied.into())
+}
+
 /// The file NAME in AT. None: absent, closed to this login, or no regular file.
 fn seen(at: impl AsFd, name: impl rustix::path::Arg) -> Option<Entry> {
-    let file = regular(at, name).ok()?;
+    entry(regular(at, name).ok()?)
+}
+
+fn entry(file: File) -> Option<Entry> {
     let mode = file.metadata().ok()?.permissions().mode();
     let (_, sum) = sha256(file).ok()?;
     // Any of the three bits makes a program, as in the digest of a tree.
     Some(Entry(sum, mode & 0o111 != 0))
+}
+
+/// The campaign's file NAME in AT. One that is closed to others is opened only where KNOWN says that it was so ahead
+/// of the lay. None: absent, or no regular file.
+fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Option<Entry> {
+    let mode = statat(&at, name, AtFlags::SYMLINK_NOFOLLOW).ok()?.st_mode;
+    if FileType::from_raw_mode(mode) != FileType::RegularFile {
+        return None;
+    }
+    let read = open_to_read(at, name, known).ok().and_then(entry);
+    Some(read.unwrap_or_else(|| Entry(CLOSED.into(), mode & 0o111 != 0)))
 }
 
 const FOLDER: OFlags = OFlags::RDONLY
@@ -219,7 +307,7 @@ fn enter(dir: &Path, path: &Path, make: bool) -> Result<OwnedFd, Errno> {
         let next = || openat(&at, name, flags | OFlags::NOFOLLOW, Mode::empty());
         let found = match next() {
             Err(Errno::NOENT) if make => {
-                mkdirat(&at, name, Mode::from_raw_mode(0o777))?;
+                new_directory(&at, name)?;
                 next()?
             }
             found => found?,
@@ -242,8 +330,8 @@ impl<'a> Spot<'a> {
         enter(dir, Path::new(parent), make).map(|held| Spot { held, name })
     }
 
-    fn seen(&self) -> Option<Entry> {
-        seen(&self.held, self.name)
+    fn seen(&self, known: bool) -> Option<Entry> {
+        theirs(&self.held, self.name, known)
     }
 
     /// The type and the permissions of the entry NAME beside this one. A link has its own.
@@ -255,9 +343,9 @@ impl<'a> Spot<'a> {
         self.mode(name).map(FileType::from_raw_mode)
     }
 
-    fn bytes(&self) -> std::io::Result<Vec<u8>> {
+    fn bytes(&self, known: bool) -> std::io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        regular(&self.held, self.name)?.read_to_end(&mut bytes)?;
+        open_to_read(&self.held, self.name, known)?.read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 
@@ -435,7 +523,7 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
     };
     let (staged, aside) = (staged(path, digest), aside(path, digest));
     let _ = spot.remove(&staged);
-    let now = spot.seen();
+    let now = spot.seen(step.known());
     let Some(Entry(_, program)) = &step.from else {
         if now.is_some() && now == step.to {
             spot.remove(spot.name).at(path)?;
@@ -449,7 +537,7 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
                 done => done.at(path)?,
             }
         }
-        return Ok(());
+        return refill(dir, &step.cleared).at(path);
     };
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
@@ -468,6 +556,31 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
     spot.rename(&staged, spot.name).at(path)
 }
 
+/// `refill` restores child modes before parent modes so restrictive parent permissions cannot block access to children.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Result<(), Errno> {
+    for (path, _) in cleared {
+        let made =
+            Spot::of(dir, path, false).and_then(|spot| mkdirat(&spot.held, spot.name, Mode::RWXU));
+        match made {
+            Err(Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => {}
+            made => made?,
+        }
+    }
+    for (path, mode) in cleared.iter().rev() {
+        let held = Spot::of(dir, path, false)
+            .and_then(|spot| openat(&spot.held, spot.name, FOLDER, Mode::empty()));
+        match held {
+            Err(Errno::NOENT | Errno::NOTDIR) => {}
+            held => {
+                let held = held?;
+                fchmod(&held, Mode::from_bits_truncate(*mode as _))?;
+                fsync(&held)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Ends a lay whose record stands. The directories that gave way go, and then the way back.
 fn finish(dir: &Path, places: &Places, journal: &Journal) -> Res<()> {
     for step in journal.steps.iter().filter(|step| step.vacant) {
@@ -477,6 +590,14 @@ fn finish(dir: &Path, places: &Places, journal: &Journal) -> Res<()> {
     }
     files::remove(&places.journal)?;
     files::remove(&places.back)
+}
+
+/// The name of a file in a sentence, where NOW is what the campaign has of it.
+fn named_as(path: &str, now: Option<&Entry>) -> String {
+    match now.is_some_and(Entry::closed) {
+        true => format!("{path} (closed)"),
+        false => path.to_owned(),
+    }
 }
 
 pub fn list(paths: &[String]) -> String {
@@ -501,6 +622,10 @@ fn ask(
     scratch: &Path,
     limit: Duration,
 ) -> Res<Result<String, String>> {
+    // A file that the script makes in its working directory is the campaign's. This place goes behind it.
+    let own = scratch.join("asked");
+    files::remove(&own)?;
+    files::directory(&own)?;
     let log = scratch.join("asked.log");
     let out = File::create(&log).at(log.display())?;
     let mut child = Command::new(script)
@@ -508,6 +633,7 @@ fn ask(
         .env("GENERATION", generation.to_string())
         .env("TREE", tree)
         .env("SINCE", since)
+        .env("TMPDIR", &own)
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
@@ -536,6 +662,7 @@ fn ask(
     // unread end of the test keeps the group's number its own until here.
     let _ = kill_process_group(group, Signal::KILL);
     let ended = child.wait().at(script.display())?;
+    files::remove(&own)?;
     let status = stopped.unwrap_or_else(|| ended.to_string());
     let said = tail(&log).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
@@ -556,6 +683,14 @@ fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Takes a lay back that a kill cut off. No other one does it where none may follow.
+pub fn take_back_cut(top: &Top, join: &Join) -> Res<()> {
+    match &join.tree {
+        Some(dir) => undo(dir, &places(top, join)),
+        None => Ok(()),
+    }
+}
+
 /// Reads the laid files again and notes what the campaign has changed. The answer says whether
 /// that differs from the last look.
 pub fn look(top: &Top, join: &Join) -> Res<bool> {
@@ -567,7 +702,7 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(false);
     };
-    let changed = changes(dir, &held.files);
+    let changed = changes(dir, &held);
     // A record of an earlier build can hold a change and no time. Its rest begins now.
     let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
     if changed == held.changed && timed {
@@ -579,14 +714,12 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     Ok(true)
 }
 
-fn changes(dir: &Path, files: &BTreeMap<String, Entry>) -> BTreeMap<String, Option<Entry>> {
-    files
-        .iter()
-        .filter_map(|(path, entry)| {
-            let now = seen(CWD, dir.join(path));
-            (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
-        })
-        .collect()
+fn changes(dir: &Path, held: &Record) -> BTreeMap<String, Option<Entry>> {
+    let differs = |(path, entry): (&String, &Entry)| {
+        let now = theirs(CWD, &dir.join(path), held.closed.contains(path));
+        (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
+    };
+    held.files.iter().filter_map(differs).collect()
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
@@ -607,6 +740,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     undo(dir, &places)?;
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
+    let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
     if held.digest == digest {
         // A release that joins to the very tree that stands still changes what the campaign's own is.
         if held.generation != generation || held.refusal.is_some() || noted.is_some() {
@@ -624,6 +758,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut new = BTreeMap::new();
     walk(tree, "", &mut new)?;
     let mut steps = Vec::new();
+    let mut taken = BTreeSet::new();
     let mut kept = BTreeMap::new();
     let (mut both, mut dropped) = (Vec::new(), Vec::new());
     let as_stands = held.digest.is_empty()
@@ -637,8 +772,15 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
-        let now = spot.and_then(Spot::seen);
+        // The first lay learns what the campaign has. A file that was closed to others then stays known.
+        let known = held.digest.is_empty() || held.closed.contains(path);
+        // The mode comes ahead of the read, so a file that is closed from here on is not one of these.
         let mode = spot.and_then(|spot| spot.mode(spot.name).ok());
+        let known = known && mode.is_some_and(closed);
+        let now = spot.and_then(|spot| spot.seen(known));
+        if known && now.is_some() {
+            taken.insert(path.clone());
+        }
         let vacant = to.is_some() && spot.is_some_and(|spot| vacant(&spot.held, spot.name).is_ok());
         let stands = mode.is_some() && !vacant;
         if now.as_ref() == to && (to.is_some() || !stands) {
@@ -658,21 +800,22 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 vacant,
                 path: path.clone(),
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
+                known: Some(known),
                 from: now,
                 to: to.cloned(),
+                cleared: Vec::new(),
             });
         } else if to == old {
             // The campaign changed it and this release does not.
             kept.insert(path.clone(), now);
         } else {
-            both.push(path.clone());
+            both.push(named_as(path, now.as_ref()));
         }
     }
     if !both.is_empty() {
-        return Err(format!(
-            "the campaign and this release both changed {}",
-            list(&both)
-        ));
+        let both = list(&both);
+        let why = format!("the campaign and this release both changed {both}");
+        return Ok(Lay::Both(why));
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
     // the campaign's change shows that the word is wrong.
@@ -708,7 +851,13 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         let to = places.back.join(&step.path);
         files::directory(to.parent().unwrap_or(&places.back))?;
         let spot = Spot::of(dir, &step.path, false).at(&step.path)?;
-        let bytes = spot.bytes().at(&step.path)?;
+        let bytes = match spot.bytes(step.known()) {
+            // The campaign closed the file since the first look. The next one names it.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                return Ok(Lay::Waits(format!("{} changed during the lay", step.path)));
+            }
+            bytes => bytes.at(&step.path)?,
+        };
         files::write(&to, &bytes, 0o600)?;
     }
     let journal = Journal {
@@ -734,7 +883,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             let as_seen = match &step.from {
                 None if step.vacant => vacant(&spot.held, spot.name).is_ok(),
                 None => spot.kind(spot.name) == Err(Errno::NOENT),
-                from => spot.seen() == *from,
+                from => spot.seen(step.known()) == *from,
             };
             // What has arrived since the first look is the campaign's, and the lay goes back. It says nothing on
             // the release, so the next pass tries again.
@@ -797,6 +946,8 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
         own.retain(|path, before| before.as_ref() != new.get(path).or(kit.get(path)));
     }
+    // This build notes each revision ahead of its entry, so an earlier one entered this.
+    let earlier = noted.is_none() && !generation.is_multiple_of(STEP);
     if let Some((_, noted)) = noted {
         own = noted;
     }
@@ -804,12 +955,14 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         generation,
         digest: digest.to_owned(),
         files: new,
-        kit: Some(kit),
+        closed: taken,
+        kit: (!earlier).then_some(kit),
         changed: kept,
         changed_at,
         refusal: None,
         own,
         next: None,
+        used: None,
     };
     files::save(&places.record, &record)?;
     finish(dir, &places, &journal)?;
@@ -817,18 +970,98 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
 }
 
 /// Notes what of TREE, a joined tree or one that a stop brings back, is the campaign's own beside RELEASE. Its
-/// lay takes that over, so a later release is held to what this one brought.
-pub fn note(top: &Top, join: &Join, release: &Tree, tree: &Path, digest: &str) -> Res<()> {
+/// lay takes that over, so a later release is held to what this one brought. The note of the tree IN_USE stays.
+pub fn note(
+    top: &Top,
+    join: &Join,
+    in_use: Option<&str>,
+    release: &Tree,
+    tree: &Path,
+    digest: &str,
+) -> Res<()> {
     let places = places(top, join);
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(());
     };
-    let (was, now) = (release, whole(tree)?);
+    let last = held.next.take();
+    if last
+        .as_ref()
+        .is_some_and(|(next, _)| Some(next.as_str()) == in_use)
+    {
+        held.used = last;
+    }
+    held.next = Some((digest.to_owned(), beside(release, &whole(tree)?)));
+    files::save(&places.record, &held)
+}
+
+/// Each file that NOW has otherwise than the release WAS, as the release had it.
+fn beside(was: &Tree, now: &Tree) -> BTreeMap<String, Option<Entry>> {
     let paths: BTreeSet<_> = was.keys().chain(now.keys()).collect();
-    let own = (paths.into_iter())
+    (paths.into_iter())
         .filter(|path| was.get(*path) != now.get(*path))
-        .map(|path| (path.clone(), was.get(path).cloned()));
-    held.next = Some((digest.to_owned(), own.collect()));
+        .map(|path| (path.clone(), was.get(path).cloned()))
+        .collect()
+}
+
+/// The release under the campaign's tree, by what the campaign changed in it.
+fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
+    for (path, before) in own {
+        match before {
+            Some(entry) => tree.insert(path, entry),
+            None => tree.remove(&path),
+        };
+    }
+    tree
+}
+
+/// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
+/// not say what it was made of: a newer release can have been refused in between.
+pub fn revised(top: &Top, join: &Join, base: &PinnedRelease, tree: &Path, digest: &str) -> Res<()> {
+    let held = record(top, join)?.unwrap_or_default();
+    let of_base = |note: &(String, _)| note.0 == base.digest;
+    let mut from = whole(&base.tree)?;
+    let own = if let Some((_, own)) = held.next.filter(of_base) {
+        own
+    } else if held.digest == base.digest {
+        held.own
+    } else if let Some((_, own)) = held.used.filter(of_base) {
+        own
+    } else if base.generation.is_multiple_of(STEP) {
+        BTreeMap::new()
+    } else {
+        // An earlier build lost the note of this revision. All that it has beside the files that are laid counts as the
+        // campaign's own, so a later release that changes one of them waits.
+        from = held.files;
+        from.extend(held.kit.map_or_else(|| kit(&base.tree), Ok)?);
+        held.own
+    };
+    note(
+        top,
+        join,
+        Some(&base.digest),
+        &origin(from, own),
+        tree,
+        digest,
+    )
+}
+
+/// Completes the record of a revision TREE that an earlier build laid, by the RELEASE that its number names. Where the
+/// two were joined, what differs is the campaign's own. Where the revision was made of another release, nobody knows
+/// whose each difference is, so a later release that has one of them waits for its publisher.
+pub fn complete(top: &Top, join: &Join, release: &Path, joined: bool, tree: &Path) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    let mut apart = beside(&whole(release)?, &whole(tree)?);
+    let laid = apart.iter().filter(|(path, _)| !path.starts_with(META));
+    if !joined && !laid.eq(&held.own) {
+        for before in apart.values_mut() {
+            *before = Some(Entry("unknown".into(), false));
+        }
+    }
+    held.own = apart;
+    held.kit = Some(kit(tree)?);
     files::save(&places.record, &held)
 }
 
@@ -860,17 +1093,7 @@ pub fn carry(
     let base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
-        None => {
-            let mut base = own.clone();
-            let held = record(top, join)?.unwrap_or_default();
-            for (path, entry) in held.own {
-                match entry {
-                    Some(entry) => base.insert(path, entry),
-                    None => base.remove(&path),
-                };
-            }
-            base
-        }
+        None => origin(own.clone(), record(top, join)?.unwrap_or_default().own),
     };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());
@@ -949,14 +1172,20 @@ pub fn used(
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
-pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -> Res<()> {
+pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
+    let (why, waits, both) = match lay {
+        Lay::Done => return Ok(()),
+        Lay::Waits(why) => (why, true, false),
+        Lay::Both(why) => (why, false, true),
+        Lay::Fails(why) => (why, false, false),
+    };
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
     let earlier = held
         .refusal
         .take()
-        .filter(|r| r.generation == generation && r.waits == waits);
+        .filter(|r| r.generation == generation && r.waits == waits && r.at >= join.since);
     let (since, attempts) = earlier.map_or((now.clone(), 0), |r| (r.since, r.attempts));
     held.refusal = Some(Refusal {
         generation,
@@ -965,34 +1194,37 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, why: &str, waits: bool) -
         attempts: attempts.saturating_add(1),
         why: why.chars().take(2000).collect(),
         waits,
+        both,
     });
     files::save(&places.record, &held)
 }
 
 /// Copies each file that the campaign has changed to TO, for the publisher's next release, and
-/// returns the paths. A file that the campaign removed is in the answer alone.
+/// returns the paths. A file that the campaign removed or closed to others is in the answer alone.
 pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
     let dir = join.tree.as_ref().ok_or("this kit lays no files")?;
     look(top, join)?;
     let held = record(top, join)?.unwrap_or_default();
     for (path, now) in &held.changed {
-        if let Some(Entry(_, program)) = now {
+        if let Some(Entry(_, program)) = now.as_ref().filter(|now| !now.closed()) {
             let target = to.join(path);
             fs::create_dir_all(target.parent().unwrap_or(to)).at(to.display())?;
             let spot = Spot::of(dir, path, false).at(path)?;
-            let bytes = spot.bytes().at(path)?;
+            let bytes = spot.bytes(held.closed.contains(path)).at(path)?;
             files::write(&target, &bytes, if *program { 0o755 } else { 0o644 })?;
         }
     }
     Ok(held.changed.into_keys().collect())
 }
 
-/// Whether the campaign has changed a file, and each changed one has read the same for AGE. A job that
-/// writes the same bytes anew changes nothing.
+/// Whether the campaign has changed a file that the store may read, and each changed one has read the same for
+/// AGE. A job that writes the same bytes anew changes nothing.
 pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     let held = record(top, join)?.unwrap_or_default();
     let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
-    Ok(!held.changed.is_empty() && since.is_some_and(|since| since >= age))
+    let mut read = held.changed.values();
+    let read = read.any(|now| !now.as_ref().is_some_and(Entry::closed));
+    Ok(read && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.
@@ -1034,7 +1266,10 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         0 => format!("{} holds the campaign's own files", dir.display()),
         generation => format!("{} holds {}", dir.display(), named(generation)),
     };
-    let changed: Vec<_> = held.changed.keys().cloned().collect();
+    let changed = held.changed.iter();
+    let changed: Vec<_> = changed
+        .map(|(path, now)| named_as(path, now.as_ref()))
+        .collect();
     if !changed.is_empty() {
         said += &format!(
             ", with {} changed by the campaign: {}",

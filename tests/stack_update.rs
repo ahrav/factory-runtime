@@ -33,14 +33,23 @@
 //! case over the request's deadline ends each wait where `request` ends its own, 12 seconds
 //! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
-//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
+//! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, or a read's look-up or thread
+//! for 2.3 with its verifier for 1, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
-//! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
-//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
-//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
-//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
-//! case bounds each update's end by 120 seconds from its second worker's start, in each of its up to
-//! three tries.
+//! The made delays of `stack/failed_room.rs` are the constants it names, the 5 seconds for which
+//! its fourth case watches its worker and the 13 behind which that case stops it among them, and
+//! one second in its first case; its cases bound a
+//! wait for a laying or an application by up to 40 seconds, a failed worker's end by 30, as the
+//! end at status 0 of its fourth case's worker, that case's wait for an instruction by 20, its
+//! wait for its relay's count of the refused polls by 120, an update's end by up to 60, and the
+//! end of its fifth case's worker, whose polls are refused then, by 80.
+//! Those of `stack/healed_link.rs` are the same 5 and 13 seconds and the 8 seconds for which its
+//! second case holds an applier; each of its cases bounds its wait for its relay's count by the
+//! same 120 seconds; its first case bounds its waits ahead of the refusal by 40 seconds, for
+//! a waiting application by 10, and its updates' end by 70 from the moment the server takes the
+//! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
+//! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
+//! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -64,6 +73,8 @@ mod address;
 mod allocation;
 #[path = "stack/cancel.rs"]
 mod cancel;
+#[path = "stack/cancelled_laying.rs"]
+mod cancelled_laying;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]
@@ -110,6 +121,8 @@ mod record;
 mod refusal;
 #[path = "stack/refused_writes.rs"]
 mod refused_writes;
+#[path = "stack/resumed_answer.rs"]
+mod resumed_answer;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/stopped_holder.rs"]

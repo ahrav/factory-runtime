@@ -84,12 +84,25 @@ pub(crate) fn take(request: &Request) -> Result<bool, FormatError> {
     publish_once(&path, &line, file, &|bytes| bytes == line.as_bytes())
 }
 
+/// A turn at a directory: the handle that holds its lock, which the end of the value gives up on
+/// every path. The lock belongs to the open file, and a child that another thread starts holds a
+/// copy of each descriptor until it runs its own program, so a close alone can leave the lock
+/// standing: the turn unlocks ahead of the close. As with the close, a failure of the unlock is
+/// dropped.
+pub(crate) struct Turn(pub(crate) File);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The turn at `path`, `request`'s hold, where its line is the request's own: the lock of `holds`,
 /// under which a renewal and a release each look and act, so that neither acts on the hold of a
 /// later request, which links its own only once the path is free. A look that fails is an error,
 /// and so is a lock that another holds or whose call fails: the call does not wait, since the
 /// activity's thread holds one of the worker's slots and no timeout would end the wait.
-fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError> {
+fn own_turn(request: &Request, path: &Path) -> Result<Option<Turn>, FormatError> {
     let io = |error| FormatError::io(path, error);
     let own = || Hold::look(path).map(|held| held == Hold::Of(request.id().to_owned()));
     if !own().map_err(io)? {
@@ -100,7 +113,8 @@ fn own_turn(request: &Request, path: &Path) -> Result<Option<File>, FormatError>
         TryLockError::Error(error) => io(error),
         held => io(std::io::Error::new(ErrorKind::WouldBlock, held)),
     })?;
-    Ok(own().map_err(io)?.then_some(holds))
+    let turn = Turn(holds);
+    Ok(own().map_err(io)?.then_some(turn))
 }
 
 /// Whether `error` is the refusal of [`own_turn`] by a lock that another holds, and no other error
@@ -187,6 +201,17 @@ mod tests {
         Request::read(&file).unwrap()
     }
 
+    /// Releases, again for as long as the lock is held. A case beside this one starts programs, and a child
+    /// holds each open file of this process, a lock with it, from its fork to its program's start.
+    fn released(request: &Request) {
+        let start = std::time::Instant::now();
+        while let Err(error) = release(request) {
+            assert!(turn_is_held(&error), "{error}");
+            assert!(start.elapsed().as_secs() < 10, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// Of two requests on one result path, the one that takes the hold first holds it, in each
     /// order: the second's take is refused and leaves the first's line, an equal take passes,
     /// and the release of the second leaves the first's hold. Rejects a take that settles any line
@@ -201,9 +226,9 @@ mod tests {
             let taken = take(first).map_err(|e| e.to_string());
             let refused = take(second);
             let again = take(first).map_err(|e| e.to_string());
-            release(second).unwrap();
+            released(second);
             let stands = Hold::read(&first.hold());
-            release(first).unwrap();
+            released(first);
             let freed = Hold::read(&first.hold());
             ends.push((taken, refused, again, stands, freed));
         }
@@ -391,6 +416,30 @@ mod tests {
             assert_eq!(stands, (Hold::Of("update-north".to_owned()), Some(stood)));
             assert_eq!(beside, 1, "a staged file stayed");
         }
+    }
+
+    /// The turn of a release and of a renewal ends while a second handle of its open file lives,
+    /// as a child that another thread starts holds one until it runs its own program: the release
+    /// behind it takes the lock at once and frees the hold. Rejects a turn that ends by its
+    /// descriptor's close alone, whose lock stands for as long as the second handle lives.
+    #[test]
+    fn a_turn_ends_where_a_second_handle_of_it_lives() {
+        let dir = unit_dir("second-handle");
+        let north = request(&dir, "update-north");
+        take(&north).unwrap();
+        let turn = own_turn(&north, &north.hold()).unwrap().unwrap();
+        let second = turn.0.try_clone().unwrap();
+        let held = release(&north);
+        drop(turn);
+        let released = release(&north).map_err(|e| e.to_string());
+        let stands = Hold::read(&north.hold());
+        drop(second);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            held.is_err_and(|e| turn_is_held(&e)),
+            "the turn held nothing"
+        );
+        assert_eq!((released, stands), (Ok(()), Hold::Free));
     }
 
     /// A's releases, then A's renewals, race a thread that hands the path from A to B and back,

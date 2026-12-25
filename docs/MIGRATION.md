@@ -22,7 +22,7 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   file of each entry of `instructions` that reads `laid`, then the evidence of each entry of
   `actions` that states one; a `failed` entry's file has no copy: the record saw no file laid by
   the task that listed the entry, and what stands at that path can be another's, nothing, or what
-  such a laying, left to run, wrote later
+  an attempt of such a laying, in flight there, wrote later
   (`a_duty_behind_a_failed_laying_exports_with_no_copy_of_the_file_it_did_not_lay`). The request's
   file and the result's have no copy, since `record.json` holds the request's text and the
   result. A checkpoint whose record names no file needs no `files/`
@@ -36,6 +36,9 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   of an entry is refused by its place, as ``field `files[2].bytes` ``, and a digest in another
   form by its field (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
+A `<dir>` at which no directory stands, that is no directory or that holds no `manifest.json` is
+refused in one line that names it as given and says that it is no checkpoint and where `export`
+writes one (`a_refusal_is_one_line_with_each_control_character_escaped`).
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
 manifest's paths, once each and in the record's order, and each copy has its entry's length and
@@ -46,7 +49,9 @@ already
 character of a path or of a file's text escaped
 (`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
 link, a named pipe, a device, a socket or a directory is refused by name ahead of its open
-(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`), and the length of
+(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`); a `files` that is a link
+or no directory is refused by name ahead of the first copy
+(`a_set_whose_files_directory_is_a_link_is_refused_with_it_named`); and the length of
 `record.json` and of each copy is compared with the manifest's ahead of its read
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. The record names each file once
@@ -610,12 +615,17 @@ later path from that, so its error lines name the resolved path (in `src/checkpo
 `a_destination_is_resolved_against_the_working_directory`); the export's function binds its
 destination and its staging path so at its entry, and refuses a relative one where the working
 directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
-staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name
-(`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
+staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name,
+one of the form below, since a failed export removes that directory
+(`an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made`,
+`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
 The directory of both is the one their parent resolved to at that entry, whatever link changes later
 (`an_export_keeps_to_the_directory_a_link_gave_at_its_entry`); one renamed or replaced is not held.
 One that stands then and does not resolve to a path is refused ahead of the first read
-(`an_export_keeps_to_its_paths_as_bound_at_its_entry`).
+(`an_export_keeps_to_its_paths_as_bound_at_its_entry`), and so is a `<dir>` inside another export's
+staging directory, told by the form of its name below in any ASCII letter case, since that export
+removes the directory where it fails
+(`an_export_into_a_staging_directory_is_refused_ahead_of_any_read`).
 The path is the caller's to choose outside the duty's own paths: once the record is read, and
 ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
 the request's result, or that lies in one of the three trees the runtime writes beside it,
@@ -632,7 +642,9 @@ takes the record by the query that `record` uses, twice, each within a call time
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
 the duty's worker stopped, for the first read), and a worker of the namespace answers each of the
 two, also for a closed update, so one runs while the export does (the same case, for a closed
-update; no case stops a worker between the two). `record.json` is that
+update; no case stops a worker between the two). A read that brings the record of another request
+is refused with both ids named (in `src/main.rs`, `an_export_refuses_the_record_of_another_request`,
+by the command's look at what it read; no case runs a worker that gives such a record). `record.json` is that
 read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
@@ -817,6 +829,14 @@ shows a break of it). In order:
    `src/workflow/activities/order.rs`), as the README's section "What a killed process and a loss of
    power leave" states.
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
+5. Give each holder of the duty the new installation's `TEMPORAL_ADDRESS` and
+   `TEMPORAL_NAMESPACE`. An answer counts under those two alone: one sent to the installation that
+   was left, while its update stands open there, is taken by its server at status 0, with a line
+   of `answer` that names that server and
+   its namespace, and read by no worker while the rule is kept. The
+   instruction that the resume lays names neither value, so a holder reads them from the operator,
+   or from the line that the worker that laid the file wrote at its start, which names the
+   namespace and the server that it serves.
 
 Where the duty's request holds `tell`, the limits are sent by `allocate` on the new installation
 ahead of step 4. The resumed duty tells that namespace's allocation from its first task on: its
@@ -845,6 +865,25 @@ server and databases go. That is a rule and no mechanism, since that server stil
 update. A later version of the runtime may make the export end the duty where it leaves. Between
 the export and the stop of the workers the duty can move on, and the set does not show it; that
 window stays open, and "A set that is behind" below says what a resume finds of it.
+
+The `request` that waits at the installation that a duty leaves does not end by the resumed duty's
+reply: it waits on, with no further line, for the update that its own server holds. The caller ends
+its wait and reads the result at its path, or the record by `record` at the new installation. The
+server that was left lists the duty as one open update for as long as it stands: `updates` there
+counts it, a further `request` of the same file ends at status 3 and says that the update of this
+id is open, and a later move of that installation meets it at step 2 of "The order of a move" in
+[docs/UPGRADING.md](UPGRADING.md). So where the server that was left stands on, the operator ends
+the left update there by a termination (README, "Operating a worker", item 7) once `resume` has
+ended at status 0. The call names the address and the namespace of the installation that was left:
+the resumed duty bears the same id, and the same call at the new installation ends that duty. A
+`request` that still waits at the installation that was left then ends at status 3. Where the
+resumed
+duty's result stands, its line is
+``factory-runtime: request <id>: ended, and the result of this id at <result> is not taken as this run's; the engine ended this update with no reply (terminated); a result need not stand there, and `factory-runtime record --request <id> --out <file>` shows what the update did``;
+where none stands yet, the line begins `factory-runtime: request <id>: ended with no result: nothing stands at <result>`
+and goes on alike. The `record` that the line names needs a worker at the installation that was
+left, which the rule keeps stopped, so the record is read at the new installation (no case shows
+it).
 
 A duty whose working directory is lost, its instructions and its evidence, is not resumed by this
 release of the command.
@@ -903,7 +942,9 @@ closed one, and, for an open record, a set that the duty's own trees show to be 
 line for each file, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
-a path that leads through a link into the runtime's own trees on this host: the id is not spent,
+a path that leads through a link into the runtime's own trees on this host, one whose links do not
+end, and one that a failed lookup leaves untold, as in a directory that gives no search right: the
+id is not spent,
 and a second resume over a corrected tree passes this check. A closed record starts nothing and
 ends at
 status 0 with a line that says how the update ended
@@ -971,6 +1012,12 @@ A former holder's notice states its version in another item and gives no line: t
 was laid ahead of it, or a later one, gives its own.
 A second resume of one set is refused so once the first one's install reached the trees
 (`three_duties_move_between_two_installations`).
+An instruction there that is a link, no plain file or longer than 262,144 bytes is refused at once
+with that file named, by `next --from <dir> --trees` as well
+(`an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once`, by `next`).
+An instruction whose `- request:` item names another id is passed over, since on a directory that
+folds case it can be that id's; the check by hand below lists it all the same
+(`resume::a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty`).
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a
@@ -1023,6 +1070,21 @@ as it was, and a change made under it ahead of the install is found by the read
 (`three_duties_move_between_two_installations`). A target that stores a higher version refuses the
 install: the set is behind, the resumed duty ends with a closed record and no result, and nothing
 is tried again (`three_duties_move_between_two_installations`).
+
+The fence spares the target and not the duty. Where a worker of the installation that was left
+still runs, against step 2 of "The rule", an answer that it counts behind the resume fails that
+update at `application`, by the target's refusal, and its failed result takes the result's path,
+which both installations address, where none stands there yet. The resumed duty then applies nothing and reads the target no
+more, since an entry stands at the result's path: behind an answer that counts there it fails at
+`application` in that answer's name, and it writes no result of its own. Its reply takes the file
+that stands for written where the two read alike, as where one name answered at both
+installations, and the update then ends by its reply; where they differ the reply fails, and the
+engine ends the update with no reply. So a break of step 2 costs the duty where it spares the
+target: the result that stands at the path is the left update's, whose application the target
+refused, and the resumed duty's own end is read from its record at the new installation. Neither
+says what the target holds, since an application of the resumed duty can have run ahead of that
+result: the operator reads the target once no applier of either update can write, and the way on
+is then the change under a new `id` and a result's path of its own (no case shows it).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
@@ -1081,7 +1143,15 @@ The way back to the installation that was left is the same way: a fresh checkpoi
 duty, resumed there under a higher version, once that installation knows no update of the id. A
 resumed duty whose answer is awaited is at a safe pause
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`; no case moves a
-duty back).
+duty back). That installation still holds the update of the id: open, and behind its end there,
+ended. `resume` there refuses for each, at status 1 with nothing started: its line says that the
+namespace holds an open update of this id, or one of this id that has ended, and that an id serves
+one update. The id is free there only behind the namespace's retention of a closed update, 86,400
+seconds as `check.sh` registers `default`, while the duty's own deadlines pass. So inside the
+retention the way back is another namespace or another server, and this release has no way back
+into the namespace that was left inside it. And the left update is ended, by a termination, ahead
+of any worker there: a worker started there first serves the left update under the first
+checkpoint's version, against "The rule".
 
 ### What a result says behind a resume
 
@@ -1091,7 +1161,17 @@ read that finds the change completes the update in that name with no application
 the update stands at the assignment, and the holder's answer opens an application that finds the
 change standing and a verification that completes the update
 (`resume::a_result_behind_a_resume_names_the_answer_that_counted_last_or_nobody`,
-`three_duties_move_between_two_installations`). Where no answer had counted in the record read in
+`three_duties_move_between_two_installations`). Where that answer counts and the duty ends ahead
+of the application's start, by a cancel request in the answer's own task or by the request's
+deadline behind a transfer in that task, the result is `failed` at `application`, in that answer's
+name. Its `effect` is the one that the resume's read stated where the duty ends with no close: no
+action is open at that end, and none of unknown end lacks a later read that stated the change.
+Else the update closes, and the close's read gives the `effect`, or `unread`. The record reads in
+with that result, also while its reply is open, and `export` writes its set once the reply has
+ended (`a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in` of
+`tests/resumed_walk.rs`; both cases of `tests/stack/resumed_answer.rs`, on the stack of
+`./check.sh`).
+Where no answer had counted in the record read in
 and none counts by the request's deadline, also where the duty is resumed behind it, the result is
 `failed` at `assignment`, with no `answered_by` and
 no `effect`, also where the read found the change: this one result is silent on a changed target,
