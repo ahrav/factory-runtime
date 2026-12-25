@@ -13,11 +13,17 @@
 # holds the pins, checks the prerequisites and the ports, starts the same stack, registers the
 # namespace `default`, prints the line for another shell, and serves until a HUP, an INT or a
 # TERM, behind which it stops and removes what it started. It reads no other argument.
+#
+# With the one word `cases` it passes over the three checks and does the rest of a run with no
+# argument. The three checks and `./check.sh cases` are together what `./check.sh` runs, so two
+# hosts can share a run.
 set -euo pipefail
 # Job control would make setsid fork and exit 0, so run would wait on that launcher, not the step.
 set +o monitor
 serve=
 [ "${1:-}" != stack ] || serve=1
+cases=
+[ "$#" -ne 1 ] || [ "$1" != cases ] || { cases=1; shift; }
 unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLAY_PROGRAM
 # Clearing inherited git paths lets git find the repository from the tree itself, and a shallow
 # file or a graft file of the caller's changes no history git reads.
@@ -551,15 +557,17 @@ free_ports() {
 }
 free_ports
 
-# 4. The three checks, which the word `stack` skips. The plain run of cargo test here and the runs
-# of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their own, which the
-# cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
+# 4. The three checks, which the words `stack` and `cases` skip. The plain run of cargo test here
+# and the runs of steps 11 and 12, which runs where no argument is given, take a TMPDIR of their
+# own, which the cleanup removes, so a test that an interrupt ends leaves no entry in the caller's.
 if [ -z "$serve" ]; then
-    step "the three checks"
     tests=$(made -d "$TMPDIR/factory-runtime-tests.XXXXXX")
-    run cargo fmt --all --check
-    run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    TMPDIR=$tests run cargo test --workspace --all-features --locked
+    if [ -z "$cases" ]; then
+        step "the three checks"
+        run cargo fmt --all --check
+        run cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        TMPDIR=$tests run cargo test --workspace --all-features --locked
+    fi
     ignored=$(cargo test --workspace --all-features --locked -- --ignored --list 2>/dev/null) ||
         fail "cargo test failed to list the tests marked #[ignore]"
     [[ $ignored == *': test'* ]] || fail "no test is marked #[ignore]"
@@ -745,7 +753,7 @@ if [ -n "$earlier" ]; then
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
     own() {
-        [ ! -L "$1" ] && { [ ! -e "$1" ] || [ "$2" "$1" ]; } ||
+        [ ! -L "$1" ] && { [ ! -e "$1" ] || test "$2" "$1"; } ||
             fail "$1 is a symbolic link or no plain ${3:-file}; it is left as it stands"
     }
     own "$replay.lock" -f
@@ -888,6 +896,7 @@ schema "$STACK_VISIBILITY_DATABASE" postgresql/v12/visibility
 # bindOnLocalHost places to the loopback address, whatever the caller's environment sets.
 step "the server"
 # The server reads its dynamic configuration, a file of the tree, at the path this variable holds.
+# shellcheck disable=SC2034 # start_server exports it by its prefix, with every name of STACK_
 STACK_DYNAMIC_CONFIG=$repo/stack/dynamic.yaml
 names=$(grep -o 'env "[A-Za-z0-9_]*"' stack/temporal.yaml) || fail "stack/temporal.yaml reads no variable"
 while read -r _ name; do

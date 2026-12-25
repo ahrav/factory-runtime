@@ -3037,6 +3037,49 @@ fn run_given(case: &str) -> Run {
     world.end(command)
 }
 
+/// The word `cases` leaves out the three checks and nothing else of a run with no argument, so the
+/// checks of one host and the cases of another are one whole run. Rejects a word that passes over
+/// the earlier build, the list of the ignored tests or the outage's case.
+#[test]
+fn the_word_cases_does_all_of_a_run_but_the_three_checks() {
+    let cargo = |name: &str, given: &[&str]| {
+        let world = world(name);
+        let command = world.start("stage", false, given);
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(0), "{}", run.output);
+        left_nothing(name, &run, 1);
+        let steps = run.output.lines().filter(|l| l.starts_with("check.sh: "));
+        let steps: Vec<_> = steps
+            .map(|l| l.split(" in /").next().unwrap().to_owned())
+            .collect();
+        let calls = run.calls.lines().filter(|l| l.starts_with("cargo "));
+        (
+            steps,
+            calls.map(str::to_owned).collect::<Vec<_>>(),
+            run.base,
+        )
+    };
+    let (mut steps, mut calls, base) = cargo("cases-whole", &[]);
+    let (cases, called, other) = cargo("cases-word", &["cases"]);
+    let checks = [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+        "cargo test --workspace --all-features --locked",
+    ];
+    for check in checks {
+        let at = calls.iter().position(|call| call == check);
+        calls.remove(at.unwrap_or_else(|| panic!("a whole run calls {check}: {calls:?}")));
+    }
+    steps.retain(|step| step != "check.sh: the three checks");
+    assert_eq!(called, calls);
+    let ports = |steps: Vec<String>, base: u16| -> Vec<String> {
+        let of = |step: String| step.replace(&(base + 1).to_string(), "F");
+        let each = steps.into_iter().map(of);
+        each.map(|s| s.replace(&base.to_string(), "B")).collect()
+    };
+    assert_eq!(ports(cases, other), ports(steps, base));
+}
+
 /// A first word that starts with `-`, by one dash or by two, is refused as no command's name,
 /// ahead of every step and of `setsid`, which would take it as an option of its own: the script
 /// ends at status 1 on its one line, which holds none of the caller's words, and starts no program
