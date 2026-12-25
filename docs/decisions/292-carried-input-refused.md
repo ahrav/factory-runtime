@@ -22,8 +22,8 @@ Where no record came to `record` or `export`, the command takes the first event
 of the workflow run's history, by the one question to the server that `request`
 asks behind a refused start, and for a carried record it ends with the line
 `request <id>: a later build started this update's run from a carried record,
-which this build does not read; a worker of that build carries it on`: `record`
-at status 3, also where the update refused its query, and `export` at status 1.
+which this build does not read; a worker of that build carries it on`, at
+status 3, also where the update refused its query.
 Behind that line `record` says how the engine ended the update, where it did, as
 behind each other line at 3. A start that is not one JSON payload, whatever its
 first payload holds, is told as an input that does not read, by the worker's
@@ -50,12 +50,9 @@ command no other word of the input where it refuses the query or no worker takes
 it: it hands a query to a worker only behind a completed workflow task, and
 refuses it behind two failed tries. A worker that takes the query refuses it in
 the line's own words, which both commands take with no further question. Status
-3 is `record`'s
+3 is both commands'
 word that the same command can bring the record later, which it does once a
-worker of the later build serves the namespace. `export` ends at 3 for each
-other read that no worker answered (`153-first-words.md`) and at 1 for this one:
-no worker of this build serves such a workflow run at any later time, so its
-`export` is refused and not put off.
+worker of the later build serves the namespace.
 A release that knows the mark ahead of the first cut lets a rollback over the cut
 cost one stalled update and no worker.
 

@@ -78,12 +78,12 @@ async fn refuses_the_read(case: &Case, name: &str, id: &str, mut read: Process, 
     assert!(case.out(name).is_empty() && !case.path("record.json").exists());
 }
 
-/// Runs `export` of `id` to `to`, and holds that it ends at 1 with the refusal's line and lays
+/// Runs `export` of `id` to `to`, and holds that it ends at 3 with the refusal's line and lays
 /// nothing.
 async fn refuses_the_export(case: &Case, id: &str, to: &str, until: Instant) {
     let (status, line) = export(case, id, to, until).await;
     let refused = format!("factory-runtime: request {id}: {REFUSAL}\n");
-    assert_eq!((status.code(), line), (Some(1), refused));
+    assert_eq!((status.code(), line), (Some(3), refused));
     assert!(!case.path(to).exists());
 }
 
@@ -139,7 +139,7 @@ async fn serves_on(case: &mut Case, id: &str, until: Instant) {
 
 /// A workflow run with no completed task. Its first task fails with the refusal's words, and behind
 /// the third try of it, from which on the engine refuses a query at once, `record` and `export` end
-/// once each with the refusal's line, at 3 and at 1, and `transfer` ends at 3 with its line of the
+/// once each with the refusal's line at 3, and `transfer` ends at 3 with its line of the
 /// server's word. A workflow run of an object with one of a request's two fields, one of two
 /// payloads, and one of a request's whole object under another encoding than a JSON text's, fail
 /// their tasks by the reader's own words and stand open as well. So do one of the carried object
@@ -220,18 +220,18 @@ async fn a_run_from_a_carried_record_waits_whole_beside_updates_that_go_on() {
 /// A workflow run whose first task a worker of the later build has completed, for which the case's
 /// own client stands: from there on the engine hands a query to this build's worker. `record` ends
 /// twice with the refusal's line at 3, and `export`, whose question for the first event a relay
-/// leaves with no answer, ends at 1 with that line inside the 15 seconds of its query. The worker
+/// leaves with no answer, ends at 3 with that line inside the 15 seconds of its query. The worker
 /// refuses the carried object given as two payloads, whose first task that client completed as
 /// well, as an input that does not read, and `record` and `export` of it each end at 1 with its
 /// words. The carried workflow run stands open, and the worker goes on and carries another update to
 /// its result. Behind that worker's end no answer comes in the 15
 /// seconds of a query: `record` and `export`, started at once, each take the workflow run's first
-/// event behind that time and end with the refusal's line, at 3 and at 1, and a `record` of a
+/// event behind that time and end with the refusal's line at 3, and a `record` of a
 /// workflow run of no form beside them ends at 3 with its line of no worker. Rejects a build whose
 /// construction of the workflow fails, whose worker the first such query ends, a `record` that ends
 /// at 1 as behind each other refusal of the update's, an `export` that asks for the first event
-/// though the worker's refusal names it, an `export` that puts the carried workflow run off at 3
-/// where no worker answers, a command that tells a start as a carried record by its
+/// though the worker's refusal names it, an `export` that ends the carried workflow run at 1,
+/// a command that tells a start as a carried record by its
 /// first payload's bytes alone, a `record` or an `export` that asks for the first event only behind a
 /// refused query or leaves it nothing of its bound behind a query that took its whole time, and a
 /// command that tells each input it does not read as a carried record.

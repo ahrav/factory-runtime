@@ -69,7 +69,7 @@ under the same id, whose one input is a carried record, a JSON object that holds
 `carried`. This build cuts no history and knows that member alone. A rollback over such a cut stalls
 the update: under this build each workflow task of it fails, also past its deadlines, and nothing of
 it is lost, until a worker of the later build serves the namespace again and carries it on.
-Meanwhile `record` ends at status 3 and `export` at status 1, each with the one line that says so
+Meanwhile `record` and `export` each end at status 3 with the one line that says so
 (part 6 of [the contract's document](contract/v0.md)), `transfer` ends at status 3 with no outcome,
 and none of the three ends a worker of this build, where the input is no reference to the library's
 external storage, which fails ahead of the workflow's own code. Under a build ahead of this one the

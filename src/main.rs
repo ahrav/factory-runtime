@@ -2650,12 +2650,12 @@ async fn record_query(client: &Client, id: &str) -> Option<Result<String, Workfl
 
 /// The status and the line of `export` where its query brought no record of the request `id`: 3
 /// where none came, as `record` ends, and 1 where the update refused the read or `namespace` holds
-/// none of the id, in the words that this command keeps. It is 1 as well for a workflow run from a
-/// carried record, also where no worker answered the query: no worker of this build serves that
-/// workflow run at any later time, so its `export` is refused and not put off.
+/// none of the id, in the words that this command keeps. It is 3 as well, as `record`'s, for a
+/// workflow run from a carried record, also where the update refused the query: the same command can
+/// bring the record once a worker of the later build serves the namespace.
 fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
     match unread {
-        Unread::Carried => (1, format!("request {id}: {CARRIED}")),
+        Unread::Carried => (3, format!("request {id}: {CARRIED}")),
         Unread::Refused(why) => (1, format!("no record of request {id}: {why}")),
         Unread::Absent => {
             let why = format!("the namespace {namespace} holds no update of this id");

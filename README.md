@@ -1405,11 +1405,11 @@ lies in `assignments`, `runs` or `holds` beside it, told as for `record`,
 where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
-it ends at status 1 with one line and leaves nothing new at `--to`. It ends so as well, also where no
+it ends at status 1 with one line and leaves nothing new at `--to`. It ends at status 3, also where no
 worker answers, where a later build started the update's workflow run from a carried record, which
-this build does not read: the
+this build does not read, and leaves nothing new at `--to`: the
 line is `request <id>: a later build started this update's run from a carried record, which this
-build does not read; a worker of that build carries it on`, with which `record` ends at status 3
+build does not read; a worker of that build carries it on`, with which `record` ends at status 3 as well
 (part 6 of [docs/contract/v0.md](docs/contract/v0.md)). Where the update's refusal of the query says
 so itself, `export` asks no further question, and behind each other query that brought no record it
 takes the start from the server, inside 15 seconds more. It changes nothing in the
@@ -1554,8 +1554,8 @@ the new version fences and what a result says.
    not know end no worker, a payload that the worker's library takes as a reference to its external
    storage aside, which it refuses ahead of the workflow's own code: that workflow run waits with its
    input whole for a worker of the build
-   that started it. For a carried record, from which a later build may start one, each ends with the
-   line that says so, `record` at status 3 and `export` at status 1
+   that started it. For a carried record, from which a later build may start one, each ends at
+   status 3 with the line that says so
    ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). A start that is not one JSON
    payload is no carried record, whatever its first payload holds: `record` and `export` of it end
    at status 1 with the worker's refusal, which says that the input does not read, or, where no record
