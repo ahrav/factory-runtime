@@ -911,7 +911,6 @@ async fn run_past_the_third_read(id: &'static str, first: &Path, second: &Path) 
     };
     let own = read_out(first, "record-1").await;
     drop(first_worker);
-    reset(&case, id).await;
     let _second_worker = start(second, "worker-2", &WORKER_UNSEEN);
     let other = read_out(second, "record-2").await;
     assert_eq!(

@@ -146,20 +146,21 @@ pub(super) fn laid_first(then: &str) -> String {
 /// result's directory holds one instruction, no application of the other's under `runs/`, one
 /// result and no hold, with the change once and one start of the applier; the applier waits for
 /// an instruction to stand
-/// ([`laid_first`]). Rejects an application that takes no hold,
+/// ([`laid_first`]). The other's reads start no command beside that result and state nothing, so its
+/// update ends at the request's deadline of 20 seconds. Rejects an application that takes no hold,
 /// under which the loser, answered ahead of its laying's end, applies its change as well.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_target() {
     let (north, south) = (&*own("north-update"), &*own("south-update"));
     let applier = laid_first(COUNTING_APPLIER.trim_start_matches("#!/bin/sh\n"));
-    let mut case = Case::without_worker(Some(&request(north, 20, 60)), Some(&applier)).await;
+    let mut case = Case::without_worker(Some(&request(north, 15, 20)), Some(&applier)).await;
     case.dir.write("applications.log", "");
     let file = beside(&case, south);
     let (_, deadline) = case.deadlines();
     let (mut first, started, _) = case.request();
     let mut second = case.start("request-south", &["request", &file]);
-    let until = started + deadline;
+    let until = started + deadline + Duration::from_secs(15);
 
     for id in [north, south] {
         case.accepted(id, until).await;

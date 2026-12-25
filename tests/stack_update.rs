@@ -2665,7 +2665,7 @@ async fn a_verifiers_outage_inside_the_deadline_leaves_the_change_once_on_one_re
 
     assert!(status.success(), "request ended with {status}");
     let outcome = format!(
-        "request {id}: ended: completed; read the result {}\n",
+        "request {id}: completed; result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), outcome);
