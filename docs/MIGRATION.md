@@ -36,6 +36,9 @@ A checkpoint is one directory that holds two entries, `record.json` and `manifes
   of an entry is refused by its place, as ``field `files[2].bytes` ``, and a digest in another
   form by its field (`a_set_with_a_file_missing_or_changed_is_refused_with_that_file_named`).
 
+A `<dir>` at which no directory stands, that is no directory or that holds no `manifest.json` is
+refused in one line that names it as given and says that it is no checkpoint and where `export`
+writes one (`a_refusal_is_one_line_with_each_control_character_escaped`).
 A set is whole where, checked in this order, the manifest reads, `record.json` has the length
 and the digest the manifest states and reads in as a record, the paths the record names are the
 manifest's paths, once each and in the record's order, and each copy has its entry's length and
@@ -46,7 +49,9 @@ already
 character of a path or of a file's text escaped
 (`a_refusal_is_one_line_with_each_control_character_escaped`). Each entry is a plain file: a
 link, a named pipe, a device, a socket or a directory is refused by name ahead of its open
-(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`), and the length of
+(`an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open`); a `files` that is a link
+or no directory is refused by name ahead of the first copy
+(`a_set_whose_files_directory_is_a_link_is_refused_with_it_named`); and the length of
 `record.json` and of each copy is compared with the manifest's ahead of its read
 (`a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_its_read`);
 `manifest.json` states no length of its own and is read whole. The record names each file once
@@ -610,12 +615,17 @@ later path from that, so its error lines name the resolved path (in `src/checkpo
 `a_destination_is_resolved_against_the_working_directory`); the export's function binds its
 destination and its staging path so at its entry, and refuses a relative one where the working
 directory has no absolute name (`an_export_keeps_to_its_paths_as_bound_at_its_entry`). It takes a
-staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name
-(`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
+staging path in `<dir>`'s directory alone, however that is spelled, under another plain file name,
+one of the form below, since a failed export removes that directory
+(`an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made`,
+`an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging`).
 The directory of both is the one their parent resolved to at that entry, whatever link changes later
 (`an_export_keeps_to_the_directory_a_link_gave_at_its_entry`); one renamed or replaced is not held.
 One that stands then and does not resolve to a path is refused ahead of the first read
-(`an_export_keeps_to_its_paths_as_bound_at_its_entry`).
+(`an_export_keeps_to_its_paths_as_bound_at_its_entry`), and so is a `<dir>` inside another export's
+staging directory, told by the form of its name below in any ASCII letter case, since that export
+removes the directory where it fails
+(`an_export_into_a_staging_directory_is_refused_ahead_of_any_read`).
 The path is the caller's to choose outside the duty's own paths: once the record is read, and
 ahead of the staging directory, the export refuses at status 1 with one line a `<dir>` that is
 the request's result, or that lies in one of the three trees the runtime writes beside it,
@@ -632,7 +642,9 @@ takes the record by the query that `record` uses, twice, each within a call time
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, with
 the duty's worker stopped, for the first read), and a worker of the namespace answers each of the
 two, also for a closed update, so one runs while the export does (the same case, for a closed
-update; no case stops a worker between the two). `record.json` is that
+update; no case stops a worker between the two). A read that brings the record of another request
+is refused with both ids named (in `src/main.rs`, `an_export_refuses_the_record_of_another_request`,
+by the command's look at what it read; no case runs a worker that gives such a record). `record.json` is that
 read-out byte for byte
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`). In a
 staging directory beside `<dir>`, `.<name>.export-<pid>-<nanoseconds>-<n>`, with `<name>` cut to
@@ -903,7 +915,9 @@ closed one, and, for an open record, a set that the duty's own trees show to be 
 line for each file, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
-a path that leads through a link into the runtime's own trees on this host: the id is not spent,
+a path that leads through a link into the runtime's own trees on this host, one whose links do not
+end, and one that a failed lookup leaves untold, as in a directory that gives no search right: the
+id is not spent,
 and a second resume over a corrected tree passes this check. A closed record starts nothing and
 ends at
 status 0 with a line that says how the update ended
@@ -971,6 +985,12 @@ A former holder's notice states its version in another item and gives no line: t
 was laid ahead of it, or a later one, gives its own.
 A second resume of one set is refused so once the first one's install reached the trees
 (`three_duties_move_between_two_installations`).
+An instruction there that is a link, no plain file or longer than 262,144 bytes is refused at once
+with that file named, by `next --from <dir> --trees` as well
+(`an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once`, by `next`).
+An instruction whose `- request:` item names another id is passed over, since on a directory that
+folds case it can be that id's; the check by hand below lists it all the same
+(`resume::a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty`).
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a

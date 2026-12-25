@@ -425,6 +425,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     };
     let standing = held(&file);
     std::os::unix::fs::symlink("assignments", case.path("trees")).expect("link the trees");
+    std::os::unix::fs::symlink("runs/end.json", case.path("end")).expect("link into runs");
     let conflict = |out: &str| {
         format!(
             "factory-runtime: request {id}: invalid: {out}: --out lies in a directory the runtime \
@@ -441,6 +442,8 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         &format!("trees/ada/{id}.md"),
         &format!("dashboard/../{run}"),
         &run,
+        // A link to a name in `runs`, which does not stand yet (issue #286).
+        "end",
     ] {
         let (read, _) = case.record(id, out, until).await;
         assert_eq!(read.code(), Some(1), "record at {out}");
