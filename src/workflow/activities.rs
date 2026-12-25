@@ -252,21 +252,16 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replied`] inside
-    /// [`written`].
+    /// Retries with the same `Reply` write the same result to the same path, by [`replying`], with a
+    /// heartbeat from ahead of its look-ups, as [`written`] has it of a laying.
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
-        own_write(&ctx, "reply", || {
-            written(&ctx, reply.file, |request| {
-                let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
-                replied(request, &result)
-            })
-        })
+        own_write(&ctx, "reply", || heartbeating(&ctx, || replying(reply)))
     }
 }
 
-/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
-/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
+/// Admits `file` and runs `write`, a laying's steps, on its request, with a heartbeat from ahead of
+/// the look-ups of its paths, which a slow file system can hold past the timeout.
 fn written(
     ctx: &ActivityContext,
     file: RequestFile,
@@ -366,6 +361,17 @@ fn assigned(
     former.map_or(Ok(()), |former| {
         give_notice(request, former, version, terms).map_err(classified)
     })
+}
+
+/// The whole work of a reply: it reads its request as [`admit`] does, but for one thing. The reply
+/// writes nothing at the `target` and is tried again with no bound, so a failed lookup on the
+/// `target`'s path, which would leave the update open with no result, is no refusal, by
+/// [`Request::check_paths_of_a_reply`]. Then it makes the result and takes the steps of [`replied`].
+fn replying(reply: Reply) -> Result<(), ActivityError> {
+    let request = Request::parse(reply.file).map_err(classified)?;
+    request.check_paths_of_a_reply().map_err(classified)?;
+    let result = UpdateResult::of(request.id(), reply.answered_by, reply.ended);
+    replied(&request, &result)
 }
 
 /// The reply's steps: it takes the hold by [`hold::take`], as the laying does, since an update
@@ -1047,8 +1053,9 @@ fn items(mut lines: impl BufRead) -> std::io::Result<(Option<String>, Option<Str
     ))
 }
 
-/// Each activity reads the file it is handed by the one reader, [`Request::parse`], then holds
-/// its paths to the runtime's directories by [`Request::check_paths`].
+/// Each activity but the resolution of an address and the reply reads the file it is handed by the
+/// one reader, [`Request::parse`], then holds its paths to the runtime's directories by
+/// [`Request::check_paths`]; [`replying`] does the reply's.
 fn admit(file: RequestFile) -> Result<Request, FormatError> {
     let request = Request::parse(file)?;
     request.check_paths()?;
@@ -3496,6 +3503,66 @@ mod tests {
         assert!(
             written && !standing,
             "result {written}, hold standing {standing}"
+        );
+    }
+
+    /// The reply writes nothing at the `target`, so no failed lookup on the target's path holds a
+    /// result back. While `locked` gives no search right, the reply over the target `locked/board`
+    /// writes its result, and `admit`, by which an install, an application and a read take their
+    /// request, ends over the same file with the lookup's error, which names the target. A result in
+    /// `locked/out` holds its reply, which is tried again and writes nothing, also where the target
+    /// is that directory itself, so that both lookups fail at one path. A target in `runs` is refused
+    /// to the reply for good. Rejects a reply that a directory it never writes in holds back with no
+    /// bound (issue #286), an exception told by the path that the error names or made for every
+    /// failed lookup, and a reply that checks no path. The part under the closed directory passes
+    /// over itself for a user that searches every directory, as root.
+    #[test]
+    fn a_failed_lookup_on_the_target_holds_every_action_and_no_reply() {
+        use std::io::ErrorKind::PermissionDenied;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = hold_dir("reply-unseen");
+        let locked = dir.join("locked");
+        fs::create_dir(&locked).unwrap();
+        let mode = |bits| fs::set_permissions(&locked, fs::Permissions::from_mode(bits)).unwrap();
+        let of = |target: &str, result: &str| {
+            let carried = serde_json::to_value(request_in(&dir, result).file()).unwrap();
+            let text = carried["text"].as_str().unwrap();
+            let target = format!(r#""target": "{target}""#);
+            let text = text.replacen(r#""target": "board""#, &target, 1);
+            fs::write(dir.join("request.json"), text).unwrap();
+            Request::read(&dir.join("request.json")).unwrap()
+        };
+        let reply = |request: &Request| {
+            let ended = replying(Reply {
+                file: request.file().clone(),
+                answered_by: Some("ada".into()),
+                ended: Ok("/evidence.md".into()),
+            });
+            ended.map_err(handed)
+        };
+        let unseen = of("locked/board", "result.json");
+        let both = of("locked/out", "locked/out/result.json");
+        let inside = of("runs/x", "other.json");
+        mode(0o600);
+        let shut = fs::metadata(locked.join("board")).is_err_and(|e| e.kind() == PermissionDenied);
+        let acted = admit(unseen.file().clone()).map(drop);
+        let replies = [&unseen, &both].map(reply);
+        mode(0o700);
+        let refused = reply(&inside);
+        let written = UpdateResult::read(unseen.result()).map_err(|e| e.to_string());
+        let held_back = !both.result().exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, Ok(completed()), "{replies:?}");
+        assert_eq!(refused, Err(false), "a target in runs");
+        if !shut {
+            return eprintln!("this user searches every directory: that part passed over");
+        }
+        assert_eq!(replies, [Ok(()), Err(true)]);
+        assert!(held_back, "a result was written in the closed directory");
+        assert!(
+            matches!(&acted, Err(FormatError::Io { path, source })
+                if *path == locked.join("board") && source.kind() == PermissionDenied),
+            "{acted:?}"
         );
     }
 

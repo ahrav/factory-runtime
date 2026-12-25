@@ -265,6 +265,12 @@ impl Request {
         self.check_paths_by(folds)
     }
 
+    /// [`Request::check_paths`] for the reply, which writes nothing at the `target`: a lookup on the
+    /// `target`'s path that fails is no refusal here, and one on the `result`'s is the error.
+    pub(crate) fn check_paths_of_a_reply(&self) -> Result<(), FormatError> {
+        self.judge_paths(folds).map(drop)
+    }
+
     /// [`Request::check_paths`], with a directory's rule read by `folds`.
     fn check_paths_by(&self, folds: impl Fn(&Path) -> io::Result<bool>) -> Result<(), FormatError> {
         self.judge_paths(folds)?.map_or(Ok(()), Err)

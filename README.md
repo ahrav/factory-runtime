@@ -577,7 +577,8 @@ completion of the task that schedules the activity: a few milliseconds behind th
 up to the workflow task's timeout of 10 seconds on a delayed worker, so an attempt can start that
 much behind the deadline; the deadline's timer ends the stage, at the deadline or behind it by
 the lag that a timer carries (below). Tried again: a system error on the runtime's own files, as a
-directory that takes no name for a while, and a
+directory that takes no name for a while; a failed lookup on a request's paths, but for one on the
+`target`'s, which the reply takes for no refusal; and a
 file that stands with its sync unconfirmed. Ended at once, the same at every attempt: a request
 that the reader refuses; an entry at a publication's name other than its own (at the result's
 path anything readable but its own equal result, another request's result among it; at an
