@@ -2328,13 +2328,15 @@ fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
         let laid = fs::File::create_new(dir.path().join("attempt-1").join(name))
             .and_then(|mut entry| entry.write_all(LAID.as_bytes()));
         // The child goes on from that stop alone, and with the entry laid. Any other child that
-        // still stands is ended, so that the wait below returns.
+        // still stands is ended, so that the wait below returns: also one that a failed look left
+        // unread, but for a look that found no child, whose id may by now be another process's.
         let signal = if stopped && laid.is_ok() {
             Signal::CONT
         } else {
             Signal::KILL
         };
-        let _ = halted.is_ok().then(|| kill_process(pid, signal));
+        let gone = matches!(halted, Err(rustix::io::Errno::CHILD));
+        let _ = (!gone).then(|| kill_process(pid, signal));
         let child = child.wait_with_output().expect("wait for the child");
         assert!(stopped, "{name}: no making stopped the child: {child:?}");
         laid.unwrap_or_else(|error| panic!("{name}: lay the entry: {error}"));
