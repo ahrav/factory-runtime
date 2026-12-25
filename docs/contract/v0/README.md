@@ -128,7 +128,8 @@ The cases ask more of a pair than part 4 does, and one that keeps part 4 fails a
 
 A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
 one and a half times one measured run, and a fault whose window lies between two moments passes; a
-higher `TRIALS` sets the moments closer. The cases do not see:
+higher `TRIALS` sets the moments closer. A moment of case 6 at which the application had already
+ended when the install returned counts as a moment and probes nothing. The cases do not see:
 
 - a lock released ahead of the store's sync, or behind it on an install's course;
 - an id's lifetime at a target, and an install at a target that does not stand;
