@@ -1810,6 +1810,55 @@ the new version fences and what a result says.
    each new start and no limit on their count. Under systemd that is `RestartSec=2` and
    `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+10. **Why a duty passed to its successor.** A duty passes at its deadline or by a `transfer`.
+    - **That it passed.** Beside a result that reads `completed` and whose `answered_by` is
+      another name than the request's `owner`, `request` writes one line more on its standard
+      error, at the end of its wait and, ahead of its refusal, where a later `request` of the
+      file finds the result:
+      ``factory-runtime: request <id>: <name>'s answer counted, and the request's owner is
+      <owner>, so the duty moved on; `factory-runtime record --request <id> --out -` shows each
+      version with its cause``. `grep -c 'so the duty moved on; '` over the standard error of
+      many requests counts those lines, one for each `request` that met such a result, a later
+      `request` of the same file among them; the usage's text holds no such words. The line
+      marks a completed result whose last counted answer is another name's than the owner's, as
+      the request's file names the owner at that call, and is no list of every move: a failed
+      result gets none, nor does a request that names no `owner`, nor a duty that moved and
+      whose result names the owner all the same (part 3 of the contract says whose name
+      `answered_by` holds). `versions` of `record` shows each move, for as long as the
+      namespace's retention keeps the update ("The record"). In the files, the instruction of
+      the version's holder stands at `assignments/<holder>/<id>.md` once it is laid, and the
+      former holder's file, where one was laid, becomes a notice that opens
+      `# Assignment moved on`.
+    - **Why.** `factory-runtime record --request <id> --out -` lists the versions under
+      `versions`, less the oldest where `left_out` counts some. Each version behind the first
+      reads its `cause`, `deadline` for a duty that fell due and `transfer` for one that was
+      handed on, and its `at`, when the record took it. Under `answers`, an answer of the former
+      holder that a task read behind that moment has the `verdict` `refused` and a `reason`,
+      which read `the duty is <successor>'s` behind a deadline's handoff and ahead of the
+      successor's answer; a reason's words stand outside the contract.
+    - **A holder that answered late, or an answer in time that a task read late.** This reading
+      holds for the version whose `cause` is `deadline`, `versions[1]` where no transfer came
+      ahead of it, and for an answer of the holder that it took the duty from. The record reads
+      alike for both: an answer's `at` is the time of the task that read it, behind the deadline
+      in each. The duty fell due at `accepted_at` plus the request's `duty_deadline_seconds`,
+      and that version's `at` less that moment is how late the task that handed the duty on
+      came. The moment at which the server took an answer stands in the update's history (item
+      7, `GET .../workflows/<id>/history`, page by page): it is the `eventTime` of the event
+      whose `eventType` is `EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED` and whose
+      `workflowExecutionSignaledEventAttributes` hold the `signalName` `answer` and an `input`
+      with the name in its first item, as `[{"name":"ada"}]`; each answer in a name is one such
+      event. An `eventTime` behind the due moment is a holder that answered late. One ahead of
+      it, on an answer that reads `refused` at or behind that version's `at`, is an answer in
+      time that the worker read late: its task came late, as where the worker was stopped, since
+      a deadline that passed meanwhile takes effect in the next worker's first task on the
+      update (item 2), or where its rooms were full, since the tasks of other updates then wait
+      on the server for a free room ("The record"). `accepted_at` holds no fraction of a
+      millisecond, so an `eventTime` inside the due moment's own millisecond tells neither. The
+      event's names are the engine's and stand outside the contract, as item 7 says of its own.
+    - **What the runtime does not give.** No command lists the updates that have ended: `updates`
+      lists the open ones alone, so which ended updates passed is read from the lines of their
+      requests, or by a `record` of each id inside the namespace's retention. No line of the
+      worker tells a handoff: of an update it writes a line for a failed attempt alone (item 1).
 
    Take a dump each hour and keep a copy on another disk: this server has one database and no second
    host. A dump goes into a new directory, ahead of its server's first start:
@@ -2189,7 +2238,11 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - `updates` over fifty open updates, which it lists, and six ended ones and the namespace's
   allocation, which it leaves out, with a worker and with every worker killed;
 - the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds
-  that item's calls, and each word of it that the case sends or reads, to the ones this case runs.
+  that item's calls, and each word of it that the case sends or reads, to the ones this case runs;
+- two duties that passed to their successor, read by the words of item 10 of "Operating a
+  worker": one whose holder answered late, and one whose answer the server took in time and a
+  stopped worker's next task read late; a plain test holds that item's line, call and words to
+  the ones this case reads by.
 
 The cases of the authority version:
 
