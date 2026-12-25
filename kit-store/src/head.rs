@@ -706,9 +706,17 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         let here = here.filter(|here| same(here.release.generation));
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
-            let back = row.back.as_ref().filter(|back| same(back.of));
-            if let Some(back) = back.filter(|back| back.at >= staged.since) {
+            let stopped = row.back.as_ref().filter(|back| back.at >= staged.since);
+            if let Some(back) = stopped.filter(|back| same(back.of)) {
                 return Stage::Failed(back.why.clone());
+            }
+            // An unread release can be the one on trial, and this channel has stopped it.
+            if let Some(back) = stopped.filter(|back| n != at && parcel(n, back.of).is_none()) {
+                let source = seen.head.as_ref().map_or("", |head| &head.source);
+                waits.push(format!(
+                    "{source}: its stopped release {} does not read",
+                    back.of
+                ));
             }
             if row.stands.as_ref().is_some_and(|s| same(s.generation)) {
                 found = true;

@@ -7817,3 +7817,41 @@ fn an_empty_object_in_the_place_of_a_new_key_or_of_the_head_counts_for_nothing()
     }
     assert_eq!(body(&place.join("head.json"))["serial"], 3);
 }
+
+#[test]
+fn a_stop_that_does_not_read_in_one_channel_holds_the_trial_in_the_other() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let (one, other) = (host.path("channel.json"), host.path("other.json"));
+    let both = format!("{one},{other}");
+    let key = host.path("key");
+    let call = |word: &str, places: &str, more: &[&str]| {
+        host.ok(&[&[word, places, &key][..], more].concat())
+    };
+    let ship = |n: u32, more: &[&str]| {
+        let tree = host.made(&format!("both-{n}"), &format!("echo release {n}"));
+        let words = ["tool", "v1", &tree, "says"];
+        call("ship", &both, &[&words[..], more].concat());
+    };
+    ship(1, &[]);
+    call("sign", &both, &["tool"]);
+    ship(2, &["--stages", "h1 / *", "--uses", "1"]);
+    call("stop", &other, &["tool", "a doubt"]);
+    fleet.pass(1);
+    fleet.work(1, 1);
+    fleet.pass(1);
+    let object = host.dir.join("other/tool/releases/2.json");
+    fs::set_permissions(&object, Permissions::from_mode(0)).unwrap();
+    let said = call("advance", &both, &[]);
+    assert!(said.contains("stopped release 2 does not read"), "{said}");
+    fs::set_permissions(&object, Permissions::from_mode(0o600)).unwrap();
+    let said = call("advance", &both, &[]);
+    assert!(said.contains("release 2 is stopped: a doubt"), "{said}");
+}
