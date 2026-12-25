@@ -1235,7 +1235,7 @@ fn documented_command() -> String {
 /// The document's command, run in the holder's place, writes from the delivered instruction the
 /// answer file that `bring` takes, readable to every user under a closed umask. From a copy that
 /// gives no answer line, or two, or whose last such line ends in no line feed, it ends above 0
-/// with its line and leaves the answer that stands as it is. At a scratch name that stands, a
+/// with its line and leaves the standing answer as it is and no scratch name. At one that stands, a
 /// file, a link to a file and a dangling link, it ends so behind the line of `dd`, and the name
 /// and the bytes it leads to stand as they were. By hand: the file is the answer line and one
 /// line feed. Rejects a command that renames whatever `sed` printed over a standing answer at
@@ -1268,18 +1268,19 @@ fn the_documents_command_writes_the_holders_answer_or_leaves_the_one_that_stands
         // One answer line whose line feed is cut off, and a second one whose line feed is.
         let cut = instruction("ada", 1).trim_end().to_owned();
         let two_cut = two.trim_end().to_owned();
+        let scratch = shop.path("places/ada/report-7.1.tmp");
         for copy in [none, two, cut, two_cut] {
             shop.write("places/ada/report-7.1.md", &copy);
             let failed = run();
             assert!(!failed.status.success(), "{copy}");
             assert_eq!(failed.stderr, b"no answer file was written\n", "{copy}");
             assert_eq!(shop.read(answer), LINE, "{copy}");
+            assert!(standing(fs::symlink_metadata(&scratch)).is_none(), "{copy}");
         }
         // A scratch name that stands, over the instruction as it was delivered.
         shop.write("places/ada/report-7.1.md", &instruction("ada", 1));
         let stood = "As it was.\n";
         shop.write("outside", stood);
-        let scratch = shop.path("places/ada/report-7.1.tmp");
         for (link, bytes) in [
             ("", Some(stood)),
             ("../../outside", Some(stood)),
