@@ -108,7 +108,8 @@ store's own trees are what they judge.
 The kit store (`kit-store/README.md`) adds a channel that lies outside the host. Each host of a fleet
 can write to it, so nothing in it is trusted for its place. A host takes a release only where the
 description verifies with the key in the store's own `config.json` and names this channel and this
-kit, and where the archive has the length and the digest that the description signs. The key is never read
+kit, and where the archive has the length and the digest that the description signs. Under a head the description
+also has the number and the digest that the head names. The key is never read
 from the channel. A second `setup` replaces it with the key of the file that its caller gives.
 
 - **The holder of the key runs code as the login of each host.** That covers a release's checks and
@@ -126,7 +127,8 @@ from the channel. A second `setup` replaces it with the key of the file that its
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host takes
   what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs from its own
   copy of the last head, and never on top of what the channel shows where that is older.
-- **A freeze is a part of the signed head.** Each host keeps the last one that it saw on its own disk, so a writer of the
+- **A freeze is a part of the signed head.** Each host keeps the last one that it saw on its own disk, with the serial
+  of its head, so a writer of the
   channel lifts none. He can still keep a new freeze from a host by holding that host on the head ahead of it, for the
   72 hours of that head. A host that runs an earlier build which reads no head knows no freeze: it takes what
   `latest.json` names, and the publisher changes that only where no freeze covers the kit.

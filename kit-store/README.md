@@ -112,6 +112,7 @@ or a `leave`.
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
 `after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
 anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.
+A host that reports a fault in `joins` holds the stage until the record of that join reads again.
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
 
@@ -138,6 +139,8 @@ keeps an older head from that host.
 
 One release can go through the hosts of several channels. Each of these commands takes their files as one word,
 with a comma between them, and a stage names hosts of any of them. A channel without a head works without stages.
+Where an `advance` or a `stop` reaches some of the channels alone, the next `advance` brings the others to the same
+end.
 An earlier build of the store reads no head. It takes each release behind its last stage, and it counts for no `*`. A
 build that reads a head and knows no freeze refuses a frozen head whole, so it takes nothing of any kit, and no way
 back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
@@ -169,7 +172,7 @@ A file that the campaign has changed since that copy then stays and counts as it
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
-this by itself. A revision passes the same checks as a release, and
+this by itself. A revision passes the checks that the join names and those that the tree in use has a test for, and
 the campaign stays on the last good one where it fails them.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
