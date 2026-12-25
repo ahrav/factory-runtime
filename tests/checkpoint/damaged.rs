@@ -15,7 +15,8 @@
 //! version or none, and the base's `resume` takes a set that is behind. Two cases more hold the
 //! looks to the worker's: each state of the two files that the laying and the take accept is
 //! taken, and a whole instruction of an attempt as each release laid it is taken. One case holds
-//! an attempt's directory that the carry brought with no instruction to the same refusal.
+//! an attempt's directory that the carry brought with no instruction to the same refusal, and one
+//! holds the pass over another duty's file ahead of the line of a file that is not whole.
 
 use super::*;
 use factory_runtime::update::{
@@ -543,4 +544,52 @@ fn a_resume_refuses_an_attempts_directory_that_the_carry_brought_with_no_instruc
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An attempt's instruction that is not whole can be another duty's: on a directory that folds
+/// case, `Form-1` lays its attempts at the paths of `form-1`, and the scan passes over a file
+/// whose item `- request: ` names another id. That pass stands ahead of the line of a file that
+/// is not whole, and in such a file the item counts where a line feed ends its line. So the
+/// install's instruction of `Form-1` under version 2, at the path of this duty's attempt, is
+/// passed over whole and cut at each byte behind that line feed, and gives the line cut at each
+/// byte ahead of it, where the item does not read: each cut inside the id, which is an id of its
+/// own, is among them. The file is made as the case of `checkpoint/resume.rs` on a file that
+/// names another request makes it, with no directory that folds case. This duty's own
+/// instruction, which names this id wherever its item reads, is held to the line at each cut by
+/// the two cases that cut an attempt's instruction above. Rejects a scan that holds a file to
+/// its form ahead of the pass, which refuses a set beside another duty's short file, and one
+/// that reads the item from a line that no line feed ends, which takes `- request: Form` for
+/// another duty's.
+#[test]
+fn a_resume_passes_over_another_dutys_short_instruction_where_its_item_still_reads() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
+    let (request, _) = asked(&set);
+    let item = "- request: Form-1\n";
+    let whole = install_instruction(&request, 2).replace("- request: form-1\n", item);
+    let reads = whole.find(item).expect("the item stands in the text") + item.len();
+    let named = format!(
+        "factory-runtime: {}: ",
+        place.path().join(ATTEMPT).display()
+    );
+    let mut wrong = Vec::new();
+    for length in (0..=whole.len()).rev() {
+        resume::lay_bytes_at(&place, ATTEMPT, &whole.as_bytes()[..length]);
+        let output = resume::resume(set.path());
+        let held = match end(&output) {
+            Some(Ok(_)) => length >= reads,
+            Some(Err(line)) => length < reads && line.starts_with(&named),
+            None => false,
+        };
+        if !held {
+            let cut = format!("cut to {length} of {} bytes", whole.len());
+            wrong.push(format!("{cut}: {output:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} cuts:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
