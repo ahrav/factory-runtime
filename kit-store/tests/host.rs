@@ -7908,3 +7908,98 @@ fn a_kit_with_the_name_of_a_place_of_the_channel_is_refused_and_stops_a_change_o
     }
     host.ok(&["rotate", &place, &key, &next]);
 }
+
+/// Release 1 stands with the campaign's own `a` in it, and release 2 is on trial with that change carried into it.
+fn carried_into_a_trial() -> (Whole, String) {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.host.config(0, 0);
+    // A second host with the kit keeps the release from being the last stage of the one host.
+    let report =
+        json!({"host": "other", "at": ago(0), "head": 1, "frozen": null, "kits": ["camp"]});
+    let place = whole.host.dir.join("channel/hosts/other.json");
+    fs::write(place, report.to_string()).unwrap();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let tree = whole.host.dir.join("carried");
+    script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "1"), ("b", "2"), ("c", "1")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    let tree = tree.to_str().unwrap().to_owned();
+    let words = ["ship", "camp", "v1", &tree, "reads"];
+    whole.publish(&[&words[..], &["--stages", "made-host / *"]].concat());
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 2 in this"), "{said}");
+    (whole, tree)
+}
+
+#[test]
+fn a_stop_of_a_widened_trial_keeps_the_last_tree_that_stood_and_the_campaigns_changes() {
+    let (whole, tree) = carried_into_a_trial();
+    // The campaign makes one change and takes another back while the first trial runs, and one more in the second.
+    fs::write(whole.at("c"), "mine too").unwrap();
+    whole.revise();
+    fs::write(whole.at("a"), "1").unwrap();
+    whole.revise();
+    let words = ["ship", "camp", "v1", &tree, "reads", "--urgent", "a rush"];
+    let said = whole.publish(&words);
+    assert!(said.contains("release 3 on trial at *"), "{said}");
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 3 in this"), "{said}");
+    let all = || ["a", "b", "c", "LEAD.md"].map(|path| whole.read(path));
+    assert_eq!(all(), ["1", "2", "mine too", "read this\n"]);
+    fs::write(whole.at("LEAD.md"), "read mine\n").unwrap();
+    whole.revise();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(all(), ["1", "1", "mine too", "read mine\n"], "{said}");
+    // The way back is a tree to go back to, with what the campaign changed behind it.
+    fs::write(whole.at("c"), "mine again").unwrap();
+    whole.revise();
+    let words = [
+        "ship",
+        "camp",
+        "v1",
+        &tree,
+        "reads",
+        "--urgent",
+        "once more",
+    ];
+    whole.publish(&words);
+    let said = whole.host.pass();
+    assert_eq!(all(), ["1", "2", "mine again", "read mine\n"], "{said}");
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(all(), ["1", "1", "mine again", "read mine\n"], "{said}");
+}
+
+#[test]
+fn a_stop_of_a_trial_that_took_the_place_of_another_brings_back_no_file_of_either() {
+    let (whole, _) = carried_into_a_trial();
+    let next = whole.host.dir.join("next-tree");
+    script(&next.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+    script(&next.join("ops/tick"), TICK);
+    for (path, body) in [
+        ("LEAD.md", "read three\n"),
+        ("a", "1"),
+        ("b", "3"),
+        ("c", "1"),
+    ] {
+        fs::write(next.join(path), body).unwrap();
+    }
+    let next = next.to_str().unwrap();
+    whole.publish(&["ship", "camp", "v1", next, "reads", "--urgent", "a rush"]);
+    let all = || ["a", "b", "c", "LEAD.md"].map(|path| whole.read(path));
+    let said = whole.host.pass();
+    assert_eq!(all(), ["mine", "3", "1", "read three\n"], "{said}");
+    fs::write(whole.at("c"), "mine too").unwrap();
+    whole.revise();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(all(), ["mine", "1", "mine too", "read this\n"], "{said}");
+}

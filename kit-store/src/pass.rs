@@ -5,7 +5,7 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::head::{self, Force, Frozen};
+use crate::head::{self, Force, Frozen, Row};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
 use crate::rotate;
@@ -67,7 +67,7 @@ pub struct State {
     /// What each join ran ahead of the release on trial, by its digest. A stop brings that tree back.
     #[serde(default)]
     pub before: BTreeMap<String, String>,
-    /// For each join on trial, `ran` records the release number and the digest of the tree the join ran.
+    /// For each join on trial, `ran` records the release number and the digest of the tree that the trial began with.
     #[serde(default)]
     pub ran: BTreeMap<String, (u64, String)>,
     /// What this host saw of each release on trial.
@@ -308,8 +308,7 @@ fn wanted(
         .numbered(&join.kit, &want.release, &top.scratch())?;
     if let (None, Some((generation, digest))) = (want.back, in_use(top, join)?) {
         // A release on trial that gives way to this one is nothing to go back to.
-        let own = generation % STEP != 0;
-        if own || row.stood(generation / STEP) {
+        if approved(top, join, row, generation)? {
             state.before.insert(part, digest);
         }
     }
@@ -317,6 +316,14 @@ fn wanted(
         parcel,
         stopped: want.back,
     }))
+}
+
+/// `approved` accepts a base release that stood or that the last stop on this host led to.
+fn approved(top: &Top, join: &Join, row: &Row, generation: u64) -> Res<bool> {
+    let base = base_of(top, &key_of(join), generation)?;
+    let back = top.checks(&join.campaign, &join.kit).join("back");
+    let back: Option<u64> = files::optional(&back)?;
+    Ok(row.stood(base) || back.is_some_and(|back| back / STEP == base))
 }
 
 // A release that leaves out a campaign's own revision would take its repairs away, so it enters only
@@ -440,7 +447,17 @@ fn take(
         files::save(&top.at("state.json"), state)?;
     }
     if stopped.is_none() && state.before.contains_key(&part) {
-        let ran = (release, description.digest.clone());
+        let mut ran = (release, description.digest.clone());
+        if let (Some((last, began)), Some((generation, digest))) =
+            (state.ran.get(&part), in_use(top, join)?)
+        {
+            // A continuing trial keeps its original baseline even when the release number changes.
+            let base = base_of(top, &key_of(join), generation)?;
+            let same = digest == ran.1 && state.before.get(&part) != Some(&digest);
+            if same && [base, release].contains(last) {
+                ran.1.clone_from(began);
+            }
+        }
         state.ran.insert(part, ran);
         // Saving here preserves `before` and `ran` if the pass is killed during the checks.
         files::save(&top.at("state.json"), state)?;
