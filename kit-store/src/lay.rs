@@ -3,7 +3,8 @@
 //! are never touched. A file that the campaign has changed stays as it is; a release that changes the
 //! same file waits, and the campaign keeps every file of the last one. A directory with no file in it,
 //! at a name where a release lays a file, gives way, whoever made it, and comes back where the lay
-//! goes back. A directory that holds a file or a link does not give way, and the release is refused.
+//! goes back. A file or a link that has taken its place by then stays, and the directory is not made
+//! again. A directory that holds a file or a link does not give way, and the release is refused.
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
