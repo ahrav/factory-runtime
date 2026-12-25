@@ -4,6 +4,7 @@ mod attach;
 mod channel;
 mod check;
 mod deployment;
+mod diff;
 mod durable;
 mod files;
 mod head;

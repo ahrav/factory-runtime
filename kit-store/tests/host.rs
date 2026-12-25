@@ -6009,16 +6009,33 @@ fn a_host_follows_a_change_of_the_key_with_a_field_of_a_later_build() {
     assert_eq!(config["channel"]["key"], new);
 }
 
-/// The campaign waits to lay a release until `go` exists in the host directory.
+/// The campaign waits to lay a release until `go` exists in the host directory and writes patches under `notes/`.
 fn driven() -> Whole {
     let whole = Whole::new();
+    // At umask 077 the campaign's own files would count as closed.
+    whole.close("LEAD.md", 0o644);
     let go = whole.host.path("go");
     let ready = format!("[ -e {go} ] || {{ echo the driver has given no word; exit 1; }}");
     whole.test("ready", &ready);
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
     whole
 }
 
 impl Whole {
+    fn patch(&self, name: &str) -> String {
+        let path = self.host.dir.join(format!("notes/whole.camp.{name}.patch"));
+        fs::read_to_string(path).unwrap_or_else(|_| "absent".into())
+    }
+
+    fn ship_made(&self, tree: &str) -> String {
+        let tree = self.host.dir.join(tree);
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        self.host.mark(&tree.join(".kit"));
+        self.ship_tree(&tree, &[]);
+        let latest = body(&self.host.dir.join("channel/camp/latest.json"));
+        latest["release"]["digest"].as_str().unwrap().to_owned()
+    }
+
     fn go(&self) -> String {
         fs::write(self.host.dir.join("go"), "").unwrap();
         let said = self.host.pass();
@@ -6581,6 +6598,264 @@ fn a_record_of_a_lay_that_does_not_read_lets_the_cleanup_remove_nothing_there() 
     fs::write(&record, kept).unwrap();
     let said = whole.host.pass();
     assert!(tree.is_dir() && !said.contains("removes nothing"), "{said}");
+}
+
+#[test]
+fn the_patch_of_a_release_that_waits_brings_the_laid_text_to_it() {
+    let whole = driven();
+    let made = |name: &str, files: &[(&str, &[u8])]| {
+        for (path, text) in files {
+            let path = whole.host.dir.join(name).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    };
+    let (old, new) = (b"\x7fELF\0one".as_slice(), b"\x7fELF\0two".as_slice());
+    let lead = b"read this\n".as_slice();
+    made(
+        "one",
+        &[
+            ("LEAD.md", lead),
+            ("a page", b"1\n2\n3"),
+            ("gone", b"1\n"),
+            ("same", b"1\n"),
+            ("bin/built", old),
+        ],
+    );
+    script(&whole.host.dir.join("one/ops/tick"), TICK);
+    let first = whole.ship_made("one");
+    let said = whole.go();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    assert!(!whole.host.dir.join("notes").exists());
+    made(
+        "two",
+        &[
+            ("LEAD.md", b"read two\n"),
+            ("a page", b"1\n2\n4\n"),
+            ("same", b"1\n"),
+            ("new/page", b"new\n"),
+            ("new/empty", b""),
+            ("bin/built", new),
+            (".kit/built.tsv", b"a row\n"),
+        ],
+    );
+    script(&whole.host.dir.join("two/ops/tick"), "echo tick two");
+    script(&whole.host.dir.join("two/ops/more"), "echo more");
+    let second = whole.ship_made("two");
+    let said = whole.host.pass();
+    let at = whole.host.path("notes/whole.camp.release-2.patch");
+    let words = format!("the driver has given no word. What it changes stands in {at}");
+    assert!(said.contains(&words), "{said}");
+    let patch = whole.patch("release-2");
+    let (from, to) = (&first[..12], &second[..12]);
+    let head = format!("# camp of whole: from release 1 ({from}) to release 2 ({to}), written ");
+    assert!(patch.starts_with(&head), "{patch}");
+    let sums = [old, new].map(|bytes| sum_of(std::str::from_utf8(bytes).unwrap()));
+    let line = |line: String| assert!(patch.lines().any(|l| l == line), "{line}: {patch}");
+    line(format!("# bin/built: from {} to {}", sums[0], sums[1]));
+    line("# new/empty: new, an empty file".into());
+    line("# ops/more: a program from this release on".into());
+    line("# the store alone keeps .kit/built.tsv".into());
+    line("+a row".into());
+    assert!(!patch.contains("same") && !patch.contains('\0'), "{patch}");
+    let mode = |path: &str| {
+        let seen = fs::metadata(whole.host.dir.join(path)).unwrap();
+        seen.permissions().mode() & 0o777
+    };
+    assert_eq!((mode("notes"), mode(&at)), (0o755, 0o644));
+    let out = Command::new("patch")
+        .args(["-p1", "-s", "-i", &at])
+        .current_dir(whole.host.dir.join("one"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    for path in [
+        "LEAD.md", "a page", "new/page", "ops/tick", "ops/more", "gone",
+    ] {
+        let [one, two] =
+            ["one", "two"].map(|tree| fs::read(whole.host.dir.join(tree).join(path)).ok());
+        assert_eq!(one, two, "{path}");
+    }
+    fs::write(&at, "read by the driver").unwrap();
+    assert!(whole.host.pass().contains(&words));
+    assert_eq!(whole.patch("release-2"), "read by the driver");
+    let said = whole.go();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    assert!(!said.contains("What it changes"), "{said}");
+    assert_eq!(whole.patch("release-2"), "read by the driver");
+}
+
+/// The campaign's test behind a lay writes the notice: the number of the release and the patch, whole.
+#[test]
+fn a_notice_behind_a_lay_can_show_the_changed_words() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let notes = whole.host.dir.join("notes");
+    whole.test("ready", "echo \"${DIFF-none}\" > ../asked");
+    let body = "echo \"$GENERATION ${DIFF-none}\" > ../notice; [ -z \"${DIFF-}\" ] || cat \"$DIFF\" >> ../notice";
+    whole.test("after", body);
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
+    let told = |name: &str| fs::read_to_string(whole.host.dir.join(name)).unwrap();
+    let page = |word: &str| {
+        let lines = (1..700).map(|n| format!("line {n}\n"));
+        lines.collect::<String>().replace("line 350\n", word)
+    };
+    whole.ship(&[lead, tick, ("page", &page("the old words\n"))]);
+    assert!(!whole.host.pass().contains("the patch of"));
+    assert_eq!([told("notice"), told("asked")], ["1000 none\n", "none\n"]);
+    assert!(!notes.exists());
+    whole.ship(&[lead, tick, ("page", &page("the new words\n"))]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    let at = whole.host.path("notes/whole.camp.release-2.patch");
+    let notice = told("notice");
+    assert!(notice.starts_with(&format!("2000 {at}\n")), "{notice}");
+    assert_eq!(told("asked"), format!("{at}\n"));
+    assert!(
+        notice.contains("-the old words\n+the new words\n") && notice.lines().count() < 15,
+        "{notice}"
+    );
+    // The campaign's own revision of that release changes nothing in its directory.
+    fs::write(whole.at("LEAD.md"), "mine\n").unwrap();
+    whole.revise();
+    assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
+    fs::remove_dir_all(&notes).unwrap();
+    fs::write(&notes, "").unwrap();
+    let revision = whole.revision();
+    let next = [("LEAD.md", "mine\n"), tick, ("page", "3\n")];
+    whole.ship_on(&next, &[&revision]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3") && said.contains("the patch of release 3: "),
+        "{said}"
+    );
+    assert_eq!([told("notice"), whole.read("page")], ["3000 none\n", "3\n"]);
+    assert!(!whole.host.pass().contains("the patch of"));
+}
+
+#[test]
+fn a_patch_holds_no_text_that_the_campaign_closed_and_no_name_that_its_release_leaves_out() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    fs::write(whole.at("early"), "early 1").unwrap();
+    whole.close("early", 0o600);
+    whole.ship(&[lead, tick, ("early", "early 1"), ("late", "late 1")]);
+    whole.go();
+    whole.close("late", 0o640);
+    fs::write(whole.at("a-private-name"), "mine").unwrap();
+    whole.ship(&[
+        ("LEAD.md", "read two\n"),
+        tick,
+        ("early", "early 2"),
+        ("late", "late 2"),
+        ("a-private-name", "theirs"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("What it changes stands in"), "{said}");
+    let patch = whole.patch("release-2");
+    assert!(patch.contains("+read two"), "{patch}");
+    for hidden in [
+        "early 1",
+        "early 2",
+        "late 1",
+        "late 2",
+        "a-private-name",
+        "theirs",
+    ] {
+        assert!(!patch.contains(hidden), "{hidden}: {patch}");
+    }
+    for name in ["early", "late"] {
+        let line = format!("# {name}: closed by the campaign, so no text of it\n");
+        assert!(patch.contains(&line), "{patch}");
+    }
+    assert!(patch.contains("# 1 more: "), "{patch}");
+}
+
+#[test]
+fn a_release_that_waits_for_its_publisher_has_a_patch_against_the_campaigns_revision() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1\n"), ("b", "1\n")]);
+    whole.go();
+    fs::write(whole.at("a"), "mine\n").unwrap();
+    fs::write(whole.host.dir.join("go"), "").unwrap();
+    whole.revise();
+    let notes = whole.host.dir.join("notes");
+    fs::write(&notes, "").unwrap();
+    whole.ship(&[lead, tick, ("a", "2\n"), ("b", "2\n")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed a"), "{said}");
+    assert!(said.contains("the patch of release 2: "), "{said}");
+    fs::remove_file(notes).unwrap();
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        let at = whole.host.path("notes/whole.camp.release-2.patch");
+        let words = format!("both changed a. What it changes stands in {at}");
+        assert!(said.contains(&words) && !said.contains("fault"), "{said}");
+    }
+    let patch = whole.patch("release-2");
+    assert!(patch.contains("from release 1 in this campaign's own revision 1 ("));
+    assert!(
+        patch.contains("-mine\n+2\n") && patch.contains("-1\n+2\n"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn a_release_whose_file_the_campaign_changed_too_waits_with_a_patch_and_the_laid_tree_stays() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", n)]);
+    ship("1\n");
+    whole.host.pass();
+    whole.host.config(0, 0);
+    fs::write(whole.at("a"), "mine\n").unwrap();
+    for n in ["2\n", "3\n", "4\n"] {
+        ship(n);
+        let said = whole.host.pass();
+        assert!(!said.contains("What it changes"), "{said}");
+    }
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("both changed a. What it changes stands in"),
+        "{said}"
+    );
+    let patch = whole.patch("release-4");
+    assert!(
+        patch.contains("from release 1 (") && patch.contains("-1\n+4\n"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn the_status_names_what_the_store_keeps_of_a_release() {
+    let whole = driven();
+    let words = "No lay takes what lies below .kit/";
+    let ship = |files: &[(&str, &str)]| {
+        let tree = whole.host.dir.join(format!("tree-{}", files.len()));
+        for (path, text) in files {
+            fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+            fs::write(tree.join(path), text).unwrap();
+        }
+        script(&tree.join("ops/tick"), TICK);
+        whole.ship_tree(&tree, &[]);
+    };
+    script(&whole.host.dir.join("reads"), "test -s \"$TREE/LEAD.md\"");
+    whole.renew(&[("checks", json!({"reads": "reads"}))]);
+    let lead = ("LEAD.md", "read this\n");
+    ship(&[lead, (".kit/as-stands", "whole\n")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 1") && !said.contains(words),
+        "{said}"
+    );
+    ship(&[lead, (".kit/built.tsv", "a row"), ("a", "1")]);
+    for said in [whole.host.pass(), whole.go()] {
+        let line = format!("whole: the store alone keeps .kit/built.tsv of release 2. {words}");
+        assert!(said.lines().any(|l| l == line), "{said}");
+    }
+    assert_eq!(whole.read(".kit/built.tsv"), "absent");
 }
 
 impl Whole {

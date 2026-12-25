@@ -5,7 +5,7 @@ last release that passed its checks, and starts its own copy of a program where 
 give one. No person and no agent takes part in an ordinary update.
 
 One store serves one host. It runs as a timer of the login's service manager and needs no server.
-The host needs `aws` for an S3 channel, `tar` and `zstd`.
+The host needs `aws` for an S3 channel, `tar` and `zstd`, and `diff` where a join names `diff`.
 
 ## Set up a host
 
@@ -63,6 +63,7 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
+| `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
@@ -337,11 +338,33 @@ A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. I
 at once. The logs of the last five tries stand in the join's store. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
 
+### What a release changes
+
+Where the join names `diff`, the store writes one patch there for each release, `CAMPAIGN.KIT.release-N.patch` at mode 0644.
+It writes it ahead of the lay. `ready` and `after` get its path in `DIFF`, so a notice of `after` can show the changed words
+and not the names alone. A release can also wait: where `ready` fails, where the campaign changed a file that the release changes
+too, or where it does not name the campaign's own revision. `status` then names the patch, and a longer wait writes no second
+one. The patch stays behind the lay, and the campaign may delete it. A patch that cannot be written is a fault in `status`
+and holds up no lay; `DIFF` is then not set.
+
+- The first release has none, since no release stood before it. A revision that the campaign made of the release that it
+  holds has none either.
+- It goes from the release that the campaign's directory holds, or from the campaign's revision, to the one that comes.
+  `patch -p1` over the text files of the first gives those of the second.
+- A file that is no text, such as a built program, has one line with its two digests.
+- A file that the campaign closed to others has its name and no text. That covers each file that its login made at umask 077.
+- Where the campaign has an entry of a name that its release leaves out, the patch counts it and does not name it.
+- The store reads its own copies of the two releases. It opens no file of the campaign for this.
+
+Files below `.kit/` are for the store: no lay takes them. `status` names those of the last release that passed, all but
+`.kit/as-stands`.
+
 ## Cleanup
 
 Each pass removes the releases that nothing needs. A release stays while one of these holds:
 
-- a record names it: the release in use, the one before it, the target or the last one delivered;
+- a record names it: the release in use, the one before it, the target, the last one delivered, or the one that the
+  campaign's directory holds;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.

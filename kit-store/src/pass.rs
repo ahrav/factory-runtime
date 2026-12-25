@@ -5,6 +5,7 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
+use crate::diff::{self, Side};
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
@@ -280,8 +281,16 @@ fn furnish(
     let store = top.store(&join.campaign, &join.kit);
     deployment::repair(&store, &key).at("the release in use")?;
     let own = own(top, join, held.generation, generation);
-    let laid = lay::lay(top, join, tree, generation, digest, own).unwrap_or_else(Lay::Fails);
-    lay::refuse(top, join, generation, &laid)?;
+    let shown = match own {
+        Own::No => show(top, join, &held, (generation, digest), tree),
+        _ => Ok(None),
+    };
+    // The patch is for readers, so a fault of it holds up no lay.
+    let (diff, shown) = shown.map_or_else(|why| (None, Err(why)), |file| (file, Ok(())));
+    let diff = diff.as_deref();
+    let laid = lay::lay(top, join, tree, generation, digest, own, diff);
+    let laid = laid.unwrap_or_else(Lay::Fails);
+    lay::refuse(top, join, generation, &laid, diff)?;
     match laid {
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
@@ -291,10 +300,10 @@ fn furnish(
                     named(generation),
                     refusal.since
                 )),
-                None => Ok(()),
+                None => shown,
             }
         }
-        _ => Ok(()),
+        _ => shown,
     }
 }
 
@@ -344,6 +353,39 @@ pub fn named(generation: u64) -> String {
             format!("release {release} in this campaign's own revision {revision}")
         }
     }
+}
+
+/// Writes the patch from what the directory holds to the release in TREE and gives its path. A release that was held back
+/// ahead of this pass keeps the patch of that time. None: the join names no `diff`, or the directory holds no release or
+/// this very tree.
+fn show(
+    top: &Top,
+    join: &Join,
+    held: &lay::Record,
+    (generation, digest): (u64, &str),
+    tree: &Path,
+) -> Res<Option<String>> {
+    if join.diff.is_none() || held.digest.is_empty() || held.digest == digest {
+        return Ok(None);
+    }
+    let refusal = held.refusal.as_ref();
+    let refusal = refusal.filter(|r| r.generation == generation && r.at >= join.since);
+    if let Some(file) = refusal.and_then(|r| r.diff.clone()) {
+        return Ok(Some(file));
+    }
+    let store = top.store(&join.campaign, &join.kit);
+    let wrong = || format!("the patch of {}", named(generation));
+    let from = Side {
+        generation: held.generation,
+        digest: &held.digest,
+        tree: &whole(&store, &join.kit, &held.digest).at(wrong())?,
+    };
+    let to = Side {
+        generation,
+        digest,
+        tree,
+    };
+    diff::write(top, join, &from, &to).at(wrong()).map(Some)
 }
 
 type Newest = BTreeMap<String, Res<Option<Parcel>>>;
@@ -511,14 +553,14 @@ fn take(
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
             let by = (&parcel.archive, &digest, &parcel.holds, &join.renewed, laid);
-            let look = serde_json::to_string(&by).at("the last judgement")?;
+            let look = serde_json::to_string(&(by, &join.diff)).at("the last judgement")?;
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
                     return Ok(());
                 }
             }
-            own = Some((digest, look));
+            own = Some((generation, digest, look));
         }
     }
     let arrived = |parcel: &Parcel| {
@@ -546,7 +588,7 @@ fn take(
     };
     let mut description = parcel.release.clone();
     description.generation = release * STEP;
-    if let Some((digest, look)) = own {
+    if let Some((generation, digest, look)) = own {
         let merged = match stopped {
             None => carried(top, join, &parcel, &tree, &digest)?,
             // What the campaign changed since the stopped release stays.
@@ -567,10 +609,29 @@ fn take(
         joined |= merged == Ok(true);
         if let Err(why) = merged {
             let short = &digest[..digest.len().min(12)];
-            let why = format!(
+            let mut why = format!(
                 "Release {release} waits: it does not state that it holds this campaign's own \
                  revision {short}, {why}"
             );
+            if join.diff.is_some() {
+                let from = Side {
+                    generation,
+                    digest: &digest,
+                    tree: &whole(&store, &join.kit, &digest)?,
+                };
+                let to = Side {
+                    generation: description.generation,
+                    digest: &description.digest,
+                    tree: &tree,
+                };
+                match diff::write(top, join, &from, &to) {
+                    Ok(file) => why += &format!(". What it changes stands in {file}"),
+                    Err(fault) => {
+                        state.held.insert(part, why);
+                        return Err(format!("the patch of release {release}: {fault}"));
+                    }
+                }
+            }
             state.judged.insert(part.clone(), (look, why.clone()));
             state.held.insert(part, why);
             return Ok(());
@@ -1284,6 +1345,21 @@ fn times(attempts: u32) -> String {
     }
 }
 
+fn unlaid(top: &Top, join: &Join) -> Option<String> {
+    join.tree.as_ref()?;
+    let (generation, digest) = in_use(top, join).ok()??;
+    let store = top.store(&join.campaign, &join.kit);
+    let names = lay::unlaid(&store.join("releases").join(digest)).ok()?;
+    (!names.is_empty()).then(|| {
+        format!(
+            "{}: the store alone keeps {} of {}. No lay takes what lies below .kit/",
+            join.campaign,
+            lay::list(&names),
+            named(generation)
+        )
+    })
+}
+
 /// The host's state as data, with one sentence for each campaign and each fault.
 pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let config = top.config()?;
@@ -1356,6 +1432,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         if let Some(said) = laid.join.as_ref().and_then(|j| lay::sentence(top, j)) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
             lines.push(format!("{campaign}: {said}"));
+        }
+        if let Some(said) = laid.join.as_ref().and_then(|j| unlaid(top, j)) {
+            lines.push(said);
         }
         for why in obstacles(laid) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);

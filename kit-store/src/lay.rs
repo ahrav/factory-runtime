@@ -36,7 +36,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// What the release brings for the store itself. It is not laid.
-const META: &str = ".kit/";
+pub const META: &str = ".kit/";
 /// A release whose file of this name holds a campaign's name is that campaign's own directory as the
 /// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
@@ -51,7 +51,7 @@ const LAST: u64 = 16 * 1024;
 
 /// A file's SHA-256 and whether it is a program.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub struct Entry(String, bool);
+pub struct Entry(pub String, pub bool);
 
 /// The sum of a file that the campaign closed to others behind its lay. The store does not open it.
 const CLOSED: &str = "closed";
@@ -79,6 +79,9 @@ pub struct Refusal {
     /// The campaign changed the same file. The publisher joins the two, and the release has no fault.
     #[serde(default)]
     pub both: bool,
+    /// The patch of this release, where the join names a place for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
 }
 
 /// How a lay ended.
@@ -705,6 +708,7 @@ fn ask(
     script: &Path,
     dir: &Path,
     (tree, generation, since): (&Path, u64, &str),
+    diff: Option<&str>,
     scratch: &Path,
     limit: Duration,
 ) -> Res<Result<String, String>> {
@@ -719,6 +723,7 @@ fn ask(
         .env("GENERATION", generation.to_string())
         .env("TREE", tree)
         .env("SINCE", since)
+        .envs(diff.map(|file| ("DIFF", file)))
         .env("TMPDIR", &own)
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
@@ -833,6 +838,7 @@ pub fn lay(
     generation: u64,
     digest: &str,
     own: Own,
+    diff: Option<&str>,
 ) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
@@ -963,7 +969,14 @@ pub fn lay(
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
-        if let Err(why) = ask(&ready, dir, (tree, generation, ""), &top.scratch(), READY)? {
+        if let Err(why) = ask(
+            &ready,
+            dir,
+            (tree, generation, ""),
+            diff,
+            &top.scratch(),
+            READY,
+        )? {
             return Ok(Lay::Waits(why));
         }
     }
@@ -1023,7 +1036,14 @@ pub fn lay(
         settle(dir, &steps)?;
         if join.after.is_some() && !steps.is_empty() {
             let after = checks.join("after");
-            if let Err(why) = ask(&after, dir, (tree, generation, ""), &top.scratch(), AFTER)? {
+            if let Err(why) = ask(
+                &after,
+                dir,
+                (tree, generation, ""),
+                diff,
+                &top.scratch(),
+                AFTER,
+            )? {
                 return Err(format!(
                     "the campaign's test behind the lay ended with {why}"
                 ));
@@ -1274,7 +1294,7 @@ pub fn carry(
     }
     if join.renew.is_some() {
         let renew = top.checks(&join.campaign, &join.kit).join("renew");
-        if let Err(why) = ask(&renew, tree, (now, 0, ""), &top.scratch(), AFTER)? {
+        if let Err(why) = ask(&renew, tree, (now, 0, ""), None, &top.scratch(), AFTER)? {
             return Err(format!("the campaign's `renew` ended with {why}"));
         }
     }
@@ -1293,7 +1313,45 @@ pub fn used(
     let used = top.checks(&join.campaign, &join.kit).join("used");
     let scratch = top.scratch();
     let dir = join.tree.as_deref().unwrap_or(&scratch);
-    ask(&used, dir, (tree, generation, since), &scratch, READY)
+    ask(&used, dir, (tree, generation, since), None, &scratch, READY)
+}
+
+pub enum Shown {
+    Text,
+    Name,
+    Count,
+}
+
+/// `held` indicates whether the campaign's release contains `path`.
+pub fn shown(dir: &Path, path: &str, held: bool) -> Shown {
+    let open = match dir.join(path).symlink_metadata() {
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        Ok(seen) => held && !(seen.is_file() && closed(seen.permissions().mode())),
+    };
+    match (open, held) {
+        (true, _) => Shown::Text,
+        (_, true) => Shown::Name,
+        _ => Shown::Count,
+    }
+}
+
+pub fn unlaid(tree: &Path) -> Res<Vec<String>> {
+    let mut names: Vec<_> = kit(tree)?.into_keys().collect();
+    names.retain(|name| name != AS_STANDS);
+    Ok(names)
+}
+
+pub fn hand(from: &Path, place: &Path, name: &str) -> Res<()> {
+    let (above, last) = (place.parent(), place.file_name());
+    let (Some(above), Some(last)) = (above, last.and_then(|last| last.to_str())) else {
+        return Err(format!("{}: unexpected path", place.display()));
+    };
+    let path = format!("{last}/{name}");
+    let new = staged(name, "diff");
+    let spot = Spot::of(above, &path, true).at(place.display())?;
+    let _ = spot.remove(&new);
+    stage(from, &spot, &new, false, None).at(place.display())?;
+    spot.rename(&new, name).at(place.display())
 }
 
 pub fn waive(top: &Top, join: &Join) -> Res<()> {
@@ -1306,7 +1364,7 @@ pub fn waive(top: &Top, join: &Join) -> Res<()> {
 }
 
 /// Notes a lay that did not happen, with its first time and its count.
-pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
+pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&str>) -> Res<()> {
     let (why, waits, both) = match lay {
         Lay::Done => return Ok(()),
         Lay::Waits(why) => (why, true, false),
@@ -1329,6 +1387,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
         why: why.chars().take(2000).collect(),
         waits,
         both,
+        diff: diff.map(str::to_owned),
     });
     files::save(&places.record, &held)
 }
@@ -1430,6 +1489,9 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             refusal.since,
             refusal.why.replace('\n', " | ")
         );
+        if let Some(file) = refusal.diff {
+            said += &format!(". What it changes stands in {file}");
+        }
     }
     match left(&places(top, join)) {
         Ok(left) if left.is_empty() => {}
