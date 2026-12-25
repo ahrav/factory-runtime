@@ -1149,6 +1149,7 @@ fn a_read_that_fails_does_not_read_current() {
     let shallow =
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
+    let partial = "status.sh: git does not say whether this clone is partial\n";
     let missing = "result: missing. It grants no use.";
     let records = format!("{view}:release/evidence/v0.1.0/records.tsv");
     let read = format!("blob {}", world.git(ANYONE, &["rev-parse", &records]));
@@ -1166,6 +1167,7 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+        ("git", "partialclone", "exit 128", 2, None, partial),
         // The view's instant is printed whole ahead of the failure.
         (
             "git",
@@ -1519,6 +1521,8 @@ fn a_shallow_clone_runs_no_check() {
 /// with the remote out of reach, a table that stands at the view reads as `missing`. By hand: no
 /// check runs in one, whether the remote's own key or the older one of the repository names what
 /// promises its objects, one line says why, and the clone gains no object. A full clone reads.
+/// Where one remote's key holds no boolean, git gives none of these keys, and no check runs in the
+/// partial clone or in the full one: one line says that git does not tell.
 #[test]
 fn a_partial_clone_runs_no_check() {
     let world = World::new();
@@ -1535,19 +1539,28 @@ fn a_partial_clone_runs_no_check() {
     let objects = || partial.git(ANYONE, &["count-objects", "-v"]);
     let (held, kinds) = (objects(), ["0.1.0", &world.pin, "local checks"]);
     let due = "status.sh: this clone is partial, and the check reads a full one\n";
+    let untold = "status.sh: git does not say whether this clone is partial\n";
     for (key, value) in [
         ("remote.origin.url", source.as_str()),
+        ("remote.other.promisor", "word"),
+        ("remote.other.promisor", "false"),
         ("extensions.partialclone", "origin"),
         ("remote.origin.promisor", "false"),
         ("remote.origin.url", "none"),
     ] {
+        let due = if value == "word" { untold } else { due };
         partial.git(ANYONE, &["config", key, value]);
         for (output, errors) in partial.runs("", &kinds, 2) {
             assert_eq!((output.as_str(), errors.as_str()), ("", due), "{key}");
         }
         assert_eq!(objects(), held, "{key}: the clone gains no object");
     }
-    clone(&[]).holds("a full clone", &[], &kinds[2..], 0, &world.current());
+    let full = clone(&[]);
+    full.holds("a full clone", &[], &kinds[2..], 0, &world.current());
+    full.git(ANYONE, &["config", "remote.other.promisor", "word"]);
+    for printed in full.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), untold.to_owned()), "a full clone");
+    }
 }
 
 /// A graft gives a commit other parents than its own, and git walks them: with the view grafted to

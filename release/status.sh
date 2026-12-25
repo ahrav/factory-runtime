@@ -82,9 +82,11 @@ true) why "this clone is shallow, and the check reads a full one: git fetch --un
 esac
 # In a partial clone git fetches what it reads and the clone lacks; with no remote in reach, a file
 # that stands at the view would read as missing.
-case $(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) in
+untold='git does not say whether this clone is partial'
+promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
+case $promisor in
 *' true'*) promisor=yes ;;
-*) promisor=$(git config extensions.partialclone 2>/dev/null) ;;
+*) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
 esac
 [ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # A graft of the clone gives a commit other parents, and a landing would be read along them.

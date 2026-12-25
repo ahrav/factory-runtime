@@ -243,7 +243,8 @@ end would read as each file's landing. The check ends at status 2, and
 shallow, and the check ends at status 2 there as well. No check runs in a partial clone either, one
 whose configuration names a remote that promises its objects: git would fetch what the clone lacks and
 write it there, or, with that remote out of reach, a table that stands would read as `missing`. The
-check ends at status 2, and a new clone made with no `--filter` is not partial. It ends at status 2 as
+check ends at status 2, as it does where git cannot read the keys that say so, and a new clone made
+with no `--filter` is not partial. It ends at status 2 as
 well where the clone's grafts file, the
 one that `git rev-parse --git-path info/grafts` names, holds a line: a graft gives a commit other
 parents, and a landing would be read along them.
