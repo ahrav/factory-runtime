@@ -2,8 +2,10 @@
 //! the awaited answer from an installation of the case's own, which is then removed with its
 //! databases, and each resumed on a second one that never saw them; a resume that no worker
 //! answers, behind the request's deadline; a start that the update refuses by the engine's clock;
-//! a duty's deadline that passes over the open install of a resume; and a transfer sent ahead of
-//! the resumed duty's first task and again behind its install. Every expected value
+//! a duty's deadline that passes over the open install of a resume; a transfer sent ahead of
+//! the resumed duty's first task and again behind its install; and two duties whose working
+//! directory a carry damaged between the two installations, the owner's instruction cut short and
+//! the hold of the result's path left empty, whose two cases fail on the base. Every expected value
 //! comes from the checkpoint's files, the target's bytes, the version stored beside it, the
 //! result as its reader reads it and the published rules.
 
@@ -526,4 +528,101 @@ async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_a
         (3, "kai", "transfer"),
     ];
     assert_eq!(versions(&out), owned(&taken));
+}
+
+/// What stands behind the `resume` of a duty whose working directory a carry damaged, by the
+/// commands and the files alone: the resume's status and its two streams, how the update of the
+/// id ended on the second installation, `none` where it holds none, the result file's text, and
+/// the version that the target stores.
+#[derive(Debug)]
+#[allow(dead_code)] // read by the failure's line alone
+struct Carried {
+    status: Option<i32>,
+    printed: String,
+    said: String,
+    update: String,
+    result: Option<String>,
+    stored: Option<String>,
+}
+
+/// Exports the duty `id` at the owner's awaited answer on one installation, removes that
+/// installation, lets `damage` change one file of the duty's working directory as a carry
+/// between two hosts that was cut short leaves it, and resumes the set on a second installation
+/// with a worker; `damage` returns that file. The case holds the resume to a refusal by that
+/// file: status 1 with one line that names it and nothing on the output, no update of the id on
+/// the second installation, no result, and the target at the checkpoint's version.
+async fn resumed_over(id: &'static str, damage: impl FnOnce(&Case) -> PathBuf) {
+    let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
+    let left = Installation::start().await;
+    case.move_to(&left.address).await;
+    let mut duty = exported(case, id).await;
+    drop(left);
+    let file = damage(&duty.case);
+    let fresh = Installation::start().await;
+    duty.case.move_to(&fresh.address).await;
+    duty.case.start_worker();
+    let Duty { case, until, .. } = &duty;
+    let (status, printed, said) = case.resume("resume", *until).await;
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    let update = loop {
+        match handle.describe(WorkflowDescribeOptions::default()).await {
+            Err(_) => break "none".to_owned(),
+            Ok(described) if described.status() != WorkflowExecutionStatus::Running => {
+                break format!("{:?}", described.status());
+            }
+            Ok(_) if Instant::now() >= *until => break "open at the request's deadline".into(),
+            Ok(_) => tokio::time::sleep(POLL).await,
+        }
+    };
+    let carried = Carried {
+        status,
+        update,
+        result: fs::read_to_string(case.path("result.json")).ok(),
+        stored: case.stored(id),
+        printed,
+        said,
+    };
+    let named = format!("factory-runtime: {}: ", file.display());
+    let refused = carried.status == Some(1)
+        && carried.printed.is_empty()
+        && carried.said.starts_with(&named)
+        && carried.said.lines().count() == 1;
+    let untouched = carried.update == "none"
+        && carried.result.is_none()
+        && carried.stored.as_deref() == Some("1\n");
+    assert!(refused && untouched, "{}: {carried:?}", file.display());
+}
+
+/// A duty whose owner's instruction the carry cut to half its length: the set, carried whole,
+/// holds the instruction's copy under its digest, and `resume` refuses by the file at the
+/// instruction's path, with nothing started and the id free. Rejects a resume that starts the
+/// update over that file: it ends at status 0 with `version 2 is installed`, the laying behind
+/// its read fails for good over the file, and the update ends `failed` at `assignment` with the
+/// target at version 2 and the holder never asked.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts; fails on the base"]
+async fn a_resume_refuses_a_duty_whose_instruction_the_carry_cut_short() {
+    resumed_over("cut", |case| {
+        let file = case.path("assignments/ada/cut.md");
+        let whole = fs::read(&file).expect("the owner's instruction stands");
+        fs::write(&file, &whole[..whole.len() / 2]).expect("cut the instruction");
+        file
+    })
+    .await;
+}
+
+/// The same duty with the hold of its result's path left empty by the carry, as a copy that
+/// made the name and wrote no byte leaves it. Rejects a resume that does not look at the hold:
+/// it ends at status 0 with `version 2 is installed`, the laying and the reply each end at once
+/// over the hold, and the engine ends the update with no result and no reply.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts; fails on the base"]
+async fn a_resume_refuses_a_duty_whose_hold_the_carry_left_empty() {
+    resumed_over("unheld", |case| {
+        let file = case.path("holds/result.json");
+        assert_eq!(fs::read(&file).expect("the hold stands"), b"unheld\n");
+        fs::write(&file, "").expect("empty the hold");
+        file
+    })
+    .await;
 }

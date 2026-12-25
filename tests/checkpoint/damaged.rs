@@ -4,6 +4,12 @@
 //! status 1 with one line and nothing on the output, and `resume` reaches no connection. Where a
 //! damage leaves the manifest's words as they were, as its closing line feed cut off does, the
 //! set is whole, and both commands say of it what they say of the whole one.
+//!
+//! Two cases stand marked `#[ignore]`, since they fail on the base: a file of the duty's working
+//! directory that a carry between two hosts cut short, the holder's instruction or the hold of the
+//! result's path, while the set stands whole. `resume` looks at neither and goes on to its
+//! connection; on the stack the update then fails at its first laying, or the engine ends it with
+//! no result (`tests/stack/checkpoint.rs`).
 
 use super::*;
 
@@ -201,4 +207,79 @@ fn a_member_of_another_set_of_the_duty_is_refused_by_next_and_by_resume() {
         wrong.join("\n")
     );
     eprintln!("layings driven: {driven}");
+}
+
+/// `resume` over `set`, whose record names its files in `place`, with the file at `file` there
+/// cut at each byte of `whole` in turn, the whole one laid first and last: with the whole file
+/// the resume goes on to its connection, and each cut that it does not refuse by one line which
+/// names the file.
+fn taken_over_a_cut(place: &TempDir, set: &TempDir, file: &str, whole: &str) -> Vec<String> {
+    let named = format!("factory-runtime: {}: ", place.path().join(file).display());
+    let mut taken = Vec::new();
+    for length in (0..=whole.len()).rev() {
+        resume::lay_at(place, file, &whole[..length]);
+        let output = resume::resume(set.path());
+        let held = match end(&output) {
+            Some(Ok(_)) => length == whole.len(),
+            Some(Err(line)) => length < whole.len() && line.starts_with(&named),
+            None => false,
+        };
+        if !held {
+            let cut = format!("{file} cut to {length} of {} bytes", whole.len());
+            taken.push(format!("{cut}: {output:?}"));
+        }
+    }
+    resume::lay_at(place, file, whole);
+    taken
+}
+
+/// A carry between two hosts that is cut short leaves a file of the duty's working directory
+/// short at its path, while the set, carried whole, holds that file's copy under its digest. The
+/// holder's instruction is such a file: the laying behind a resume takes a file that stands there
+/// for the request's own only where its bytes are an instruction's or a notice's whole, and fails
+/// the update for good over any other, as the case of `checkpoint/resume.rs` on a laying that
+/// fails for good behind a resume holds. So `resume` refuses, ahead of any connection and with
+/// the id free, a set whose holder's instruction stands at its path with other bytes than the
+/// set's copy of it, by one line that names the file, as it refuses an entry at the result's
+/// path. Rejects a resume that holds the copy to its digest and does not look at the file, which
+/// starts the update, raises the version at the target and leaves the update failed at its first
+/// laying.
+#[test]
+#[ignore = "fails on the base: resume looks at no file that the set holds a copy of"]
+fn a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path() {
+    let place = TempDir::new();
+    let files = [ADA_MD, LIN_MD, INSTALLED_MD];
+    let set = resume::placed(&place, &handed(), &files);
+    for (path, _, text) in files {
+        resume::lay_at(&place, path.trim_start_matches("/updates/"), text);
+    }
+    let (path, _, whole) = LIN_MD;
+    let file = path.trim_start_matches("/updates/");
+    let taken = taken_over_a_cut(&place, &set, file, whole);
+    assert!(
+        taken.is_empty(),
+        "{} cuts:\n{}",
+        taken.len(),
+        taken.join("\n")
+    );
+}
+
+/// The hold of the result's path is a second such file: one line, the request's id, which each
+/// laying, application and reply of the resumed update reads, and ends at once over an entry
+/// that is no hold of its request. So `resume` refuses a set over a hold that stands with other
+/// bytes than that line, by one line that names the hold. Rejects a resume that does not look at
+/// the hold, behind which the update is started, installs its version at the target, and is
+/// ended by the engine with no result and no reply.
+#[test]
+#[ignore = "fails on the base: resume does not look at the hold of the result's path"]
+fn a_resume_refuses_a_hold_that_stands_cut_short_at_its_path() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
+    let taken = taken_over_a_cut(&place, &set, "holds/result.json", "form-1\n");
+    assert!(
+        taken.is_empty(),
+        "{} cuts:\n{}",
+        taken.len(),
+        taken.join("\n")
+    );
 }
