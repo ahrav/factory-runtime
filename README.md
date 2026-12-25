@@ -27,9 +27,12 @@ layout, the local process runner, and the local stack with its checks. The secti
 The runtime delivers one update of a target from request through assignment, application, independent
 verification and a reply to the requester. The update ends with a result also where the duty's
 owner, the lead of this update, loses context or stops responding. The duty's deadline bounds the
-holder's answer and no work behind it: where the holder's answer has not counted by then, it hands
-the duty to the successor. The request's deadline fails the update. Each takes effect in a task of
-a running worker.
+holder's answer for as long as it would hand the duty to the successor, and no work behind the
+answer: the task that takes the deadline hands an open assignment to the successor where another
+name holds the duty, and it stops no application that a counted answer started. Part 2 of
+[the contract](docs/contract/v0.md), "The deadlines, the authority version and the answers", says
+when it hands nothing on. The request's deadline fails the update. Each takes effect in a task of a
+running worker.
 
 ### The example's run
 
