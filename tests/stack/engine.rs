@@ -7,7 +7,7 @@
 //! that section, on a duty that passed to its successor, is held the same way to the case that
 //! reads two such duties by its words. The lines that the README gives an operator of many
 //! updates, in item 10 and in "Every open update in one read", are cut from the README as it
-//! stands and run as written, one case for each, on one namespace's updates.
+//! stands and run as written by one of five cases, on one namespace's updates.
 
 use super::allocation::limits;
 use super::*;
@@ -536,7 +536,8 @@ const FAILS: u64 = 16;
 
 /// The updates of one namespace that the README's lines are run on, made by the runtime's own
 /// commands in the case's directory, where each result stands: `kept-1` and `kept-2`, which their
-/// owner answered in time; `passed`, whose owner answered in time while no worker ran, whose duty
+/// owner answered in time; `passed`, whose owner answered in time while no worker ran, by the
+/// library's call and no command, whose duty
 /// passed at its deadline, in the first task of a worker started [`AWAY`] behind it, and which
 /// the successor answered; `failed`, whose duty passed the same way and which nobody answered
 /// up to its request's deadline; and `open`, which a transfer handed to `kai`, whose answer it
@@ -560,9 +561,7 @@ async fn many(open: &str) -> (Case, Instant) {
     for id in ["kept-1", "kept-2"] {
         assert!(case.answer(id, "ada", until).await.success());
     }
-    let to = ["--to", "kai", "--expect", "1"];
-    let moves = [&["transfer", "--request", open], &to[..]].concat();
-    assert!(case.start("transfer", &moves).wait(until).await.success());
+    assert!(case.transfer(open, "kai", 1).wait(until).await.success());
     for request in &mut kept {
         assert!(request.wait(until).await.success());
     }
@@ -572,12 +571,10 @@ async fn many(open: &str) -> (Case, Instant) {
         let request = start(&case, id, PASSES, deadline);
         (id, request)
     });
-    for (id, _) in &ends {
-        case.wait_for(&laid("ada", id), until).await;
-    }
-    let mut worker = case.worker.take().expect("the case's worker");
-    worker.terminate();
-    assert!(worker.wait(until).await.success());
+    // Both updates rest ahead of the stop, so the worker holds no task of theirs at the signal.
+    case.accepted("failed", until).await;
+    super::driver::at_rest(&case, "failed", until).await;
+    super::driver::stop_idle_worker(&mut case, "passed", until).await;
     // The command would wait 15 seconds for a worker's task, past the duty's deadline.
     case.send_answer("passed", "ada", None).await;
     let behind = Duration::from_secs(PASSES) + AWAY;
@@ -623,21 +620,24 @@ fn cut(holds: &str) -> String {
 
 /// Runs `lines` as an operator pastes them: by `sh` in the case's directory, where the results
 /// stand, with the build under test as `factory-runtime` on the `PATH`, the case's namespace and
-/// `http`, the engine's HTTP address of that namespace as item 7 gives it. Returns what they
-/// printed; a status above 0 or a line on the standard error fails the case.
-fn pasted(case: &Case, lines: &str, id: &str) -> String {
+/// `http`, the engine's HTTP address of that namespace as item 7 gives it, with no proxy, and
+/// under `timeout` for what is left up to `until`. Returns what they printed; a status above 0
+/// or a line on the standard error fails the case.
+fn pasted(case: &Case, lines: &str, id: &str, until: Instant) -> String {
     let program = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
     let bin = program.parent().expect("its directory").display();
     let path = format!("{bin}:{}", std::env::var("PATH").expect("a PATH"));
     let http = root() + &UNDER.replace("<namespace>", &case.namespace);
-    let ran = Command::new("sh")
-        .args(["-c", lines])
+    let left = until.saturating_duration_since(Instant::now()).as_secs();
+    let ran = Command::new("timeout")
+        .args([left.max(1).to_string().as_str(), "sh", "-c", lines])
         .current_dir(case.dir.path())
         .env("PATH", path)
         .env("TEMPORAL_NAMESPACE", &case.namespace)
         .envs([("http", http.as_str()), ("id", id)])
+        .envs([("no_proxy", "*"), ("NO_PROXY", "*")])
         .output()
-        .expect("sh runs");
+        .expect("timeout runs sh");
     let said = String::from_utf8_lossy(&ran.stderr);
     assert_eq!((ran.status.code(), &*said), (Some(0), ""), "{lines}");
     String::from_utf8(ran.stdout).expect("UTF-8 text")
@@ -654,12 +654,12 @@ fn pasted(case: &Case, lines: &str, id: &str) -> String {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_sum_to_one() {
     let open = "notices-listed";
-    let (case, _) = many(open).await;
-    let listed = pasted(&case, &cut("assignments/*/*.md"), "");
+    let (case, until) = many(open).await;
+    let listed = pasted(&case, &cut("assignments/*/*.md"), "", until);
     let notices = ["failed", open, "passed"].map(|id| format!("assignments/ada/{id}.md\n"));
     assert_eq!(listed, notices.concat());
     let sum = cut("<files>").replace("<files>", "*.log");
-    assert_eq!(pasted(&case, &sum, ""), "1\n");
+    assert_eq!(pasted(&case, &sum, "", until), "1\n");
 }
 
 /// Item 10's lines for one passed duty, run for `passed`, print the handoff and the owner's
@@ -677,7 +677,7 @@ async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_
 async fn the_lines_of_item_10_print_the_handoff_and_each_answer_against_the_due_moment() {
     let (case, until) = many("due-moment").await;
     let [due, handed, _, took] = passed(&case, "passed", "passed.json", "passed", until).await;
-    let printed = pasted(&case, &cut("answer of $name taken"), "passed");
+    let printed = pasted(&case, &cut("answer of $name taken"), "passed", until);
     let behind = |moment: u128| moment as i128 - due as i128;
     let lines: Vec<&str> = printed.lines().collect();
     let read = [
@@ -726,14 +726,14 @@ async fn the_lines_behind_updates_print_who_is_asked_for_each_open_update() {
     let due = |seconds| rfc3339(accepted + Duration::from_secs(seconds));
     let timers = format!("request {}, duty {}", due(28_800), due(14_400));
     let lines = cut("select(.kind == \"answer\")");
-    let printed = pasted(&case, &lines, "");
+    let printed = pasted(&case, &lines, "", until);
     assert_eq!(printed, format!("{open}\theld\tkai\t2\tkai\t{timers}\n"));
 }
 
 /// With the worker stopped, the lines over the laid files in that section print one file, the
-/// open update's instruction under its holder's name. Rejects lines that read every file of
-/// `assignments`, which print the instructions of the four ended updates as well, and lines
-/// that take the former holder's notice for an instruction.
+/// open update's instruction under its holder's name, with its version. Rejects lines that read
+/// every file of `assignments`, which print the instructions of the four ended updates as well,
+/// and lines that take the former holder's notice for an instruction.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn with_no_worker_the_laid_instruction_of_each_open_update_names_who_is_asked() {
@@ -742,8 +742,9 @@ async fn with_no_worker_the_laid_instruction_of_each_open_update_names_who_is_as
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     assert!(worker.wait(until).await.success());
-    let printed = pasted(&case, &cut(".pending == []"), "");
-    assert_eq!(printed, format!("assignments/kai/{open}.md\n"));
+    let printed = pasted(&case, &cut(".pending == []"), "", until);
+    let file = format!("assignments/kai/{open}.md:- authority: 2\n");
+    assert_eq!(printed, file);
 }
 
 /// Item 10's lines over the engine's list of the ended updates print one line for each of the
@@ -768,7 +769,7 @@ async fn the_lines_over_the_ended_updates_print_how_each_ended_and_what_moved_it
     };
     let lines = cut("--data-urlencode 'query=");
     loop {
-        let printed = pasted(&case, &lines, "");
+        let printed = pasted(&case, &lines, "", until);
         let read = printed.lines().map(|line| line.splitn(3, '\t').collect());
         let mut read: Vec<Vec<&str>> = read.collect();
         read.sort();
@@ -781,7 +782,8 @@ async fn the_lines_over_the_ended_updates_print_how_each_ended_and_what_moved_it
         assert!(Instant::now() < until, "{printed}");
         tokio::time::sleep(POLL).await;
     }
-    let query = "query=WorkflowType=\"TargetUpdate\" AND ExecutionStatus!=\"Running\"";
+    let query = "query=WorkflowType=\"TargetUpdate\" AND ExecutionStatus!=\"Running\" \
+                 AND ExecutionStatus!=\"Paused\"";
     let urlencode = "--data-urlencode";
     let one = ["--get", urlencode, query, urlencode, "pageSize=1"];
     assert!(engine(RUNNING, &case.namespace, "", &one, until)[NEXT].is_string());
