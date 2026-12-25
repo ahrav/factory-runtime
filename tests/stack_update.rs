@@ -35,7 +35,8 @@
 //! behind that deadline.
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline;
 //! its cases of the last task hold that task in their worker's hands for 8 seconds at most, a made
-//! delay, and the first holder's application for 60.
+//! delay, and the first holder's application for 60, and the case of the timers waits until 3
+//! seconds ahead of its duty's deadline and holds that task until 2 seconds behind it.
 //! Those of `stack/carried.rs` bound every wait by 90 seconds from their worker's or client's start,
 //! and its case of an unanswered question two commands by 35 seconds, 5 past the 30 of their calls.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, or a read's look-up or thread

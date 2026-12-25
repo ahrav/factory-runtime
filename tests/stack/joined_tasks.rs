@@ -15,8 +15,10 @@
 //! The cases at the file's end meet an update's last task, the one whose completion ends the run,
 //! by a known point in place of a race: a worker of the case's own waits at the return of the
 //! workflow's function, with that task in its hands, while the end of an application left to run,
-//! an answer or a transfer reaches the server. They hold the first holder's application for 60
-//! seconds at most and that task for 8.
+//! an answer, a transfer, a cancel request or the duty's timers reach the server. They hold the
+//! first holder's application for 60 seconds at most and that task for 8; the case of the timers
+//! lets the update go on to that task 3 seconds ahead of the duty's deadline and holds it until 2
+//! seconds behind it.
 
 use super::record::read_out;
 use super::replay::{failed_tasks, EARLIER};
@@ -553,7 +555,7 @@ enum Meets {
     Transfer,
     /// A cancel request of the run.
     Cancel,
-    /// The duty's deadline, 6 seconds behind the acceptance, at which the owner's timer and the
+    /// The duty's deadline, 12 seconds behind the acceptance, at which the owner's timer and the
     /// one that the transfer started are due: nothing ends a timer that the record stopped naming.
     Timers,
 }
@@ -573,17 +575,21 @@ fn kinds(events: &[HistoryEvent]) -> Vec<EventType> {
 /// the hold, what the read-out's answers were ahead of the read's end, and the transfer that waits.
 async fn the_last_task_meets(id: &'static str, meets: Meets, again: bool) -> Met {
     let hold = Arc::new(Hold::default());
-    let duty = if matches!(meets, Meets::Timers) {
-        6
-    } else {
-        40
-    };
+    let timers = matches!(meets, Meets::Timers);
+    let duty = if timers { 12 } else { 40 };
     let course = Course::start(id, duty, 60, Hands::Held(&hold)).await;
     course.case.dir.write("made-apply.sh", FIRST_HELD);
     let (_, answers) = counted_over_a_read(&course).await;
     let apply = ActivityDefinition::name(&Activities::apply);
     let open = async || attempt(&course.case, id, apply).await.is_some();
     assert!(open().await, "the first holder's application is not open");
+    let (duty, until) = (course.case.deadlines().0, course.until);
+    if timers {
+        // The update goes on to its last task 3 seconds ahead of the duty's deadline, as the
+        // server counts it, so that the hold spans that deadline inside its own bound.
+        let ahead = duty - Duration::from_secs(3);
+        course.case.sleep_behind_start(id, ahead, until).await;
+    }
     hold.arm();
     course.go("go-verify");
     hold.reached(1, course.until).await;
@@ -616,10 +622,12 @@ async fn the_last_task_meets(id: &'static str, meets: Meets, again: bool) -> Met
             asked.await.expect("the server takes the cancel request");
         }
         Meets::Timers => {
-            // The server counts the deadline from the acceptance, which lies behind the case's
-            // own start of `request`; a second behind it both timers have fired.
-            let fired = course.started + course.case.deadlines().0 + Duration::from_secs(1);
-            tokio::time::sleep_until(fired.into()).await;
+            // The task came ahead of the deadline, and 2 seconds behind it both timers have fired.
+            let accepted = course.case.accepted(id, until).await;
+            let early = SystemTime::now() < accepted + duty;
+            assert!(early, "the last task came behind the duty's deadline");
+            let fired = duty + Duration::from_secs(2);
+            course.case.sleep_behind_start(id, fired, until).await;
         }
     }
     // The server holds back what came: the history stands as it stood.
