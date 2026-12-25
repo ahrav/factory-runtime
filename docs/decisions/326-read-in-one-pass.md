@@ -14,6 +14,15 @@ application started, which is fixed with no close. Where no close stands and no
 other item is open, `safe_pause` names the first of them in the list's order. Both
 are as before.
 
+The group of a refused answer is told by one rule, `Record::own`, from the
+versions that name the answer's name. The read-in gives it the first of them
+alone, found in its map, since a text that it takes holds no later version at an
+earlier moment. The writer's step gives it each of them, as it did before: a
+task's time is the engine's, and nothing in the step holds it behind the task
+before, so a later version of a name can stand at an earlier moment than its
+first. On a course whose tasks' times run on, the two give one answer and the
+step stops at the first version of the name.
+
 `tests/transitions/read_in_verdicts` holds the read-in to its verdicts: the
 read-outs of the walk of every order of events, one edit of each, and a record
 of 2,000 moves with its edits, as one line for each kind of text with a count,
@@ -54,4 +63,6 @@ read-in's time on a long record whose installs each failed once.
 
 **What would change it:** a rule that needs more of the other entries than a
 lookup or a running value gives, or a record long enough that one pass over it
-is too slow, which a carried form of the record would answer.
+is too slow, which a carried form of the record would answer. A step that held
+each task's time at or behind the record's last moment would let the writer ask
+the first version of a name alone, as the read-in does.

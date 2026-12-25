@@ -1202,7 +1202,8 @@ impl Record {
         let first_of = |name: Option<&str>| first_held.get(name?).copied();
         // An answer's group is told by the step's own rule, which reads what the text prints.
         for answer in &mut answers {
-            answer.held = record.own(first_of(answer.name.as_deref()), answer.at);
+            let first = first_of(answer.name.as_deref());
+            answer.held = record.own(first.into_iter(), answer.at);
         }
         // Each group lists its last refused answers, `KEPT` of them beside a count and else all.
         let mut refused = Refused::default();
@@ -2380,19 +2381,20 @@ impl Record {
         }
     }
 
-    /// Whether a refused answer at `at` in a name is of its name's own group, by `first`, the
-    /// first version that names it, where one does: that version stands at an earlier millisecond,
-    /// or is the first of the request's pair, which stands ahead of every task; a later version of
-    /// the name stands at no earlier moment. The rule reads milliseconds, the form's own, so the
+    /// Whether a refused answer at `at` in a name is of its name's own group, by `named`, the
+    /// versions that name it: one of them stands at an earlier millisecond, or is the first of the
+    /// request's pair, which stands ahead of every task. The read-in gives the first version of
+    /// the name alone, since no later one of a text that it takes stands at an earlier moment; the
+    /// step gives each ([`Record::judge`]). The rule reads milliseconds, the form's own, so the
     /// read-in, which has no finer moment and no order of two tasks in one, gives every answer the
     /// group that the step gave it, and no version taken later changes it.
-    fn own(&self, first: Option<&Version>, at: Moment) -> bool {
+    fn own<'a>(&self, mut named: impl Iterator<Item = &'a Version>, at: Moment) -> bool {
         let millis = |Moment(at): Moment| {
             let since = at.duration_since(SystemTime::UNIX_EPOCH);
             since.map_or(0, |since| since.as_millis())
         };
-        let paired = self.request.pair().is_some();
-        first.is_some_and(|v| paired && v.version == FIRST || millis(v.at) < millis(at))
+        let (paired, at) = (self.request.pair().is_some(), millis(at));
+        named.any(|v| paired && v.version == FIRST || millis(v.at) < at)
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
@@ -2407,7 +2409,13 @@ impl Record {
                 .iter()
                 .find(|v| v.holder.as_deref() == Some(name))
         };
-        let held = self.own(name.ok().and_then(first), Moment(at));
+        // Each version of the name is asked, up to the first that gives it the group: a task's
+        // time is the engine's, which nothing here holds behind the task before, so a later
+        // version of the name can stand at an earlier moment than its first.
+        let held = name.is_ok_and(|name| {
+            let names = |v: &&Version| v.holder.as_deref() == Some(name);
+            self.own(self.versions.iter().filter(names), Moment(at))
+        });
         let reason = match (&self.opened, self.holder.as_deref(), name, authority) {
             (None | Some(Opened::Closing(_)), ..) => Some("the duty is closed".to_owned()),
             (_, _, Err(nobody), _) => Some(nobody.to_owned()),
