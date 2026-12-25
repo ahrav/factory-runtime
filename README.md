@@ -2108,8 +2108,8 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
-checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
+on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
