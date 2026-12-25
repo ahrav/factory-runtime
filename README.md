@@ -1940,19 +1940,31 @@ the new version fences and what a result says.
       file as it then stands, which names that version behind `--authority`. That instruction
       holds no item `- answer by: `, since the duty's deadline is read once: the request's
       deadline alone bounds the owner's answer now. Where the successor answered first, the
-      update goes on by that answer: a transfer over its open application takes the duty back
-      to the owner's assignment, and one behind the update's end, which is where the shipped
-      applier leaves a transfer sent by hand, ends at status 1 in a line that opens with
-      `ended`. The same transfer can go out while no worker runs, ahead of the due moment or
-      behind it, with the version that the handoff will take, one above the item
+      update goes on by that answer, and what a transfer then gives turns on the successor's
+      application. Behind the update's end, which is where the shipped applier leaves a
+      transfer sent by hand, it ends at status 1 in a line that opens with `ended`. Over an
+      open application that has not changed the target it takes the duty back to the owner's
+      assignment, and the owner's answer completes the update ("The refusal at the target"
+      says what becomes of that application). Over one that has changed the target it is taken
+      as well, and the owner's instruction is laid, but the read behind the transfer's install
+      finds the change and completes the update with no answer of the owner: the result names
+      the successor in `answered_by`, the record the owner as `holder`, and an answer by the
+      owner's file ends at status 1 as `ended`. Behind a handoff whose installs are spent,
+      where the record reads `moving`, the successor is laid nothing, the owner's file is no
+      notice and no answer counts ("The refusal at the target"), the same transfer moves the
+      duty on: the version it takes has an install of its own, behind which the owner's
+      instruction is laid. The same transfer can go out while no worker runs, ahead of the due
+      moment or behind it, with the version that the handoff will take, one above the item
       `- authority: ` of the owner's instruction. It ends at status 3, neither taken nor
       refused yet. Where the next worker's first task comes at or behind the due moment, it
       takes the transfer behind the handoff, in the order of a task's reads ("The authority
       version and the transfer"): the successor is laid no instruction, the owner's stands under
       the version behind the handoff's, and the record's `versions` name the handoff and the
       transfer at one `at`, with the first answer `refused`; the same command again ends at
-      status 0 behind the mark `replayed`. Where that task comes ahead of the due moment, the
-      owner's first answer counts, and the transfer moves nothing.
+      status 0 behind the mark `replayed`. A server that was restarted between the two keeps
+      the answer and no such transfer: the task then hands the duty on alone, and the same
+      command again gives the duty back behind the handoff. Where that task comes ahead of the
+      due moment, the owner's first answer counts, and the transfer moves nothing.
     - **What the runtime does not give.** No command lists the updates that have ended: `updates`
       lists the open ones alone, so which ended updates passed is read from the lines of their
       requests, or by a `record` of each id inside the namespace's retention. No line of the

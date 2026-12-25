@@ -522,7 +522,7 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
 /// name the version; the item that the returned instruction lacks and the option that its answer
 /// names; the item of an instruction's version; the first word of a transfer's refusal behind the
 /// update's end; the first word and the end of the line that refuses an earlier answer; the mark
-/// of an outcome told again; and the kind and the members of what `updates` lists as waiting.
+/// of an outcome told again; and the command, the kind and the members by which what waits shows.
 const BACK: &str = "factory-runtime transfer --request <id> --to <owner> --expect <n>";
 const MOVED_TO: &str = "- moved to version: <n>";
 const STANDS: &str = "authority_version";
@@ -533,7 +533,7 @@ const ENDED: &str = "ended";
 const STALE: &str = "stale";
 const WAY: &str = "or a transfer gives this name the duty";
 const REPLAYED: &str = "replayed";
-const WAITS: [&str; 3] = ["task", "taken", "at"];
+const WAITS: [&str; 4] = ["updates", "task", "taken", "at"];
 
 /// Item 10 of the README names, between backquotes, the command and each word by which the case
 /// below gives a passed duty back to its owner. Rejects a README whose command, item or member is
@@ -615,12 +615,12 @@ async fn answered_with_no_worker(
     assert!(worker.wait(until).await.success());
     let answer = ["answer", "--request", id, "--as", "ada", UNDER_VERSION, "1"];
     let answer = case.start(&format!("first-{id}"), &answer);
-    let [task, taken, at] = WAITS;
+    let [updates, task, taken, at] = WAITS;
     let mut read = 0;
     let waits = loop {
         read += 1;
-        let reads = format!("updates-{id}-{read}");
-        let mut listed = case.start(&reads, &["updates", "--prefix", id]);
+        let reads = format!("{updates}-{id}-{read}");
+        let mut listed = case.start(&reads, &[updates, "--prefix", id]);
         assert!(listed.wait(until).await.success());
         let line = case.out(&reads).lines().next().map(str::to_owned);
         let line: Value = serde_json::from_str(&line.expect("a line")).expect("JSON");
