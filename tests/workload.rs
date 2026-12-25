@@ -420,6 +420,59 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     }
 }
 
+/// An update's files are read from the directories that the run laid: where a link to a directory
+/// that holds the same files took the place of one of them since, the run has no line and its
+/// fault names the directory and where it resolves now, for the target's directory, for the
+/// result's and for one above the instruction's; with each untouched the update counts completed
+/// and the instruction has its time. The run's own directory, with which each such path starts, is
+/// named as it resolves at its making, so one made through a link is no fault. Rejects a look at
+/// the last name alone, the file's or its directory's, a comparison of the path's text with the
+/// one laid, which no link changes, and a run's directory named through a link.
+#[test]
+fn a_directory_of_an_updates_files_that_a_link_replaced_is_a_fault() {
+    use std::os::unix::fs::symlink;
+    let dir = TempDir::new();
+    let at = |name: &str| dir.path().join(name);
+    let replace = |name: &str, by: &str| {
+        fs::rename(at(name), at(by)).expect("the directory moves");
+        symlink(at(by), at(name)).expect("a link in its place");
+    };
+    let moved = |from: &str, to: &str| {
+        let (from, to) = (at(from), at(to));
+        format!(
+            "does not read: its directory {} resolves to {}",
+            from.display(),
+            to.display()
+        )
+    };
+    for (id, name, what) in [("u-1", "u-1/dashboard", "target"), ("u-2", "u-2", "result")] {
+        let mut update = update(&dir, id, Some(Outcome::Completed), 1);
+        update.times = Some(times(&update, 10, 100));
+        let end = written(&update);
+        let run = load_run(vec![update], end - Duration::from_secs(1), end);
+        let whole = line(&run).unwrap_or_else(|fault| panic!("untouched: {fault}"));
+        let whole: Value = serde_json::from_str(&whole).expect("the line is JSON");
+        assert_eq!(whole["counts"]["completed"], 1, "{whole}");
+        replace(name, "moved");
+        let fault = format!("update {id}: its {what} {}", moved(name, "moved"));
+        assert_eq!(line(&run), Err(Fault(fault)));
+        fs::rename(at("moved"), at(&format!("{id}-was"))).expect("the name is free again");
+    }
+    fs::create_dir_all(at("assignments/ada")).expect("the instruction's directory");
+    let instruction = dir.write("assignments/ada/u-3.md", "");
+    let laid = drive::instructed(&instruction).expect("the instruction reads");
+    assert!(laid.is_some(), "no instruction");
+    replace("assignments", "elsewhere");
+    let why = moved("assignments/ada", "elsewhere/ada");
+    let fault = format!("the instruction {} {why}", instruction.display());
+    assert_eq!(drive::instructed(&instruction), Err(Fault(fault)));
+    fs::create_dir(at("real")).expect("a directory");
+    symlink("real", at("named")).expect("a link to it");
+    let through = at("named/run");
+    let work = drive::Workdir::new(through.to_str().expect("UTF-8")).expect("a work directory");
+    assert_eq!(work.0, at("real/run"));
+}
+
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open, each
 /// with a task a second ahead of the kill: one has its next task 0.2 seconds behind the kill and its
 /// result half a second behind, the other its next task 0.3 seconds behind and its result 1.5
@@ -4753,8 +4806,9 @@ fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name(
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
 /// or as a link: the mark would overwrite a file of the tree, which then differs from its
 /// commit, or write through a link outside the tree. Each refusal names the revision and the
-/// path, leaves the link's target as it was, and leaves nothing under `bench/` of the cache.
-/// Rejects a script that writes the mark over what the revision holds at its path.
+/// path, the second as any tracked link's does, leaves the link's target as it was, and leaves
+/// nothing under `bench/` of the cache. Rejects a script that writes the mark over what the
+/// revision holds at its path.
 #[test]
 fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
     let bench = Bench::new(ARCHIVING);
@@ -4764,15 +4818,14 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
     fs::write(at.join("outside"), "as it was\n").expect("a file outside the tree");
     let mark = at.join("source/.bench-laid");
     fs::write(&mark, "a file of the commit\n").expect("a file at the mark's path");
-    for digit in [1u32, 2] {
+    for (digit, what) in [(1u32, "holds the path"), (2, "tracks the symbolic link")] {
         if digit == 2 {
             fs::remove_file(&mark).expect("the file at the mark's path goes");
             std::os::unix::fs::symlink(at.join("outside"), &mark).expect("a link out");
         }
         let commit = digit.to_string().repeat(40);
         let (status, errors, _) = bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
-        let refusal =
-            format!("bench.sh: the revision v{digit} ({commit}) holds the path .bench-laid\n");
+        let refusal = format!("bench.sh: the revision v{digit} ({commit}) {what} .bench-laid\n");
         assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
         let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
         assert!(standing.is_empty(), "against v{digit}: {standing:?}");
@@ -4782,6 +4835,91 @@ fn bench_sh_refuses_a_revision_that_holds_the_path_of_the_mark() {
         outside, "as it was\n",
         "the mark was written through the link"
     );
+}
+
+/// `./bench.sh --against` refuses a revision whose tree holds the path `target`, as a directory
+/// with a file or as a link: the base arm's build stands at that path, so the comparison of the
+/// tree with its commit leaves the path out, and a link there would lead the build out of the
+/// tree. By hand: each refusal names the revision and the path, the second as any tracked link's
+/// does, nothing is built, nothing stands under `bench/` of the cache, and the link's target holds
+/// no entry. Rejects a script that lays such a tree and then says that it does not stand as its
+/// commit holds it, which it does.
+#[test]
+fn bench_sh_refuses_a_revision_that_holds_the_path_of_its_build() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, trees) = (&bench.at, bench.at.join("cache/bench"));
+    let build = at.join("source/target");
+    fs::create_dir_all(&build).expect("the commits' tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    fs::write(build.join("keep"), "a file of the commit\n").expect("a file at the build's path");
+    fs::create_dir(at.join("outside")).expect("a directory outside the tree");
+    let what = [
+        "holds the path target, where its build stands",
+        "tracks the symbolic link target",
+    ];
+    for (digit, what) in (1u32..).zip(what) {
+        if digit == 2 {
+            fs::remove_dir_all(&build).expect("the directory at the build's path goes");
+            std::os::unix::fs::symlink(at.join("outside"), &build).expect("a link out");
+        }
+        let commit = digit.to_string().repeat(40);
+        let (status, errors, calls) =
+            bench.run(&["--against", &format!("v{digit}"), "--runs", "1"]);
+        let refusal = format!("bench.sh: the revision v{digit} ({commit}) {what}\n");
+        assert_eq!((status, errors), (Some(1), refusal), "against v{digit}");
+        assert!(!calls.contains("built in"), "against v{digit}: {calls}");
+        let standing: Vec<_> = fs::read_dir(&trees).expect("the trees").collect();
+        assert!(standing.is_empty(), "against v{digit}: {standing:?}");
+    }
+    let through = fs::read_dir(at.join("outside")).expect("the link's target");
+    assert_eq!(through.count(), 0, "an entry was made through the link");
+}
+
+/// `./bench.sh --against` refuses a revision that tracks a symbolic link, since the build can read
+/// through it, out of the commit. The commit of v1 holds two links that lead out of its tree,
+/// `a link` and `b`; the commit of v2 holds one, ` -> x`, whose name starts with the arrow that
+/// tar's listing sets ahead of a link's target. By hand: each refusal names the revision and its
+/// first link alone, by its whole name, nothing is built, no stack is started, no tree is laid,
+/// and the script leaves no file of its own. Rejects a script that lays and builds such a tree,
+/// one that reads a link's path up to its first blank, and one that finds a revision's links by
+/// their names as cut at the arrow, which takes v2 and builds it.
+#[test]
+fn bench_sh_refuses_a_revision_that_tracks_a_symbolic_link() {
+    let bench = Bench::new(&ARCHIVING.replace("tar -c", "tar --sort=name -c"));
+    let (at, source) = (&bench.at, bench.at.join("source"));
+    fs::create_dir(&source).expect("the commit's tree");
+    fs::write(source.join("Cargo.toml"), "").expect("a file of the tree");
+    fs::write(at.join("outside"), "").expect("a file outside the tree");
+    for (digit, links) in [(1u32, &["a link", "b"][..]), (2, &[" -> x"])] {
+        for name in links {
+            std::os::unix::fs::symlink("../outside", source.join(name)).expect("a link out");
+        }
+        let (revision, commit) = (format!("v{digit}"), digit.to_string().repeat(40));
+        let (status, errors, calls) = bench.run(&["--against", &revision, "--runs", "1"]);
+        let first = links[0];
+        let refusal = format!(
+            "bench.sh: the revision {revision} ({commit}) tracks the symbolic link {first}\n"
+        );
+        assert_eq!((status, errors), (Some(1), refusal), "{calls}");
+        let started = calls.contains("cargo") || calls.contains("check.sh");
+        assert!(
+            !started,
+            "against {revision}, a build or a stack was started: {calls}"
+        );
+        assert!(
+            !at.join("cache/bench").exists(),
+            "against {revision}, a tree was laid"
+        );
+        let left = fs::read_dir(at.join("scratch")).expect("the scratch");
+        assert_eq!(
+            left.count(),
+            0,
+            "against {revision}, the refusal left a file"
+        );
+        for name in links {
+            fs::remove_file(source.join(name)).expect("the link goes");
+        }
+    }
 }
 
 /// `./bench.sh --against` reads the listing of `bench/` by whole names. A directory there whose

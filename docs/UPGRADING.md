@@ -206,6 +206,26 @@ its letter case that the earlier build takes. A worker of the earlier build carr
 to its reply, so such an update ends on the earlier build first. This is as the code reads, and no
 case runs it across two builds.
 
+An update that `v0.2.1`, `v0.2.0` or a build ahead of them took though its `target` leads into one of
+those three once the directories missing on it are made replays on a build that judges a path by
+that place, which is one of `main` behind the tag `v0.2.1` and in no release: a `target` through a
+link to a directory that did not stand yet, one that is itself a link to a name that did not stand
+yet, and one that names a link inside one of the three. So does one whose `target` or result's
+directory has links that do not end. Each activity that the build behind the tag runs for it, save the
+resolution of an address, is refused, its reply among them, so the update ends failed with no
+result, and what the earlier build laid, its hold and what an application changed stay. Let such an
+update end on the earlier build first. This is as the code reads, and no case runs it across two
+builds.
+
+A build of `main` behind the tag `v0.2.1`, in no release, that passes a failed lookup on, and does
+not read it as a name that does not stand, treats an update that `v0.2.1`, `v0.2.0` or a build ahead
+of them took in this way. Where the worker's user cannot search a directory on the `target`'s path, each
+laying is tried again to its bound and each install, application and verification fails its attempt,
+and the reply writes the failed result. Where it cannot search one on the path of the result's
+directory, the reply is tried again with no bound and the update stays open until that right is
+back. Give the worker's user that right ahead of the move. This is as the code reads, and no case
+runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the
@@ -446,7 +466,8 @@ other way round in a rollback. The adapter's profile names the release and the b
 round of the adapter over an open update takes the profile of the release whose adapter it runs.
 
 Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
-`v0.2.1` does not hold: a result's entry told under another spelling (issue 186).
+`v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
+entry told under another spelling (issue 186).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.

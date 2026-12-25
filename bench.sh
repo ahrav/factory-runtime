@@ -3,7 +3,8 @@
 # stack that ./check.sh starts, by `cargo bench --locked --bench workload` with the arguments,
 # and prints its report. With --against it lays the commit REVISION resolves to under
 # bench/<commit>/ of the cache directory of ./check.sh, once, builds that tree's own workload
-# there, and the program runs the two arms by turns. A revision with no workload is refused.
+# there, and the program runs the two arms by turns. A revision with no workload is refused, one
+# that tracks a symbolic link, and one that tracks a path at target, where that build stands.
 # The trees of TREES_KEPT base arms stay there with their builds, the ones used last. A tree
 # stands under its commit's name only whole and as its commit holds it: it is laid aside, marked
 # and moved into place, and it goes by a move aside ahead of its removal; one with no mark, or one
@@ -132,6 +133,14 @@ if [ "${1:-}" = --against ]; then
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
     git archive "$commit" >"$archive"
+    # The build can read through a link, out of the commit. tar's verbose listing starts a link's
+    # line with an l, and sets an arrow and the link's target behind its path, which may hold an
+    # arrow itself; the plain listing holds the same entries in the same order, a path a line.
+    links=$(LC_ALL=C tar -tvf "$archive" | sed -n '/^l/=')
+    [ -z "$links" ] || {
+        link=$(LC_ALL=C tar -tf "$archive" | sed -n "${links%%$'\n'*}{s|^\./||;p}")
+        fail "the revision $revision ($commit) tracks the symbolic link $link"
+    }
     # Each comparison holds $lay exclusively from the judging of the trees through their pruning, and
     # a shared lock on $use through its runs. Removing a tree requires an exclusive lock on $use.
     # Linux's NFSv4 client refuses a shared flock on a file that is open for writing alone.
@@ -151,9 +160,13 @@ if [ "${1:-}" = --against ]; then
         trap 'exit 143' TERM
         partial=$(mktemp -d "$tree.XXXXXX")
         tar -x -f "$archive" -C "$partial"
-        # A path of the revision's own where the mark goes would be overwritten, or followed.
-        [ ! -e "$partial/$MARK" ] && [ ! -L "$partial/$MARK" ] ||
+        # A path of the revision's own where the mark goes would be overwritten.
+        [ ! -e "$partial/$MARK" ] ||
             fail "the revision $revision ($commit) holds the path $MARK"
+        # A path of the revision's own where the base arm's build goes is left out of the tree's
+        # names in the comparison, as the build is.
+        [ ! -e "$partial/target" ] ||
+            fail "the revision $revision ($commit) holds the path target, where its build stands"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # An earlier revision's run, which takes no lock, may have laid the tree first; its tree
         # stands, where it is one.

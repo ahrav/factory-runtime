@@ -1014,8 +1014,7 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
         folded.check_paths().is_ok(),
         "out/runs/../board names out/board"
     );
-    // `again` names `out`; behind a `..` through a name that does not stand it stays as written, so
-    // the paths differ and the directory's identity alone tells the two as one.
+    // `again` names `out`, and is followed behind a `..` through a name that does not stand as well.
     std::os::unix::fs::symlink("out", dir.path().join("again")).expect("link out");
     let again = |to: &str| {
         read(&edited(
@@ -1042,19 +1041,16 @@ fn the_runtimes_directories_are_compared_as_the_paths_resolve() {
     );
     let out = dir.path().join("gone/../again/runs/record.json");
     assert!(again("board").in_trees(&out).expect("told"), "an output");
-    // `self` and `runs/back` name `out` from inside it, so three directories above
-    // `again/self/runs/back/x` are `out`: the nearest and the farthest with no tree behind them,
-    // the middle one with `runs`. A tree found from any of them is the answer. Rejects a judgment
-    // that tries the nearest of them alone, or the farthest.
+    // `self` and `runs/back` name `out` from inside it, so `again/self/runs/back/x` is `out/x`,
+    // which lies in no tree. Rejects a judgment by the names that the path is written with.
     std::os::unix::fs::symlink(".", dir.path().join("out/self")).expect("link out to itself");
     std::os::unix::fs::symlink("..", dir.path().join("out/runs/back")).expect("link runs back");
-    let among = again("self/runs/back/x")
-        .check_paths()
-        .expect_err("runs behind the middle one");
-    assert_refused(among, "target", "again/self/runs/back");
-    // With a name behind the part that stands, as in `out/new`, `again` is still told by its
-    // identity and `new` by its bytes. Rejects an identity that is asked only where the whole of
-    // the result's directory stands.
+    assert!(
+        again("self/runs/back/x").check_paths().is_ok(),
+        "out/x through runs/back"
+    );
+    // With a name behind the part that stands, as in `out/new`, `again` is followed and `new` is
+    // told by its bytes.
     let pending = edited(REQUEST, r#""out/result.json""#, r#""out/new/result.json""#);
     let behind = read(&edited(
         &pending,
@@ -1310,9 +1306,13 @@ fn from_a_removed_working_directory_in_a_tree_the_output_is_not_told_outside() {
 }
 
 /// With the result's directory standing and `runs` absent, a link `ahead` to `out/runs/update-7`
-/// and an output through it: while the link does not resolve, `Request::in_trees` answers an
-/// error, and once the directory stands, `Ok(true)`. Rejects a refusal that compares the link's
-/// own name, which lies outside the trees, and takes it for outside (the later round's finding B).
+/// and an output through it, `Request::in_trees` tells it inside while the link does not resolve
+/// and once the directory stands. So it does an output that is itself a link, `end`, to a file of
+/// `out/runs` that does not stand. An output through a link to a directory that stands nowhere,
+/// outside the trees, is an error. An output through `gone/./..`, with `gone` a directory that
+/// stands, is told inside once `out/runs` stands. Rejects a refusal that compares the link's own
+/// name, which lies outside the trees, and takes it for outside (the later round's finding B), and
+/// one that follows no link at the output's own name (issue #286).
 #[test]
 fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outside() {
     let dir = TempDir::new();
@@ -1320,10 +1320,17 @@ fn an_output_through_a_link_into_runs_that_does_not_resolve_yet_is_not_told_outs
     let request = Request::read(&dir.write("request.json", REQUEST)).expect("it reads");
     std::os::unix::fs::symlink("out/runs/update-7", dir.path().join("ahead")).expect("link");
     let out = dir.path().join("ahead/record.json");
-    let told = request.in_trees(&out);
-    assert!(told.is_err(), "while the link does not resolve: {told:?}");
+    std::os::unix::fs::symlink("out/runs/x", dir.path().join("end")).expect("link");
+    std::os::unix::fs::symlink("nowhere", dir.path().join("away")).expect("link");
+    let told = [&*out, &dir.path().join("end")].map(|out| request.in_trees(out).ok());
+    assert_eq!(told, [Some(true); 2], "while the links do not resolve");
+    let away = request.in_trees(&dir.path().join("away/record.json"));
+    assert!(away.is_err(), "outside the trees: {away:?}");
     fs::create_dir_all(request.runs()).expect("lay runs/update-7");
     assert!(request.in_trees(&out).unwrap(), "once the directory stands");
+    fs::create_dir(dir.path().join("gone")).expect("lay gone");
+    let up = dir.path().join("gone/./../out/runs/record.json");
+    assert!(request.in_trees(&up).unwrap(), "behind a `.` and a `..`");
 }
 
 /// `out/runs-notes`, a standing directory beside the result whose name begins as `runs` does,
