@@ -5622,3 +5622,96 @@ fn the_publisher_keeps_the_heads_of_two_like_named_channels_apart() {
     assert_eq!(serial("b/kit/a"), 2);
     assert!(body(&host.dir.join("b/kit/a/head.json"))["frozen"].is_null());
 }
+
+/// Two channels with one release on trial, where the second one lacks an object at the call that ends the trial.
+#[test]
+fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let call = |word: &str, more: &[&str]| {
+        let key = host.path("key");
+        let words = [&[word, &both, &key][..], more].concat();
+        let out = host.command().args(words).output().unwrap();
+        (
+            out.status.success(),
+            text(&[out.stdout, out.stderr].concat()),
+        )
+    };
+    let ship = |n: u32, more: &[&str]| {
+        let tree = host.dir.join(format!("both-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
+        let (done, said) = call("ship", &[&words[..], more].concat());
+        assert!(done, "{said}");
+    };
+    let round = |jobs: u32| {
+        for n in [1, 2] {
+            fleet.pass(n);
+            fleet.work(n, jobs);
+            fleet.pass(n);
+        }
+    };
+    let row = |at: &str| body(&host.dir.join(at).join("head.json"))["kits"]["tool"].clone();
+    // The call ends with OBJECT away from the second channel, and the next one with it in its place.
+    let twice = |object: &str| {
+        let object = host.dir.join("other/tool/releases").join(object);
+        let away = object.with_extension("away");
+        fs::rename(&object, &away).unwrap();
+        let (done, said) = call("advance", &[]);
+        assert!(!done, "{said}");
+        assert!(row("channel")["staged"].is_null() && row("other")["staged"].is_object());
+        fs::rename(&away, &object).unwrap();
+        // The hosts of the first channel say no more of the trial.
+        round(0);
+        let (done, said) = call("advance", &[]);
+        assert!(done && row("other")["staged"].is_null(), "{said}");
+    };
+    ship(1, &[]);
+    round(0);
+    assert!(call("sign", &["tool"]).0);
+    ship(2, &["--stages", "h1 h2", "--uses", "1"]);
+    round(1);
+    twice("2.json");
+    assert_eq!(row("other")["stands"]["generation"], 2);
+    // The program of the first host is gone in use, so the release is stopped in both.
+    ship(3, &["--stages", "h1 h2", "--uses", "9"]);
+    round(1);
+    let uses = "store-1/store/c1.tool/subscriptions/c1/tool/uses.jsonl";
+    let fell = json!({"at": ago(-1), "pid": 1, "program": "bin/tool", "fallback": "made"});
+    File::append(&host.dir.join(uses), format!("{fell}\n").as_bytes());
+    fleet.pass(1);
+    twice("2.json");
+    let back = row("other")["back"].clone();
+    assert_eq!(back["of"], 3);
+    assert!(back["why"]
+        .as_str()
+        .unwrap()
+        .starts_with("h1: a start took"));
+    // A later trial of the stopped tree in one channel alone is judged by its own hosts.
+    let words = [
+        "ship",
+        &host.path("other.json"),
+        &host.path("key"),
+        "tool",
+        "v1",
+    ];
+    let more = [
+        &host.path("both-3"),
+        "says",
+        "--stages",
+        "h2",
+        "--uses",
+        "1",
+    ];
+    host.ok(&[&words[..], &more].concat());
+    let (_, said) = call("advance", &[]);
+    assert!(row("other")["staged"].is_object(), "{said}");
+}
