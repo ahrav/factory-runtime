@@ -14,7 +14,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::allocation::record::read_back;
 use factory_runtime::allocation::Limits;
@@ -435,9 +435,10 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
         apply.join(" "),
         verify.join(" ")
     );
-    let path = std::env::var_os("PATH");
-    let unstartable = [("--apply", &apply), ("--verify", &verify)]
-        .map(|(flag, words)| unstartable(flag, &words[0], path.as_deref()));
+    let programs = [
+        ("--apply", apply[0].clone()),
+        ("--verify", verify[0].clone()),
+    ];
     let activities = Activities::new(apply, verify, holders);
     let begun = activities.begun();
     let stop = async move {
@@ -515,11 +516,15 @@ async fn worker(apply: &str, verify: &str, holders: Option<&Path>) -> Result<Exi
     let allocation = Worker::new(&runtime, client, allocation);
     let allocation = allocation.map_err(|e| format!("no worker: {e}"))?;
     lines::say(&line);
-    unstartable
-        .iter()
-        .flatten()
-        .for_each(|line| lines::say(line));
-    lines::written(LINE_WAIT);
+    let until = Instant::now() + LINE_WAIT;
+    let look = move || {
+        let path = std::env::var_os("PATH");
+        programs.map(|(flag, program)| unstartable(flag, &program, path.as_deref()))
+    };
+    for line in answered_in(LINE_WAIT, look).into_iter().flatten().flatten() {
+        lines::say(&line);
+    }
+    lines::written(until.saturating_duration_since(Instant::now()));
     let halts: Vec<_> = workers.iter().map(Worker::shutdown_handle).collect();
     let (stop, failed) = (stop.shared(), std::cell::RefCell::new(None));
     let served = futures::future::join_all(workers.into_iter().map(|w| {
@@ -551,6 +556,19 @@ fn resolves(file: Option<&Path>) -> String {
         ),
         None => ", and was given no holders file, so it resolves no address".to_owned(),
     }
+}
+
+/// What `look`, on a thread of its own, answers inside `limit`: none where it has not ended by
+/// then, as at a mount that does not answer, or where the host refuses the thread. A look left
+/// behind so says nothing later, and neither the worker nor its end waits for it.
+fn answered_in<T: Send + 'static>(
+    limit: Duration,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (told, answer) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new().name("look".to_owned());
+    let _ = thread.spawn(move || told.send(look()));
+    answer.recv_timeout(limit).ok()
 }
 
 /// The worker's line at its start for the command of `flag` whose program `program` it finds at
@@ -662,7 +680,8 @@ async fn both<E: std::fmt::Display>(
     tokio::join!(duties.inspect(|_| end()), allocation).0
 }
 
-/// How long the worker's first poll waits for the line of its start, and its end for its last
+/// How long the worker's first poll waits for the look at its commands' programs and the lines of
+/// its start, and its end for its last
 /// lines; it leaves a line that its stream has not taken by then.
 const LINE_WAIT: Duration = Duration::from_secs(1);
 
@@ -5528,6 +5547,18 @@ mod tests {
             assert_eq!(look(&name), Some(line));
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A look that does not end holds the worker's start no longer than its limit and gives no
+    /// answer, and one that ends gives its own. Rejects a look made on the thread of the start,
+    /// which gives this case's look its answer behind its 10 seconds.
+    #[test]
+    fn a_look_that_does_not_end_gives_no_answer_and_holds_nothing_back() {
+        let (let_go, held) = std::sync::mpsc::channel::<()>();
+        let look = move || held.recv_timeout(Duration::from_secs(10)).is_ok();
+        assert_eq!(answered_in(Duration::from_millis(50), look), None);
+        drop(let_go);
+        assert_eq!(answered_in(Duration::from_secs(30), || 7), Some(7));
     }
 
     /// The duties are served to their own end behind a failure of the allocation's worker, and

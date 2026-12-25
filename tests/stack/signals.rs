@@ -306,6 +306,44 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
     );
 }
 
+/// A worker whose look at its commands' program does not end, as at a mount that does not answer:
+/// `strace` holds the look's call on `sh`, the program of both commands, for 30 seconds. The worker
+/// writes the line of its start and none of the look, takes the laying of an update, and at a
+/// SIGTERM writes its two last lines, all inside 20 seconds, a working value; its status, which
+/// `strace` gives once it lets the held thread go, is 0.
+/// Rejects a worker that waits for the look ahead of its line, its first poll or its stop.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_stop() {
+    let id = "held-look";
+    let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
+    let path = std::env::var_os("PATH").expect("the case's PATH");
+    let mut dirs = std::env::split_paths(&path);
+    let sh = dirs.find_map(|dir| Some(dir.join("sh")).filter(|sh| sh.is_file()));
+    let until = Instant::now() + Duration::from_secs(20);
+    case.start_held("/^faccessat", &sh.expect("sh on the PATH"), "30s");
+    let _request = case.request();
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let mut recorder = case.worker.take().expect("the worker");
+    let (worker, _) = super::power::worker(&recorder);
+    let worker = Pid::from_raw(worker).expect("a pid");
+    kill_process(worker, Signal::TERM).expect("signal the worker");
+    // `strace` writes lines of its own there, as where `sh` is a link.
+    let of_worker = |log: String| -> String {
+        let lines = log.split_inclusive('\n');
+        lines.filter(|line| !line.starts_with("strace: ")).collect()
+    };
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    while of_worker(case.log("worker")) != said {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let ended = recorder.wait(until + Duration::from_secs(30)).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    assert_eq!(of_worker(case.log("worker")), said);
+}
+
 /// A made applier whose leader leaves a member in its group: the member records its start,
 /// waits for the case's gate, ten seconds at most, and records that it went on; the leader
 /// waits for the member's start, applies as the shipped applier does and exits at status 0.

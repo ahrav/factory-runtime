@@ -2054,7 +2054,8 @@ The prerequisites of `./check.sh`:
   it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack cases of a loss of power, of a worker killed over the reply
-  and of a slow look-up: where it is absent, older or cannot trace a child, `./check.sh` fails
+  and of a slow look-up, of a request's paths or of a command's program: where it is absent, older or
+  cannot trace a child, `./check.sh` fails
   at its step "the tracer", naming it; where it traces a child and refuses a case's filter of
   calls alone, the case fails.
 - `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a

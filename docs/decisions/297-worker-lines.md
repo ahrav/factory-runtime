@@ -12,7 +12,8 @@ fifth line that this change adds at the start:
 - the line of a failed run names the workflow run that a read reached and that this build cannot
   create, by the id at the end of the client library's error, and else keeps the library's message;
 - one line behind the start's names each command whose program stands at no place at which a start
-  would look for it, and the worker serves on;
+  would look for it, and the worker serves on; the look has a thread of its own and the first poll's
+  one second, and a look that has not ended by then says nothing and holds nothing back;
 - a failed resolution says that the worker was given no holders file, or which file names no holder
   of the address.
 
