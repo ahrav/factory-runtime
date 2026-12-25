@@ -26,7 +26,8 @@
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
 //! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
-//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
+//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends, and the 30
+//! seconds from its start in which the `request` of its case with no worker ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
 //! applier name, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
