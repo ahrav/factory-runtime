@@ -232,7 +232,10 @@ no clock. `--platform` is the reader's target, spelled as "The records" gives a 
 and is compared byte for byte with the `platform` of the row of each kind asked for; with no kind
 it is compared with no record, and a line `platform:` says so. The check reads the repository that
 git names for the reader's directory, as the reader's git is configured, and takes no replacement
-object. A full ref name, one that begins with `refs/`, is read exactly, and a short one as the
+object. No program that it starts finds a table, a record or a cell of one in its environment, also
+under a shell that exports each name it sets. In a partial clone git fetches a table or a record that
+the clone lacks and writes it there. A full ref name, one that begins with `refs/`, is read exactly,
+and a short one as the
 remote-tracking branch of that name alone, `origin/main` as `refs/remotes/origin/main`. No check
 runs in a clone that git calls shallow, also where the fetched history is the whole
 history: a shallow clone's history ends at the commits that were fetched, and the commit at that
@@ -291,7 +294,8 @@ bare number whose value is 0, as `0` or `00`, with one fault for each such row t
 command and prints the status as it stands. A row inside a fenced block reads as any other. A
 record with no such table states no status to the check.
 
-The check grants no use and changes nothing, and nothing that builds the runtime runs it or reads
+The check grants no use and changes nothing but by that fetch in a partial clone, and nothing that
+builds the runtime runs it or reads
 the table. `cargo test --locked --test status_check` holds its status and its last line for each
 fault, on repositories that the test makes. A reader runs a copy of the script that it has read,
 since the copy at `main`'s head changes with a landing.
