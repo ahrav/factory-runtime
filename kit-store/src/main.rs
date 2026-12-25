@@ -10,6 +10,7 @@ mod lay;
 mod pass;
 mod rotate;
 mod trial;
+mod units;
 mod urgent;
 
 use channel::{Channel, Shipment};
@@ -353,6 +354,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let path = rest.iter().find(|word| **word != "--json");
             return status(&given(path.map(PathBuf::from).or(top))?, json);
         }
+        ["undo", at] => pass::undo(&given(Some(PathBuf::from(at)))?)?,
+        ["own-units"] => {}
         ["records", at] => say(&pass::records(&given(Some(PathBuf::from(at)))?)?),
         ["back", at] => say(&pass::back(&given(Some(PathBuf::from(at)))?)?),
         ["check", at, instruction, evidence] => check::check(

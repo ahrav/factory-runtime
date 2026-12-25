@@ -138,6 +138,28 @@ fn the_contract_states_what_a_laying_writes_for_a_holder() {
     }
 }
 
+/// Part 7's first item promises the first word of a line at status 1 only where part 6 sorts that line
+/// under one of its words, since part 6 names lines of `answer` and `transfer` at status 1 that name a
+/// request and take none, as the unit cases of `src/main.rs` hold them. Rejects an item that promises
+/// a word on each line that names a request, which a script finds missing on those.
+#[test]
+fn the_contract_promises_a_first_word_only_where_its_part_6_gives_one() {
+    let text = fs::read_to_string(tree("docs/contract/v0.md")).expect("read the contract");
+    let words = |part: &str| part.split_whitespace().collect::<Vec<_>>().join(" ");
+    let part = |n: usize| {
+        let (_, behind) = text.split_once(&format!("\n## {n}. ")).expect("the part");
+        behind.split("\n## ").next().expect("its text")
+    };
+    let none = "status 1 that name a request take none either";
+    assert!(words(part(6)).contains(none), "part 6 names such lines");
+    let item = words(part(7).split("\n- ").nth(1).expect("the first item"));
+    let sorted =
+        "the first word of a line at status 1 that part 6 sorts under one of its six words";
+    assert!(item.contains(sorted), "{item}");
+    let named = "the lines at status 1 that name a request and take none of the six";
+    assert!(item.contains(named), "{item}");
+}
+
 /// The heading and paragraph of a read's instruction, which the worker hands the verifier's
 /// command ahead of the applier's list, are a text of part 4. The instruction quotes
 /// `(request <id>)` as it stands, so both sides take the request's id there. Rejects a document
