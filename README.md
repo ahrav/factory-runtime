@@ -1739,6 +1739,10 @@ the new version fences and what a result says.
    - one update with its `status`: `GET .../workflows/<id>`;
    - its history, in pages: `GET .../workflows/<id>/history`, and where an answer holds a
      `nextPageToken`, the same call with that parameter gives the next page;
+   - in that history, one failed workflow task with the cause
+     `WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND` ahead of the run's end, where the end of an
+     action left to run, an answer, a cancel request or a timer reached the pinned server while the
+     update's last task was in a worker's hands: the next try ends the update, and nothing is lost;
    - the workflows that run, the allocation among them: `GET .../workflows` with the `query`
      `ExecutionStatus="Running"`; this list trails a start, so look up one update by its id, with the
      first call here; where none runs the answer is `{}`, an object with no member `executions`;
