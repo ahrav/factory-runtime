@@ -48,8 +48,10 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second and a heartbeat timeout, counted from the last heartbeat that the engine
-recorded, of 30 seconds for an application and of 3 for an install or a read,
+heartbeat each second, the first one interval behind the hand-over of the attempt's work, or at
+once where more has passed, and a heartbeat timeout, counted from the last
+heartbeat that the engine recorded or, with none recorded, from the attempt's start,
+of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
@@ -1701,4 +1703,28 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{form}");
         }
     }
+}
+
+/// `record` and `allocation` each refuse, ahead of any connection, an `--out` in an export's staging
+/// directory, which goes with it where that export fails. Rejects a guard that looks at the last
+/// name alone, and one that a single command of the two has.
+#[test]
+fn an_out_in_a_staging_directory_is_refused_by_either_command() {
+    let (dir, address) = (TempDir::new(), nothing_listens().to_string());
+    fs::create_dir(dir.path().join(".x.export-1-2-3")).expect("lay a staging directory");
+    let out = dir.path().join(".x.export-1-2-3/out.json");
+    let line = format!(
+        "factory-runtime: {}: it lies in .x.export-1-2-3, an export's staging directory, which \
+         that export renames or removes; choose another directory\n",
+        out.display()
+    );
+    let ends = ["record --request an-id --out", "allocation --out"].map(|form| {
+        let args = form.split(' ').chain(out.to_str()).collect::<Vec<_>>();
+        let output = run_at(&address, &args);
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    });
+    assert_eq!(ends, [(Some(1), line.clone()), (Some(1), line)]);
 }

@@ -9,10 +9,12 @@
 //! the task's jobs, in which a task's signals stand ahead of its updates: the server sequences an
 //! update behind the history events of the task that takes it, and a replay rebuilds the updates
 //! from the events behind those. The driver hands the ends of timers and activities to the
-//! record last and starts the timers and activities that the record names. It then waits until one
-//! of them ends, a named timer is due, or a message's handler changes what the record
-//! names. Where the record closes with nothing open and the task sent a tell, it waits once more,
-//! for that tell's outcome, ahead of its end. Every wait, retry
+//! record last and starts the timers and activities that the record names, a laying only behind the
+//! end of one that it cancelled (`start_named`). It then waits until one of them or that cancelled
+//! laying ends, a named timer is due, a cancel request comes, or a message's handler changes what
+//! the record names, and, where the first task left the cancel of a laying to the next one, until
+//! any later task (`next_task`). Where the record closes with nothing open and the task sent a
+//! tell, it waits once more, for that tell's outcome, ahead of its end. Every wait, retry
 //! and timeout of the workflow is Temporal's, and each further attempt of an action on the target
 //! is an entry the record opens. Only the methods of [`Activities`] touch files and processes;
 //! inside one attempt of an action
@@ -77,8 +79,10 @@
 //! the tries at their bound, the timer of that bound ends the stage or the holder's turn: the
 //! driver holds the resolution's end back, and hands a laying's end on as one at its bound, with
 //! its last error, which the record keeps for the task that reads that bound's deadline. An action
-//! that the record no longer names is left to run, and its
-//! end counts for nothing.
+//! that the record no longer names is left to run, but for a laying, which the workflow cancels: an
+//! attempt of it in flight runs on in its worker, a try that waits is never made, and the laying of
+//! a later version begins behind the end that the engine records. The end of either counts for
+//! nothing.
 //!
 //! The worker sends SIGKILL to the process group of an applier or a verifier at the command's
 //! end and where the command's limit ends, also behind a close's step that ended at its bound: the
@@ -129,10 +133,11 @@ use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
 use temporalio_macros::{workflow, workflow_methods};
 use temporalio_sdk::{
-    ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions, ApplicationFailure,
-    ExternalWorkflowHandle, RetryState, SignalWorkflowOptions, SyncWorkflowContext, TimeoutType,
-    TimerOptions, WaitConditionOptions, WorkflowCancellationToken, WorkflowContext,
-    WorkflowContextView, WorkflowResult, WorkflowSignalError,
+    ActivityCancellationType, ActivityCloseTimeouts, ActivityExecutionError, ActivityOptions,
+    ApplicationFailure, ExternalWorkflowHandle, RetryState, SignalWorkflowOptions,
+    SyncWorkflowContext, TimeoutType, TimerOptions, WaitConditionOptions,
+    WorkflowCancellationToken, WorkflowContext, WorkflowContextView, WorkflowResult,
+    WorkflowSignalError,
 };
 
 use crate::update::record::{
@@ -418,6 +423,14 @@ pub enum Transferred {
 /// workflow.
 type Pending<'a> = Pin<Box<dyn Future<Output = WorkflowResult<Event>> + 'a>>;
 
+/// What the driver waits for: what the record named and its end.
+struct Waiting<'a> {
+    action: Open,
+    end: Pending<'a>,
+    /// The token that cancels this one alone; a laying that was started has one, and nothing else.
+    laying: Option<WorkflowCancellationToken>,
+}
+
 #[workflow_methods]
 impl TargetUpdate {
     /// Reads its input by the one reader in the workflow's first task: a request's file, which it
@@ -468,12 +481,13 @@ impl TargetUpdate {
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
             return Err(ApplicationFailure::non_retryable(refused).into());
         }
-        // Every activity takes this token, which this frame alone holds and which no cancel request
-        // reaches: the record judges the request, and its close, its read and its reply go on. Until
-        // the workflow reads an activity's end, or the token it took is cancelled or freed, the SDK
-        // keeps, at that token, a callback that holds the run's context, which holds the run's
-        // token: at the run's token the callback would keep a run that the worker drops, its input
-        // with it, for the process's life.
+        // Every activity takes this token, or, a laying, a child of it (`begin`). This frame alone
+        // holds both, and no cancel request reaches either: the record judges the request, the driver
+        // cancels an open laying that the record then stops naming, as behind any other step, and the
+        // close, its read and the reply go on. Until the workflow reads an activity's end, or the
+        // token it took is cancelled or freed, the SDK keeps, at that token, a callback that holds the
+        // run's context, which holds the run's token: at the run's token the callback would keep a run
+        // that the worker drops, its input with it, for the process's life.
         let token = &WorkflowCancellationToken::new();
         let (mut started, mut waiting, mut events) = (Vec::new(), Vec::new(), Vec::new());
         let cancel = ctx.cancellation_token();
@@ -498,14 +512,15 @@ impl TargetUpdate {
             {
                 if action != Open::Answer {
                     let bound = named.bound(&action);
-                    let begun = begin(ctx, token, &file, &action, bound, terms.clone(), at);
-                    waiting.push((action.clone(), begun));
+                    let terms = terms.clone();
+                    waiting.push(begin(ctx, token, &file, &action, bound, terms, at));
                 }
                 started.push(action);
             }
         }
         let allocation = ctx.external_workflow(ALLOCATION_ID, None);
         let mut unreplied = None;
+        let mut first = true;
         loop {
             // The task's deadlines first, then a cancel request and its ends, behind what its
             // handlers judged.
@@ -518,7 +533,9 @@ impl TargetUpdate {
                 return Err(error);
             }
             let told = tell(ctx, &allocation);
-            let Some(named) = start_named(ctx, token, &mut started, &mut waiting, at) else {
+            let named = start_named(ctx, token, &mut started, &mut waiting, at, first);
+            first = false;
+            let Some(named) = named else {
                 // An end with no reply: the closing tell goes out only while the run is open.
                 if let Some(told) = told {
                     let _ = told.await;
@@ -686,12 +703,20 @@ fn tell<'a>(
 /// what the record names, or none where it keeps nothing open. Every timer it names is due
 /// behind `at`, since the task read the deadlines `at` reaches, but for one that waits for the
 /// return of a resume's install, which starts nothing.
+///
+/// A laying that the record no longer names is cancelled and waited for to its end as the engine
+/// records it, and no other starts ahead of that end, for which neither the reply nor the
+/// workflow's end waits: a later try of it would lay its instruction behind the look by which
+/// the next version's laying leaves its holder a notice. One that the first task starts, `first`,
+/// and a message of that task stops naming is cancelled by the next task, since a cancel in the
+/// task that starts it would take the start back.
 fn start_named<'a>(
     ctx: &'a WorkflowContext<TargetUpdate>,
     token: &WorkflowCancellationToken,
     started: &mut Vec<Open>,
-    waiting: &mut Vec<(Open, Pending<'a>)>,
+    waiting: &mut Vec<Waiting<'a>>,
     at: SystemTime,
+    first: bool,
 ) -> Option<Vec<Open>> {
     let (named, bounds, file, terms) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
@@ -702,18 +727,28 @@ fn start_named<'a>(
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
-        !matches!(action, Open::Timer { .. }) || waiting.iter().any(|(timer, _)| timer == action)
+        !matches!(action, Open::Timer { .. }) || waiting.iter().any(|w| w.action == *action)
     });
-    for (action, bound) in named.iter().zip(bounds) {
-        if !started.contains(action) {
-            started.push(action.clone());
-            if *action != Open::Answer {
-                let begun = begin(ctx, token, &file, action, bound, terms.clone(), at);
-                waiting.push((action.clone(), begun));
+    let mut leaving = false;
+    for left in waiting.iter().filter(|w| !named.contains(&w.action)) {
+        if let Some(laying) = &left.laying {
+            leaving = true;
+            if !first {
+                laying.cancel();
             }
         }
     }
-    waiting.retain(|(action, _)| named.contains(action));
+    for (action, bound) in named.iter().zip(bounds) {
+        let held = leaving && matches!(action, Open::Lay { .. });
+        if !held && !started.contains(action) {
+            started.push(action.clone());
+            if *action != Open::Answer {
+                let terms = terms.clone();
+                waiting.push(begin(ctx, token, &file, action, bound, terms, at));
+            }
+        }
+    }
+    waiting.retain(|w| w.laying.is_some() || named.contains(&w.action));
     (!named.is_empty()).then_some(named)
 }
 
@@ -730,11 +765,12 @@ fn detached() -> WaitConditionOptions {
 /// the record names from `named`, or where the task's time reached a timer's due moment that
 /// `named` holds and that this task had not reached, so a task that holds only an end the record
 /// no longer names still reads its
-/// deadlines, or where a cancel request came by `cancel`, which is none where one came already. The
-/// wait on the record takes a token of its own.
+/// deadlines, or where a cancel request came by `cancel`, which is none where one came already.
+/// Where the first task left the cancel of a laying to the next one, any later task ends the wait.
+/// The wait on the record takes a token of its own.
 async fn next_task(
     ctx: &WorkflowContext<TargetUpdate>,
-    waiting: &mut Vec<(Open, Pending<'_>)>,
+    waiting: &mut Vec<Waiting<'_>>,
     named: Vec<Open>,
     cancel: Option<&WorkflowCancellationToken>,
 ) -> Vec<WorkflowResult<Event>> {
@@ -746,6 +782,9 @@ async fn next_task(
         })
         .filter(ahead)
         .min();
+    let uncancelled = |w: &Waiting<'_>| w.laying.as_ref().is_some_and(|own| !own.is_cancelled());
+    let owed = (waiting.iter()).any(|w| uncancelled(w) && !named.contains(&w.action));
+    let task = ctx.history_length();
     let renamed = move |s: &TargetUpdate| {
         let record = s.record.as_ref().ok();
         record.is_none_or(|record| record::open(record) != named)
@@ -754,7 +793,7 @@ async fn next_task(
     let mut cancelled = pin!(cancel.map(|token| token.cancelled()));
     poll_fn(|cx| {
         let mut ends = Vec::new();
-        waiting.retain_mut(|(_, end)| match end.as_mut().poll(cx) {
+        waiting.retain_mut(|w| match w.end.as_mut().poll(cx) {
             Poll::Ready(end) => {
                 ends.push(end);
                 false
@@ -764,6 +803,7 @@ async fn next_task(
         let reached = due
             .zip(ctx.workflow_time())
             .is_some_and(|(due, at)| at >= due);
+        let reached = reached || owed && ctx.history_length() > task;
         let cancelled = (cancelled.as_mut().as_pin_mut()).is_some_and(|c| c.poll(cx).is_ready());
         let idle = ends.is_empty() && !reached && !cancelled;
         if idle && renamed.as_mut().poll(cx).is_pending() {
@@ -775,8 +815,9 @@ async fn next_task(
     .await
 }
 
-/// Starts `action` at the task's time `at` on the request's `file`, and returns its end as the
-/// record's event. An activity takes `token`, which no cancel request reaches. An action on
+/// Starts `action` at the task's time `at` on the request's `file`, and returns the wait for its
+/// end as the record's event. An activity takes `token`, which no cancel request reaches, and a
+/// laying a child of it, by which [`start_named`] cancels that laying alone. An action on
 /// the target runs as one attempt under bounds of its own, and ends `unknown` where it ended with
 /// no report of its run or the runner stopped it at its bound. A write of the workflow's own runs
 /// within `bound`, the due moment that the record which names it gives it: one that ended for good
@@ -795,14 +836,19 @@ fn begin<'a>(
     bound: Option<SystemTime>,
     terms: Terms,
     at: SystemTime,
-) -> Pending<'a> {
+) -> Waiting<'a> {
+    let mut waits = Waiting {
+        action: action.clone(),
+        end: Box::pin(std::future::pending()),
+        laying: None,
+    };
     let file = file.clone();
     let bound = match action {
         Open::Timer { due, .. } => Some(*due),
         _ => bound,
     };
     if bound.is_some_and(|due| due <= at) {
-        return Box::pin(std::future::pending());
+        return waits;
     }
     // The options of a laying and of a reply: a write whose worker died ends its attempt at the
     // heartbeat timeout, and the engine's next goes to a worker that runs.
@@ -812,7 +858,7 @@ fn begin<'a>(
         options
     };
     let acts = |closing, heartbeat| acts(closing, heartbeat, token);
-    match action.clone() {
+    waits.end = match action.clone() {
         Open::Timer { deadline, due } => {
             // A token of its own: a cancel request ends no deadline.
             let duration = due.duration_since(at).unwrap_or_default();
@@ -831,8 +877,13 @@ fn begin<'a>(
                 version,
                 terms,
             };
-            let laid =
-                ctx.execute_activity(Activities::assign, input, options_at(ACTIVITY_TIMEOUT));
+            // Cancelled, it ends once no attempt of it runs: an attempt in flight runs to its end.
+            let own = token.child_token();
+            let mut options = options_at(ACTIVITY_TIMEOUT);
+            options.cancellation_type = ActivityCancellationType::WaitCancellationCompleted;
+            options.cancellation_token = Some(own.clone());
+            let laid = ctx.execute_activity(Activities::assign, input, options);
+            waits.laying = Some(own);
             Box::pin(async move {
                 // An end at the bound reaches the record as well: the bound's deadline ends the
                 // holder's turn, and the task that reads it lists the laying with that error.
@@ -922,7 +973,8 @@ fn begin<'a>(
             })
         }
         Open::Answer => Box::pin(std::future::pending()),
-    }
+    };
+    waits
 }
 
 /// The end of the resolution as the driver hands it to the record: none where the engine ended
