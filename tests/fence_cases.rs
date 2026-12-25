@@ -444,6 +444,39 @@ fn a_revision_of_unicode_white_space_alone_is_none_under_each_locale() {
     }
 }
 
+/// The worker keeps a line of at most 256 bytes and counts its end among them, so a last line with
+/// no end may hold 256 bytes of item, and one that a line feed ends 255. What each line states:
+///
+/// | Bytes of the item, its name among them | No end | A line feed | A carriage return and a line feed |
+/// |---|---|---|---|
+/// | 254 | the value | the value | the value |
+/// | 255 | the value | the value | nothing |
+/// | 256 | the value | nothing | nothing |
+/// | 257 | nothing | nothing | nothing |
+///
+/// Rejects a script that holds each line to one count of bytes without its end.
+#[test]
+fn an_items_line_is_held_to_256_bytes_with_its_end() {
+    let states = [
+        (254, [true, true, true]),
+        (255, [true, true, false]),
+        (256, [true, false, false]),
+        (257, [false, false, false]),
+    ];
+    let mut lines = Vec::new();
+    for (bytes, stated) in states {
+        let value = "r".repeat(bytes - "- revision: ".len());
+        for (end, stated) in ["", "\n", "\r\n"].into_iter().zip(stated) {
+            let read = if stated { value.clone() } else { String::new() };
+            lines.push((bytes, end, format!("- revision: {value}{end}"), read));
+        }
+    }
+    let evidence: Vec<String> = lines.iter().map(|line| line.2.clone()).collect();
+    for ((bytes, end, _, stated), read) in lines.iter().zip(revisions("C", &evidence)) {
+        assert_eq!(&read, stated, "of {bytes} bytes and the end {end:?}");
+    }
+}
+
 /// A target's path of two lines would hand the applier the first line as its target. Rejects a
 /// script that runs a command there.
 #[test]

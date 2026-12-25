@@ -114,7 +114,8 @@ within a second beside the stopped application, as at a target whose installs ta
 Evidence that is a link, or that is no UTF-8 text to its end, states no item, and an application or
 an install that leaves such evidence left none: the worker takes it as none (parts 4 and 5).
 An item whose value is nothing but white space, each character that Unicode counts as such among
-it, states nothing, as for the worker.
+it, states nothing, as for the worker. An item's line counts up to 256 bytes with its end, so a last
+line that no line feed ends may hold 256 bytes of its own.
 
 A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
 one and a half times one measured run, and a fault whose window lies between two moments passes; a

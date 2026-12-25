@@ -199,7 +199,8 @@ written() {
 
 # item <name> prints the value of the evidence's item of that name as the worker reads it: the
 # first line that begins with the name counts, less a carriage return ahead of its line feed, and
-# one above 256 bytes with its end states nothing. Nor does one with a NUL byte, which the shell
+# one above 256 bytes with its end states nothing: of a line that a line feed ends, 255 are read
+# here, and of a last line with none 256. Nor does one with a NUL byte, which the shell
 # would drop from the value. The point added behind the evidence marks a last line that has no
 # line feed, whose carriage return belongs to the value. A value of white space alone states
 # nothing: $blank holds the bytes of each character that the worker's `trim` takes, the class for
@@ -209,7 +210,7 @@ written() {
 item() {
     blank='[[:space:]]\|\xc2[\x85\xa0]\|\xe1\x9a\x80\|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]\|\xe2\x81\x9f\|\xe3\x80\x80'
     written && { cat -- "$ev" && echo .; } |
-        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;/^- $1: \($blank\)*\$/q;s/^- $1: //p;q;}"
+        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{257\}\|\x00/q;\$!{/.\{256\}/q;s/\r\$//;};/^- $1: \($blank\)*\$/q;s/^- $1: //p;q;}"
 }
 
 # look <id> <change> reads the target by the verifier. It leaves in $revision what the read
