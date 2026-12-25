@@ -75,7 +75,7 @@
 //! refused, a handoff waits, and the request's deadline, or a cancel request as that deadline,
 //! ends the duty with no result once no install is open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -170,6 +170,13 @@ pub struct Reading {
     pub found: Option<String>,
 }
 
+impl Reading {
+    /// Whether the evidence states the change absent, the one finding that a failed read gives.
+    pub(crate) fn states_absent(&self) -> bool {
+        self.found.as_deref() == Some("absent")
+    }
+}
+
 impl Read {
     /// What the read states of the change: `present` where it passed and its evidence says so,
     /// `absent` where it failed and its evidence says so, and nothing where it is inconclusive:
@@ -177,7 +184,7 @@ impl Read {
     fn states(&self) -> Option<&'static str> {
         match self {
             Read::Passed(read) if read.found.as_deref() == Some("present") => Some("present"),
-            Read::Failed(Some(read)) if read.found.as_deref() == Some("absent") => Some("absent"),
+            Read::Failed(Some(read)) if read.states_absent() => Some("absent"),
             _ => None,
         }
     }
@@ -526,7 +533,7 @@ struct Instruction {
 pub const REASON_BYTES: usize = 1024;
 
 /// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
-fn cut(reason: &str) -> String {
+pub(super) fn cut(reason: &str) -> String {
     let mut end = reason.len().min(REASON_BYTES);
     while !reason.is_char_boundary(end) {
         end -= 1;
@@ -692,6 +699,15 @@ impl Action {
     fn left(&self) -> bool {
         self.kind == "apply" && self.reason.as_deref() == Some(LEFT)
     }
+}
+
+/// The entries of one kind that a version counted up to a place of `actions`: their count, how
+/// many of them ended `failed`, and the last one.
+#[derive(Clone, Copy, Default)]
+struct Attempts<'a> {
+    count: usize,
+    failed: usize,
+    last: Option<&'a Action>,
 }
 
 /// Why an entry that was open ends `unknown` by the record's own step.
@@ -1102,18 +1118,25 @@ impl Record {
         let admits = |v: &Version, at: SystemTime| {
             v.version == FIRST || v.installed_at.is_some_and(|Moment(i)| i <= at)
         };
+        // The numbers of `versions` run from the first by one, so a version stands at the place
+        // that its number gives, and a number outside the list finds none.
+        let version_of = |number: u64| {
+            let place = usize::try_from(number.checked_sub(FIRST)?).ok()?;
+            record.versions.get(place)
+        };
+        // A version stood from its step to the next one's, so two stand at the moment of a step
+        // that took the second, and three where one moment took two.
+        let stood = |v: &Version, at: SystemTime| {
+            v.at.0 <= at && version_of(v.version + 1).is_none_or(|next| at <= next.at.0)
+        };
         // An instruction is laid for the holder of the version it states while that version
         // stands and its install has returned, so none stands for a name ahead of the step that
         // hands it the duty, and a laying that ends behind the next version's step is listed
         // nowhere.
         let unheld = |laid: &&Instruction| {
-            let held = |v: &Version| {
-                v.version == laid.version
-                    && laid.to.is_some()
-                    && v.holder == laid.to
-                    && admits(v, laid.at.0)
-            };
-            laid.to.is_some() && !stood(&record.versions, laid.at.0).any(held)
+            let at = laid.at.0;
+            let held = |v: &Version| v.holder == laid.to && stood(v, at) && admits(v, at);
+            laid.to.is_some() && !version_of(laid.version).is_some_and(held)
         };
         if let Some(laid) = instructions.iter().find(unheld) {
             let problem = format!(
@@ -1179,9 +1202,19 @@ impl Record {
         if let Some(long) = named.filter_map(overlong).next() {
             return Err(refuse("answers", format!("an answer in {long}")));
         }
-        // An answer's group is told by the step's own rule, which reads what the text prints.
+        // The first version that each name held: collected from the last one on, the first stays.
+        let first_held: HashMap<&str, &Version> = (record.versions.iter().rev())
+            .filter_map(|v| Some((v.holder.as_deref()?, v)))
+            .collect();
+        let first_of = |name: Option<&str>| first_held.get(name?).copied();
+        // An answer's group is told by the step's own rule, which reads what the text prints. The
+        // name's first version alone gives what each would: a text that the read-in takes holds no
+        // later version at an earlier moment.
+        let paired = record.request.pair().is_some();
         for answer in &mut answers {
-            answer.held = record.own(answer.name.as_deref(), answer.at);
+            let name = answer.name.as_deref();
+            let first = first_of(name).map_or(&[][..], std::slice::from_ref);
+            answer.held = grouped(first, paired, name, answer.at);
         }
         // Each group lists its last refused answers, `KEPT` of them beside a count and else all.
         let mut refused = Refused::default();
@@ -1205,6 +1238,11 @@ impl Record {
             return Err(refuse("refused", problem));
         }
         let counted: Vec<&Answer> = answers.iter().filter(|a| a.verdict == "counted").collect();
+        // The version an answer counts under: the one it names, or the first its name held.
+        let effective = |answer: &Answer| {
+            let first = first_of(answer.name.as_deref());
+            answer.version.or(first.map(|v| v.version))
+        };
         // An answer counts in the name of a version that stood at its moment with its install
         // returned, none behind the request's deadline, naming that version, or none where it is
         // the first its name holds. A later one counts only behind a version that gave the stage
@@ -1212,23 +1250,12 @@ impl Record {
         // hands the duty over ahead of each one behind that deadline's millisecond, which can
         // hold an answer ahead of the deadline, and ahead of one that no transfer between them
         // gave back to the assignment.
-        let first_held = |name: &str| {
-            let holds = |v: &&Version| v.holder.as_deref() == Some(name);
-            record.versions.iter().find(holds)
-        };
-        // The version an answer counts under: the one it names, or the first its name held.
-        let effective = |answer: &Answer| {
-            let first = answer.name.as_deref().and_then(first_held);
-            answer.version.or(first.map(|v| v.version))
-        };
         let counts = |answer: &Answer| {
+            let at = answer.at.0;
             let by = |v: &Version| {
-                answer.name.is_some()
-                    && answer.name == v.holder
-                    && effective(answer) == Some(v.version)
-                    && admits(v, answer.at.0)
+                answer.name.is_some() && answer.name == v.holder && stood(v, at) && admits(v, at)
             };
-            answer.at.0 <= close && stood(&record.versions, answer.at.0).any(by)
+            at <= close && effective(answer).and_then(version_of).is_some_and(by)
         };
         let handed_at = record.versions.iter().find(|v| v.cause == "deadline");
         // A duty of 0 seconds is due at the acceptance itself, so its deadline's millisecond
@@ -1252,12 +1279,12 @@ impl Record {
                 deadline";
             return Err(refuse("answers", problem));
         }
-        // Each moment the entries state, each a task's; a resume's application stands at its
-        // workflow's start, which no task read the deadlines at.
+        // Each moment the entries state, each a task's, in their order; a resume's application
+        // stands at its workflow's start, which no task read the deadlines at.
         let acted = (actions.iter())
             .filter(|a| !a.left())
             .flat_map(|a| [Some(a.started_at), a.ended_at]);
-        let stated: Vec<SystemTime> = (record.versions.iter())
+        let mut stated: Vec<SystemTime> = (record.versions.iter())
             .flat_map(|v| [Some(v.at), v.installed_at])
             .chain(acted)
             .flatten()
@@ -1265,19 +1292,24 @@ impl Record {
             .chain(answers.iter().map(|a| a.at))
             .map(|Moment(at)| at)
             .collect();
+        stated.sort_unstable();
         // The duty's deadline hands the duty over in the first task at or behind it that finds
         // the duty held, so no task of a held duty stands behind that deadline's millisecond and
         // ahead of the handoff's; one of the handoff's own millisecond may stand ahead of it, but
         // no transfer ahead of it in the line of versions, whose task read the deadline first.
         // While the version a resume raised waits for its install's return, no deadline is read.
         let held_from = record.versions.first().map_or(accepted_at, |v| v.at.0);
-        let by_resume = |version: u64| {
-            let raised = |a: &Action| a.left() && a.version.checked_add(1) == Some(version);
-            actions.iter().any(raised)
-        };
+        let resumed: HashSet<u64> = (actions.iter().filter(|a| a.left()))
+            .filter_map(|a| a.version.checked_add(1))
+            .collect();
+        let by_resume = |version: u64| resumed.contains(&version);
+        // An install returned at or ahead of the next version's step, so of the versions taken
+        // ahead of a moment the last one alone can wait at it.
         let waits = |at: SystemTime| {
-            let within = |v: &Version| v.at.0 < at && v.installed_at.is_some_and(|i| at < i.0);
-            (record.versions.iter()).any(|v| within(v) && by_resume(v.version))
+            let taken = record.versions.partition_point(|v| v.at.0 < at);
+            let last = taken.checked_sub(1).map(|place| &record.versions[place]);
+            let within = |v: &Version| v.installed_at.is_some_and(|i| at < i.0);
+            last.is_some_and(|v| within(v) && by_resume(v.version))
         };
         let read_ahead = |h: &Version| {
             let between =
@@ -1372,6 +1404,41 @@ impl Record {
             ends.extend(stage.zip(action.ended_at.map(|Moment(at)| at)));
         }
         ends.sort_by_key(|(_, at)| *at);
+        // The answer that counted under each version.
+        let answer_under: HashMap<u64, &Answer> = (counted.iter())
+            .filter_map(|answer| Some((effective(answer)?, *answer)))
+            .collect();
+        // At the place of each version, the first return of an install from there on. A version's
+        // install returns at or ahead of the next one's step, so no later return is an earlier
+        // moment. An entry is fenced by a return under a version above its own, the first of which
+        // stands at the place that the entry's own number gives.
+        let mut fences: Vec<Option<Moment>> =
+            record.versions.iter().map(|v| v.installed_at).collect();
+        for place in (1..fences.len()).rev() {
+            fences[place - 1] = fences[place - 1].or(fences[place]);
+        }
+        let fenced = |p: &Action, at: SystemTime| {
+            let above = usize::try_from(p.version).ok().and_then(|n| fences.get(n));
+            above.is_some_and(|fence| fence.is_some_and(|i| i.0 <= at))
+        };
+        // The last finding that a read behind each entry and ahead of the next application stated;
+        // a later read that states none leaves it.
+        let mut stated_behind: Vec<Option<Word>> = vec![None; actions.len()];
+        let mut stated_last = None;
+        for (n, action) in actions.iter().enumerate().rev() {
+            stated_behind[n] = stated_last;
+            stated_last = match action.kind {
+                "apply" => None,
+                "verify" => stated_last.or(action.found),
+                _ => stated_last,
+            };
+        }
+        let last_running = actions.iter().rposition(|a| running(a.version));
+        // What the walk below keeps of the entries ahead of one: the latest application, and
+        // the entries of each kind that each version counted, a read's behind that application
+        // (D5), whose number their key holds.
+        let mut latest: Option<&Action> = None;
+        let mut attempts: HashMap<(Word, u64, usize), Attempts> = HashMap::new();
         // The actions follow the versions, the counted answers and each other by the writer's
         // rules (the second round's C9 and C10, and issues 29 and 30). One entry is open at a
         // time, so each opens at or behind the end of the one before, in its holder's name under
@@ -1384,37 +1451,33 @@ impl Record {
         // end of the entry before it, and the close's behind its install's return. A revision
         // stands on a read's evidence; `found` on a read states present on a pass and absent on a
         // failure, and an application's is the last that a read behind it stated.
-        let version_of = |v: u64| record.versions.iter().find(|entry| entry.version == v);
-        let fenced = |p: &Action, at: SystemTime| {
-            let later = |v: &Version| v.version > p.version;
-            let fence = |v: &&Version| later(v) && v.installed_at.is_some_and(|i| i.0 <= at);
-            record.versions.iter().find(fence).is_some()
-        };
-        // The entries of the kind of the action at `n` that its version counted ahead of it, a
-        // read's behind the latest application (D5).
-        let counted_ahead = |n: usize| -> Vec<&Action> {
+        let follows = |n: usize| {
             let action = &actions[n];
-            let behind = (actions[..n].iter().rev())
-                .find(|p| p.kind == "apply")
-                .map_or(0, |p| p.number);
-            let counted = |p: &&Action| {
-                p.kind == action.kind
-                    && p.version == action.version
-                    && (action.kind != "verify" || p.number > behind)
-            };
-            actions[..n].iter().filter(counted).collect()
-        };
-        let follows = |(n, action): (usize, &Action)| {
             let start = action.started_at;
             let before = n.checked_sub(1).map(|p| &actions[p]);
             let after = before.is_none_or(|p| p.ended_at.is_some_and(|end| end.0 <= start.0));
+            let prior = latest;
+            if action.kind == "apply" {
+                latest = Some(action);
+            }
+            let since = prior.filter(|_| action.kind == "verify");
+            let key = (action.kind, action.version, since.map_or(0, |p| p.number));
+            let tally = attempts.entry(key).or_default();
+            let ahead = *tally;
+            tally.count += 1;
+            tally.failed += usize::from(action.outcome == "failed");
+            tally.last = Some(action);
+            // The writer's counts of attempts (D5): under each version at most `ATTEMPTS` installs,
+            // the close's one, at most `ATTEMPTS` applications, and at most `ATTEMPTS` reads behind
+            // the latest application, the close's read one of its own.
+            let cap = if running(action.version) { ATTEMPTS } else { 1 };
+            let spent = ahead.count >= cap;
             // The due moment of this entry, where the last of its kind that its version counted
             // ahead of it ended `failed`: that end and the wait of the count of such ends, as
             // the writer's `next_due` gives it (issue 135).
-            let ahead = counted_ahead(n);
-            let failed = |p: &&&Action| p.outcome == "failed";
-            let due = ahead.last().filter(failed).and_then(|last| {
-                let wait = WAITS[ahead.iter().filter(failed).count().min(WAITS.len()) - 1];
+            let failed = |p: &&Action| p.outcome == "failed";
+            let due = ahead.last.filter(failed).and_then(|last| {
+                let wait = WAITS[ahead.failed.min(WAITS.len()) - 1];
                 last.ended_at.map(|Moment(end)| end + wait)
             });
             // An entry opens at the later of two moments, the end of the one before it and, behind
@@ -1423,8 +1486,12 @@ impl Record {
             // opens the entry. Else no entry of a later millisecond than the due moment's stands
             // ahead of its start; one of the due moment's own millisecond may.
             let ended = before.and_then(|p| p.ended_at);
+            let none_between = |due: SystemTime| {
+                let behind = stated.partition_point(|at| *at <= due);
+                stated.get(behind).is_none_or(|at| start.0 <= *at)
+            };
             let on_time = ended.is_some_and(|Moment(end)| match due.filter(|due| end <= *due) {
-                Some(due) => due <= start.0 && !stated.iter().any(|at| due < *at && *at < start.0),
+                Some(due) => due <= start.0 && none_between(due),
                 None => end == start.0,
             });
             let behind = |kind: &str, outcomes: &[&str]| {
@@ -1435,15 +1502,10 @@ impl Record {
                             && outcomes.contains(&p.outcome)
                     })
             };
-            let earlier = |kind: &str| {
-                let under = |p: &&Action| p.kind == kind && p.version == action.version;
-                actions[..n].iter().find(under).is_none()
-            };
-            let prior = actions[..n].iter().rev().find(|p| p.kind == "apply");
+            let first = ahead.count == 0;
             let placed = match action.kind {
                 "install" => version_of(action.version).is_some_and(|v| {
                     let retry = v.cause != "close" && behind("install", &["failed", "unknown"]);
-                    let first = earlier("install");
                     v.version > FIRST
                         && v.holder == action.holder
                         && (first && v.at == start || !first && retry)
@@ -1455,27 +1517,25 @@ impl Record {
                     let follows = |p: &Action| p.kind == "install" && Some(p.version) == raised;
                     action.ended_at == Some(start) && actions.get(n + 1).is_some_and(follows)
                 }
-                "apply" => (counted.iter())
-                    .find(|a| effective(a) == Some(action.version))
-                    .is_some_and(|a| {
-                        let absent = behind("verify", &["failed"])
-                            && before.is_some_and(|p| p.found == Some("absent"));
-                        let read = prior.is_none_or(|p| {
-                            p.outcome != "completed"
-                                && (p.found == Some("absent") || p.left() && p.found.is_some())
-                                && (p.outcome != "unknown" || fenced(p, start.0))
-                        });
-                        a.at.0 <= start.0
-                            && action.holder == a.name
-                            && (earlier("apply") && a.at == start || absent)
-                            && read
-                    }),
+                "apply" => answer_under.get(&action.version).is_some_and(|a| {
+                    let absent = behind("verify", &["failed"])
+                        && before.is_some_and(|p| p.found == Some("absent"));
+                    let read = prior.is_none_or(|p| {
+                        p.outcome != "completed"
+                            && (p.found == Some("absent") || p.left() && p.found.is_some())
+                            && (p.outcome != "unknown" || fenced(p, start.0))
+                    });
+                    a.at.0 <= start.0
+                        && action.holder == a.name
+                        && (first && a.at == start || absent)
+                        && read
+                }),
                 _ => match closer.filter(|c| c.version == action.version) {
                     Some(_) => behind("install", &["completed"]),
                     None => prior.is_some() && on_time,
                 },
             };
-            let under = |v: &Version| action.holder == v.holder && action.version == v.version;
+            let under = |v: &Version| action.holder == v.holder && stood(v, start.0);
             let read =
                 action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
             // The next version, found with no arithmetic past the form's greatest number; an
@@ -1505,13 +1565,8 @@ impl Record {
             };
             let reasoned = (action.outcome == "unknown") == action.reason.is_some();
             let written = action.outcome != "unknown" || blank;
-            let stated = (actions[n + 1..].iter())
-                .take_while(|p| p.kind != "apply")
-                .filter(|p| p.kind == "verify")
-                .filter_map(|p| p.found)
-                .last();
             let found = match (action.kind, action.found) {
-                ("apply", found) => found == stated,
+                ("apply", found) => found == stated_behind[n],
                 (_, None) => true,
                 ("verify", Some("present")) => action.outcome == "completed",
                 ("verify", Some(_)) => action.outcome == "failed" && action.evidence.is_some(),
@@ -1538,12 +1593,13 @@ impl Record {
             // A refusal at the target fails the duty, which only the close's entries follow; an
             // end under the close's version other than its install's return fixes the result.
             let refused = action.outcome == "refused" && running(action.version);
-            let refusal = !refused || actions[n + 1..].iter().all(|p| !running(p.version));
+            let refusal = !refused || last_running == Some(n);
             let fixes = !running(action.version)
                 && action.outcome != "open"
                 && (action.kind, action.outcome) != ("install", "completed");
             let last = !fixes || state == "closed" && n + 1 == actions.len();
             placed
+                && !spent
                 && after
                 && read
                 && ended
@@ -1554,32 +1610,28 @@ impl Record {
                 && read_at_end
                 && refusal
                 && last
-                && stood(&record.versions, start.0).any(under)
-        };
-        // The writer's counts of attempts (D5): under each version at most `ATTEMPTS` installs,
-        // the close's one, at most `ATTEMPTS` applications, and at most `ATTEMPTS` reads behind
-        // the latest application, the close's read one of its own.
-        let spent = |(n, action): (usize, &Action)| {
-            let cap = if running(action.version) { ATTEMPTS } else { 1 };
-            counted_ahead(n).len() >= cap
+                && version_of(action.version).is_some_and(under)
         };
         // A later version's install opened at its step, and a version's install returned at the
         // end of its one completed install.
-        let returns = record.versions.iter().enumerate().all(|(n, v)| {
-            let of = |a: &&Action| a.kind == "install" && a.version == v.version;
-            let done: Vec<Option<Moment>> = (actions.iter().filter(of))
-                .filter(|a| a.outcome == "completed")
-                .map(|a| a.ended_at)
-                .collect();
+        let installs = || actions.iter().filter(|a| a.kind == "install");
+        let started: HashSet<u64> = installs().map(|a| a.version).collect();
+        let mut done: HashMap<u64, Vec<Option<Moment>>> = HashMap::new();
+        for install in installs().filter(|a| a.outcome == "completed") {
+            done.entry(install.version)
+                .or_default()
+                .push(install.ended_at);
+        }
+        let returns = record.versions.iter().all(|v| {
             // A cancel request in the task that took the version ended or closed the duty ahead of
             // the step that starts its install, so it has no entry.
             let ended = matches!(opened, None | Some(Opened::Closing(_)));
             let unstarted = v.cause != "close"
                 && ended
-                && record.versions[n..].iter().all(|later| later.at == v.at);
-            let opened = n == 0 || unstarted || actions.iter().any(|a| of(&a));
+                && record.versions.last().is_some_and(|last| last.at == v.at);
+            let opened = v.version == FIRST || unstarted || started.contains(&v.version);
             opened
-                && match done.as_slice() {
+                && match done.get(&v.version).map_or(&[][..], Vec::as_slice) {
                     [] => v.installed_at.is_none(),
                     [end] => v.installed_at == *end,
                     _ => false,
@@ -1605,11 +1657,7 @@ impl Record {
             or behind its due moment, each in the holder's name under a version that stood at \
             its start, no more attempts than a version allows, the stage's entry open or its \
             next attempt awaited, and what each wrote and found as its end gives it";
-        if !returns
-            || !keeps
-            || actions.iter().enumerate().any(spent)
-            || !actions.iter().enumerate().all(follows)
-        {
+        if !returns || !keeps || !(0..actions.len()).all(follows) {
             return Err(refuse("actions", entries));
         }
         // In a held assignment the duty's timer stays open until a task reads the duty's
@@ -1626,8 +1674,8 @@ impl Record {
             .iter()
             .any(|entry| entry.cause == "deadline");
         let timed = open.iter().any(|item| item["deadline"] == "duty");
-        let succeeds = |entry: &Version| entry.holder.is_some() && entry.holder == record.successor;
-        let passed = stood(&record.versions, duty).any(succeeds);
+        let succeeds = |v: &Version| v.holder.is_some() && v.holder == record.successor;
+        let passed = (record.versions.iter()).any(|v| stood(v, duty) && succeeds(v));
         let returned = counted.iter().any(|a| {
             let next = effective(a).and_then(|v| v.checked_add(1));
             next.and_then(version_of).is_some_and(|v| duty <= v.at.0)
@@ -2592,23 +2640,32 @@ impl Record {
     /// later version fences: its process can still write at the target, so no further
     /// application starts behind it, and no read behind it is final until the close fences it.
     fn unfenced(&self) -> bool {
-        let unknown = |a: &&Action| a.kind == "apply" && a.outcome == "unknown";
-        self.actions.iter().filter(unknown).any(|a| !self.fenced(a))
+        let fence = self.fence();
+        let unknown = |a: &Action| a.kind == "apply" && a.outcome == "unknown";
+        self.actions
+            .iter()
+            .any(|a| unknown(a) && fence <= a.version)
     }
 
-    /// Whether a returned install of a later version than the entry `a`'s fences it.
-    fn fenced(&self, a: &Action) -> bool {
-        let later = |v: &Version| v.version > a.version && v.installed_at.is_some();
-        self.versions.iter().any(later)
+    /// The greatest version whose install returned, or 0: it fences each entry of an earlier
+    /// version and no other.
+    fn fence(&self) -> u64 {
+        let returned = self.versions.iter().rfind(|v| v.installed_at.is_some());
+        returned.map_or(0, |v| v.version)
     }
 
-    /// Whether the entry `e` ended `unknown` with something still owed on it, so a duty that ends
-    /// over it closes: no read behind it stated the change present or absent, or it is an
-    /// application that no later version's install fences.
-    fn owed(&self, e: &Action) -> bool {
-        let read = |a: &&Action| a.kind == "verify" && a.number > e.number;
-        let stated = self.actions.iter().filter(read).any(|a| a.found.is_some());
-        e.outcome == "unknown" && (!stated || e.kind == "apply" && !self.fenced(e))
+    /// The entries that leave the target unsettled, from the last one to the first: each that is
+    /// open, and each that ended `unknown` with something still owed on it, since no read behind it
+    /// stated the change present or absent, or it is an application that no later version's install
+    /// fences. A duty that fails over one closes, but for an assignment that fails with no
+    /// application started ([`Record::fail`]).
+    fn owed(&self) -> impl Iterator<Item = &Action> {
+        let (fence, mut stated) = (self.fence(), false);
+        self.actions.iter().rev().filter(move |e| {
+            let owes = !stated || e.kind == "apply" && fence <= e.version;
+            stated = stated || e.kind == "verify" && e.found.is_some();
+            e.outcome == "open" || e.outcome == "unknown" && owes
+        })
     }
 
     /// Ends the duty at `at` with a failure of the open stage, the application where one
@@ -2634,7 +2691,7 @@ impl Record {
             Some(opened) if self.running() => opened.stage(),
             _ => return,
         };
-        let uncertain = self.open_entry().is_some() || self.actions.iter().any(|e| self.owed(e));
+        let uncertain = self.owed().next().is_some();
         let assigning = stage == Stage::Assignment;
         if uncertain && (applied || !assigning) {
             self.pass(Opened::Closing(stage), at);
@@ -2843,15 +2900,6 @@ fn grouped(versions: &[Version], paired: bool, name: Option<&str>, at: Moment) -
     let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
     let names = |v: &Version| v.holder.as_deref() == name;
     name.is_some() && versions.iter().any(|v| names(v) && ahead(v))
-}
-
-/// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
-/// one, was taken at or behind it. Two stand at the moment of a step that took the second.
-fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version> {
-    let standing = move |(n, v): &(usize, &Version)| {
-        v.at.0 <= at && versions.get(n + 1).is_none_or(|next| at <= next.at.0)
-    };
-    versions.iter().enumerate().filter(standing).map(|(_, v)| v)
 }
 
 /// The read-out's object, in the order of D1's table, with [`LeftOut`] ahead of the lists.
@@ -3323,12 +3371,13 @@ pub fn safe_pause(record: &Record) -> Result<(), String> {
             record.describe(item)
         ));
     }
-    let unsettled = |a: &&Action| a.outcome == "open" || record.opened.is_some() && record.owed(a);
-    if let Some(action) = record.actions.iter().find(unsettled) {
+    // The first such entry in the list's order is the last that the walk from its end gives.
+    let unsettled = |a: &&Action| record.opened.is_some() || a.outcome == "open";
+    if let Some(action) = record.owed().filter(unsettled).last() {
         let (number, kind, outcome) = (action.number, action.kind, action.outcome);
         let owes = match kind {
             _ if outcome == "open" => "",
-            "apply" if !record.fenced(action) => ": no later version's install fences it",
+            "apply" if record.fence() <= action.version => ": no later version's install fences it",
             _ => ": no read behind it stated the change present or absent",
         };
         return Err(format!("action {number} ({kind}) reads {outcome}{owes}"));

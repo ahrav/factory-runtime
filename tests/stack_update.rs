@@ -1484,7 +1484,8 @@ exit 3
 /// in each attempt's `output.log`, behind the runner's line with the worker's process id and
 /// working directory; each of the applier's three failures in the update's history
 /// is the exit status with that attempt's log's path, and each read behind it the verifier's
-/// status with its own log's path, written out by hand here, and no event of the history holds
+/// status with its own log's and evidence's paths, written out by hand here, and no event of the
+/// history holds
 /// the marker. The worker says each of the six on its standard error, one line an engine
 /// attempt, with its directory's number and the history's message (issue #156). The history is
 /// read as its events' debug text, which shows each string of an event
@@ -1540,21 +1541,24 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
     let expected: Vec<String> = logs
         .iter()
         .flat_map(|(applied, verified)| {
+            let evidence = verified.with_file_name("evidence.md");
+            let read = format!("{read}; its output stands in {}", verified.display());
             [
                 format!("{end}; its output stands in {}", applied.display()),
-                format!("{read}; its output stands in {}", verified.display()),
+                format!("{read} and its evidence in {}", evidence.display()),
             ]
         })
         .collect();
     assert_eq!(failures, expected);
-    let kinds = ["apply", "verify"].iter().cycle();
+    let kinds = [("apply failed", ""), ("verify", " found the change absent")];
+    let kinds = kinds.iter().cycle();
     let lines = expected
         .iter()
         .zip(kinds)
         .enumerate()
-        .map(|(at, (why, kind))| {
+        .map(|(at, (why, (what, found)))| {
             let n = at / 2 + 1;
-            format!("factory-runtime: request {id}: {kind} failed at attempt {n}: {why}\n")
+            format!("factory-runtime: request {id}: {what} at attempt {n}{found}: {why}\n")
         });
     let said = serves(&case) + &lines.collect::<String>();
     assert_eq!(case.worker_log(1 + failures.len(), until).await, said);
@@ -1603,13 +1607,15 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
         );
         let said = format!("the runner did not start {program}: {cause}\n");
         assert_eq!(behind_the_walk(&log, &runner), said);
+        let read = runs.join(format!("verify/attempt-{n}"));
+        let read = read.display();
         format!(
-            "factory-runtime: request {id}: apply failed at attempt {n}: the process cannot \
-             start: {cause}\n\
-             factory-runtime: request {id}: verify failed at attempt {n}: the process ended with \
-             exit status: 1; its output stands in {}\n",
-            runs.join(format!("verify/attempt-{n}/output.log"))
-                .display()
+            "factory-runtime: request {id}: apply failed at attempt {n}: the program {program} \
+             cannot start: {cause}; its output stands in {}\n\
+             factory-runtime: request {id}: verify at attempt {n} found the change absent: the \
+             process ended with exit status: 1; its output stands in {read}/output.log and its \
+             evidence in {read}/evidence.md\n",
+            log.display()
         )
     });
     let serves = serves(&case).replace("`sh apply.sh ", &format!("`{program} "));

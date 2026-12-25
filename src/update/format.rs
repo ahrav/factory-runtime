@@ -113,6 +113,11 @@ pub(crate) fn refuse(field: &str, problem: impl Into<String>) -> FormatError {
     }
 }
 
+/// The system's `error` at `path`, of its kind, with the path ahead of its words.
+pub fn named(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
 /// `text` with each control character escaped, so that a text from a file opens no line in what
 /// prints it and reaches no terminal as a control; any other character stands as it is.
 pub fn shown(text: &str) -> String {
