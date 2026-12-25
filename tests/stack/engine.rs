@@ -699,7 +699,7 @@ async fn a_duty_that_passed_over_an_answer_in_time_comes_back_to_its_owner_by_a_
     let refused = ("ada".to_owned(), "refused".to_owned());
     // The record's one answer: the owner's first, which the task of the handoff refused.
     let unheard = |record: &Value| {
-        assert_eq!(answers(record), [refused.clone()], "{record}");
+        assert_eq!(answers(record), std::slice::from_ref(&refused), "{record}");
         let first = &record["answers"][0];
         assert_eq!(first["version"], 1, "{record}");
         assert_eq!(first["reason"], REASON.replace("<successor>", "lin"));
