@@ -25,12 +25,16 @@ use serde::{Deserialize, Serialize};
 use crate::update::hold::Hold;
 use crate::update::record::{self, shown, Event, Open, Record};
 use crate::update::{
-    own_file, refuse, rfc3339, standing, stated_authority, sync, Durable, Fields, FormatError, Own,
-    Request, APPLY, INSTALL, INSTRUCTION, VERSION,
+    check_id, own_file, refuse, rfc3339, standing, stated_authority, sync, Durable, Fields,
+    FormatError, Own, Request, APPLY, INSTALL, INSTRUCTION, VERSION,
 };
 
 /// The size of the pieces in which [`sha256`] reads.
 const PIECE: usize = 64 * 1024;
+
+/// The most bytes of an instruction that [`behind`] reads: the bound up to which the writer in
+/// `update/result.rs` takes a standing file as its own, so every instruction it laid passes.
+const INSTRUCTION_BYTES: u64 = 256 * 1024;
 
 /// The length of the bytes that `reader` gives, and their SHA-256 as 64 lower-case hex digits.
 /// It reads them in pieces of a fixed size and holds one piece at a time, so its memory does not
@@ -198,14 +202,41 @@ fn bounded(path: &Path, bytes: u64) -> Result<io::Take<File>, String> {
     Ok(file.take(bytes.saturating_add(1)))
 }
 
+/// Refuses a `dir` that is no checkpoint at all, by the directory the caller named and not by a
+/// file inside it: no entry stands at `dir`, it is no directory, or it holds no entry
+/// `manifest.json`, which each set that `export` writes holds. Any other fault of the manifest
+/// is left to [`plain`] and the reads behind it, which name the manifest.
+fn no_set(dir: &Path, manifest: &Path) -> Result<(), String> {
+    let wrote = "`export` writes a set at the directory that its --to names";
+    // Below a file no entry can stand, and the lookup says so by another kind.
+    let absent = |e: &io::Error| matches!(e.kind(), NotFound | NotADirectory);
+    match fs::metadata(dir) {
+        Err(e) if absent(&e) => Err(fault(
+            dir,
+            format!("no directory stands there, so it is no checkpoint; {wrote}"),
+        )),
+        Ok(entry) if !entry.is_dir() => Err(fault(
+            dir,
+            format!("it is no directory, so it is no checkpoint; {wrote}"),
+        )),
+        Ok(_) if fs::symlink_metadata(manifest).is_err_and(|e| absent(&e)) => Err(fault(
+            dir,
+            format!("it holds no manifest.json, so it is no checkpoint; {wrote}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Holds the checkpoint at `dir` whole (the parent's D2) and returns the record it holds. In
 /// this order: the manifest reads; `record.json` has the length and the digest the manifest
 /// states and reads in as a record; the paths the record names are the manifest's, each once
-/// and in the record's order, compared as text; and each copy under `files/` has its entry's
-/// length and digest. The refusal is one line that names the first file that fails.
+/// and in the record's order, compared as text; `files`, where it stands, is a directory that is no
+/// link; and each copy under it has its entry's length and digest. The refusal is one line that
+/// names the first file that fails.
 /// Each file it reads is plain, and a length the manifest states is compared ahead of its read.
 pub fn check(dir: &Path) -> Result<Record, String> {
     let manifest_path = dir.join("manifest.json");
+    no_set(dir, &manifest_path)?;
     plain(&manifest_path)?;
     let bytes = fs::read(&manifest_path).map_err(|e| fault(&manifest_path, e))?;
     let manifest = Manifest::parse(&bytes).map_err(|e| fault(&manifest_path, e))?;
@@ -252,8 +283,13 @@ pub fn check(dir: &Path) -> Result<Record, String> {
         };
         return Err(fault(&manifest_path, problem));
     }
+    let copies = dir.join("files");
+    // One that does not stand is refused by its first copy; a set that names no file needs none.
+    if copies.symlink_metadata().is_ok_and(|meta| !meta.is_dir()) {
+        return Err(fault(&copies, "expected a directory that is no link"));
+    }
     for entry in &manifest.files {
-        let copy = dir.join("files").join(&entry.copy);
+        let copy = copies.join(&entry.copy);
         let file = bounded(&copy, entry.bytes)?;
         held(&copy, file, entry.bytes, &entry.sha256)?;
     }
@@ -498,12 +534,18 @@ fn whole_attempt(text: &str) -> bool {
 /// `assignments/`, and the attempts' of the installs and the applications under `runs/<id>/`. A
 /// line gives the file, both versions, the file's last writing beside the record's acceptance
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
-/// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
-/// tree or a holder's file that does not stand is passed over, and one that does not read is the
-/// error. An attempt's instruction that is not whole, by [`whole_attempt`], gives a line as well,
-/// whatever number stands in it: a copy cut short states a lower version than the file was laid
-/// under, or none. So does one that does not stand while its attempt's directory does, as a carry
-/// that ended ahead of the file leaves it. A holder's file that states no version is passed over.
+/// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. It can
+/// be another id's where the directory folds case: its item `- request: ` tells it, and it is
+/// passed over. A tree or a holder's file that does not stand is passed over, and one that
+/// [`instruction`] does not read is the error. An attempt's instruction that is not whole, by
+/// [`whole_attempt`], gives a line as well, whatever number stands in it: a copy cut short states
+/// a lower version than the file was laid under, or none. So does one that does not stand while
+/// its attempt's directory does, as a carry that ended ahead of the file leaves it. A holder's
+/// file that states no version is passed over. The pass over another id's file stands ahead of
+/// the line of a file that is not whole. In such a file the item counts where a line feed ends its
+/// line, so a copy cut inside an id names none: where the item reads and names another id, the
+/// file is another duty's and is passed over, and where it does not read or names this id, the
+/// file gives its line.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -524,9 +566,7 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 true => entry.path().join(format!("{}.md", request.id())),
                 false => entry.path().join(INSTRUCTION),
             };
-            let read =
-                fs::read(&file).and_then(|text| Ok((text, fs::metadata(&file)?.modified()?)));
-            let (text, written) = match read {
+            let (text, written) = match instruction(&file) {
                 Ok(read) => read,
                 Err(e) if e.kind() == NotFound && !holders && entry.path().is_dir() => {
                     let problem = "it does not stand, while its attempt's directory does; the \
@@ -539,7 +579,18 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 Err(e) => return Err(fault(&file, e)),
             };
             let text = String::from_utf8_lossy(&text);
-            if !holders && !whole_attempt(&text) {
+            let whole = holders || whole_attempt(&text);
+            let read = match whole {
+                true => &*text,
+                false => text.rsplit_once('\n').map_or("", |(ended, _)| ended),
+            };
+            let item = read
+                .lines()
+                .find_map(|line| line.strip_prefix("- request: "));
+            if item.is_some_and(|id| id != request.id() && check_id("request", id).is_ok()) {
+                continue;
+            }
+            if !whole {
                 let problem = "it does not end with its one line `- authority: <n>` and a line \
                                feed, as each instruction that the runtime lays for an attempt \
                                does; the version it was laid under is not read from it, so the \
@@ -565,6 +616,24 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
         lines.extend(stated_above.into_iter().map(|(_, line)| line));
     }
     Ok(lines)
+}
+
+/// The text of the instruction `path` and the moment of its last writing, both by one handle of
+/// [`opened`]. An entry that is no plain file is refused, a directory by the read's own error, and
+/// so is a file longer than [`INSTRUCTION_BYTES`], of which it reads one byte more and no further.
+fn instruction(path: &Path) -> io::Result<(Vec<u8>, SystemTime)> {
+    let file = opened(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(io::Error::other("expected a plain file"));
+    }
+    let mut text = Vec::new();
+    file.take(INSTRUCTION_BYTES + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > INSTRUCTION_BYTES {
+        let problem = format!("expected at most {INSTRUCTION_BYTES} bytes, found more");
+        return Err(io::Error::other(problem));
+    }
+    Ok((text, meta.modified()?))
 }
 
 /// A point of [`export`] at which a case stops it as a kill there would, leaving what stands.
@@ -630,6 +699,17 @@ pub fn staging(to: &Path) -> Result<PathBuf, String> {
     Ok(to.with_file_name(staged))
 }
 
+/// Whether `name` has the form of the names that [`staging`] gives, in any ASCII letter case, since
+/// a directory can fold it.
+fn stages(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    let suffix = name
+        .strip_prefix('.')
+        .and_then(|n| n.rsplit_once(".export-"));
+    let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    suffix.is_some_and(|(_, n)| n.split('-').count() == 3 && n.split('-').all(number))
+}
+
 /// The first bytes of `name`, `room` at most; of a UTF-8 name whole characters alone.
 pub fn cut(name: &OsStr, room: usize) -> &OsStr {
     let text = name.to_str();
@@ -657,6 +737,23 @@ fn bound(path: &Path, stood: bool) -> Result<PathBuf, String> {
         Err(_) if !stood => Ok(path.to_owned()),
         Err(e) => Err(fault(above, format!("it does not resolve to a path: {e}"))),
     }
+}
+
+/// The place of `to`, a file or a set that a command is to write, as [`bound`] now; refused where
+/// it lies in a directory of a [`staging`] name, which that name's export renames or removes.
+pub fn outside_staging(to: &Path) -> Result<PathBuf, String> {
+    let to = &resolved(to)?;
+    let at = bound(to, to.parent().is_some_and(Path::exists))?;
+    let mut above = at.ancestors().skip(1).filter_map(Path::file_name);
+    if let Some(name) = above.find(|name| stages(name)) {
+        let problem = format!(
+            "it lies in {}, an export's staging directory, which that export renames or removes; \
+             choose another directory",
+            name.display()
+        );
+        return Err(fault(to, problem));
+    }
+    Ok(at)
 }
 
 /// Refuses a `path` that the duty of `request` needs: its result, by [`Request::is_result`], and a
@@ -693,7 +790,10 @@ fn apart(request: &Request, at: &Path, path: &Path, stood: bool) -> Result<(), S
 /// order. It binds the parents of `to` and `staging` once, at its entry, as they resolve then, each
 /// last name joined as given: no callback that enters another directory or changes a link moves a
 /// later step. It does not hold against a directory, or a name in it, being renamed or replaced
-/// between two steps. It refuses a `staging` that is no other name beside `to`, and a `to` that
+/// between two steps. It refuses a `to` that lies in a directory of a [`staging`] name, since the
+/// export that staged there removes it with all it holds where it fails. It refuses a `staging` that
+/// is no other name beside `to` or has no name of the form that [`staging`] gives, since it removes
+/// that directory where it fails, and a `to` that
 /// stands, whatever it
 /// is, and leaves it as it is. It takes the record by `read`, reads it in, and refuses it outside a
 /// safe pause by [`record::safe_pause`], with the open item or entry named, and a `to` or a
@@ -724,10 +824,15 @@ pub async fn export(
 ) -> Result<(), String> {
     let (to, staging) = (&resolved(to)?, &resolved(staging)?);
     let stood = to.parent().is_some_and(Path::exists);
-    let (at, staged) = (&bound(to, stood)?, &bound(staging, stood)?);
+    let (at, staged) = (&outside_staging(to)?, &bound(staging, stood)?);
     // One directory holds both, so the one sync behind the rename keeps both names.
     if staged == at || staged.parent() != at.parent() || staging.file_name().is_none() {
         let problem = "expected the staging directory under another name beside the destination";
+        return Err(fault(staging, problem));
+    }
+    if !staging.file_name().is_some_and(stages) {
+        let problem = "expected a staging name of the form \
+                       `.<name>.export-<pid>-<nanoseconds>-<n>`, since a failed export removes it";
         return Err(fault(staging, problem));
     }
     match at.symlink_metadata() {
@@ -993,12 +1098,17 @@ pub fn access(mode: u32, carried: bool, extended: bool) -> u32 {
     }
 }
 
-/// Opens the file `path` that a record names, with no wait on a writer and no link followed, and
-/// refuses what the handle shows to be no plain file.
-fn source(path: &Path) -> io::Result<File> {
+/// Opens `path` to read, with no wait on a writer and no link followed.
+fn opened(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags};
     let look = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let file = File::from(rustix::fs::open(path, look, Mode::empty())?);
+    Ok(File::from(rustix::fs::open(path, look, Mode::empty())?))
+}
+
+/// The file `path` that a record names, by [`opened`]; refuses what the handle shows to be no
+/// plain file.
+fn source(path: &Path) -> io::Result<File> {
+    let file = opened(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a plain file"));
     }
@@ -1139,7 +1249,7 @@ mod tests {
         let work = std::env::temp_dir().join(format!("factory-runtime-syncs-{id}-{tag}"));
         fs::create_dir(&work).unwrap();
         let work = work.canonicalize().unwrap();
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let (text, watched) = (laid(&work), work.join(watched));
         let ran = std::thread::spawn(move || {
             recorder::start(fail, Some(&watched));
@@ -1164,21 +1274,21 @@ mod tests {
     /// file synced by a handle of its own, and a sync left out.
     #[test]
     fn the_export_syncs_its_copies_then_its_directories_then_the_manifest_then_its_name() {
-        let watched = ".set.export/manifest.json";
+        let watched = ".set.export-1-2-3/manifest.json";
         let (work, ended, manifest, before) = recorded("manifest", None, watched, |_, _| false);
         let (again, named_ended, named, behind) = recorded("name", None, "set", |_, _| false);
         fs::remove_dir_all(work).unwrap();
         fs::remove_dir_all(again).unwrap();
         assert_eq!((ended, named_ended), (Ok(()), Ok(())));
         let order = [
-            "held .set.export/record.json",
-            "held .set.export/files/1-form-1.md",
-            "held .set.export/files/2-form-1.md",
-            "held .set.export/files/3-evidence.md",
-            ".set.export/files",
-            ".set.export",
-            "held .set.export/manifest.json",
-            ".set.export",
+            "held .set.export-1-2-3/record.json",
+            "held .set.export-1-2-3/files/1-form-1.md",
+            "held .set.export-1-2-3/files/2-form-1.md",
+            "held .set.export-1-2-3/files/3-evidence.md",
+            ".set.export-1-2-3/files",
+            ".set.export-1-2-3",
+            "held .set.export-1-2-3/manifest.json",
+            ".set.export-1-2-3",
             "held ",
         ];
         assert_eq!([manifest, named], [order, order]);
@@ -1191,7 +1301,7 @@ mod tests {
     #[test]
     fn a_sync_that_fails_ahead_of_the_rename_leaves_nothing() {
         let (work, ended, calls, _) = recorded("ahead", Some(7), "set", |_, _| false);
-        let staging = work.join(".set.export");
+        let staging = work.join(".set.export-1-2-3");
         let left = [work.join("set").exists(), staging.exists()];
         fs::remove_dir_all(&work).unwrap();
         assert_eq!(ended, Err(format!("{}{EIO}", staging.display())));
@@ -1208,7 +1318,7 @@ mod tests {
         fs::create_dir(&work).unwrap();
         let link = work.join("link");
         std::os::unix::fs::symlink(&work, &link).unwrap();
-        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export"));
+        let (to, staging) = (link.join("a\nset"), link.join(".a\nset.export-1-2-3"));
         let text = laid(&work);
         let failed = [0, 4, 8].map(|fail| {
             recorder::start(Some(fail), None);
@@ -1218,7 +1328,12 @@ mod tests {
             ended
         });
         fs::remove_dir_all(&work).unwrap();
-        let line = |name| Err(format!("{}/.a\\nset.export/{name}{EIO}", link.display()));
+        let line = |name| {
+            Err(format!(
+                "{}/.a\\nset.export-1-2-3/{name}{EIO}",
+                link.display()
+            ))
+        };
         let behind = "the set stands whole, and the sync of its name failed";
         let behind = Err(format!("{0}/a\\nset: {behind}: {0}{EIO}", link.display()));
         assert_eq!(failed, [line("record.json"), line("files"), behind]);
@@ -1233,7 +1348,7 @@ mod tests {
         let lay =
             |point, staging: &Path| point == Point::Renamed && fs::create_dir(staging).is_err();
         let (work, ended, calls, _) = recorded("behind", Some(8), "set", lay);
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let (whole, laid) = (check(&to).map(|_| ()), staging.is_dir());
         fs::remove_dir_all(&work).unwrap();
         let failed = format!("{}{EIO}", work.display());
@@ -1264,7 +1379,7 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-wider-{id}"));
         fs::create_dir(&work).unwrap();
-        let (to, staging) = (work.join("set"), work.join(".set.export"));
+        let (to, staging) = (work.join("set"), work.join(".set.export-1-2-3"));
         let text = laid(&work);
         for file in Record::read_in(&text).unwrap().files() {
             fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1292,7 +1407,11 @@ mod tests {
         let id = std::process::id();
         let work = std::env::temp_dir().join(format!("factory-runtime-granted-{id}"));
         fs::create_dir(&work).unwrap();
-        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let (to, staging, text) = (
+            work.join("set"),
+            work.join(".set.export-1-2-3"),
+            laid(&work),
+        );
         let end = |name| {
             WIDER.set(Some(name));
             let read = async || Ok::<_, String>(text.clone());
@@ -1300,9 +1419,9 @@ mod tests {
             WIDER.set(None);
             (ended.unwrap_err(), to.exists() || staging.exists())
         };
-        let ends = [".set.export", "files", "record.json", "manifest.json"].map(end);
+        let ends = [".set.export-1-2-3", "files", "record.json", "manifest.json"].map(end);
         BIT.set(0o001);
-        let search = [".set.export", "files"].map(end);
+        let search = [".set.export-1-2-3", "files"].map(end);
         fs::remove_dir_all(&work).unwrap();
         let line = "the file system gave the entry wider access bits than the export asked for";
         let refused = |entry: PathBuf| (fault(&entry, line), false);
@@ -1338,7 +1457,11 @@ mod tests {
     fn a_copy_of_a_file_with_an_acl_takes_its_owner_s_bits_alone() {
         let work = std::env::temp_dir().join(format!("factory-runtime-acl-{}", std::process::id()));
         fs::create_dir(&work).unwrap();
-        let (to, staging, text) = (work.join("set"), work.join(".set.export"), laid(&work));
+        let (to, staging, text) = (
+            work.join("set"),
+            work.join(".set.export-1-2-3"),
+            laid(&work),
+        );
         // The attribute of `user::rw-, user:<the caller>:---, group::r--, mask::r--, other::r--`.
         let (user, r) = (rustix::process::getuid().as_raw(), 0x4_0000);
         let words = [2, 0x6_0001, !0, 2, user, r | 4, !0, r | 16, !0, r | 32, !0];
@@ -1434,7 +1557,10 @@ mod tests {
                 fs::write(&request, record["request"]["text"].as_str().unwrap()).unwrap();
                 fs::set_permissions(&request, fs::Permissions::from_mode(bits)).unwrap();
             }
-            let (to, staging) = (work.join(format!("set-{bits:o}")), work.join(".set.export"));
+            let (to, staging) = (
+                work.join(format!("set-{bits:o}")),
+                work.join(".set.export-1-2-3"),
+            );
             let read = async || Ok::<_, String>(text.clone());
             futures::executor::block_on(export(&to, &staging, read, |_| false)).unwrap();
             ["", "files", "record.json", "manifest.json"]
