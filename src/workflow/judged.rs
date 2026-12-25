@@ -138,8 +138,11 @@ fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
 mod tests {
     use super::*;
     use crate::update::record::{self, verdict_of, LastVersion, Record, Verdict};
-    use crate::update::{Request, RequestFile};
+    use crate::update::{rfc3339, Holding, Request, RequestFile};
     use crate::workflow::json_payload;
+    use std::collections::{BTreeMap, HashSet};
+    use std::fmt;
+    use std::mem::{discriminant, Discriminant};
     use std::time::{Duration, UNIX_EPOCH};
     use temporalio_common::protos::temporal::api::common::v1::Payloads;
     use temporalio_common::protos::temporal::api::history::v1::{
@@ -151,6 +154,7 @@ mod tests {
     /// An event of a made history: a task scheduled, started, completed or failed, each end by the
     /// number of its start, an answer's signal by its request id and its JSON text, and the engine's
     /// end of the update.
+    #[derive(Clone, Copy)]
     enum Made {
         Scheduled,
         Started,
@@ -284,14 +288,21 @@ mod tests {
         assert_eq!(judged_in(&events, "own"), judged(at(6)));
     }
 
+    /// The record of the update of a request whose text holds `pair`, as the acceptance leaves it.
+    fn accepted(pair: &str) -> Record {
+        let text = format!(
+            r#"{{"version": 0, "id": "u-1", "scope": "reports", "responsibility": "board",
+                "target": "board", "change": "Add a row", {pair} "duty_deadline_seconds": 60,
+                "deadline_seconds": 120, "result": "result.json"}}"#
+        );
+        let file = RequestFile::new("/r/request.json".into(), text);
+        Record::accept(Request::parse(file).unwrap(), at(0)).unwrap()
+    }
+
     /// The record of an update of ada's and lin's, whose task at the event `number` read `answers`,
     /// by the record's own steps, read out.
     fn read_out(number: i64, answers: &[&str]) -> (Record, String) {
-        let text = r#"{"version": 0, "id": "u-1", "scope": "reports", "responsibility": "board",
-            "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin",
-            "duty_deadline_seconds": 60, "deadline_seconds": 120, "result": "result.json"}"#;
-        let file = RequestFile::new("/r/request.json".into(), text.into());
-        let record = Record::accept(Request::parse(file).unwrap(), at(0)).unwrap();
+        let record = accepted(r#""owner": "ada", "successor": "lin","#);
         let answers = answers.iter().map(|text| Event::answer_of(text.as_bytes()));
         let record = record::task(record, answers.collect(), at(number));
         let text = record.read_out();
@@ -596,5 +607,619 @@ mod tests {
         let under_1 = told(&held, Some(UNDER_1), None, ADA, 500);
         assert_eq!(under_1, (counted(), already()));
         assert_eq!(told(&held, None, None, ADA, 500), (None, Verdict::Counted));
+    }
+
+    /// The answers that the courses of [`every_course_gives_the_records_own_verdict_or_none`] are made
+    /// of: ada, who holds the duty at the acceptance, kai, to whom it moves, and a stranger, each with
+    /// no version and under 1, 2 and 3.
+    const WORDS: [&str; 12] = [
+        r#"{"name":"ada"}"#,
+        r#"{"name":"ada","authority":1}"#,
+        r#"{"name":"ada","authority":2}"#,
+        r#"{"name":"ada","authority":3}"#,
+        r#"{"name":"kai"}"#,
+        r#"{"name":"kai","authority":1}"#,
+        r#"{"name":"kai","authority":2}"#,
+        r#"{"name":"kai","authority":3}"#,
+        r#"{"name":"rue"}"#,
+        r#"{"name":"rue","authority":1}"#,
+        r#"{"name":"rue","authority":2}"#,
+        r#"{"name":"rue","authority":3}"#,
+    ];
+
+    /// When a course's task starts: so many microseconds behind the last one, or at the duty's
+    /// deadline. `Joined` is two tasks that the update takes as one, two seconds behind the last one,
+    /// as one that began under a build ahead of issue 236 can: the first started a second earlier,
+    /// read the first answer alone and left no command. `Shown` is no task: a read hands the answers
+    /// and the end that reached the update behind its last task to the workflow at that task's time
+    /// (issue 122).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Start {
+        Behind(u64),
+        Deadline,
+        Joined,
+        Shown,
+    }
+
+    /// What a course's task takes beside its answers: nothing; the end of the action that is open or
+    /// of the address's resolution; a transfer to the one of ada and kai who does not hold the duty;
+    /// and, in the tasks ahead of the first answer alone, the end of the laying, a cancel request, and
+    /// the start of the workflow that resumes the duty.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Taken {
+        Nothing,
+        Return,
+        Transfer,
+        Laid,
+        Cancel,
+        Resume,
+    }
+    use Start::{Behind, Deadline, Joined, Shown};
+    use Taken::{Cancel, Laid, Nothing, Resume, Return, Transfer};
+
+    /// One task of a course: its start, its answers, each an `x` or a `y` for one of the course's two
+    /// words, and what it takes beside them.
+    type Play = (Start, &'static str, Taken);
+
+    /// Each play of one of `starts`, one of `answers` and one of `taken`.
+    fn plays(starts: &[Start], answers: &[&'static str], taken: &[Taken]) -> Vec<Play> {
+        let mut plays = Vec::new();
+        for start in starts {
+            for answers in answers {
+                plays.extend(taken.iter().map(|taken| (*start, *answers, *taken)));
+            }
+        }
+        plays
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The request id of a course's answer `n` is the first `n + 1` of these letters.
+    const IDS: &str = "abcdefghijklmnopqrstuvwxyz";
+
+    /// An answer of a course: its place in [`WORDS`]; the number of its task; itself in that task by
+    /// the made history, or none where a read alone showed it; its entry as the record's step wrote
+    /// it; and whether its name has a group of its own, by the rule of the contract's part 11: a
+    /// version that names it stands at an earlier millisecond, or is the first of the request's pair.
+    #[derive(Clone)]
+    struct Judged {
+        word: usize,
+        task: usize,
+        sent: Option<Sent>,
+        entry: serde_json::Value,
+        held: bool,
+    }
+
+    /// A course: the record behind its tasks and the last one's time; the made history, with the place
+    /// and the time of each task's start; the plays, each with its time, and the two words; and the
+    /// answers in the order of their judging, with the places of those whose entries stand.
+    #[derive(Clone)]
+    struct Course {
+        record: Record,
+        time: SystemTime,
+        made: Vec<Made>,
+        starts: Vec<(usize, SystemTime)>,
+        plays: Vec<(SystemTime, Play)>,
+        words: [usize; 2],
+        answers: Vec<Judged>,
+        kept: Vec<usize>,
+    }
+
+    fn read(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).unwrap()
+    }
+
+    impl Judged {
+        /// The moment of its entry.
+        fn at(&self) -> &str {
+            self.entry["at"].as_str().unwrap()
+        }
+
+        /// The start of its task, by the history, as an entry states it.
+        fn started(&self) -> Option<String> {
+            self.sent.as_ref().map(|sent| rfc3339(sent.at))
+        }
+
+        /// The record's reason, where it was refused.
+        fn reason(&self) -> Option<&str> {
+            self.entry["reason"].as_str()
+        }
+
+        /// Whether it was refused, and in the group of `other`: its name's own, or that of all others.
+        fn refused_beside(&self, other: &Judged) -> bool {
+            let group = |answer: &Judged| answer.held.then_some(answer.word / 4);
+            self.reason().is_some() && group(self) == group(other)
+        }
+
+        /// Whether `told` is the record's verdict of it, with the record's reason.
+        fn is(&self, told: &Verdict) -> bool {
+            match told {
+                Verdict::Counted => self.reason().is_none(),
+                Verdict::Refused(reason, _) => self.reason() == Some(reason),
+                _ => false,
+            }
+        }
+    }
+
+    impl Course {
+        /// The course of a request with `pair`, behind a task for each of `taken`, a second apart.
+        fn of(pair: &str, taken: &[Taken]) -> Course {
+            let start = Course {
+                record: accepted(pair),
+                time: at(0),
+                made: Vec::new(),
+                starts: Vec::new(),
+                plays: Vec::new(),
+                words: [0; 2],
+                answers: Vec::new(),
+                kept: Vec::new(),
+            };
+            let then = |course: Course, taken: &Taken| course.then((Behind(1_000_000), "", *taken));
+            taken.iter().try_fold(start, then).expect("such a task")
+        }
+
+        /// The event that `taken` stands for, or none where the record waits for no such event.
+        fn event(&self, taken: Taken) -> Option<Event> {
+            use record::{Acted, Laying, Open, Read, Reading};
+            if taken == Transfer {
+                let kais = self.record.holder() == Some("kai");
+                let to = if kais { "ada" } else { "kai" }.to_owned();
+                let expect = self.record.version();
+                let taken = self.record.refusal(&to, expect).is_none();
+                return taken.then_some(Event::Transfer { to, expect });
+            }
+            let evidence = || "/r/evidence.md".into();
+            let event = |open| match (taken, open) {
+                (Cancel, _) => Some(Event::Cancelled),
+                (Laid, Open::Lay { name, version }) => {
+                    let ended = Laying::Laid;
+                    let laid = Event::Laid {
+                        name,
+                        version,
+                        ended,
+                    };
+                    Some(laid)
+                }
+                (Return, Open::Install { number, .. }) => Some(installed(number)),
+                (Return, Open::Apply { number, .. }) => {
+                    let ended = Acted::Completed(evidence());
+                    Some(Event::Applied { number, ended })
+                }
+                (Return, Open::Verify { number, .. }) => {
+                    let ended = Read::Passed(Reading {
+                        evidence: evidence(),
+                        revision: None,
+                        found: Some("present".to_owned()),
+                    });
+                    Some(Event::Verified { number, ended })
+                }
+                (Return, Open::Resolve) => Some(Event::Resolved(Ok(Holding {
+                    owner: "ada".to_owned(),
+                    successor: "kai".to_owned(),
+                }))),
+                _ => None,
+            };
+            record::open(&self.record).into_iter().find_map(event)
+        }
+
+        /// The course with `play` behind it, or none where the update takes no such task. The record
+        /// takes the task whole, by [`record::task`]. The record's own verdict of each answer is the
+        /// last entry behind [`record::transition`] of that answer, one at a time from the record ahead
+        /// of the task, so the second of two equal answers has one of its own and no choice of
+        /// [`verdict_of`] is in it. Both ways leave the same entries, which is asserted.
+        fn then(&self, play: Play) -> Option<Course> {
+            let (start, answers, taken) = play;
+            let mut next = self.clone();
+            next.time = match start {
+                Behind(micros) => self.time + Duration::from_micros(micros),
+                Deadline => Some(at(60)).filter(|due| *due > self.time)?,
+                Joined => self.time + 2 * SECOND,
+                // A transfer is an update of the engine, which reaches a workflow in a task alone.
+                Shown if taken == Transfer => return None,
+                Shown => self.time,
+            };
+            next.plays.push((next.time, play));
+            let mut events = Vec::new();
+            match taken {
+                Nothing => {}
+                Resume => {
+                    next.record = next.record.resume(next.time).unwrap();
+                    (next.made, next.starts) = (Vec::new(), Vec::new());
+                }
+                _ => events.push(self.event(taken)?),
+            }
+            let word = |letter| self.words[usize::from(letter == b'y')];
+            let words: Vec<usize> = answers.bytes().map(word).collect();
+            let answer = |word: &usize| Event::answer_of(WORDS[*word].as_bytes());
+            if start == Joined {
+                let alone = vec![answer(words.first()?)];
+                let alone = record::task(self.record.clone(), alone, next.time - SECOND);
+                if record::open(&alone) != record::open(&self.record) {
+                    return None;
+                }
+            }
+            let mut stepped = next.record.clone();
+            for (n, word) in words.iter().enumerate() {
+                stepped = record::transition(stepped, &answer(word), next.time);
+                let second = start == Joined && n > 0;
+                let task = 2 * self.plays.len() + usize::from(second);
+                next.enter(*word, task, &read(&stepped.read_out()));
+            }
+            events.splice(0..0, words.iter().map(answer));
+            next.record = record::task(next.record, events, next.time);
+            assert!(next.stands_in(&read(&next.record.read_out())), "{next}");
+            next.tell(start, &words);
+            Some(next)
+        }
+
+        /// Enters the answer `word` of the task `task`, which the record just judged, by `shown`, the
+        /// read-out behind that step. Where the step dropped an entry, it was the earliest refused one
+        /// of the answer's group: the entries that stand are held to that.
+        fn enter(&mut self, word: usize, task: usize, shown: &serde_json::Value) {
+            let entries = shown["answers"].as_array().unwrap();
+            let entry = entries.last().unwrap().clone();
+            let paired = self.record.request().pair().is_some();
+            let ahead = |version: &serde_json::Value| {
+                paired && version["version"] == 1 || version["at"].as_str() < entry["at"].as_str()
+            };
+            let mut versions = shown["versions"].as_array().into_iter().flatten();
+            let held = versions.any(|version| version["holder"] == entry["name"] && ahead(version));
+            let own = Judged {
+                word,
+                task,
+                sent: None,
+                entry,
+                held,
+            };
+            if entries.len() == self.kept.len() {
+                let beside = |n: &usize| self.answers[*n].refused_beside(&own);
+                self.kept.remove(self.kept.iter().position(beside).unwrap());
+            }
+            self.kept.push(self.answers.len());
+            self.answers.push(own);
+            assert!(self.stands_in(shown), "{self}");
+        }
+
+        /// Whether the entries of `shown`, a read-out, are those of the answers kept.
+        fn stands_in(&self, shown: &serde_json::Value) -> bool {
+            let kept = self.kept.iter().map(|n| &self.answers[*n].entry);
+            kept.eq(shown["answers"].as_array().into_iter().flatten())
+        }
+
+        /// Writes the task that read the last answers, `words`, into the history, and reads each of them
+        /// in it by [`judged_in`]. Where the task starts within a millisecond of the last one, its
+        /// answers reached the server ahead of that one's end.
+        fn tell(&mut self, start: Start, words: &[usize]) {
+            if start == Shown {
+                return;
+            }
+            let first = self.answers.len() - words.len();
+            let answer = |(n, word): (usize, &usize)| Answer(&IDS[..=n], WORDS[*word]);
+            let mut signals: Vec<Made> = (first..).zip(words).map(answer).collect();
+            if start == Joined {
+                let behind = signals.split_off(1);
+                self.write(signals, 0, self.time - SECOND);
+                signals = behind;
+            }
+            let close = matches!(start, Behind(..=1_000)) && !self.made.is_empty();
+            self.write(signals, usize::from(close), self.time);
+            let mut events = history(&self.made);
+            for (n, time) in &self.starts {
+                events[*n].event_time = Some((*time).into());
+            }
+            for (n, answer) in self.answers.iter_mut().enumerate().skip(first) {
+                answer.sent = Some(judged_in(&events, &IDS[..=n]).unwrap());
+            }
+        }
+
+        /// Writes a completed task that started at `time` behind the history, and the signals of its
+        /// answers ahead of the last `ahead` events.
+        fn write(&mut self, signals: Vec<Made>, ahead: usize, time: SystemTime) {
+            let place = self.made.len() - ahead;
+            self.made.splice(place..place, signals);
+            let started = self.made.len() + 1;
+            self.starts.push((started, time));
+            let ended = Completed(i64::try_from(started).unwrap() + 1);
+            self.made.extend([Scheduled, Started, ended]);
+        }
+    }
+
+    /// A course in lines by which a reader makes it again: each task's moment and its time behind the
+    /// acceptance, how it starts, its answers and what it takes beside them.
+    impl fmt::Display for Course {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for (time, (start, answers, taken)) in &self.plays {
+                let since = time.duration_since(at(0)).unwrap();
+                write!(f, "\n  {} (+{since:?}, {start:?})", rfc3339(*time))?;
+                for letter in answers.bytes() {
+                    let word = self.words[usize::from(letter == b'y')];
+                    write!(f, " {}", WORDS[word])?;
+                }
+                write!(f, " {taken:?}")?;
+            }
+            Ok(())
+        }
+    }
+
+    /// The states whose verdict the walk leaves out, each of one condition of [`left_out`]. In each the
+    /// command reads the entry of an equal answer that stands at its own answer's moment. The first two
+    /// are the limits that the decision's file states, and they stand. The other two are defects of
+    /// [`verdict_of`] at the commit that this case came with: the walk met them, the maintainers hold
+    /// them, and the repair of one takes its state out here.
+    const EIGHT_MET: &str =
+        "limit: eight or more answers met inside the task and the read behind it";
+    const LATER_COUNTED: &str = "limit: an equal answer of a later task of the millisecond counted";
+    const DROPPED_HIDES: &str = "defect: an entry that the group dropped hides an answer behind it";
+    const JOINED_EQUAL: &str = "defect: a task taken with the next one read an equal answer";
+
+    /// The state by which the walk leaves out the verdict `told` of the answer `n` of `course`, where
+    /// it is in one. In the first three an answer of the same words was judged behind the task at its
+    /// moment. [`EIGHT_MET`]: eight or more answers were judged at that moment by the task and behind
+    /// it. [`LATER_COUNTED`]: a later completed task of the millisecond counted the equal answer, and
+    /// later refusals of the group dropped the own entry. [`DROPPED_HIDES`] is the rest, with fewer than
+    /// eight: the entry of the answer, or of an equal one of its task, was dropped, and the later one
+    /// stands in its place, so its verdict is told, or the places shift by it. In [`JOINED_EQUAL`] an
+    /// earlier task read the equal answer, which the history puts at another millisecond and the record
+    /// took at this one.
+    fn left_out(course: &Course, n: usize, told: &Verdict) -> Option<&'static str> {
+        let own = &course.answers[n];
+        let moment = own.started()?;
+        let shifts = matches!(told, Verdict::Dropped(_) | Verdict::Elsewhere);
+        let answers = || course.answers.iter().enumerate();
+        let equal = |other: &Judged| other.word == own.word && other.at() == moment;
+        let reads = |other: &Judged| equal(other) && (shifts || other.is(told));
+        let behind = |other: &Judged| other.task > own.task && other.at() == moment;
+        let dropped = |n: usize| !course.kept.contains(&n);
+        let met = answers().filter(|(_, other)| other.task == own.task || behind(other));
+        let gone = |(n, other): (usize, &Judged)| {
+            other.task == own.task && other.word == own.word && dropped(n)
+        };
+        let joined = |(_, other): (usize, &Judged)| {
+            other.task < own.task && reads(other) && other.started().as_deref() != Some(&*moment)
+        };
+        let later = answers().find(|(_, other)| behind(other) && reads(other));
+        match later {
+            Some(_) if met.count() >= 8 => Some(EIGHT_MET),
+            Some((_, later)) if dropped(n) && *told == Verdict::Counted && later.sent.is_some() => {
+                Some(LATER_COUNTED)
+            }
+            Some(_) if answers().any(gone) => Some(DROPPED_HIDES),
+            _ => answers().any(joined).then_some(JOINED_EQUAL),
+        }
+    }
+
+    /// What the walk met: how many courses, reads of a record and verdicts, which kinds of verdict, and
+    /// how many verdicts it left out by each state.
+    #[derive(Default)]
+    struct Met {
+        courses: usize,
+        reads: usize,
+        verdicts: usize,
+        kinds: HashSet<Discriminant<Verdict>>,
+        left_out: BTreeMap<&'static str, usize>,
+        turns: [usize; 4],
+    }
+
+    impl Met {
+        /// Walks the courses that `course` begins: with each play of the first of `levels` behind it,
+        /// and from each of those on by the rest. A level is its plays and a number that thins them:
+        /// every so many-th play is taken, from one play further on than behind the course before. A
+        /// course is read behind its last play, and the courses that it begins behind theirs, so an
+        /// answer is read behind its own task and behind each later one.
+        fn walk(&mut self, course: &Course, levels: &[(Vec<Play>, usize)]) {
+            let Some(((plays, thin), further)) = levels.split_first() else {
+                return;
+            };
+            let turn = &mut self.turns[further.len()];
+            *turn += 1;
+            for play in plays.iter().skip(*turn % thin).step_by(*thin) {
+                if let Some(next) = course.then(*play) {
+                    self.read(&next);
+                    if play.0 != Shown {
+                        self.walk(&next, further);
+                    }
+                }
+            }
+        }
+
+        /// Reads the record of `course` whole and, of every eleventh course, under each cap by which it
+        /// leaves further entries out, where those of `answers` or of `versions` are among them.
+        fn read(&mut self, course: &Course) {
+            self.courses += 1;
+            let mut text = course.record.read_out();
+            self.hold(course, &text);
+            while self.courses.is_multiple_of(11) {
+                let cap = record::encoded(&text) - 1;
+                text = course.record.read_out_within(cap);
+                if record::encoded(&text) > cap {
+                    break;
+                }
+                let left = &read(&text)["left_out"];
+                if left["answers"].is_u64() || left["versions"].is_u64() {
+                    self.hold(course, &text);
+                }
+            }
+        }
+
+        /// Holds what `verdict_of` tells by the read-out `text` of each answer that a task of `course`
+        /// judged to the record's own verdict: it is that one, or one that says that none is told, and
+        /// that only where the course is in the state that the decision's file names for it. In such a
+        /// state no other verdict is left out.
+        fn hold(&mut self, course: &Course, text: &str) {
+            self.reads += 1;
+            let shown = read(text);
+            let left = |list: &str| shown["left_out"][list].as_u64().unwrap_or(0);
+            let without = usize::try_from(left("answers")).unwrap();
+            let stand = course.kept[without..].iter().map(|n| &course.answers[*n]);
+            let stand: Vec<&Judged> = stand.collect();
+            for (n, own) in course.answers.iter().enumerate() {
+                let (Some(sent), Some(moment)) = (&own.sent, own.started()) else {
+                    continue;
+                };
+                let told = verdict_of(text, sent).unwrap();
+                let equal = || course.answers.iter().filter(|a| a.word == own.word);
+                // An earlier task of its millisecond read an equal answer.
+                let shared = equal()
+                    .filter(|a| a.task < own.task)
+                    .any(|a| a.started().as_deref() == Some(&*moment));
+                // The cap left answers out, and none that stands is older than its task.
+                let left_unread = without > 0 && stand.iter().all(|a| *a.at() >= *moment);
+                // More answers stand at its moment than its task read, and three refused ones of its
+                // group are among them, or of any group where the cap left versions out.
+                let there = || stand.iter().filter(|a| *a.at() == *moment);
+                let beside = course.answers.iter().filter(|a| a.task == own.task);
+                let refused = there().filter(|a| {
+                    a.refused_beside(own) || left("versions") > 0 && a.reason().is_some()
+                });
+                let crowded = there().count() > beside.count() && refused.count() >= 3;
+                // The update took the task with the next one, so the entry states another moment.
+                let elsewhere = own.at() != moment;
+                let dropped = !course.kept.contains(&n);
+                let holds = match &told {
+                    Verdict::Counted | Verdict::Refused(..) => own.is(&told),
+                    // It was refused, its entry is gone or elsewhere, and a count that can be its
+                    // group's stands.
+                    Verdict::Dropped(counts) => {
+                        let name = &own.entry["name"];
+                        let mut names = counts.iter().map(|(name, _)| name.as_deref());
+                        let counted = names.any(|of| of.is_none_or(|of| *name == *of));
+                        own.reason().is_some() && (dropped || elsewhere) && counted
+                    }
+                    Verdict::Shared => shared,
+                    Verdict::LeftOut => left_unread,
+                    Verdict::Crowded => crowded,
+                    // The entry is elsewhere; or it is gone, and an equal answer that counted behind the
+                    // task could be it in an update that took the two tasks as one.
+                    Verdict::Elsewhere => {
+                        let mut later = equal().filter(|a| *a.at() > *moment);
+                        elsewhere || dropped && later.any(|a| a.reason().is_none())
+                    }
+                };
+                self.verdicts += 1;
+                self.kinds.insert(discriminant(&told));
+                if holds {
+                    continue;
+                }
+                let state = left_out(course, n, &told);
+                let state = state.filter(|_| !(shared || left_unread || crowded));
+                let state = state.unwrap_or_else(|| {
+                    panic!(
+                        "the answer {n}, from 0, {}: the record holds {}, and the verdict told is \
+                         {told:?}, of {sent:?} in the read-out behind the last line, which left out \
+                         {}, of the course{course}",
+                        WORDS[own.word], own.entry, shown["left_out"]
+                    )
+                });
+                *self.left_out.entry(state).or_default() += 1;
+            }
+        }
+    }
+
+    /// Over walked courses of answers, `verdict_of` tells each answer the verdict that the record gave
+    /// it, or that it tells none, and none only in a state that the decision's file names
+    /// ([`Met::hold`]). A course is the tasks of one update, each with its start, its answers and what
+    /// else it takes; the record's own steps make the read-outs, and [`judged_in`] the answers' places
+    /// from a made history of the same tasks. The record's verdict is its own entry's at the step that
+    /// judged the answer ([`Course::then`]). The first alphabet is small and walked whole; the second
+    /// holds each word, start and end beside each other and is thinned by constant strides. So each run
+    /// walks the same courses. Every eleventh record is read under its caps as well.
+    ///
+    /// It rejects each of the builds that a hand-written case let pass: no end at 3 where refusals that
+    /// came behind the task at its time can have pushed the own entry out, and that end by refusals of
+    /// another group; another group's count taken for the proof that the entry was pushed out; the own
+    /// entry looked for in what a cap left, and no verdict under a cap where an older entry stands; and
+    /// an equal answer of an earlier task of the millisecond read as the own one. It also rejects a
+    /// build that tells no verdict anywhere. It leaves out what [`left_out`] names, and holds that each
+    /// of those states is met, so a repair takes its state out.
+    #[test]
+    fn every_course_gives_the_records_own_verdict_or_none() {
+        const PAIR: &str = r#""owner": "ada", "successor": "kai","#;
+        const APART: Start = Behind(1_000_000);
+        let mut met = Met::default();
+
+        let small = [
+            plays(&[APART, Joined], &["x", "xxxx", "xyyy"], &[Nothing, Return]),
+            plays(
+                &[Behind(500), Shown, APART],
+                &["x", "yyy", "yyyx"],
+                &[Nothing, Return],
+            ),
+            plays(&[Behind(500), APART], &["x", "yyy"], &[Nothing]),
+        ];
+        let small = small.map(|plays| (plays, 1));
+        for (ahead, words) in [
+            (&[][..], [1, 0]),
+            (&[], [1, 4]),
+            (&[Transfer], [4, 5]),
+            (&[Transfer], [4, 0]),
+            (&[Transfer, Return, Transfer], [3, 0]),
+            (&[Transfer, Return, Transfer], [3, 4]),
+        ] {
+            let mut course = Course::of(PAIR, ahead);
+            course.words = words;
+            met.walk(&course, &small);
+        }
+        let whole = met.courses;
+
+        let any = [Nothing, Return, Transfer];
+        let first = [APART, Behind(500), Deadline, Joined];
+        let first = plays(&first, &["x", "xx", "yx", "xxxx", "yyyx", "xyyy"], &any);
+        let starts = [
+            APART,
+            Behind(1_000),
+            Behind(500),
+            Behind(600),
+            Shown,
+            Joined,
+            Deadline,
+        ];
+        let further = plays(
+            &starts,
+            &["x", "y", "xx", "xy", "yyy", "yyyx", "xxxx"],
+            &any,
+        );
+        let wide = [
+            (first, 83),
+            (further.clone(), 71),
+            (further.clone(), 101),
+            (further, 101),
+        ];
+        for (pair, ahead) in [
+            (PAIR, &[][..]),
+            (PAIR, &[Transfer]),
+            (PAIR, &[Transfer, Return]),
+            (PAIR, &[Transfer, Return, Transfer]),
+            (PAIR, &[Transfer, Return, Transfer, Return]),
+            (PAIR, &[Laid, Resume]),
+            (PAIR, &[Laid, Resume, Return]),
+            (PAIR, &[Laid, Resume, Return, Return]),
+            (PAIR, &[Cancel]),
+            ("", &[]),
+            ("", &[Return]),
+        ] {
+            let mut course = Course::of(pair, ahead);
+            for x in 0..WORDS.len() {
+                // Another version in the same name, the same in the next name, and another in the last.
+                for y in [
+                    x / 4 * 4 + (x + 1) % 4,
+                    (x + 4) % 12,
+                    (x + 8) / 4 % 3 * 4 + (x + 1) % 4,
+                ] {
+                    course.words = [x, y];
+                    met.walk(&course, &wide);
+                }
+            }
+        }
+        println!(
+            "{} courses, {whole} of them of the alphabet walked whole; {} reads, {} verdicts; left out: \
+             {:?}",
+            met.courses, met.reads, met.verdicts, met.left_out
+        );
+        assert_eq!(met.kinds.len(), 7, "a kind of verdict that no course gives");
+        let states = [EIGHT_MET, LATER_COUNTED, DROPPED_HIDES, JOINED_EQUAL];
+        let unmet = states
+            .iter()
+            .find(|state| !met.left_out.contains_key(*state));
+        assert_eq!(unmet, None, "a state that no course is in");
     }
 }
