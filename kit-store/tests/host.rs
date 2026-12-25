@@ -8074,6 +8074,25 @@ fn a_host_reads_which_release_was_revised_from_the_file_of_the_other_build() {
 }
 
 #[test]
+fn a_host_with_a_record_of_each_build_reads_both_and_takes_the_word_of_the_later_one() {
+    let (whole, bases) = revised_under_a_refusal();
+    let apart = bases.with_file_name("apart");
+    let said = |earlier: Value, later: Value| {
+        fs::write(&apart, earlier.to_string()).unwrap();
+        fs::write(&bases, later.to_string()).unwrap();
+        whole.host.ok(&["status", &whole.host.path("store")])
+    };
+    for (earlier, later) in [
+        (json!({"2001": 1}), json!({"5001": 3})),
+        (json!({"5001": 3}), json!({"2001": 1})),
+        (json!({"2001": 2}), json!({"2001": 1})),
+    ] {
+        let said = said(earlier, later);
+        assert!(said.contains("It is a revision of release 1"), "{said}");
+    }
+}
+
+#[test]
 fn a_joined_release_is_no_revision_of_the_one_that_a_killed_call_noted() {
     let whole = Whole::new();
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
@@ -9858,4 +9877,222 @@ fn a_stop_of_a_trial_that_took_the_place_of_another_brings_back_no_file_of_eithe
     whole.publish(&["stop", "camp", "a doubt"]);
     let said = whole.host.pass();
     assert_eq!(all(), ["mine", "1", "mine too", "read this\n"], "{said}");
+}
+
+/// A store with units, under a made `systemctl` that writes each of its calls down.
+struct Login {
+    host: Host,
+}
+
+impl Login {
+    fn new() -> Login {
+        let host = Host::bare();
+        let calls = host.path("calls");
+        let refuse = host.path("refuse");
+        script(
+            &host.dir.join("bin/systemctl"),
+            &format!("echo \"$*\" >>{calls}; [ ! -e {refuse} ] || exit 1"),
+        );
+        script(&host.dir.join("tools/aws"), "exit 1");
+        Login { host }
+    }
+
+    fn call(&self, program: &Path, places: &[&str], words: &[&str]) -> Output {
+        let mut places: Vec<_> = places.iter().map(|name| self.host.path(name)).collect();
+        places.push(std::env::var("PATH").unwrap());
+        let mut command = self.host.command().arg0_program(program);
+        command.env("XDG_CONFIG_HOME", self.host.dir.join("config"));
+        command.env("PATH", places.join(":"));
+        command.args(words).output().unwrap()
+    }
+
+    fn setup(&self) {
+        let (store, channel) = (self.host.path("store"), self.host.path("channel.json"));
+        let words = ["--top", &store, "--host", "made-host", "setup", &channel];
+        let out = self.call(Path::new(PROGRAM), &["bin", "tools"], &words);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn pass(&self) -> String {
+        let store = self.host.path("store");
+        let program = self.host.dir.join("store/program");
+        let out = self.call(&program, &["bin"], &["pass", &store]);
+        assert!(out.status.success(), "{out:?}");
+        text(
+            &self
+                .call(Path::new(PROGRAM), &["bin"], &["status", &store])
+                .stdout,
+        )
+    }
+
+    fn unit(&self, kind: &str) -> PathBuf {
+        self.host
+            .dir
+            .join(format!("config/systemd/user/store{kind}"))
+    }
+
+    fn units(&self) -> [String; 3] {
+        [".service", "-back.service", ".timer"]
+            .map(|kind| fs::read_to_string(self.unit(kind)).unwrap())
+    }
+
+    fn reloads(&self) -> usize {
+        let calls = fs::read_to_string(self.host.dir.join("calls")).unwrap();
+        calls.matches("daemon-reload").count()
+    }
+}
+
+/// The wrapper simulates an earlier build by exiting with status 2 for `own-units` and `undo`.
+fn as_earlier(program: &Path) {
+    let real = program.with_file_name("real");
+    fs::rename(program, &real).unwrap();
+    let body = "case \"$1\" in own-units | undo) exit 2 ;; esac\n\
+                exec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"";
+    script(program, body);
+}
+
+#[test]
+fn an_update_of_the_store_renews_its_units_and_the_way_back_restores_the_earlier_ones() {
+    let login = Login::new();
+    let host = &login.host;
+    login.setup();
+    let new = login.units();
+    let store = host.path("store");
+    let undo = format!("\nExecStopPost=-{store}/program undo {store}\n");
+    let search = format!("/bin:{}\n", host.path("tools"));
+    assert!(
+        new[0].contains(&undo) && new[0].contains(&search),
+        "{new:?}"
+    );
+    let first = host.dir.join("store/bin/kit-store-first");
+    as_earlier(&first);
+    login.setup();
+    let earlier = login.units();
+    let plain = |text: &String| {
+        let added = ["# SHA-256", "ExecStopPost=", "TimeoutStopSec="];
+        let lines = text.lines();
+        let lines = lines.filter(|line| !added.iter().any(|word| line.starts_with(word)));
+        lines.map(|line| format!("{line}\n")).collect::<String>()
+    };
+    assert_eq!(earlier, new.each_ref().map(plain));
+    let examination = host
+        .dir
+        .join("store/checks/this-host/kit-store/own/self-test");
+    let examines = fs::read_to_string(&examination).unwrap();
+    fs::write(&examination, "#!/bin/sh\nexit 0\n").unwrap();
+    ship_self(host, |_| {});
+    login.pass();
+    assert_ne!(program(host), first);
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    login.pass();
+    assert_eq!(login.units(), earlier);
+    fs::rename(&away, &here).unwrap();
+    let before = login.reloads();
+    fs::write(host.dir.join("refuse"), "").unwrap();
+    assert!(login
+        .pass()
+        .contains(" in own units: systemctl --user daemon-reload"));
+    assert_eq!((login.units(), login.reloads()), (new.clone(), before + 1));
+    fs::remove_file(host.dir.join("refuse")).unwrap();
+    let said = login.pass();
+    assert!(
+        !said.contains("own units") && !said.contains("by hand"),
+        "{said}"
+    );
+    assert_eq!(login.reloads(), before + 2);
+    assert_eq!(fs::read_to_string(&examination).unwrap(), examines);
+    login.pass();
+    assert_eq!(login.reloads(), before + 2);
+    ship_self(host, |program| File::append(program, b"next"));
+    login.pass();
+    login.pass();
+    assert_eq!((login.units(), login.reloads()), (new, before + 2));
+    ship_self(host, as_earlier);
+    login.pass();
+    assert_eq!(
+        (login.units(), login.reloads()),
+        (earlier.clone(), before + 3)
+    );
+    login.pass();
+    assert_eq!(login.units(), earlier);
+}
+
+#[test]
+fn an_update_of_the_store_names_a_unit_that_someone_changed_and_leaves_it() {
+    let login = Login::new();
+    let host = &login.host;
+    login.setup();
+    let new = login.units();
+    as_earlier(&host.dir.join("store/bin/kit-store-first"));
+    login.setup();
+    let earlier = login.units();
+    let mine = earlier[1].clone() + "Nice=9\n";
+    fs::write(login.unit("-back.service"), &mine).unwrap();
+    ship_self(host, |_| {});
+    login.pass();
+    let said = login.pass();
+    let named = "store-back.service was changed by hand, so an update of the store leaves it";
+    assert!(said.contains(named), "{said}");
+    assert_eq!(login.units(), [&new[0], &mine, &new[2]].map(String::clone));
+    let changed = new[2].replace("OnBootSec=30", "OnBootSec=90");
+    fs::write(login.unit(".timer"), &changed).unwrap();
+    let said = login.pass();
+    assert!(said.contains("store.timer was changed by hand"), "{said}");
+    ship_self(host, as_earlier);
+    login.pass();
+    assert_eq!(
+        login.units(),
+        [&earlier[0], &mine, &changed].map(String::clone)
+    );
+    login.setup();
+    assert_eq!(login.units(), earlier);
+    assert!(!login.pass().contains("changed by hand"));
+}
+
+#[test]
+fn undo_takes_back_the_lay_of_a_killed_pass() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    let after = whole.host.dir.join("store/checks/whole/camp/after");
+    script(&after, "kill -9 $PPID");
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "2")]);
+    let store = whole.host.path("store");
+    let mut pass = whole.host.command();
+    let cut = pass.args(["pass", &store]).status().unwrap();
+    assert_eq!(cut.signal(), Some(9));
+    let files = || [whole.read("LEAD.md"), whole.read("a")];
+    assert_eq!(files(), ["read two\n", "2"]);
+    let also = whole.host.dir.join("also");
+    fs::create_dir(&also).unwrap();
+    let join = json!({"campaign": "also", "kit": "camp", "contract": "v1", "checks": {"reads": null},
+        "tree": also});
+    let record = whole.host.dir.join("store/joins/also.camp.json");
+    fs::write(&record, json!({"join": join}).to_string()).unwrap();
+    let step = json!({"path": "b", "from": ["0", false], "to": null});
+    let journal = json!({"digest": "0123456789abcdef", "steps": [step]});
+    let journal_at = whole.host.dir.join("store/lays/also.camp.journal");
+    fs::write(&journal_at, journal.to_string()).unwrap();
+    let out = whole
+        .host
+        .command()
+        .args(["undo", &store])
+        .output()
+        .unwrap();
+    assert!(
+        text(&out.stderr).contains("the way back waits for b"),
+        "{out:?}"
+    );
+    assert_eq!(files(), ["read this\n", "1"]);
+    assert_eq!(whole.strays(), "");
+    for made in [record, journal_at] {
+        fs::remove_file(made).unwrap();
+    }
+    script(&after, "exit 0");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    whole.host.ok(&["undo", &store]);
+    assert_eq!(files(), ["read two\n", "2"]);
 }

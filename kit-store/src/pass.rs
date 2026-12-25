@@ -6,10 +6,11 @@ use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
-use crate::host::{retired, version, Config, Join, Top, HOST, SELF, VERSION};
+use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay};
 use crate::rotate;
 use crate::trial::{Look, Trial, Verdict};
+use crate::units;
 use factory_runtime::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
@@ -799,7 +800,7 @@ pub fn earlier(top: &Top, digest: &str) -> bool {
 
 // The program that runs this pass goes on to its end. The next pass runs the new one, and
 // `previous` stands ready for the unit that starts where that pass fails.
-fn renew(top: &Top, state: &mut State, held: bool) -> Res<()> {
+fn renew(top: &Top, config: &Config, state: &mut State, held: bool) -> Res<()> {
     let key = Subscription {
         campaign: HOST.into(),
         kit: SELF.into(),
@@ -837,6 +838,9 @@ fn renew(top: &Top, state: &mut State, held: bool) -> Res<()> {
         return Err(format!("{}: absent", program.display()));
     }
     let now = fs::read_link(top.program()).at("program")?;
+    if config.units && !units::renews(&program) {
+        units::renew(top, false)?;
+    }
     files::link(&now, &top.previous())?;
     (state.proven, state.changing) = (None, true);
     files::save(&top.at("state.json"), state)?;
@@ -879,6 +883,20 @@ pub fn back(top: &Top) -> Res<String> {
     files::save(&top.at("state.json"), &state)?;
     files::link(&previous, &top.program())?;
     Ok(why.into())
+}
+
+/// `undo` attempts recovery for every join and returns all failures together.
+pub fn undo(top: &Top) -> Res<()> {
+    let _turn = top.turn()?;
+    let (joins, _) = top.joins()?;
+    let joins = joins.iter().flat_map(|laid| &laid.join);
+    let stuck: Vec<_> = joins
+        .filter_map(|join| lay::take_back_cut(top, join).err())
+        .collect();
+    match stuck.is_empty() {
+        true => Ok(()),
+        false => Err(stuck.join("; ")),
+    }
 }
 
 pub fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
@@ -1074,7 +1092,7 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&format!("revision of {part}"), sent);
     }
     let held = force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}"));
-    let own = renew(top, &mut state, held);
+    let own = renew(top, &config, &mut state, held);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);
@@ -1109,6 +1127,10 @@ pub fn pass(top: &Top) -> Res<()> {
         state.trials.extend(trials);
     }
     files::save(&top.at("state.json"), &state)?;
+    let stays = me.is_some() && digest_of(&top.program()) == me;
+    if stays && well {
+        state.note("own units", renew_own(top, &config));
+    }
     let told = tell(top, &config, &mut state);
     state.note("report", told);
     files::save(&top.at("state.json"), &state)
@@ -1287,6 +1309,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             "{part}: release {} {word}: {}",
             trial.release, trial.why
         ));
+    }
+    if config.units {
+        lines.extend(units::left(top));
     }
     for (part, (since, why)) in &state.faults {
         lines.push(format!(
