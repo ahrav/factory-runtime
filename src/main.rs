@@ -24,7 +24,9 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
-use factory_runtime::update::record::{overlong, verdict_of, Record, Sent, Verdict, KEPT};
+use factory_runtime::update::record::{
+    overlong, verdict_of, LastVersion, Record, Sent, Verdict, KEPT,
+};
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
@@ -1652,9 +1654,9 @@ impl Answered<'_> {
                 let line = format!("request {id}: the answer of {name} counted at {version} {place}");
                 told(0, line)
             }
-            Ok(Verdict::Refused(reason)) => {
+            Ok(Verdict::Refused(reason, stands)) => {
                 let reason = shown(&reason);
-                let (word, why, next) = step_of(&reason);
+                let (word, why, next) = step_of(&reason, stands.as_ref());
                 let stands = format!("the answer of {name} did not count {place}: {why}");
                 Told::refused(id, &End::new(word, stands, next))
             }
@@ -1710,8 +1712,10 @@ impl Answered<'_> {
 }
 
 /// The word, what stands and the next step of an answer that the record refused for `reason`, whose
-/// forms are those of the record's own step; an answer of no form gives any other.
-fn step_of(reason: &str) -> (Word, &str, String) {
+/// forms are those of the record's own step; an answer of no form gives any other. `former` is the
+/// version that stands, given for a name that held an earlier one: such a name's answer to a duty that
+/// another holds is stale, and its step says what moved the duty, by [`moved_by`].
+fn step_of<'a>(reason: &'a str, former: Option<&LastVersion>) -> (Word, &'a str, String) {
     let versions = reason
         .strip_prefix("the answer names version ")
         .and_then(|rest| rest.split_once(", and the duty stands at version "))
@@ -1750,13 +1754,40 @@ fn step_of(reason: &str) -> (Word, &str, String) {
         _ if opens("the answer names no version, ") => {
             (Word::Stale, "name the version that is held now")
         }
-        _ if opens("the duty is ") => (
-            Word::Invalid,
-            "the holder answers, or a transfer gives this name the duty",
-        ),
+        _ if opens("the duty is ") => match former {
+            Some(stands) => return (Word::Stale, reason, moved_by(stands)),
+            None => (
+                Word::Invalid,
+                "the holder answers, or a transfer gives this name the duty",
+            ),
+        },
         _ => (Word::Invalid, "the same answer is refused alike"),
     };
     (word, reason, next.to_owned())
+}
+
+/// The next step of a former holder's answer: what moved the duty to the version that stands, and when.
+/// The record's reason says what the task that judged the answer found; this step is told from the
+/// read-out's last version, which can be later than that task, as behind a further transfer or the
+/// close.
+fn moved_by(stands: &LastVersion) -> String {
+    let at = rfc3339(stands.at);
+    let by = match stands.cause {
+        "deadline" => "the duty's deadline handed it to",
+        "resume" => "a resume took it up for",
+        _ => "a transfer gave it to",
+    };
+    match &stands.holder {
+        Some(holder) => {
+            let holder = shown(holder);
+            format!(
+                "{by} {holder} at {at}, so {holder} answers, or a transfer gives this name the duty"
+            )
+        }
+        None => format!(
+            "the duty closed at {at}, so nobody answers, and the result or the record says how it ended"
+        ),
+    }
 }
 
 /// Whether the call's error `e` leaves open that the server took the answer: it is no not-found and
@@ -4556,13 +4587,18 @@ mod tests {
 
     /// An answer of ada's, as the server that serves at 127.0.0.1:7233 took it in the namespace `ns`.
     fn by_ada<T>(authority: Option<u64>, end: impl FnOnce(&Answered<'_>) -> T) -> T {
+        by("ada", authority, end)
+    }
+
+    /// The same of an answer in `name`.
+    fn by<T>(name: &str, authority: Option<u64>, end: impl FnOnce(&Answered<'_>) -> T) -> T {
         let target = Target {
             address: "127.0.0.1:7233".into(),
             namespace: "ns".into(),
         };
         end(&Answered {
             id: "u-1",
-            name: "ada",
+            name,
             authority,
             target: &target,
         })
@@ -4757,10 +4793,144 @@ mod tests {
             let out: serde_json::Value = serde_json::from_str(&out).unwrap();
             let entry = out["answers"].as_array().and_then(|all| all.last());
             let reason = entry.expect(line)["reason"].as_str().expect(line);
-            let (word, stands, next) = step_of(reason);
+            let (word, stands, next) = step_of(reason, None);
             let said = End::new(word, stands, next).line("u-1");
             assert_eq!(said, format!("request u-1: {line}"));
         }
+    }
+
+    /// A former holder's answer is stale, and its line says what moved the duty and when, each line
+    /// whole and by hand, over records made by the record's own steps: the duty's deadline, which the
+    /// task of ada's answer reads ahead of it, as where a worker comes late, with no version and under
+    /// version 1 as her instruction prints the command; a transfer; and a resume behind that transfer.
+    /// The head as it stood ahead of this rule gives each `invalid`. The row under version 1 rejects a
+    /// rule for answers that name none. The transfer's and the resume's reject the refusing task's
+    /// moment told for the version's, and the resume's another version's cause than the last one's.
+    /// Rue, who held no version, stays `invalid` in each record, which rejects `stale` for every name
+    /// but the holder's.
+    #[test]
+    fn a_former_holders_answer_is_stale_and_says_what_moved_the_duty() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let moving = moved_to_kai(0).1;
+        let moved = record::task(moving.clone(), vec![returned(1)], at(3));
+        let laid = record::Event::Laid {
+            name: "kai".to_owned(),
+            version: 2,
+            ended: record::Laying::Laid,
+        };
+        let moved = record::task(moved, vec![laid], at(4));
+        let rows = [
+            (
+                held.clone(),
+                None,
+                61,
+                "lin",
+                "the duty's deadline handed it to lin at 2026-12-21T10:01:01.000Z",
+            ),
+            (
+                held,
+                Some(1),
+                61,
+                "lin",
+                "the duty's deadline handed it to lin at 2026-12-21T10:01:01.000Z",
+            ),
+            (
+                moving,
+                None,
+                4,
+                "kai",
+                "a transfer gave it to kai at 2026-12-21T10:00:02.000Z",
+            ),
+            (
+                record::task(moved.resume(at(5)).unwrap(), vec![], at(5)),
+                None,
+                7,
+                "kai",
+                "a resume took it up for kai at 2026-12-21T10:00:05.000Z",
+            ),
+        ];
+        for (record, authority, second, holder, moved) in rows {
+            let read = vec![answers("ada", authority), answers("rue", None)];
+            let text = record::task(record, read, at(second)).read_out();
+            let stale = format!(
+                "request u-1: stale: the answer of ada did not count in the namespace ns of the \
+                 server at 127.0.0.1:7233: the duty is {holder}'s; {moved}, so {holder} answers, or a \
+                 transfer gives this name the duty"
+            );
+            assert_eq!(refused_line("ada", authority, at(second), &text), stale);
+            let invalid = format!(
+                "request u-1: invalid: the answer of rue did not count in the namespace ns of the \
+                 server at 127.0.0.1:7233: the duty is {holder}'s; the holder answers, or a transfer \
+                 gives this name the duty"
+            );
+            assert_eq!(refused_line("rue", None, at(second), &text), invalid);
+        }
+    }
+
+    /// The edges of a former holder's word. A read-out whose cap left ada's version out, and still holds
+    /// her answer's entry, tells her of no version, so the word is `invalid`, where the whole one gives
+    /// `stale`: rejects a former holder told by the entry's group or by the count of what was left out.
+    /// And where the duty closed between the refusal and the read, nobody holds the version that stands,
+    /// and the step says so: rejects a holder made up for it.
+    #[test]
+    fn a_former_holders_word_reads_the_versions_that_the_read_out_holds() {
+        let (start, moving) = moved_to_kai(0);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut record = record::task(moving.clone(), vec![returned(1)], at(3));
+        for (version, to) in (2..8).zip(["lin", "kai"].into_iter().cycle()) {
+            record.transfer(to, version, at(2 * version)).unwrap();
+            let number = usize::try_from(version).unwrap();
+            record = record::task(record, vec![returned(number)], at(2 * version + 1));
+        }
+        let record = record::task(record, vec![answers("ada", None)], at(20));
+        let whole = record.read_out();
+        let left = |text: &String| {
+            let read: serde_json::Value = serde_json::from_str(text).unwrap();
+            let left = &read["left_out"];
+            left["versions"].is_u64() && left["answers"].is_null() && read["versions"].is_array()
+        };
+        let caps = (0..2 * whole.len()).rev();
+        let capped = caps.map(|cap| record.read_out_within(cap)).find(left);
+        let word = |text: &str| {
+            let line = refused_line("ada", None, at(20), text);
+            line.split(": ").nth(1).map(str::to_owned)
+        };
+        assert_eq!(word(&whole).as_deref(), Some("stale"));
+        let capped = capped.expect("such a cap");
+        assert_eq!(word(&capped).as_deref(), Some("invalid"));
+
+        let read = vec![answers("ada", None), answers("rue", None)];
+        let read = record::task(moving, read, at(4));
+        let held = record::task(read, vec![returned(1)], at(5));
+        let applying = record::task(held, vec![answers("kai", None)], at(6));
+        let closed = record::task(applying, vec![], at(120)).read_out();
+        let line = "request u-1: stale: the answer of ada did not count in the namespace ns of the \
+                    server at 127.0.0.1:7233: the duty is kai's; the duty closed at \
+                    2026-12-21T10:02:00.000Z, so nobody answers, and the result or the record says how \
+                    it ended";
+        assert_eq!(refused_line("ada", None, at(4), &closed), line);
+    }
+
+    /// The return of the install of the entry `number`.
+    fn returned(number: usize) -> record::Event {
+        let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+        record::Event::Installed { number, ended }
+    }
+
+    /// The line at status 1 of the one answer in `name`, naming `authority`, of a task at `at` that
+    /// read two answers, by the read-out `text`.
+    fn refused_line(name: &str, authority: Option<u64>, at: SystemTime, text: &str) -> String {
+        let judged = Sent {
+            name: name.to_owned(),
+            version: authority,
+            read: 2,
+            ..sent(at)
+        };
+        let told = by(name, authority, |t| t.judged(&judged, Ok(text.to_owned())));
+        assert_eq!((told.status, told.out), (1, false), "{}", told.line);
+        told.line
     }
 
     /// An answer whose entry later refusals pushed out of its group's last three ends at 1 with no

@@ -2939,12 +2939,23 @@ pub struct Sent {
     pub ahead: usize,
 }
 
+/// The version that stands in a read-out, the last of its `versions`: its holder, nobody under the
+/// close's, what the record took it by and when.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LastVersion {
+    pub holder: Option<String>,
+    pub cause: &'static str,
+    pub at: SystemTime,
+}
+
 /// What a read-out tells of one answer, by [`verdict_of`].
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Counted,
-    /// Refused, for the reason that its entry states.
-    Refused(String),
+    /// Refused, for the reason that its entry states, with the version that stands where the answer's
+    /// name holds an earlier one of the read-out. The reason says what the judging task found, and the
+    /// version can be later than that task.
+    Refused(String, Option<LastVersion>),
     /// Refused, and later refusals of its group dropped its entry: each count that the read-out
     /// states, by its group's name, or none for the group of all others.
     Dropped(Vec<(Option<String>, u64)>),
@@ -2997,9 +3008,10 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     }
     // Neither member's fault refuses the verdict: where the groups are not told, each reads as none.
     let versions: Option<Vec<Version>> = listed(&mut fields, "versions").ok();
-    let versions = versions.filter(|_| !left_out.contains_key("versions"));
+    let whole = versions.as_ref();
+    let whole = whole.filter(|_| !left_out.contains_key("versions"));
     let request = request_of(text).ok();
-    let told = versions.zip(request.map(|request| request.pair().is_some()));
+    let told = whole.zip(request.map(|request| request.pair().is_some()));
     let group = |name: Option<&str>| {
         let (versions, paired) = told.as_ref()?;
         let held = grouped(versions, *paired, name, Moment(judged.at));
@@ -3022,7 +3034,15 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let place = judged.ahead.checked_sub(dropped).filter(|n| *n >= first);
     let entry = place.and_then(|n| own.get(n));
     if let Some(reason) = entry.and_then(|a| a.reason.clone()) {
-        return Ok(Verdict::Refused(reason));
+        let stands = versions.as_deref().and_then(<[Version]>::split_last);
+        let holds = |v: &Version| v.holder.as_ref() == Some(&judged.name);
+        let former = |(_, earlier): &(_, &[Version])| earlier.iter().any(holds);
+        let stands = stands.filter(former).map(|(version, _)| LastVersion {
+            holder: version.holder.clone(),
+            cause: version.cause,
+            at: version.at.0,
+        });
+        return Ok(Verdict::Refused(reason, stands));
     }
     let held = refusals.held.into_iter();
     let held = held.map(|row| (Some(row.name), row.count));

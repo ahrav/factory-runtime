@@ -53,6 +53,25 @@ Three ends the ticket left to the change:
 - a record that the update refuses to give, as one whose request does not read,
   ends the call at 3 with that refusal, and its line names no later read.
 
+Since 2026-12-25 a former holder's answer is told as `stale`. Two sentences of
+the ticket fit one answer, and neither says which holds: "`the duty is
+<holder>'s`: `invalid`", and "No version, in a name that held the duty ahead of
+the one that stands: `stale`". Where the record refuses an answer since another
+holds the duty, and the answer's name holds an earlier version of the read-out,
+the word is `stale`, whether or not the answer names a version, since the record
+looks at the name ahead of the version. The step says what moved the duty and
+when: the duty's deadline, a transfer or a resume, or the close, behind which
+nobody answers. It is told from the read-out's last version, which can be later
+than the task that judged the answer, while the reason says what that task found.
+A name that holds no version there keeps `invalid`, and so does one whose version
+the cap left out. A task hands the duty on ahead of its answers, so an owner whose
+answer the server took ahead of the deadline and whose task came at or behind it
+is refused as well: on `main` without this change, with one worker and 100 duties
+due inside 0.1 seconds, 117 of 500 answers sent one second ahead of the deadline
+were refused so, and a worker that is down across the deadline gives the same
+entry. The command reads this from the versions that the read-out holds; the
+record's step, its reasons and the read-out's members are as they were.
+
 A call that failed with no word of whether the server took the answer looks for
 it by the same request id and ends by the verdict where it finds it. Where the
 history shows no answer of the call inside the wait it ends at 3, where it ended

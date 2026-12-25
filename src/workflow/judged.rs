@@ -137,7 +137,7 @@ fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::update::record::{self, verdict_of, Record, Verdict};
+    use crate::update::record::{self, verdict_of, LastVersion, Record, Verdict};
     use crate::update::{Request, RequestFile};
     use crate::workflow::json_payload;
     use std::time::{Duration, UNIX_EPOCH};
@@ -352,7 +352,7 @@ mod tests {
             assert_eq!((judged.at, judged.read), (at(12), 6), "{request}");
             verdict_of(&text, &judged).unwrap()
         };
-        let refused = |reason: &str| Verdict::Refused(reason.to_owned());
+        let refused = |reason: &str| Verdict::Refused(reason.to_owned(), None);
         assert_eq!(told("lin"), refused("the duty is ada's"));
         assert_eq!(told("first"), Verdict::Counted);
         let dropped = Verdict::Dropped(vec![(Some("ada".to_owned()), 4)]);
@@ -386,7 +386,7 @@ mod tests {
             ahead: 0,
         };
         let moves = "the duty moves to version 2, whose install has not returned";
-        let own = Verdict::Refused(moves.to_owned());
+        let own = Verdict::Refused(moves.to_owned(), None);
         assert_eq!(verdict_of(&read.read_out(), &judged).unwrap(), own);
         assert!(read.read_out().contains("\"counted\""));
         let crowded = record::task(read, vec![answer(), answer(), answer()], at(6));
@@ -403,6 +403,16 @@ mod tests {
         let mut record = record::task(record, vec![installed(1)], at(3));
         record.transfer("ada", 2, at(4)).unwrap();
         record
+    }
+
+    /// The version that stands in [`moving_back_to_ada`], beside a refusal of ada's, who held the first,
+    /// with its moment as the read-out writes it, to the millisecond.
+    fn adas_again() -> Option<LastVersion> {
+        Some(LastVersion {
+            holder: Some("ada".to_owned()),
+            cause: "transfer",
+            at: at(4) - Duration::from_nanos(456_789),
+        })
     }
 
     /// The return of the install of the entry `number`.
@@ -500,7 +510,7 @@ mod tests {
             record::task(read, behind, at(6))
         };
         let moves = "the duty moves to version 3, whose install has not returned";
-        let refused = || Verdict::Refused(moves.to_owned());
+        let refused = || Verdict::Refused(moves.to_owned(), adas_again());
         let shown = refused_then_counted(moving_back_to_ada());
         assert_eq!(told_at_6(&shown.read_out(), "ada"), refused());
         let left = [1, 2, 3, 4];
@@ -538,9 +548,12 @@ mod tests {
         const KAI: &str = r#"{"name":"kai"}"#;
         const UNDER_1: &str = r#"{"name":"ada","authority":1}"#;
         const UNDER_3: &str = r#"{"name":"ada","authority":3}"#;
-        let refused = |reason: &str| Verdict::Refused(reason.to_owned());
+        let refused = |reason: &str| Verdict::Refused(reason.to_owned(), None);
         let already = || refused("an answer counted already");
-        let moves = || refused("the duty moves to version 3, whose install has not returned");
+        let moves = || {
+            let moves = "the duty moves to version 3, whose install has not returned";
+            Verdict::Refused(moves.to_owned(), adas_again())
+        };
         let (held, _) = read_out(1, &[]);
         let back = moving_back_to_ada();
         let start = at(6);
