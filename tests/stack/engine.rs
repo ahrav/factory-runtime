@@ -356,6 +356,26 @@ fn item_10_of_the_readme_names_the_line_the_call_and_the_words_that_the_case_rea
     }
 }
 
+/// Item 9 of the README holds a lasting server whole, ahead of item 10: the dump, its load and
+/// what the server then brings back. Rejects a README in which another item stands inside item
+/// 9, as a merge of two changes of the list can leave it, so that the load reads as that item's.
+#[test]
+fn item_9_of_the_readme_holds_the_dump_and_its_load_ahead_of_item_10() {
+    let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
+    let (_, item) = readme
+        .split_once("\n9. **A server that lasts.**")
+        .expect("the README's item 9");
+    let (item, _) = item.split_once("\n10. **").expect("item 10 behind it");
+    for words in [
+        "stack/keep.sh dump ",
+        "Take a dump each hour",
+        "stack/keep.sh load ",
+        "What the server brings back is the hour of the dump.",
+    ] {
+        assert!(item.contains(words), "item 9 holds no {words:?}");
+    }
+}
+
 /// A moment in milliseconds since 1970, of the record's form or of the engine's, whose fraction
 /// of a second holds any count of digits, cut here to three.
 fn millis(moment: &Value) -> u128 {
@@ -449,7 +469,10 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     let until = started + Duration::from_secs(60);
     let instruction = |name: &str, id: &str| format!("assignments/{name}/{id}.md");
     case.wait_for(&instruction("lin", late), until).await;
-    assert!(case.answer(late, "ada", until).await.success());
+    assert_eq!(case.answer(late, "ada", until).await.code(), Some(1));
+    let said = case.log("answer-ada");
+    let stale = format!("factory-runtime: request {late}: stale: ");
+    assert!(said.starts_with(&stale), "{said}");
     assert!(case.answer(late, "lin", until).await.success());
     assert!(first.wait(until).await.success());
 
@@ -460,7 +483,8 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     assert!(worker.wait(until).await.success());
-    assert!(case.answer(unread, "ada", until).await.success());
+    // The command would wait 15 seconds for a worker's task, past the duty's deadline.
+    case.send_answer(unread, "ada", None).await;
     let in_time = started.elapsed() < Duration::from_secs(long);
     assert!(
         in_time,

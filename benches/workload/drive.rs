@@ -407,7 +407,7 @@ pub fn answer_failed(
 /// Sends the answer of `name` to the update `id` by the library's `answer`, and gives why it did
 /// not go, by [`answer_failed`], for which it reads the history behind a `NotFound` alone.
 async fn send_answer(client: Client, id: String, name: String) -> Option<String> {
-    let sent = workflow::answer(&client, &id, name.clone(), None).await;
+    let sent = workflow::answer(&client, &id, name.clone(), None, workflow::token()).await;
     let history = match sent {
         Err(WorkflowInteractionError::NotFound(_)) => history(&client, &id).await,
         _ => Ok(Vec::new()),

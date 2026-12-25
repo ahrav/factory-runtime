@@ -40,7 +40,11 @@ builds, in both directions, and the rule above is the whole way across it. A wor
 group polls its own queue alone, so an update that is left open across the move waits, with no
 failed task and past its deadlines, until a worker of its own group runs again and ends it. A
 command that reads or changes an update through a worker (`record`, `export`, `transfer`) gets no
-answer for an update of the other group, open or closed, and `updates` lists the open updates of
+answer for an update of the other group, open or closed; an `answer` to an open one, which the engine
+holds for a worker of that group, ends at status 3 behind its 15 seconds by a build of `main` behind
+the tag `v0.2.1` that holds the change of issue 333, which stands in no release, and at status 0 by
+each build that does not hold it, `v0.2.1`, `v0.2.0` and those ahead of them among them; and
+`updates` lists the open updates of
 its own group alone. So across this change the factory takes each read-out that it needs of any
 closed duty, and reads that no update stands open, by the present build ahead of step 3's stop.
 An allocation that an unreleased build of `main` started on the duties' queue is deleted ahead of
@@ -143,7 +147,10 @@ its assignment does, and one that it moved over such an open stage and whose ins
 ended at the crossing can still cross. Where the update does not replay, each workflow
 task of it fails on the worker that took it, which prints nothing of it, and the update
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
-0, since the server takes the answer; a later build's `request` of the update's file ends at
+3, since no task judges the answer, by a build of `main` behind the tag `v0.2.1` that holds the change
+of issue 333, which stands in no release, and at status 0, which there says that the server took it,
+by each build that does not hold it, `v0.2.1`, `v0.2.0` and those ahead of them among them; a later
+build's `request` of the update's file ends at
 status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
 status 1 and says neither; `record` gives no record: at status 1 with the engine's line on a
 history that does not replay, or, once a task of the update has failed on that worker, with the
@@ -184,7 +191,10 @@ behind it starts a timer first. v0.1.0 stands ahead of it: v0.1.0 leaves the tri
 or read to the engine, so its own updates hold no such attempt, and one that a later build ran
 does not cross to it. Each task of such an update fails on the other build's worker, which prints
 nothing, and while that worker serves it a later build's `request` that waits for it ends at
-status 3 behind its whole wait, `record` gives no record, as above, and `export` ends as `record`
+status 3 behind its whole wait, `answer` ends, as above, at status 3 by a build of `main` behind the
+tag `v0.2.1` that holds the change of issue 333 and at status 0 by each build that does not hold it,
+`v0.2.1`, `v0.2.0` and those ahead of them among them, `record` gives no record, as above,
+and `export` ends as `record`
 does, but at status 1 by a build ahead of the change of issue 153's unit (c).
 One course holds: the update ends, its workflow closed, under the build that started it, whose
 workers stay on the queue alone until then; one of them beside the other build's assures nothing,
@@ -544,7 +554,8 @@ round of the adapter over an open update takes the profile of the release whose 
 Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
 `v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
 entry told under another spelling (issue 186); a laying left behind cancelled (issue 260); the
-refusal of a carried input (issue 292).
+refusal of a carried input (issue 292); the worker's lines at its start, stop and end (issue 297);
+`answer` ended by the record's verdict (issue 333).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
@@ -622,11 +633,16 @@ From the present build to the next one:
    ahead of a kill, and ends at status 0 behind the scripts it runs, and the factory keeps each
    worker it stopped from starting again and starts no further worker of the present build
    until the move back. The status is its launcher's to read. This build's worker writes one line at
-   the signal and none at a clean end; at a failed end, its own and not a script's, it writes
-   `factory-runtime: the worker stopped: <cause>` and ends at status 1. A line can be lost, so the
+   the signal; at a failed end, its own and not a script's, it writes
+   `factory-runtime: the worker stopped: <cause>` and ends at status 1. At a clean end the worker of
+   `v0.2.0` and of `v0.2.1` writes none; one that holds issue 297's change, which stands on `main`
+   behind the tag `v0.2.1` and in no release, writes `factory-runtime: the worker has ended, at
+   status 0: its polls are ended and each command it started has ended`, which says nothing of a
+   script that its runner lost, whose attempt's own line names it. A line can be lost, so the
    status is the sign. A worker started in a session of its own,
-   with nothing that waits for it, leaves its status with nobody: the factory sees only that the
-   process is gone. The factory then reads in the engine's own view (README, "Operating a worker",
+   with nothing that waits for it, leaves its status with nobody: the factory sees that the
+   process is gone, and reads how it ended in the line of its end, where one was written. The
+   factory then reads in the engine's own view (README, "Operating a worker",
    item 7) that the workflow's task queue in the namespace holds no open update and that no
    worker of the present build polls it: steps 1 and 2 cover the requests the factory sent, and
    an update that another client of the namespace started stands open beside them. On the pinned
@@ -759,6 +775,34 @@ From the present build to the next one:
    `request` of one build starts waits on that build's own queue with its first task taken by
    nobody while only workers of the other run, and lays nothing.
 
+   **A declared change of `answer`'s statuses** (issue 333). It stands on `main` behind the tag
+   `v0.2.1` and in no release. By a build that does not hold it, `v0.2.1`, `v0.2.0` and those ahead of
+   them, v0.1.0 among them,
+   status 0 of `answer` says that the server took the answer, and `record` tells whether it counted.
+   By a build of `main` that holds it `answer` ends at 0 only where the answer counted; at 1 where the
+   record refused it,
+   with the reason, or where nothing was taken, as with no connection or no open update; and at 3 where
+   no verdict was read, as with no worker (part 6 of the contract states each end). Once the server
+   took the answer the command waits up to 15 seconds for the task that judges it and then up to 15 for
+   the record; the connection and the call come ahead of those with time of their own, so no fixed
+   bound holds the whole command. A caller that reads 0 as the server's taking, sends an answer ahead
+   of the worker
+   or bounds the command's time at 30 seconds or less is changed with the move, and one that ends the
+   command by such a bound does not know whether the server took the answer; one that sends the same
+   command
+   again behind a 3 sends a second answer. A call that was lost, with no word of whether the server took
+   the answer, ends at 1 by a build without the change, and by one with it at 3 unless its answer is
+   found in the update's history. The
+   signal's payload is the same, so `answer` of either
+   build reaches a worker of the other, where that worker replays the update, and that of the build with
+   the change reads its verdict from the record that the other's worker gives. Two limits hold there. An
+   update that began under a build ahead of issue 236 can show an answer's entry at another task's time,
+   also under a worker of a build with the change, and `answer` can then end at 3. And across two such
+   builds an answer that
+   another client sent with a field stated twice can stand ahead of an equal one in the same task: the
+   command of the build with the change can then name as counted an answer that the other's worker
+   refused beside an equal one that it counted.
+
    A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
    whose entries of `instructions` state an `outcome` and one whose entries state none, `record`
    of either writes the read-out that a worker of the other returns, byte for byte; `export` and
@@ -797,7 +841,11 @@ the build that started them starts again and carries them to their end ahead of 
 be such a cause. On the updates' queue, the first `record` or `export` whose question reaches this
 build's worker for a workflow run of a type that the build does not hold, once that run's first task
 has completed, ends the process at status 1 with the line
-`factory-runtime: the worker stopped: workflow activation processing failed`. On the allocation's
+`factory-runtime: the worker stopped: workflow activation processing failed`. Behind issue 297's
+change, which `v0.2.0` and `v0.2.1` do not hold (step 3), that line names the run:
+`factory-runtime: the worker stopped: a read reached run <run id>, whose workflow this build cannot
+create; a worker of the build that started that run serves it, and the engine names the run's
+workflow and type: workflow activation processing failed`. On the allocation's
 queue the worker says that it serves the allocation no longer and goes on with its duties. A
 `transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
 worker. A workflow run of an update whose input the build does not know is no such cause under a
