@@ -404,7 +404,7 @@ impl Channel {
         wanted: Shipment<'_>,
         plan: &Plan,
         scratch: &Path,
-    ) -> Res<(Release, bool)> {
+    ) -> Res<(Release, String)> {
         let Shipment {
             kit,
             contract,
@@ -470,7 +470,11 @@ impl Channel {
         if let (Some(last), Some(parcel)) = (&last, &newest) {
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
             if same && !stopped && holds.is_subset(&parcel.holds) {
-                return Ok((last.clone(), false));
+                let word = match row.as_ref().and_then(|row| row.staged.as_ref()) {
+                    Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
+                    None => "already the newest".into(),
+                };
+                return Ok((last.clone(), word));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {
                 return Err(format!(
@@ -525,12 +529,12 @@ impl Channel {
             });
             let mut head = head.unwrap_or_default();
             head::sign(self, key, &mut head, over, scratch)?;
-            return Ok((release, true));
+            return Ok((release, format!("on trial at {}", head::names(hosts))));
         }
         let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.
         match self.newest(kit, scratch)? {
-            Some(seen) if seen.release == release => Ok((release, true)),
+            Some(seen) if seen.release == release => Ok((release, "shipped".into())),
             _ if !taken => Err(format!(
                 "{kit}: another call changed the newest release meanwhile. Ship this one again"
             )),

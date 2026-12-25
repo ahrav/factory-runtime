@@ -1260,7 +1260,7 @@ fn a_lay_that_fails_the_campaigns_own_test_goes_back_whole() {
     ]);
     whole.host.pass();
     // A file that the release leaves out comes back with the mode that the campaign gave it.
-    fs::set_permissions(whole.at("quiet"), Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(whole.at("quiet"), Permissions::from_mode(0o604)).unwrap();
     let before = whole.tree();
     whole.ship(&[
         ("LEAD.md", "poison\n"),
@@ -3078,7 +3078,11 @@ fn a_link_that_arrives_in_the_place_of_a_file_is_neither_read_nor_replaced() {
     // The same in the place of a new file.
     fs::remove_file(whole.at("LEAD.md")).unwrap();
     fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
-    whole.test("ready", "ln -s ../secret new");
+    // A changed join would try the last release again, so the script alone changes.
+    script(
+        &whole.host.dir.join("store/checks/whole/camp/ready"),
+        "ln -s ../secret new",
+    );
     whole.ship(&[("LEAD.md", "read three\n"), tick, ("new", "3")]);
     let said = whole.host.pass();
     assert!(said.contains("new changed during the lay"), "{said}");
@@ -3179,6 +3183,7 @@ fn a_revision_takes_no_file_through_a_link() {
     let outside = whole.host.dir.join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("list"), "secret").unwrap();
+    fs::set_permissions(outside.join("list"), Permissions::from_mode(0o644)).unwrap();
     fs::rename(whole.at("keep"), whole.at("kept")).unwrap();
     std::os::unix::fs::symlink(&outside, whole.at("keep")).unwrap();
     let said = whole.host.top(&["revise", "whole", "camp"], 1);
@@ -4074,7 +4079,7 @@ fn a_release_needs_its_stages_named_where_more_than_one_host_would_take_it() {
     assert!(said.contains("tool release 1 on trial at h1"), "{said}");
     // The same tree again ships nothing.
     let said = fleet.publish("ship", &[&words[..], &["--stages", "h1 / *"]].concat());
-    assert!(said.contains("release 1 already the newest"), "{said}");
+    assert!(said.contains("release 1 already on trial at h1"), "{said}");
     fleet.round();
     assert_eq!(fleet.work(1, 1), "release staged");
     assert_eq!(fleet.work(2, 1), "own x");
@@ -5333,4 +5338,373 @@ fn a_store_that_is_removed_says_so_and_holds_no_stage() {
     );
     assert!(!fleet.host.dir.join("store-5").exists());
     fs::rename(&away, &here).unwrap();
+}
+
+impl Whole {
+    fn mode(&self, path: &str) -> u32 {
+        self.at(path).metadata().unwrap().permissions().mode() & 0o7777
+    }
+
+    fn close_file(&self, path: &str, mode: u32) {
+        fs::set_permissions(self.at(path), Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[test]
+fn a_new_directory_is_open_to_every_login_and_a_standing_one_keeps_its_mode() {
+    let whole = Whole::new();
+    fs::create_dir(whole.at("mine")).unwrap();
+    whole.close_file("mine", 0o2750);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[
+        lead,
+        tick,
+        ("mine/page", "1"),
+        ("mine/deep/page", "1"),
+        ("text/deep/page", "1"),
+    ]);
+    // A setup by hand can run under a umask that closes everything.
+    let words = ["-c", "umask 077; exec \"$@\"", "sh", PROGRAM, "--no-units"];
+    let store = whole.host.path("store");
+    let under = |more: &[&str]| {
+        let mut command = Command::new("sh");
+        command
+            .args(words)
+            .args(["--top", &store, "--host", "made-host"])
+            .args(more);
+        command
+            .env("XDG_STATE_HOME", whole.host.dir.join("state"))
+            .env("TMPDIR", &whole.host.dir);
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    under(&["pass"]);
+    let modes = ["text", "text/deep", "mine/deep", "mine"].map(|path| whole.mode(path));
+    // The group that a directory hands on goes to the new one in it.
+    assert_eq!(modes, [0o755, 0o755, 0o2755, 0o2750]);
+    assert_eq!(whole.mode("text/deep/page"), 0o644);
+    // The directory that a join makes.
+    let join = whole.host.dir.join("small.json");
+    let small = json!({"campaign": "small", "kit": "camp", "contract": "v1", "checks": {"reads": null},
+        "tree": whole.host.path("small")});
+    fs::write(&join, small.to_string()).unwrap();
+    under(&["join", join.to_str().unwrap()]);
+    let top = whole
+        .host
+        .dir
+        .join("small")
+        .metadata()
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(top & 0o7777, 0o755);
+}
+
+#[test]
+fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
+    use rustix::fs::inotify;
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    let lead = ("LEAD.md", "read this\n");
+    // One was closed ahead of the kit, and the store read it then.
+    fs::write(whole.at("early"), "e").unwrap();
+    whole.close_file("early", 0o600);
+    whole.ship(&[
+        lead,
+        tick,
+        ("early", "e"),
+        ("a", "1"),
+        ("b", "1"),
+        ("c", "1"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 1") && !said.contains("changed by"),
+        "{said}"
+    );
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    for (path, mode) in [("a", 0o600), ("b", 0o000)] {
+        fs::write(whole.at(path), "a secret").unwrap();
+        inotify::add_watch(&watch, whole.at(path), inotify::WatchFlags::OPEN).unwrap();
+        whole.close_file(path, mode);
+    }
+    let opened = || rustix::io::read(&watch, &mut [0; 1024][..]).is_ok();
+    // The look of each ten minutes comes at once.
+    let look = || {
+        let state = whole.host.dir.join("store/state.json");
+        change(&state, |state| state["read_at"] = ago(20).into());
+        whole.host.pass()
+    };
+    let said = look();
+    assert!(
+        said.contains("with 2 changed by the campaign: a (closed), b (closed)"),
+        "{said}"
+    );
+    assert!(!opened());
+    // They are in no copy for the publisher and in no revision, which holds the release's own files there.
+    let copies = whole.host.dir.join("copies");
+    let said = whole
+        .host
+        .top(&["changed", "whole", "camp", copies.to_str().unwrap()], 0);
+    assert_eq!(said, "a\nb");
+    assert!(!copies.join("a").exists() && !copies.join("b").exists());
+    fs::write(whole.at("c"), "mine").unwrap();
+    let revision = whole.revise();
+    let made = whole
+        .host
+        .dir
+        .join("store/store/whole.camp/releases")
+        .join(revision);
+    let made = ["a", "b", "c"].map(|path| fs::read_to_string(made.join(path)).unwrap());
+    assert_eq!(made, ["1", "1", "mine"]);
+    assert!(!opened());
+    // A release that leaves them as they were goes in, with the revision carried forward.
+    whole.ship(&[
+        lead,
+        tick,
+        ("early", "f"),
+        ("a", "1"),
+        ("b", "1"),
+        ("c", "1"),
+        ("d", "2"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert_eq!(
+        (whole.read("early"), whole.mode("early")),
+        ("f".into(), 0o600)
+    );
+    assert!(!opened());
+    // One that changes such a file waits and names it.
+    whole.ship(&[
+        lead,
+        tick,
+        ("early", "f"),
+        ("a", "3"),
+        ("b", "1"),
+        ("c", "1"),
+        ("d", "2"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("this release both changed a (closed)"),
+        "{said}"
+    );
+    assert!(!opened());
+    assert_eq!((whole.mode("a"), whole.mode("b")), (0o600, 0o000));
+}
+
+/// One pass in which the join's script WORD writes a secret into `a`, closes it, and ends with STATUS. The answer is
+/// the host's status, and whether anyone opened the file behind that.
+fn closed_meanwhile(whole: &Whole, word: &str, status: i32) -> (String, bool) {
+    use rustix::fs::inotify;
+    let [closed, go] = ["closed", "go"].map(|name| whole.host.path(&format!("{word}-{name}")));
+    let body = format!(
+        "echo a secret > a; chmod 600 a; : > {closed}; until [ -e {go} ]; do sleep 0.02; done; exit {status}"
+    );
+    script(
+        &whole
+            .host
+            .dir
+            .join(format!("store/checks/whole/camp/{word}")),
+        &body,
+    );
+    let store = whole.host.path("store");
+    let mut pass = whole.host.command().args(["pass", &store]).spawn().unwrap();
+    while !Path::new(&closed).exists() {
+        assert!(pass.try_wait().unwrap().is_none());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    inotify::add_watch(&watch, whole.at("a"), inotify::WatchFlags::OPEN).unwrap();
+    fs::write(&go, "").unwrap();
+    assert!(pass.wait().unwrap().success());
+    let opened = rustix::io::read(&watch, &mut [0; 1024][..]).is_ok();
+    let said = whole.host.command().args(["status", &store]).output();
+    (text(&said.unwrap().stdout), opened)
+}
+
+#[test]
+fn a_file_that_the_campaign_closes_during_a_lay_is_not_opened_and_stays() {
+    // `ready` runs between the lay's look and the copy that its way back needs, and `after` ahead of the way back.
+    for (word, status, why) in [
+        ("ready", 0, "a changed during the lay"),
+        ("after", 3, "were not laid"),
+    ] {
+        let whole = Whole::new();
+        let tick = ("ops/tick", TICK);
+        whole.ship(&[("LEAD.md", "read this\n"), tick, ("a", "1")]);
+        whole.host.pass();
+        whole.test(word, "exit 0");
+        whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "2")]);
+        let (said, opened) = closed_meanwhile(&whole, word, status);
+        assert!(said.contains(why), "{said}");
+        assert!(!opened, "{word}: {said}");
+        assert_eq!(whole.read("LEAD.md"), "read this\n");
+        assert_eq!(
+            (whole.read("a"), whole.mode("a")),
+            ("a secret\n".into(), 0o600)
+        );
+        assert_eq!(whole.strays(), "");
+        let later = |held: &mut Value| held["refusal"]["at"] = ago(120).into();
+        change(&whole.host.dir.join("store/lays/whole.camp.json"), later);
+        assert!(whole.host.pass().contains("both changed a (closed)"));
+    }
+}
+
+#[test]
+fn closed_files_alone_make_no_revision_by_themselves() {
+    let whole = Whole::new();
+    let file = whole.host.dir.join("whole.json");
+    change(&file, |join| join["revise_after_minutes"] = 0.into());
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "1")]);
+    whole.host.pass();
+    whole.close_file("a", 0o600);
+    let state = whole.host.dir.join("store/state.json");
+    let copied = whole.host.dir.join("store/tmp");
+    for _ in 0..2 {
+        change(&state, |state| state["read_at"] = ago(20).into());
+        let said = whole.host.pass();
+        assert!(
+            said.contains("holds release 1, with 1 changed by the campaign: a (closed)"),
+            "{said}"
+        );
+    }
+    let all = Command::new("find")
+        .arg(&copied)
+        .args(["-name", "revision"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&all.stdout), "", "no pass copied the tree for it");
+}
+
+#[test]
+fn a_repaired_join_clears_what_its_earlier_form_refused() {
+    let whole = counted();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let store = whole.host.path("store");
+    let set = |word: &str, text: &str| {
+        script(&whole.host.dir.join(word), text);
+        let file = whole.host.dir.join("whole.json");
+        change(&file, |join| join[word] = word.into());
+    };
+    let join = || whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    // The fault is the join's own test behind the lay.
+    let runs = whole.host.dir.join("runs");
+    set(
+        "after",
+        &format!("echo ran >>{}; echo no such tool; exit 127", runs.display()),
+    );
+    join();
+    let tree = whole.host.dir.join("two");
+    script(&tree.join(".kit/checks/reads"), "exit 0");
+    script(&tree.join("ops/tick"), TICK);
+    fs::write(tree.join("LEAD.md"), "read two\n").unwrap();
+    let ship = ["ship", "camp", "v1", tree.to_str().unwrap(), "reads"];
+    whole.publish(&ship);
+    assert!(whole
+        .host
+        .pass()
+        .contains("failed its trial here: its files were not laid"));
+    // The same join again is no repair, and its script does not run for it.
+    let ran = fs::read_to_string(&runs).unwrap();
+    join();
+    assert_eq!(fs::read_to_string(&runs).unwrap(), ran);
+    assert!(whole.host.pass().contains("failed its trial here"));
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    set("after", "exit 0");
+    let said = join();
+    assert!(said.contains("camp holds release 2\n"), "{said}");
+    assert!(
+        said.contains("release 2 is on trial here: 0 of 5 uses"),
+        "{said}"
+    );
+    // The publisher sees the trial go on and has nothing to ship.
+    assert!(whole
+        .publish(&["advance"])
+        .contains("release 2 waits at *: made-host: 0 of 5"));
+    assert!(whole
+        .publish(&ship)
+        .contains("release 2 already on trial at *"));
+    // The same for one of the campaign's own checks, whose failures wait longer each time.
+    change(&whole.host.dir.join("whole.json"), |join| {
+        join["checks"] = json!({"reads": "strict"})
+    });
+    script(&whole.host.dir.join("strict"), "exit 9");
+    join();
+    fs::write(tree.join("LEAD.md"), "read three\n").unwrap();
+    whole.publish(&ship);
+    assert!(whole.host.pass().contains("release 3 failed once"));
+    script(&whole.host.dir.join("strict"), "exit 0");
+    assert!(join().contains("camp holds release 3\n"));
+    // Behind the stop the publisher ships the same tree again under its next number.
+    script(&whole.host.dir.join("strict"), "exit 9");
+    join();
+    fs::write(tree.join("LEAD.md"), "read four\n").unwrap();
+    whole.publish(&ship);
+    whole.host.pass();
+    assert!(whole.publish(&["advance"]).contains("release 4 is stopped"));
+    script(&whole.host.dir.join("strict"), "exit 0");
+    assert!(join().contains("Release 4 was stopped at "));
+    assert!(whole.publish(&ship).contains("release 6 on trial at *"));
+    assert!(whole.host.pass().contains("camp holds release 6\n"));
+    assert!(Path::new(&store).exists());
+}
+
+#[test]
+fn a_joins_scripts_have_a_place_of_their_own_that_goes_behind_them() {
+    let whole = counted();
+    let file = whole.host.dir.join("whole.json");
+    let places = whole.host.path("places");
+    let note = format!(
+        "[ -z \"$(ls -A \"$TMPDIR\")\" ] || exit 8; mktemp -d >> {places}; mktemp >> {places}"
+    );
+    script(&whole.host.dir.join("used"), &format!("{note}; echo 5"));
+    for word in ["ready", "after"] {
+        script(&whole.host.dir.join(word), &note);
+        change(&file, |join| join[word] = word.into());
+    }
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.publish(&["sign"]);
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "read two\n"), ("ops/tick", TICK)]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("passed its trial here: 5 of 5 uses"),
+        "{said}"
+    );
+    let made = fs::read_to_string(&places).unwrap();
+    assert_eq!(made.lines().count(), 8, "{made}");
+    for place in made.lines() {
+        assert!(place.contains("/store/tmp/work-"), "{place}");
+        assert!(!Path::new(place).exists(), "{place}");
+    }
+}
+
+#[test]
+fn a_release_that_waited_for_both_changes_goes_in_once_the_join_can_renew_the_file() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("SUMS", "of release 1\n")]);
+    whole.host.pass();
+    fs::write(whole.at("SUMS"), "of the campaign\n").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("SUMS", "of release 2\n")]);
+    assert!(whole.host.pass().contains("and both changed SUMS"));
+    script(&whole.host.dir.join("renew"), "echo anew > SUMS");
+    change(&whole.host.dir.join("whole.json"), |join| {
+        join["renewed"] = json!(["SUMS"]);
+        join["renew"] = "renew".into();
+    });
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
 }

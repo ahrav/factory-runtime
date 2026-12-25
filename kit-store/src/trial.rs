@@ -30,6 +30,9 @@ pub struct Trial {
     pub release: u64,
     pub verdict: Verdict,
     pub why: String,
+    /// The time of this word.
+    #[serde(default)]
+    at: String,
     /// The time since which the release is in use here.
     #[serde(default)]
     since: Option<String>,
@@ -66,12 +69,18 @@ impl Look<'_> {
     pub fn at(&self, join: &Join, staged: &Staged) -> Trial {
         let release = staged.release.generation;
         let earlier = self.state.trials.get(&part_of(join));
-        let earlier = earlier.filter(|trial| trial.release == release).cloned();
+        // A failure under an earlier form of the join is no word on the release.
+        let earlier = earlier.filter(|trial| {
+            let stale = trial.verdict == Verdict::Failed && trial.at < join.since;
+            trial.release == release && !stale
+        });
+        let earlier = earlier.cloned();
         let mut trial = earlier.unwrap_or_else(|| Trial {
             kit: join.kit.clone(),
             release,
             verdict: Verdict::Waits,
             why: String::new(),
+            at: String::new(),
             since: None,
             ended: BTreeSet::new(),
             entered: false,
@@ -89,6 +98,7 @@ impl Look<'_> {
             };
             let (verdict, why) = word.map_or_else(|short| short, |why| (Verdict::Passed, why));
             trial.verdict = verdict;
+            trial.at = rfc3339(SystemTime::now());
             trial.why = why.replace('\n', " | ").chars().take(500).collect();
         }
         trial
@@ -107,7 +117,10 @@ impl Look<'_> {
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
-        if let Some(failure) = seen.failure.filter(|failure| mine(failure.generation)) {
+        if let Some(failure) = seen
+            .failure
+            .filter(|f| mine(f.generation) && f.at >= join.since)
+        {
             if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
                 // Its last words name the check and its error.
                 let long = failure.why.chars().count().saturating_sub(400);
@@ -117,7 +130,10 @@ impl Look<'_> {
         let held = lay::record(self.top, join)
             .map_err(waits)?
             .unwrap_or_default();
-        if let Some(refusal) = held.refusal.filter(|refusal| mine(refusal.generation)) {
+        if let Some(refusal) = held
+            .refusal
+            .filter(|r| mine(r.generation) && r.at >= join.since)
+        {
             return Err(match refusal.waits || refusal.both {
                 true => waits(format!("its files wait: {}", refusal.why)),
                 false => failed(format!("its files were not laid: {}", refusal.why)),

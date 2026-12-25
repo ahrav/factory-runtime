@@ -111,14 +111,19 @@ fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
 }
 
-// TRIED is the release that the pass would take now.
-fn waits(seen: &Observation, tried: u64) -> bool {
-    seen.failure.as_ref().is_some_and(|failure| {
-        // A pass that was killed says nothing on the release, so the next one tries at once. A release
-        // that ends its pass every time waits like any other that fails.
-        let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
-        failure.generation == tried && !again && !older(&failure.at, retry_after(failure.attempts))
-    })
+// TRIED is the release that the pass would take now. What an earlier form of the join refused holds back nothing.
+fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
+    let failure = seen.failure.as_ref();
+    failure
+        .filter(|failure| failure.at >= join.since)
+        .is_some_and(|failure| {
+            // A pass that was killed says nothing on the release, so the next one tries at once. A release
+            // that ends its pass every time waits like any other that fails.
+            let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
+            failure.generation == tried
+                && !again
+                && !older(&failure.at, retry_after(failure.attempts))
+        })
 }
 
 /// Whether a join goes from the generation FROM to TO. A freeze leaves it its own revisions of the release that it
@@ -158,6 +163,7 @@ fn furnish(
     let waits = held.refusal.as_ref().is_some_and(|refusal| {
         refusal.generation == generation
             && !refusal.waits
+            && refusal.at >= join.since
             && !older(&refusal.at, retry_after(refusal.attempts))
     });
     if waits || (held.generation == generation && held.refusal.is_none()) {
@@ -318,7 +324,7 @@ fn take(
             None => parcel.holds.contains(&digest),
         };
         if generation % STEP != 0 && !held {
-            let look = format!("{}/{digest}", parcel.archive);
+            let look = format!("{}/{digest}/{}", parcel.archive, join.since);
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
@@ -678,7 +684,7 @@ fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<(
     let next = (seen.active).filter(|active| Some(*active) != seen.exercised);
     let next = next.unwrap_or(seen.desired);
     let due = due && goes(top, key, frozen, seen.exercised, next);
-    if due && !waits(&seen, cut.unwrap_or(seen.desired)) {
+    if due && !waits(join, &seen, cut.unwrap_or(seen.desired)) {
         let verifier = top.verifier(&key.campaign, &key.kit);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         if let Err(error) = deployment::reconcile(&store, &verifier, key) {

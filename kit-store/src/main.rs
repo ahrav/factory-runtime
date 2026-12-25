@@ -155,13 +155,8 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             from: from.first().copied().unwrap_or(""),
             holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
         };
-        let (release, new) =
+        let (release, word) =
             within(|scratch| channel.ship(Path::new(key), wanted, &plan, scratch))?;
-        let word = match (new, plan.stages.first()) {
-            (false, _) => "already the newest".to_owned(),
-            (true, None) => "shipped".to_owned(),
-            (true, Some(hosts)) => format!("on trial at {}", head::names(hosts)),
-        };
         say(&format!(
             "{kit} release {} {word}: {}",
             release.generation, release.digest

@@ -138,7 +138,9 @@ from the channel. A second `setup` replaces it with the key of the file that its
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
   words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
   `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its
-  kit's files leave the host. A publisher reads a revision as a proposal from an unknown hand.
+  kit's files leave the host. A file that the campaign closed to others behind its lay is in neither: the store
+  goes by its mode and does not open it. A file that was closed ahead of the first lay, and that the kit holds, is read
+  and can be in a revision. A publisher reads a revision as a proposal from an unknown hand.
 - **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of
   the campaign has changed, as the login and outside that agent's sandbox.
 - **The files that a join names** are its caller's: each check of the campaign runs as the login in an empty
