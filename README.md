@@ -390,8 +390,9 @@ each second, the first one interval behind the hand-over of the attempt's work, 
 more has passed, and a heartbeat timeout,
 30 seconds for an application and 3 for an install and a
 read of the verifier, and the engine retries none of them: the
-update counts up to 3 attempts of an install, of an application and of a read of the verifier under
-each authority version, a read's behind the latest application; these are working values. A
+update counts up to 3 attempts of an install and of an application under each authority version,
+working values, and no count ends the reads of the verifier behind the latest application while they
+state no finding. A
 heartbeat timeout counts the silence since the last heartbeat that the engine recorded or, where
 it recorded none, since the attempt's start, so the
 engine ends the application of a worker that died once 30 seconds have passed since then, and a
@@ -400,11 +401,13 @@ out, and no wait counted from a worker's death. Behind an
 install, an application or a read that ended `failed` by the runner's report, the next attempt
 of its kind starts 1 second behind that end, and 2 seconds behind the second such end, working
 values, at a timer the record names, `attempt` in its `open`; an attempt that ended `unknown` is
-followed at once, and so is the read behind a failed application. A read that states no finding
-ends `failed`, so the wait stands between such reads: behind a completed application an update
-over a target that shows a change up to about 3 seconds late completes on a later read where the
+followed at once, and so is the read behind a failed application. Behind the third read that states
+no finding, whatever its end, the next starts 4 seconds later, and behind each further one twice as
+long, 8, 16 and on, up to the request's deadline. So behind a completed application an update
+over a target that shows a change late, or that its verifier cannot read for a while, completes on a
+later read where the
 request's deadline leaves time for it, and fails
-at `verification` with `effect` `unread` where its reads are spent or that deadline comes first
+at `verification` with `effect` `unread` where that deadline comes first
 with no read open. Inside its
 attempt, a making of the attempt's directory or files that the file system refuses for a while,
 as a directory under `runs` that takes no name, or a start that the system refuses for want of a
@@ -2056,7 +2059,8 @@ It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs
 builds the head's base commit beside the head, replays the walks of the two builds under each
 other, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
-that carries an update across the two builds both ways and the two schedules of the two
+that carries an update across the two builds both ways, the one over a read past the third and the two
+schedules of the two
 transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
 two transitions"), and then, in a step of its own, the one case
 that stops and starts that cluster, and stops and removes what it started. Every
@@ -2108,6 +2112,7 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 
 - a stopped lead;
 - a reported success over an unchanged target;
+- a verifier that cannot read the target for its first four reads;
 - no answer at all;
 - a failed application;
 - a request that waits for its worker;

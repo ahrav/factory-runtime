@@ -60,7 +60,9 @@
 //! failed laying and a failed resolution; a laying that the engine ended at its bound; an item
 //! that the record names with its bound come, or a timer with its due moment come, for which the
 //! driver starts nothing and the model writes so: the record names none such in a task of the
-//! walk; an update that `resume` started from a record, since the walk plays two requests from
+//! walk; a task whose history lacks the marker of issue 220's rule, in which the driver takes the
+//! record's other step (`record::task_by`), since the walk's record takes the rule in every task;
+//! an update that `resume` started from a record, since the walk plays two requests from
 //! their acceptance, and with it a timer that was named at its due moment and never started, which
 //! one case holds to stay unfired on a state built by hand; two ends
 //! of activities in one task, two answers in one task, a message that changes nothing beside

@@ -182,8 +182,11 @@ holds each entry to the others, and refuses a text by the field where one does n
   the latest failed end of their kind under the version gives as an install's is given, an
   application's from the failed application's end and not from the read behind it
   (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`);
-  an application that ended by its runner's report, or with none, is read at its end; a version
-  takes three reads behind the latest application at most; and a verification that a transfer
+  a read behind the third one that its version counts, or a later one, stands so 4 seconds behind that
+  end, whatever it is, and twice as long at each further place, and none stands behind three or more
+  whose last stated a finding
+  (`a_read_past_the_third_stands_at_its_due_moment_and_reads_in_at_each_safe_pause`);
+  an application that ended by its runner's report, or with none, is read at its end; and a verification that a transfer
   leaves open reads again under the next version once its install returned
   (`each_passed_application_has_a_verification_of_its_own`). A counted answer stands against a
   version by the deadline as the rule of `answers` above holds it
@@ -348,11 +351,11 @@ Each item that a checkpoint carries stands in `record.json`, in the fields below
   (`a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`).
 - The retries: each install, application and read of the verifier is one entry of `actions`
   and at most one engine attempt, none where a later step of the same task ended the entry, as a
-  further version does an install's, and none for the application that a resume enters; three of each kind under a version at most, a read counted behind the
-  latest application, and one install and one read under the close's version (issue 30's D5;
+  further version does an install's, and none for the application that a resume enters; three installs and three applications under a version at most, reads behind the
+  latest application with no such count while they state no finding, and one install and one read under the close's version (issue 30's D5;
   in `tests/transitions.rs`, `every_order_of_the_ends_behind_the_counted_answer_holds_the_rules`;
   `each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`); behind a failed one the
-  next of its kind waits, and `open` names its due moment as the timer `attempt` (issue 135;
+  next of its kind waits, and so does the next read behind a third one with no finding, and `open` names its due moment as the timer `attempt` (issue 135;
   `a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`).
 - The results: `result` once the reply wrote it, with the effect a read stated of the target
   where the application or the verification failed, and the item `reply` of `open` while a
@@ -400,8 +403,7 @@ whole; where one stands with the stated digest, it can end at status 0 with the 
 open item named: a duty that is `closing`, whose close is to fix the result, a record
 that keeps open anything but its deadlines' timers and the awaited answer, the resolution of
 an unassigned
-duty's address, an install and a read among them, and the timer of a next attempt behind a
-failed one, at any `--at`
+duty's address, an install and a read among them, and the timer of a next attempt, at any `--at`
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`), or
 one that holds an action that reads `open`, or, while the duty is open, one that reads `unknown`
 with something still owed on it. An attempt of unknown end holds a pause only while the duty is
@@ -549,12 +551,13 @@ Both refuse a closing duty with
 the close named
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`;
 `a_record_outside_a_safe_pause_is_refused_with_the_open_item_named`, by `next`). A record that
-waits for its next attempt behind a failed one (issue 135) keeps that attempt's timer open and
+waits for its next attempt (issue 135) keeps that attempt's timer open and
 no action. A safe pause's timers are the request's deadline and the duty's deadline alone. The
 timer of a next attempt on the target is no deadline's: a record that keeps it open stands at no
 safe pause, and the refusal names that timer, the attempt's kind and its due moment. The kind
 reads `install`, `apply` or
-`verify`; the wait lasts a second or two, and the caller's second call is the retry
+`verify`; the wait lasts a second or two, or, for a read behind a third one with no finding, 4 seconds
+and on, and the caller's second call behind that moment is the retry
 (`a_retry_behind_a_failed_install_stands_at_its_due_moment_and_its_wait_is_no_safe_pause`, by
 `next`;
 `an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`, by the

@@ -214,7 +214,7 @@ copy of the command reads a list the test writes; no test mounts a file system.
 One more test kills the command's shell while the stand-in of cargo waits, and holds that the
 stand-in ends and the next run builds and keeps its own commit's program.
 
-Two cases of `tests/stack/replay.rs` run on the pair, each with a schedule of its own. The first,
+Three cases of `tests/stack/replay.rs` run on the pair, each with a schedule of its own. The first,
 `replay::an_update_ends_under_the_other_build_with_its_history_replayed`, runs its schedule in
 four runs side by side, each in a namespace and a
 directory of its own: each build alone, and the two crossings, in which the first worker,
@@ -269,6 +269,26 @@ the install by a failed workflow task in a crossing, behind the read by the list
 behind the stop since an update that has its answer takes no message until its result, so nothing
 holds it still there for a stop.
 
+The third, `replay::an_update_past_its_third_read_ends_under_the_build_that_reads_on`, carries an
+update whose verifier states no finding in its first three runs, in the same four runs. A script in
+front of the example's verifier ends those runs at status 1 with no evidence:
+
+1. A worker starts, `request` starts an update of the shipped example, and the first build's `answer`
+   sends the owner's answer once the instruction stands.
+2. Where the task that took the third read's end started the timer of a fourth, the worker is killed
+   inside those 4 seconds and the sticky task queue is reset. A second worker replays that task, with
+   the marker that a build of issue 220's change wrote there; the fourth read passes, and the run shows
+   what a run of the first case does.
+3. Where that task ended the update, the first build's worker writes the result, `failed` with
+   `unread`, and `record` reads the closed update out. The worker is killed, a second worker starts,
+   and `record` gives the same bytes under it.
+
+Where the earlier build's own run ends at its third read and the head's does not, the case passes over
+the crossing from the head to the earlier build, a break of replay that
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) declares in the row of issue 220, unit a, and says so in one line.
+On every other pair the four results and the four lists are equal. A plain test of its module holds
+this on runs written by hand.
+
 ### The list
 
 `tests/stack/list.rs` reads a history as a list: each event's kind, an activity's type, a
@@ -276,14 +296,15 @@ signal's name, and a timer's deadline in whole seconds, which is the timer's sta
 plus the started time of the workflow task whose completion wrote it, less the time of the
 history's first event. A timer whose sum is no whole number of seconds, to the nanosecond, fails
 the reading with the timer named, but for the timer of a next install or a next read. That one
-starts in the task that read the failed end before it, for one of the runtime's waits, 1 or 2
-seconds (`WAITS` of `src/update/record.rs`), from that task's start, and the engine names a timer
-by a number alone, so its start-to-fire time tells it: a timer of exactly 1 or 2 seconds reads as an
+starts in the task that read the end before it, for one of the runtime's waits, 1 or 2
+seconds (`WAITS` of `src/update/record.rs`), or 4, 8, 16 and on behind a third read with no finding
+and each later one, from that task's start, and the engine names a timer
+by a number alone, so its start-to-fire time tells it: a timer of exactly such a time reads as an
 attempt's, by that wait, also where its deadline falls on a whole second. So a deadline's timer that
-a task starts exactly 1 or 2 seconds ahead of its deadline reads as an attempt's too. A next
+a task starts exactly so long ahead of its deadline reads as an attempt's too. A next
 application's timer starts behind the read between, for what is left of its wait: where that is
 neither 1 nor 2 seconds and its deadline is off the second, it fails the reading as any other timer
-does; neither schedule reaches one. The list names no timer by its id or its order and compares no
+does; no schedule reaches one. The list names no timer by its id or its order and compares no
 start-to-fire time of a deadline's timer: two runs whose tasks start at other moments, and whose
 start-to-fire times differ by as much, read one deadline's timer equal, and two such timers started
 in the other order read apart.
@@ -311,9 +332,9 @@ A change stays replayable where it keeps the same commands in the same order for
 where the later build reads every payload an earlier build wrote (the workflow's input, each
 activity's result and each message), and where the earlier build reads every payload the later
 build writes into a history that the earlier build may carry, as behind a rollback. A contributor
-keeps all three, and runs the two cases on the change's pair.
+keeps all three, and runs the cases on the change's pair.
 
-What fails the case, the first or the second by its own schedule:
+What fails the case, each by its own schedule:
 
 - A change of the kind, the name or the order of the commands that the schedule reaches, by
   the list, and where the kind differs at one position also by a failed workflow task in a
@@ -331,14 +352,14 @@ What fails the case, the first or the second by its own schedule:
 
 A pull request that must break replay declares it: it adds its row to
 [REPLAY-BREAKS.md](REPLAY-BREAKS.md) in the same change, with the word `refused` where one of the
-two cases, run by `./check.sh` with no argument, fails on the pull request's pair by that change,
-and `unseen` where both pass. A pair that a case refuses comes to the maintainers with the stage's
+cases, run by `./check.sh` with no argument, fails on the pull request's pair by that change,
+and `unseen` where all pass. A pair that a case refuses comes to the maintainers with the stage's
 output, and the pull request's body shows beside it a run with `FACTORY_RUNTIME_REPLAY_BASE` naming
 its own head, where every case passes.
 
 What does not fail it: a change of a command's other attributes that alters neither a list nor
 a result, and a change that the schedule does not reach. Its pass is then no word on that change:
-neither schedule holds a cancel request (issue 185). The second holds two failed attempts, so it
+no schedule holds a cancel request (issue 185). The second holds two failed attempts, so it
 reaches the wait between two attempts (issue 135), which landed ahead of it and which it passes
 over. Each of the two is a row of the record.
 
@@ -417,7 +438,7 @@ later of two changes takes the digest from its own run
 on the merged tree and keeps its own kinds. A change that declares a kind adds its row to
 [REPLAY-BREAKS.md](REPLAY-BREAKS.md), and so does a break outside the walk's reach, which leaves
 the kept line as it stands. The declaration names a break and permits none. Neither
-it nor the walks' report excuses a refusal by the stack's two cases above, and whether a declared
+it nor the walks' report excuses a refusal by the stack's cases above, and whether a declared
 break is acceptable stays with the reviewer, the pull request's body and that record.
 
 What the walks do not establish:
@@ -481,17 +502,20 @@ schedule reaches no spent install and no refused answer.
 
 ### What the case does not establish
 
-- Two schedules, each crossed at one place, the wait for the answer.
+- Three schedules, each crossed at one place: the first two in the wait for the answer, the third in
+  the wait for a fourth read or, on a pair that parts there, behind the update's end.
 - A first answer that changes no state, in the first schedule: the answer that counts is the
-  carrying build's in both.
-- A failed application, a second failed attempt of one kind, and a stop while an attempt's timer
-  runs or a read is open. A crossing replays no failed read: the lists alone compare what the two
+  carrying build's in the first two.
+- A failed application, and a stop while a read is open. In the first two schedules a crossing
+  replays no failed read, and in the third it does so only where both builds go on behind the third:
+  the lists alone compare what the two
   builds do behind one.
-- A further break on a pair that the second case passes over: its crossings are not judged there.
+- A further break on a pair that the second or the third case passes over: the crossings that it
+  leaves out are not judged there.
 - A cancel request, and a timer other than the two deadlines' and those of a next install and a
-  next read: neither schedule holds one, so a change of what a task gives behind either passes
-  both cases. A cancel request is a row of the record (issue 185). Neither holds a laying open at
-  its crossing, so a change of a laying's input passes both cases as well, and is a row of the
+  next read: no schedule holds one, so a change of what a task gives behind either passes
+  the cases. A cancel request is a row of the record (issue 185). None holds a laying open at
+  its crossing, so a change of a laying's input passes them as well, and is a row of the
   record (issue 156).
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
@@ -886,7 +910,8 @@ applier's wait, by a wait whose condition never holds
   `tests/transitions.rs`): three such reads behind an application of unknown end, each behind
   a failed one opened by its wait's timer (issue 135), whose step the model holds as any
   other, the third
-  closing the duty ahead of the request's deadline, each stored as reported and each step held
+  closing the duty ahead of the request's deadline where the update's history holds no marker of
+  issue 220's rule and else leaving the wait for a fourth, each stored as reported and each step held
   by the model; no other order of such ends is run. And
   a refusal of the model shows a wrong step only where a record takes one: the walk of the
   correct record passes each refusal by, so each stands on its hand-written step and, for the

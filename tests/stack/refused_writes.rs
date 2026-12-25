@@ -796,21 +796,22 @@ async fn a_cancelled_update_ends_its_request_with_how_the_engine_ended_it() {
 /// as it stands; `request` ends at status 3 and names that request's id, the reply's own cause and
 /// the record; the update fails marked
 /// as one that no retry runs again, with the reply's failure as its cause. The worker says its one
-/// application in one line with no number, each of the 3 reads behind it, which start no verifier
+/// application in one line with no number, each of the 4 reads behind it up to the request's deadline
+/// of 12 seconds, which start no verifier
 /// beside that entry (issue #295), in one as well, and the reply in one, tried no more (issue
 /// #156). Rejects the other
 /// id's result tried again, behind which the reply rides out the request's deadline and the
-/// case's wait for `request` ends at that deadline, an update failed as the reply's failure,
+/// line of `request` names no reply that failed, an update failed as the reply's failure,
 /// which a caller's retry policy runs again whole (the later round), and an application whose
 /// refusal ahead of its command the worker does not say.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     let id = "other-result";
-    let case = counting(id, 20, 60).await;
+    let case = counting(id, 10, 12).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
-    let until = started + deadline;
+    let until = started + deadline + Duration::from_secs(15);
 
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
@@ -836,7 +837,7 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Failed);
     assert_eq!(said(&case, "applications.log"), "", "an applier started");
     // Its start, the application, the reads behind it, which leave no further one, and the reply.
-    let lines = case.worker_log(1 + 1 + 3 + 1, until).await;
+    let lines = case.worker_log(1 + 1 + 4 + 1, until).await;
     let applied = format!(
         "factory-runtime: request {id}: apply failed: {path}: an entry stands at the result's \
          path, so this update lays, applies and writes nothing there; the attempt left no \
@@ -847,7 +848,7 @@ async fn another_requests_result_at_the_path_ends_the_reply_at_once() {
         "factory-runtime: request {id}: verify failed: an entry stood at the result's path ahead of \
          the verify command's start; the attempt left no directory\n"
     );
-    assert_eq!(lines.matches(&read).count(), 3, "{lines}");
+    assert_eq!(lines.matches(&read).count(), 4, "{lines}");
     let replied = format!(
         "factory-runtime: request {id}: reply failed at attempt 1, tried no more: {path}: another \
          file stands there already and stays\n"

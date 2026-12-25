@@ -1,4 +1,4 @@
-//! The two two-build cases (docs/VERIFICATION.md, "Replay across two builds", which states their
+//! The three two-build cases (docs/VERIFICATION.md, "Replay across two builds", which states their
 //! schedules): one schedule each, run side by side, each run in its own namespace and directory.
 //! `./check.sh` hands the cases a copy of the earlier build's program in
 //! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs of a case are each build alone and the two
