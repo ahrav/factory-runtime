@@ -5,12 +5,12 @@ verifier through eight cases of part 4's rules of the target's side, and
 `tests/fence_cases.rs` runs it against the shipped example, against that
 applier less its lock and against verifiers whose evidence reads another way,
 as one that states no `absent`. The script stands among the contract's
-fixtures, so each release cut behind it holds it, and `v0.2.0` does not; the
-manifest stays as it is. A case that lacks an item of the verifier's evidence
-reads `not judged`, and never `ok`: part 4 lets a read state no finding and no
-revision. The script ends at status 3 where a case reads so and none failed. A
-read that states no finding and ends above status 0 behind a completed
-application fails its case, also over a side of the target that lags.
+fixtures, so each release cut behind it holds it, and `v0.2.0` and `v0.2.1` do
+not; the manifest stays as it is. A case that lacks an item of the verifier's
+evidence reads `not judged`, and never `ok`: part 4 lets a read state no
+finding and no revision. The script ends at status 3 where a case reads so and
+none failed. A read that states no finding and ends above status 0 behind a
+completed application fails its case, also over a side of the target that lags.
 
 A clock places the moments at which cases 5 and 6 stop an application: they are
 spread evenly over one and a half times one measured run, and no state of the
