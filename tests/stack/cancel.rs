@@ -199,7 +199,7 @@ async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_r
             case.start_worker();
             assert!(moved.wait(until).await.success(), "{}", case.said("kai"));
         } else {
-            assert!(case.answer(id, "ada", until).await.success());
+            case.send_answer(id, "ada", None).await;
             case.start_worker();
         }
         let run = named(&["assign", "reply"]);
@@ -253,7 +253,7 @@ async fn a_cancel_request_ahead_of_an_answer_over_the_requests_deadline_leaves_t
     drop(case.worker.take());
     case.reached(id, EventType::TimerFired, 2, until).await;
     case.cancel(id).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     case.start_worker();
     let run = named(&["assign", "apply", "install", "verify", "reply"]);
     let (_, result) = case.ended_by_cancel(id, request, &run, until).await;

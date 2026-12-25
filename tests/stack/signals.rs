@@ -670,7 +670,8 @@ fn lost_in_hand(events: &[HistoryEvent]) -> Vec<(SystemTime, Option<SystemTime>)
 }
 
 /// Stops the worker in the moment in which the engine hands it the task of the owner's answer:
-/// holds the worker by SIGSTOP once it holds no task, sends the owner's answer, waits until the
+/// holds the worker by SIGSTOP once it holds no task, sends the owner's answer by the library's
+/// one answer, which waits for no task, waits until the
 /// history ends on that task's start, which the engine handed to a standing poll of the held
 /// worker, sends SIGTERM and then SIGCONT, waits for the worker's end and starts a second
 /// worker. Returns how the first worker ended.
@@ -683,7 +684,7 @@ async fn stop_as_the_answers_task_is_handed_out(
     at_rest(case, id, until).await;
     let mut worker = case.worker.take().expect("the case's worker");
     worker.signal(Signal::STOP);
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     while case.history(id).await.last().map(HistoryEvent::event_type)
         != Some(EventType::WorkflowTaskStarted)
     {
@@ -721,6 +722,8 @@ async fn a_workflow_task_lost_at_a_stop_holds_the_update_for_its_timeout_and_no_
     let id = "task-lost-at-stop";
     let applier = super::transfer::BLIND_APPLIER;
     let mut case = Case::new(Some(&request(id, 60, 120)), Some(applier)).await;
+    // The applier's gate stands open from the start, so it appends at once.
+    case.dir.write("second", "");
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
