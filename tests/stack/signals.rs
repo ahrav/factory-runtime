@@ -2,11 +2,13 @@
 //! first increment's cases stop the worker by SIGTERM over an open application and while it
 //! holds no task. They pass a worker that ends at SIGHUP as at a kill, a runner that leaves the
 //! group of a command whose leader a signal ended, a worker that ends at status 0 over an
-//! activity task the engine has handed it, and a worker that keeps an inherited ignore of
+//! activity task the engine has handed it, one that loses or applies twice an update whose
+//! workflow task the engine handed it at its stop, and a worker that keeps an inherited ignore of
 //! SIGCHLD. Each case holds the update at its moment by a made applier, or by the owner's
 //! directory of instructions closed to names and a hold of the worker, sends its signal, and
 //! reads what stands: the
-//! worker's end, the processes of the command's group, the result, the target, and the server's
+//! worker's end, the processes of the command's group, the result, the target, the update's
+//! history, and the server's
 //! description of the update and of its namespace.
 //!
 //! The made delays and bounds of these cases: the gate of case 9's applier, which the case opens
@@ -19,16 +21,20 @@
 //! member, which the cases open behind the reply; each gate opens by itself after ten
 //! seconds; the two seconds in which a killed process of a group may still end behind the reply;
 //! and the engine's retry interval of a second, inside which the case of the activity
-//! task holds its worker.
+//! task holds its worker; and, behind a workflow task lost at a stop, the server's 10 seconds of
+//! that task's timeout and 5 more, inside which the update's next task starts.
 
 use super::effect::entries;
 use super::record::read_out;
 use super::*;
 
+use driver::at_rest;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::enums::v1::PendingActivityState;
+use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
 use temporalio_common::protos::temporal::api::workflowservice::v1::DescribeNamespaceRequest;
+use transfer::time_of;
 
 /// The ids of the processes of the process group `group` that run. One that has ended and
 /// waits for its parent to read its status does not. A record that cannot be read for a process
@@ -636,4 +642,112 @@ async fn a_worker_started_with_sigchld_ignored_reports_the_leaders_end_and_stops
     );
     let member = fs::read_to_string(case.path("member.log")).expect("read the member's runs");
     assert_eq!(member, "started\n", "the member went on behind the reply");
+}
+
+/// The server's default timeout of a workflow task from its start, which the runtime does not
+/// set, and how long behind that timeout the update's next task may start: the engine's timer
+/// and a poll of the worker that waits, a working value.
+const TASK_TIMEOUT: Duration = Duration::from_secs(10);
+const TASK_LATE: Duration = Duration::from_secs(5);
+
+/// The workflow tasks of `events` that timed out in a worker's hands, started and neither
+/// completed nor failed by the task's timeout: the start of each, and the start of the next
+/// task behind its timeout where one started.
+fn lost_in_hand(events: &[HistoryEvent]) -> Vec<(SystemTime, Option<SystemTime>)> {
+    let started = |event: &&HistoryEvent| event.event_type() == EventType::WorkflowTaskStarted;
+    let lost = |(at, event): (usize, &HistoryEvent)| match &event.attributes {
+        Some(Attributes::WorkflowTaskTimedOutEventAttributes(timed_out))
+            if timed_out.timeout_type() == TimeoutType::StartToClose =>
+        {
+            let start = |of: &&HistoryEvent| of.event_id == timed_out.started_event_id;
+            let taken = events.iter().find(start).expect("the lost task's start");
+            let next = events[at..].iter().find(started);
+            Some((time_of(taken), next.map(time_of)))
+        }
+        _ => None,
+    };
+    events.iter().enumerate().filter_map(lost).collect()
+}
+
+/// Stops the worker in the moment in which the engine hands it the task of the owner's answer:
+/// holds the worker by SIGSTOP once it holds no task, sends the owner's answer by the library's
+/// one answer, which waits for no task, waits until the
+/// history ends on that task's start, which the engine handed to a standing poll of the held
+/// worker, sends SIGTERM and then SIGCONT, waits for the worker's end and starts a second
+/// worker. Returns how the first worker ended.
+async fn stop_as_the_answers_task_is_handed_out(
+    case: &mut Case,
+    id: &str,
+    until: Instant,
+) -> ExitStatus {
+    case.accepted(id, until).await;
+    at_rest(case, id, until).await;
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.signal(Signal::STOP);
+    case.send_answer(id, "ada", None).await;
+    while case.history(id).await.last().map(HistoryEvent::event_type)
+        != Some(EventType::WorkflowTaskStarted)
+    {
+        assert!(Instant::now() < until, "the answer's task did not start");
+        tokio::time::sleep(POLL).await;
+    }
+    worker.terminate();
+    worker.signal(Signal::CONT);
+    let ended = worker.wait(until).await;
+    drop(worker);
+    case.start_worker();
+    ended
+}
+
+/// SIGTERM reaches the worker in the moment in which the engine hands it a workflow task, the
+/// task of the owner's answer, by [`stop_as_the_answers_task_is_handed_out`]. The worker ends at
+/// status 0, and a second worker waits. The case holds two courses and prints which it took,
+/// since the moment rests on a race inside the SDK's shutdown, between the held poll's response
+/// and the stop, which no wait of the case can order: it is met in most runs and not in each.
+/// Where the stopped worker neither ran the task nor gave it back, the limit that the README's
+/// "The worker and its stop" states (issue 145), the history holds that one task timed out in
+/// its hands, and the update stands from that task's start for the engine's timeout of it, the
+/// server's default of 10 seconds, and goes on inside 5 seconds more: its next task starts on
+/// the second worker. Where the worker took the task in and ran it ahead of its end, no task
+/// times out. In both courses the owner's answer, sent inside a duty of 60 seconds, counts:
+/// `request` ends at status 0 with the one result, `completed` in the owner's name, and the
+/// target holds the change's line once, under an applier that appends with no look. Rejects a
+/// worker that loses the update at such a stop, one whose lost task's work runs twice, which
+/// appends the line twice, one that ends at another status than 0, and an update that stands
+/// another time than the server's timeout behind a lost task, as under a timeout of the
+/// runtime's own, which the case's bound would then name.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_workflow_task_lost_at_a_stop_holds_the_update_for_its_timeout_and_no_longer() {
+    let id = "task-lost-at-stop";
+    let applier = super::transfer::BLIND_APPLIER;
+    let mut case = Case::new(Some(&request(id, 60, 120)), Some(applier)).await;
+    // The applier's gate stands open from the start, so it appends at once.
+    case.dir.write("second", "");
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+
+    let ended = stop_as_the_answers_task_is_handed_out(&mut case, id, until).await;
+    let status = request.wait(until).await;
+
+    assert!(ended.success(), "the worker ended with {ended}");
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    let ended = (result.outcome, result.answered_by.as_deref());
+    assert_eq!(ended, (Outcome::Completed, Some("ada")));
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    match lost_in_hand(&case.history(id).await).as_slice() {
+        [] => println!("{id}: the stopped worker ran the answer's task ahead of its end"),
+        [(taken, next)] => {
+            let next = next.expect("a task behind the lost one");
+            let stood = next.duration_since(*taken).expect("the next task's start");
+            assert!(
+                TASK_TIMEOUT <= stood && stood < TASK_TIMEOUT + TASK_LATE,
+                "the update stood {stood:?} from the start of the task lost at the stop"
+            );
+            println!("{id}: the stopped worker lost the answer's task; the update stood {stood:?}");
+        }
+        lost => panic!("more than one task timed out in a worker's hands: {lost:?}"),
+    }
 }
