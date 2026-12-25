@@ -1,7 +1,7 @@
 ## 2026-12-25: What the documents of a move and of a migration say, and what they leave unpromised
 
 **Decision:** four things, for `docs/UPGRADING.md` and `docs/MIGRATION.md` as
-they stand on `main` behind the tag `v0.2.0`, in no release (issue 290).
+they stand on `main` behind the tag `v0.2.1`, in no release (issue 290).
 
 The PostgreSQL major across a move: the section that the cut of `v0.2.0` wrote,
 "From v0.1.0 to v0.2.0 and back" of `docs/UPGRADING.md`, says how an
