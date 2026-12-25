@@ -256,7 +256,8 @@ fn furnish(
     // A release can wait for days, and its tree can change on disk in that time.
     let store = top.store(&join.campaign, &join.kit);
     deployment::repair(&store, &key).at("the release in use")?;
-    let laid = lay::lay(top, join, tree, generation, digest).unwrap_or_else(Lay::Fails);
+    let copy = is_copy(top, join, held.generation, generation);
+    let laid = lay::lay(top, join, tree, generation, digest, copy).unwrap_or_else(Lay::Fails);
     lay::refuse(top, join, generation, &laid)?;
     match laid {
         Lay::Waits(why) => {
@@ -272,6 +273,24 @@ fn furnish(
         }
         _ => Ok(()),
     }
+}
+
+/// Returns true when the join revises by itself and `revise` made `generation` of the release that the directory holds
+/// as generation `laid`. A record that does not read gives false.
+fn is_copy(top: &Top, join: &Join, laid: u64, generation: u64) -> bool {
+    let (Ok(Some(last)), Ok(bases)) = (last_revised(top, join), bases(top, &key_of(join))) else {
+        return false;
+    };
+    join.revise_after_minutes.is_some()
+        && generation <= last
+        && base_in(&bases, laid) == base_in(&bases, generation)
+}
+
+/// `revise` writes the number of each revision to `spared` ahead of its entry.
+fn last_revised(top: &Top, join: &Join) -> Res<Option<u64>> {
+    let spared = top.checks(&join.campaign, &join.kit).join("spared");
+    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
+    Ok(revised.map(|(last, _)| last))
 }
 
 /// A release of the channel takes the thousands of a store's generations, and a campaign's own
@@ -590,9 +609,7 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
     let object = format!("releases/{}", held.generation / STEP);
     let sent = config.channel.parcel(&join.kit, &object, &top.scratch())?;
     let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
-    let spared = top.checks(&join.campaign, &join.kit).join("spared");
-    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
-    let joined = revised.is_some_and(|(last, _)| last < held.generation)
+    let joined = last_revised(top, join)?.is_some_and(|last| last < held.generation)
         || sent.holds.contains(&sent.release.digest);
     let release = config.channel.unpack(&sent, &top.scratch())?;
     let tree = whole(&store, &join.kit, &held.digest)?;

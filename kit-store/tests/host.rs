@@ -10356,6 +10356,165 @@ fn a_stop_of_a_trial_that_took_the_place_of_another_brings_back_no_file_of_eithe
     assert_eq!(all(), ["mine", "1", "mine too", "read this\n"], "{said}");
 }
 
+impl Whole {
+    /// The next pass reads the campaign's files again. AGED says that they have read the same for an hour.
+    fn look(&self, aged: bool) -> String {
+        let store = self.host.dir.join("store");
+        if aged {
+            let record = store.join("lays/whole.camp.json");
+            change(&record, |held| held["changed_at"] = ago(60).into());
+        }
+        change(&store.join("state.json"), |state| {
+            state["read_at"] = "".into()
+        });
+        self.host.pass()
+    }
+
+    /// The generation that the store has for this campaign, laid or not.
+    fn desired(&self) -> u64 {
+        let said = self
+            .host
+            .ok(&["status", "--json", &self.host.path("store")]);
+        let data: Value = serde_json::from_str(&said).unwrap();
+        let mut rows = data["campaigns"].as_array().unwrap().iter();
+        let row = rows.find(|row| row["subscription"]["kit"] == "camp");
+        row.unwrap()["desired"].as_u64().unwrap()
+    }
+}
+
+/// The campaign changes a file, and takes the change of another back, between the copy for its revision and the lay.
+#[test]
+fn a_change_behind_the_copy_for_a_revision_stays_and_goes_into_the_next_one() {
+    let whole = Whole::new();
+    whole.renew(&[("revise_after_minutes", 30.into())]);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    let write = |a: &str, b: &str| {
+        fs::write(whole.at("a"), a).unwrap();
+        fs::write(whole.at("b"), b).unwrap();
+    };
+    write("mine", "mine");
+    whole.revise();
+    write("copied", "copied");
+    whole.look(false);
+    whole.look(true);
+    write("later", "mine");
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["later", "mine"]);
+    whole.look(false);
+    whole.look(true);
+    let next = whole.host.pass();
+    assert!(
+        next.contains("holds release 1 in this campaign's own revision 3")
+            && !next.contains("changed by the campaign"),
+        "{said}\n{next}"
+    );
+    let releases = whole.host.dir.join("store/store/whole.camp/releases");
+    let tree = releases.join(whole.revision());
+    let held = ["a", "b"].map(|path| fs::read_to_string(tree.join(path)).unwrap());
+    assert_eq!(held, ["later", "mine"]);
+    assert_eq!([whole.read("a"), whole.read("b")], held);
+}
+
+/// Rejects a store that takes the publisher's release for a copy of the directory, by itself or joined to the campaign's
+/// changes.
+#[test]
+fn a_release_that_changes_the_campaigns_file_waits_for_its_publisher_however_long_the_file_rests() {
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    for (joined, waits) in [(false, 2000), (true, 2001)] {
+        let whole = Whole::new();
+        whole.renew(&[("revise_after_minutes", 30.into())]);
+        whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+        whole.host.pass();
+        if joined {
+            fs::write(whole.at("a"), "mine").unwrap();
+            whole.revise();
+        }
+        fs::write(whole.at("b"), "mine").unwrap();
+        whole.ship(&[lead, tick, ("a", "1"), ("b", "2")]);
+        whole.host.pass();
+        for aged in [false, true, false] {
+            let said = whole.look(aged);
+            assert!(
+                said.contains("were not laid") && said.contains("both changed b"),
+                "{said}"
+            );
+        }
+        assert_eq!((whole.desired(), whole.read("b")), (waits, "mine".into()));
+        // A later revision that fails its checks leaves the refused release in use, and its lay is tried again.
+        let bad = whole.made(&[("LEAD.md", ""), tick]);
+        let words = ["revise", "whole", "camp", bad.to_str().unwrap()];
+        whole.host.top(&words, 0);
+        change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+            held["refusal"]["at"] = ago(120).into();
+        });
+        let said = whole.host.pass();
+        assert!(said.contains("were not laid"), "{said}");
+        assert_eq!(
+            (whole.desired(), whole.read("b")),
+            (waits + 1, "mine".into())
+        );
+    }
+}
+
+/// The directory holds a revision of release 1 under a number of release 2, and release 2 waits joined to it. Rejects a
+/// store that tells the two apart by `bases` alone, which is lost here.
+#[test]
+fn a_joined_release_is_no_copy_where_the_record_of_the_bases_is_lost() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    let strict = whole.host.dir.join("strict");
+    script(&strict, "! grep -q 2 \"$TREE/b\"");
+    whole.renew(&[
+        ("checks", json!({"reads": "strict"})),
+        ("revise_after_minutes", 30.into()),
+    ]);
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2")]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    fs::write(whole.at("b"), "mine").unwrap();
+    script(&strict, "exit 0");
+    whole.renew(&[]);
+    let store = whole.host.dir.join("store");
+    let record = store.join("lays/whole.camp.json");
+    let held = json_at(&record);
+    assert_eq!(
+        [&held["generation"], &held["refusal"]["generation"]],
+        [2001, 2002],
+        "{held}"
+    );
+    fs::remove_file(store.join("checks/whole/camp/bases")).unwrap();
+    change(&record, |held| held["refusal"]["at"] = ago(120).into());
+    let said = whole.host.pass();
+    assert!(said.contains("were not laid"), "{said}");
+    assert_eq!(json_at(&record)["generation"], 2001);
+}
+
+/// A tree that was given by hand brings files that the campaign does not have, so its refusal is a word to its giver.
+#[test]
+fn a_revision_given_by_hand_waits_where_the_campaign_changed_the_same_file() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.test("ready", "exit 1");
+    let given = whole.made(&[lead, tick, ("a", "given"), ("b", "given")]);
+    let words = ["revise", "whole", "camp", given.to_str().unwrap()];
+    whole.host.top(&words, 0);
+    fs::write(whole.at("a"), "mine").unwrap();
+    script(
+        &whole.host.dir.join("store/checks/whole/camp/ready"),
+        "exit 0",
+    );
+    let said = whole.host.pass();
+    assert!(said.contains("were not laid"), "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"]);
+}
+
 /// A store with units, under a made `systemctl` that writes each of its calls down.
 struct Login {
     host: Host,

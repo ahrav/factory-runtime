@@ -287,8 +287,12 @@ A file that the campaign has changed since that copy then stays and counts as it
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
-this by itself. A revision passes the checks that the join names and those that the tree in use has a test for, and
-the campaign stays on the last good one where it fails them.
+this by itself. A file that the campaign changes behind that copy stays, and `status` names it. Once the files have rested
+again, they become the next revision. The same holds there for a tree that was given by hand: where the campaign has
+changed one of its files, no file of it is laid. The channel keeps that tree.
+
+A revision passes the checks that the join names and those that the tree in use has a test for, and the campaign stays
+on the last good one where it fails them.
 
 A host counts upward alone. So a revision of release 1 that the campaign makes while release 2 is refused is named
 "release 2 in this campaign's own revision 1", and `status` adds "It is a revision of release 1". A freeze lets it

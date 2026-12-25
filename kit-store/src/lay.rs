@@ -802,8 +802,16 @@ fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool
 
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
 /// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
-/// takes the lay back.
-pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -> Res<Lay> {
+/// takes the lay back. When `copy` is true, TREE was copied from the directory, and a file that the campaign changed since
+/// then makes the lay write nothing: each file that differs from TREE counts as the campaign's later change.
+pub fn lay(
+    top: &Top,
+    join: &Join,
+    tree: &Path,
+    generation: u64,
+    digest: &str,
+    copy: bool,
+) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
     };
@@ -832,7 +840,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut steps = Vec::new();
     let mut taken = BTreeSet::new();
     let mut kept = BTreeMap::new();
-    let (mut both, mut dropped) = (Vec::new(), Vec::new());
+    let (mut both, mut dropped) = (BTreeMap::new(), Vec::new());
     let as_stands = held.digest.is_empty()
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
     let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
@@ -881,11 +889,17 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             // The campaign changed it and this release does not.
             kept.insert(path.clone(), now);
         } else {
-            both.push(named_as(path, now.as_ref()));
+            both.insert(path.clone(), now);
         }
     }
+    if copy && !both.is_empty() {
+        kept.append(&mut both);
+        kept.extend(steps.drain(..).map(|step| (step.path, step.from)));
+        dropped.clear();
+    }
     if !both.is_empty() {
-        let both = list(&both);
+        let both = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
+        let both = list(&both.collect::<Vec<_>>());
         let why = format!("the campaign and this release both changed {both}");
         return Ok(Lay::Both(why));
     }
