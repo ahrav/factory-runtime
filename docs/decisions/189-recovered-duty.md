@@ -25,7 +25,7 @@ which is a declared break (`docs/REPLAY-BREAKS.md`, the row of issue 189).
 `resume` lays none of the checkpoint's copies. The copies stay in the set for
 one workload, a duty that is to be exported again behind its recovery, and the
 operator lays them ahead of the resume (`docs/MIGRATION.md`, "Rebuilt or
-restored"). The maintainers confirm this recommendation in the review.
+restored"). The maintainers confirmed this recommendation.
 
 **Reason:** the runner read the disk alone, so over an emptied directory the
 first attempt behind a resume took the path of an earlier entry, and the record
