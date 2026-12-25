@@ -132,10 +132,23 @@ from the channel. A second `setup` replaces it with the key of the file that its
   channel lifts none. He can still keep a new freeze from a host by holding that host on the head ahead of it, for the
   72 hours of that head. A host that runs an earlier build which reads no head knows no freeze: it takes what
   `latest.json` names, and the publisher changes that only where no freeze covers the kit.
+- **The log of urgent releases is a record for honest people.** `ship --urgent` sends a release to every host at once. It
+  first writes who did it, when, what and why: in a file beside the key, and as a signed object in the channel. If it
+  cannot write both, no host gets the release. What the log shows and what it does not:
+  - It shows each use of this program's urgent road. The name is that of the login that ran it, not of a person.
+  - An entry can stand without a release, where the call was killed in between.
+  - **It is no defense against the holder of the key.** He can sign a release without this program, and then there is no
+    entry. He can also change the file and sign a false entry.
+  - A writer of the channel can delete an entry there, and `fleet` then does not show it. He can make none and change
+    none. The file beside the key still has the line, so compare the two where it matters.
+  - A few ways to every host write no entry. The README lists them. The first release of a kit in a channel without a
+    head is one of them.
+  - The reason is open to every reader of the channel. Write no secret in it.
 - **A release moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each
   other one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
   put none in the channel. The publisher reads at most 200 reports of 256 KiB each. More of them hold every stage and
-  leave the hourly signing as it is. The first stage is a host that the publisher names. The stages bound the reach of a
+  leave the hourly signing as it is. The first stage is one host that the publisher names. The program counts the hosts of a kit by these reports as well: a
+  host that hides the others' reports can make it look as if one host or none has the kit. The stages bound the reach of a
   mistake. They are no defense against the holder of the key, or against a host that lies.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the last
   words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
