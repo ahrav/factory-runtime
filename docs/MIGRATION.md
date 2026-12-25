@@ -188,7 +188,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   moved while it was open, at the next version's step, the duty ended while it was open, at the
   close's step or, where no application started, as the assignment failed, or its runner's
   (`a_count_below_the_handoffs_version_and_an_unknown_verification_read_in`); one the record read
-  ended ahead of the next version's step; a completed one names its evidence; a verification is
+  ended ahead of the next version's step; a completed one names its evidence, and evidence that
+  is no absolute path is refused in every action
+  (`resume::a_set_whose_action_names_a_relative_evidence_path_is_refused_at_that_evidence`);
+  a verification is
   never `refused`; a read's `found` states `present` on a pass and `absent` on a failure beside
   its evidence, and an application's is the last that a read behind it stated; a refusal at the
   target under a running version is followed by the close's entries alone, and the close's
@@ -827,11 +830,21 @@ first tell states the version it raised, by the cause `resume` where neither dea
 (`resume::a_resumed_duty_that_tells_counts_every_entry_against_the_count_of_a_telling_request`, for
 what it states), and a tell that finds no allocation is not sent again. The allocation of the
 installation that was left keeps the duty's last summary until the request's deadline, and drops
-it at the first task behind that deadline that brings it a change or a tell. A resumed duty that
-ends with no result and no reply, where the target refused the resume's install or where the
-request's deadline came with no install returned, sends its closing tell in the task that ends its
-workflow, where a signal is lost. The new installation's allocation then holds that duty as moving
-until the request's deadline, and drops it in the same way (no case shows either allocation).
+it at the first task behind that deadline that brings it a change or a tell (no case shows it). A
+resumed duty that ends with no result and no reply, where the target refused the resume's install
+or where the request's deadline, or a cancel request, which is taken as that deadline is, came with
+no install returned, closes its workflow once the outcome
+of its closing tell has come. So where the engine did not refuse that tell, the allocation that
+stands on the new installation has taken it by the duty's close, and counts the duty no more
+(`three_duties_move_between_two_installations`, for the refused install; no case shows the
+deadline's end). The engine keeps no order between two tells: an earlier one that a later task of
+the allocation reads behind the closing one puts the duty back into the count, until the first task
+behind the request's deadline that brings a change or a tell (in `tests/allocation.rs`,
+`a_tell_read_behind_the_closing_one_stands_until_closes_by`, for the allocation's record). And the
+wait has no bound of its own: while the engine tries the closing tell again and records no outcome,
+as where it cannot reach the allocation's part of its own store, the workflow stays open over a
+closed record, also past the request's deadline, and where no outcome comes a termination ends it
+(no case shows it).
 
 The installation that was left must not take the duty up again: its workers stay stopped, or its
 server and databases go. That is a rule and no mechanism, since that server still holds the open

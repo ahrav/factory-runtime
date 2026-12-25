@@ -29,6 +29,14 @@ query, and takes that query's answer by the function that `record` uses, so
 the refusal of a read-out by its size has one spelling. `answer` refuses ahead
 of its connection a name that no holder can have and the version 0.
 
+This entry changes one sentence of the entry of 2026-12-23, "What a laid file
+tells its holder, and the notice a former holder is left". That entry has the
+line of `answer` and its usage say that status 0 is the server's taking and not
+the record's counting, and name the command that shows the verdict. The usage's
+paragraph on `answer` says so still and names that command. The line itself
+says what must hold for the answer to count, and names no command; the status
+stays.
+
 **Reason:** issue 153, unit (c). A script read status 1 as one end where six
 different steps follow, and the rest of the line promised it nothing. A
 wrong word would send a script the wrong way, so a line whose end the command

@@ -700,8 +700,10 @@ fn a_resume_whose_installs_all_failed_takes_no_further_version_and_ends_with_no_
 
 /// While the read behind a resume's install is owed, the holder's own answer is refused by that
 /// read, and an answer in another name by its name, as of any duty, since that read's statement
-/// does not let it count. Neither counts. Rejects a judge that gives the read's reason ahead of
-/// the name.
+/// does not let it count. An answer in nobody's name, one that gives its name twice or one in a
+/// name of 201 bytes, is kept refused with no name and its reader's own reason. None counts.
+/// Rejects a judge that gives the read's reason ahead of the name or of the reader's, whose sender
+/// waits for the read and sends the same answer again for nothing.
 #[test]
 fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_duty_is() {
     let back = (Some(installed(2, returned())), "10.750");
@@ -714,6 +716,28 @@ fn an_answer_over_the_read_that_settles_a_resume_is_told_the_read_or_whose_the_d
         let entry = format!("\"reason\": \"{reason}\"");
         assert!(answered.read_out().contains(&entry), "{answered:?}");
         assert_eq!(answered.answered_by(), None, "{name}");
+    }
+    let long = format!("{{\"name\": \"{}\"}}", "k".repeat(201));
+    for (sent, reason) in [
+        (
+            r#"{"name": "ada", "name": "ada"}"#,
+            "the answer repeats its name",
+        ),
+        (
+            &long,
+            "the answer gives a name of 201 bytes: expected at most 200",
+        ),
+    ] {
+        let answer = Event::answer_of(sent.as_bytes());
+        let answered = step(settling.clone(), &(answer, "10.900"));
+        let kept = object(&[
+            ("at", &t("10.900")),
+            ("verdict", "refused"),
+            ("reason", reason),
+        ]);
+        let out = answered.read_out();
+        assert!(out.contains(&list("answers", &[&kept])), "{out}");
+        assert_eq!(answered.answered_by(), None, "{sent}");
     }
 }
 
@@ -1606,6 +1630,28 @@ fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir
         .map(|(p, c, t)| (p.as_str(), *c, *t))
         .collect();
     checkpoint(&moved(text), &copies)
+}
+
+/// A closed set whose application, or whose verification with the result, names a relative path
+/// as its evidence, under a manifest made to match, is refused by `next` and by `resume` at that
+/// action's `evidence`. Rejects a read-in that takes any text for a path, under which `next`
+/// prints `none completed` and `resume` ends at status 0 over a path that each reader's working
+/// directory gives another file (pull request 171, round C46; pull request 178, round C21).
+#[test]
+fn a_set_whose_action_names_a_relative_evidence_path_is_refused_at_that_evidence() {
+    let place = TempDir::new();
+    for (n, named) in [APPLIED_MD, VERIFIED_MD].into_iter().enumerate() {
+        let relative = named.0.trim_start_matches("/updates/");
+        let mut copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
+        copies[n + 1].0 = relative;
+        let dir = placed(&place, &verified().replace(named.0, relative), &copies);
+        let line = format!(
+            "{}/record.json: field `actions[{n}].evidence`: expected an absolute path",
+            dir.path().display()
+        );
+        refused(&next(dir.path(), &[]), &line);
+        refused(&resume(dir.path()), &line);
+    }
 }
 
 /// The refusals that the caller's own files show, each in the order the usage gives, at status 1
