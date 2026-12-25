@@ -115,6 +115,12 @@ the trial then goes on by itself. Behind it the release stays stopped, and the s
 number. A kit's first release has nothing behind it, so its hosts keep it until the next one
 or a `leave`.
 
+No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
+either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
+it. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
+host lays no other release of the kit, and `status` names the file until a head reads. A lay that a kill cut is taken
+back. A revision that the campaign makes then is one of the release that its directory holds.
+
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
 `after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
 anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.
@@ -334,6 +340,27 @@ campaign through the whole cycle on that host. It does so twice: by its own test
 program in use, whose starts and passes then go through the new build. It must also read the host's records
 as the program in use does. It then runs the next pass. If
 that pass fails, a second unit returns to the previous program and that build is not taken again.
+
+### Builds of different age
+
+Hosts run different builds of the store for days, so each build meets files that a later one wrote.
+
+- **A field that a build does not know** is no fault in the head, in the signed record of a release or of a change of the
+  key, in `config.json`, in a report or in `state.json`. The build passes over it. In `CHANNEL.json` it stays a fault,
+  since a person writes that file.
+- **A field that an earlier build must not pass over** comes with `needs`, the number of the head's form. A build that
+  reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
+  since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
+  Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+- **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
+  A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
+- **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
+  until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
+
+`VERSION` in `src/host.rs` orders the builds. Raise it with each build that ships. The program that `setup` laid stays
+until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
+earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a
+later build replaces one that cannot read the channel's head.
 
 ## Where it stands
 

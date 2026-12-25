@@ -66,6 +66,19 @@ is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, a
 # Git opens the clone's grafts file at its first read of a commit, and at a FIFO there it waits.
 grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ -e "$grafts" ] && [ ! -f "$grafts" ] &&
     why "$grafts is no regular file, and the check opens nothing there"
+# In a partial clone git fetches what it reads and the clone lacks, the commit of a ref among it, so
+# no ref is read ahead of this look; with no remote in reach, a file that stands at the view would
+# read as missing. A remote's name can hold the word `true` as well, and only a value ends its line.
+# Git fetches from a remote that has a filter also where its key `promisor` is false.
+untold='git does not say whether this clone is partial'
+promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
+case $promisor in
+*' true' | *' true
+'*) promisor=yes ;;
+*) promisor=$(git config --get-regexp '^remote\..*\.partialclonefilter$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
+esac
+[ -n "$promisor" ] || promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
+[ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # The id that the ref of this full name holds; by the name git could read a ref that ends in it.
 held() { git show-ref --verify --hash "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
@@ -80,15 +93,6 @@ false) ;;
 true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
 *) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
 esac
-# In a partial clone git fetches what it reads and the clone lacks; with no remote in reach, a file
-# that stands at the view would read as missing.
-untold='git does not say whether this clone is partial'
-promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
-case $promisor in
-*' true'*) promisor=yes ;;
-*) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
-esac
-[ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # A graft of the clone gives a commit other parents, and a landing would be read along them.
 [ -n "$grafts" ] && [ ! -s "$grafts" ] ||
     why "$grafts holds a line, and the check reads no grafted history"

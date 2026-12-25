@@ -7,13 +7,10 @@
 //! returns at 10.75 s and its read ends at 11 s.
 
 use super::*;
-use factory_runtime::update::{applier_instruction, assignment_instruction, install_instruction};
-use factory_runtime::workflow::{door, room, Input};
-use temporalio_common::data_converters::{
-    GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
-    WorkflowSerializationContext,
+use factory_runtime::update::{
+    applier_instruction, assignment_instruction, install_instruction, RequestFile,
 };
-use temporalio_common::protos::temporal::api::common::v1::Payload;
+use factory_runtime::workflow::{door, record_input, request_input, room, Input};
 
 const LEFT: &str = "the installation that the duty left may have run it";
 
@@ -1921,35 +1918,47 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     refused(&resume(dir.path()), &unread);
 }
 
-/// The update's input by the engine's own converter: the request's object and the object with
-/// the one field `record` each decode to their start and encode back to the same bytes, and
-/// a sequence, an object with a field of another name beside the record or beside the request's
-/// two, and a field held twice are each refused, the last three by the field's name. Rejects the
+/// The update's input by the bytes of its start: the request's object and the object with the one
+/// field `record` each stand, byte for byte as written here, as the start's one payload under the
+/// one metadata entry of a JSON text, and read back to their start. Any object with the member
+/// `carried`, whatever its value and beside whatever other members, a record's and a request's
+/// among them, reads as a carried record. A sequence, an object with a field of another name
+/// beside the record or beside the request's two, and a field held twice are each refused, the
+/// last three by the field's name. Rejects the
 /// derived reader of an untagged pair of types, which takes a sequence of one string for a record
-/// and the last of two values, since the converter drops the first ahead of a typed read.
+/// and the last of two values, since the converter drops the first ahead of a typed read; a start
+/// that writes the file through another encoder; and a reader that looks for `carried` behind
+/// `record`, or takes each unknown object for a carried record.
 #[test]
 fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
-    let data = SerializationContextData::Workflow(WorkflowSerializationContext::new());
-    let converter = PayloadConverter::default();
-    let context = SerializationContext::new(&data, &converter);
-    let read = |json: &str| -> Result<Input, String> {
-        let payload = Payload {
-            metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-            data: json.as_bytes().to_vec(),
-            ..Default::default()
-        };
-        let read = converter.from_payload(&context, payload);
-        read.map_err(|refused| refused.to_string())
-    };
+    let read = |json: &str| Input::read(json.as_bytes()).map_err(|refused| refused.to_string());
     let request = r#"{"path":"/updates/request.json","text":"{}"}"#;
-    let file = serde_json::from_str(request).expect("the carried form decodes");
-    for (json, input) in [
-        (request, Input::Request(file)),
-        (r#"{"record":"a text"}"#, Input::Record("a text".to_owned())),
+    let file: RequestFile = serde_json::from_str(request).expect("the carried form decodes");
+    let record = r#"{"record":"a text"}"#;
+    for (json, start, input) in [
+        (request, request_input(&file), Input::Request(file)),
+        (
+            record,
+            record_input("a text"),
+            Input::Record("a text".to_owned()),
+        ),
     ] {
-        let written = converter.to_payload(&context, &input).expect("encodes");
+        let [written] = &start.payloads[..] else {
+            panic!("{} payloads", start.payloads.len());
+        };
         assert_eq!(String::from_utf8_lossy(&written.data), json);
+        let entry = ("encoding".to_owned(), b"json/plain".to_vec());
+        assert_eq!(written.metadata, [entry].into());
         assert_eq!(read(json), Ok(input));
+    }
+    for json in [
+        r#"{"carried":{"version":7}}"#,
+        r#"{"carried":null}"#,
+        r#"{"version":1,"carried":[],"entries":[]}"#,
+        r#"{"carried":"a","record":"b"}"#,
+        r#"{"path":"/a","text":"b","carried":0}"#,
+    ] {
+        assert_eq!(read(json), Ok(Input::Carried), "{json}");
     }
     let named = [
         (
@@ -1961,6 +1970,7 @@ fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
             "field `path`: unknown field",
         ),
         (r#"{"record":"a","record":"b"}"#, "field `record`: repeated"),
+        (r#"{"carried":1,"carried":2}"#, "field `carried`: repeated"),
         (
             r#"{"path":"/a","text":"b","text":"c"}"#,
             "field `text`: repeated",
