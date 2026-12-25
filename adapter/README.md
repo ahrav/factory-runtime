@@ -268,9 +268,9 @@ status 0 with no line.
 ## 5. The tools
 
 The adapter needs `sh`, `jq`, `sha256sum`, `awk`, `sed`, `cmp` and GNU coreutils: `dd` with
-`conv=excl`, `oflag=nofollow` and `iflag=fullblock,nofollow,nonblock`; `ln -T`; `timeout -k`;
-`readlink -m`; `mktemp -d`; and `cat`, `cp`, `mkdir`, `rm` and `wc`. Each is a prerequisite of
-`./check.sh` or a part of the coreutils it asks for.
+`conv=excl`, `oflag=nofollow`, `status=none` and `iflag=fullblock,nofollow,nonblock`; `ln -T`;
+`timeout -k`; `readlink -m`; `mktemp -d`; and `cat`, `cp`, `mkdir`, `rm` and `wc`. Each is a
+prerequisite of `./check.sh` or a part of the coreutils it asks for.
 
 Every part of the `PATH` is an absolute path. An empty or a relative part is refused at status 3,
 since it would find a tool in the working directory, which is a holder's place while the adapter
@@ -326,6 +326,9 @@ scratch name: nothing is opened through that name, and an answer that stands is 
 It does not tell whether that line is this holder's, which `bring` does. The file is made readable
 to every user, as the instruction is. Each name stands behind `./`, since an id can begin with `-`
 (part 3), and a program takes a name that begins so for an option.
+The command needs GNU `dd`, with `conv=excl`, `oflag=nofollow` and `status=none`, and GNU `mv`,
+with `-T`; on a host without them the holder writes the answer file by the rule above in its own
+way: the one line, one line feed, a scratch name of its own making, and a rename.
 
 The holder makes no change. A brought answer means that the server took it; it takes the duty only
 where the runtime counts it while its holder holds the duty, and the worker's applier makes the
