@@ -12,7 +12,7 @@ use super::driver::history;
 use super::signals::attempt;
 use super::*;
 
-use temporalio_common::protos::temporal::api::enums::v1::TimeoutType;
+use temporalio_common::protos::temporal::api::enums::v1::{PendingActivityState, TimeoutType};
 
 /// How long a write is held open ahead of the kill: past the heartbeat timeout of 3 seconds.
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(4);
@@ -212,4 +212,42 @@ async fn a_laying_whose_paths_are_slow_to_look_up_keeps_its_first_attempt() {
         tokio::time::sleep(POLL).await;
     };
     assert_eq!((first.attempt, first.last_failure), (1, None));
+}
+/// How long the look-up of a laying's paths is held in the case of a write that ends inside the
+/// first interval of its heartbeats, which is a second.
+const INSIDE_THE_INTERVAL: &str = "400ms";
+
+/// A laying whose look-up of the target's path takes [`INSIDE_THE_INTERVAL`] stands open that long
+/// with no heartbeat that the engine recorded, and the instruction is laid: the engine counts the
+/// heartbeat timeout from the attempt's start, so the first heartbeat comes an interval behind
+/// it. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
+/// update's state to its database for each activity of each update and tells it nothing that the
+/// start has not told it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_laying_that_ends_inside_its_first_interval_sends_no_heartbeat() {
+    let id = "short-laying";
+    let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    case.start_held("/^readlink", &case.path("dashboard"), INSIDE_THE_INTERVAL);
+    let (duty, _) = case.deadlines();
+    let (_request, started, _) = case.request();
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let mut met = 0;
+    while !case.path(&format!("assignments/ada/{id}.md")).exists() {
+        assert!(started.elapsed() < duty, "the laying did not end in time");
+        let described = handle.describe(WorkflowDescribeOptions::default()).await;
+        let pending = described.map(|d| d.raw_description.pending_activities);
+        for open in pending.unwrap_or_default() {
+            let laying = open.activity_type.as_ref();
+            let laying = laying.is_some_and(|kind| kind.name == assign);
+            if laying && open.state() == PendingActivityState::Started {
+                met += 1;
+                let beat = open.last_heartbeat_time;
+                assert_eq!(beat, None, "a heartbeat inside the first interval");
+            }
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    assert!(met > 0, "no reading met the laying open");
 }
