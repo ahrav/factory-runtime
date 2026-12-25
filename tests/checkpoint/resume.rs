@@ -1607,7 +1607,7 @@ fn the_read_in_holds_what_a_resume_writes() {
 }
 
 /// Runs `resume` on `dir` with both connection variables unset.
-fn resume(dir: &Path) -> Output {
+pub(super) fn resume(dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
         .args(["resume", "--from"])
         .arg(dir)
@@ -1619,7 +1619,7 @@ fn resume(dir: &Path) -> Output {
 
 /// The checkpoint of `text` with `copies`, its request and files in the directory `updates` of
 /// `place` in the place of `/updates`.
-fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
+pub(super) fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
     let moved = |text: &str| text.replace("/updates/", &format!("{}/", place.path().display()));
     let copies: Vec<_> = copies.iter().map(|(p, c, t)| (moved(p), *c, *t)).collect();
     let copies: Vec<_> = copies
@@ -1757,9 +1757,14 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
 
 /// Lays `text` at `file` of `place`, last written at 150 s, behind the acceptance.
 pub(super) fn lay_at(place: &TempDir, file: &str, text: &str) {
+    lay_bytes_at(place, file, text.as_bytes());
+}
+
+/// Lays `bytes` at `file` of `place` as [`lay_at`] lays a text, also where they are no text.
+pub(super) fn lay_bytes_at(place: &TempDir, file: &str, bytes: &[u8]) {
     let path = place.path().join(file);
     fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
-    fs::write(&path, text).expect("write the file");
+    fs::write(&path, bytes).expect("write the file");
     let file = fs::File::options().write(true).open(&path);
     let written = file.and_then(|file| file.set_modified(moment(&t("150"))));
     written.expect("set the file's time");
@@ -1853,8 +1858,16 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
         "{said}"
     );
     let copies = [ADA_MD, LIN_MD, INSTALLED_MD];
-    // Files at version 2 show nothing against a set that stands at 2 itself.
+    // Files at version 2 show nothing against a set that stands at 2 itself. Its holder is `lin`,
+    // whose file the laying behind a resume judges: there it is the instruction as it was laid.
+    let lin = "assignments/lin/form-1.md";
+    lay_at(
+        &place,
+        lin,
+        &assignment_instruction(&request, "lin", 2, &terms),
+    );
     connects(&placed(&place, &handed(), &copies));
+    lay_at(&place, lin, "an instruction of no version\n");
     let text = closed_in_the_assignment(None);
     lay_at(
         &place,
@@ -1904,13 +1917,15 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let files = [(ada, 1), (kai, 2), (first, 1), (second, 2), (applied, 2)];
     assert_eq!(told, files.map(stated).concat() + "1\n");
 
-    for file in [kai, applied] {
-        fs::remove_file(place.path().join(file)).expect("move the file away");
-    }
+    // A holder's file is moved away alone, and an attempt's with its directory, which refuses as
+    // well where it stands with no instruction.
+    fs::remove_file(place.path().join(kai)).expect("move the file away");
+    let attempt = |file: &str| place.path().join(file).parent().map(Path::to_owned);
+    fs::remove_dir_all(attempt(applied).expect("a directory")).expect("move the attempt away");
     refused(&resume(dir.path()), &line(second, "2"));
-    fs::remove_file(place.path().join(second)).expect("move the file away");
+    fs::remove_dir_all(attempt(second).expect("a directory")).expect("move the attempt away");
     connects(&dir);
-    fs::create_dir(place.path().join(second)).expect("lay a directory");
+    fs::create_dir_all(place.path().join(second)).expect("lay a directory");
     let unread = format!(
         "{}/{second}: Is a directory (os error 21)",
         place.path().display()

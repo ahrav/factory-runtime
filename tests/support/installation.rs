@@ -3,7 +3,8 @@
 //! the caller on the loopback address, configured by `stack/temporal.yaml` as the command's own
 //! server is. Dropping it kills the server and drops both databases.
 //!
-//! `./check.sh` hands the tests one block of nine ports, so one installation stands at a time.
+//! `./check.sh` hands the tests one block of nine ports, so one installation stands at a time: a
+//! case that starts one holds [`turn`] from ahead of its first to the end of its last.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -31,6 +32,16 @@ const LISTENERS: [&str; 9] = [
 /// A working value: how long a server may take to serve, and a stopped one's sessions to leave
 /// its databases.
 const WAIT: Duration = Duration::from_secs(30);
+
+/// The turn at the one block of ports that `./check.sh` hands the tests. The cases of a test
+/// binary run at once, and one installation stands at a time, so each case that starts one holds
+/// the turn from ahead of its first installation to the end of its last.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits for the turn at the installations' ports; dropping what it returns gives the turn on.
+pub async fn turn() -> tokio::sync::MutexGuard<'static, ()> {
+    TURN.lock().await
+}
 
 pub struct Installation {
     server: Child,

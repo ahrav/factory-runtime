@@ -92,10 +92,13 @@ starts nothing. Beside the result, the files of a failed application or verifica
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/. Beside a
 completed result whose answered_by is another name than the request's owner, request says on
 standard error that the duty moved on, and names record, which shows each version's cause.
-answer: status 0 and its line say that the server took the answer, and not that the answer
-counts; the line names the server and the namespace that took it. Once a worker's task has read
-the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
-refused with its reason; the result's answered_by names whose answer counted last.
+answer: ends by what the update's record made of the answer: at 0 where it counted; at 1 where the
+record refused it, or where nothing was taken, as with no connection or no open update of the id;
+and at 3 where no verdict was read. A line at 1 that opens with one of six words gives the reason
+and the next step. Once the server took the answer, the command waits up to 15 seconds for a
+worker's task to judge it and then up to 15 for the record. Behind status 3 its line says why, and
+what factory-runtime record --request <id> --out - can show; the same command again sends a second
+answer.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -109,17 +112,20 @@ failed.
 next: reads the checkpoint directory --from names with no server and prints the next safe
 action at --at, a time of the form YYYY-MM-DDTHH:MM:SS.mmmZ, the present moment by default. It
 speaks of the set alone; with --trees it adds one line for each instruction under assignments/
-and runs/<id>/ beside the result that states an authority version above the set's.
+and runs/<id>/ beside the result that states an authority version above the set's, and for
+each attempt's there that is not whole or is gone from its directory.
 resume: starts the duty of the checkpoint directory --from names on a server that knows no
 update of its id, under the next authority version and the original deadlines, and restores no
 file. It ends at 0 once the install of that version returned, also behind the request's
 deadline, or with nothing started where the update is closed; at 1 where it refuses, in this
 order: a set that is not whole, a record outside a safe pause or at the verification, a path of
 the request that its laying would refuse here, a result that stands and that the set lacks, an
-instruction beside the result that states a version above the set's, one line for each, a clock
-behind the record's last moment, an update of the id on the server, a start the update refused,
-an install the target refused, or a record it saw closed with no result; and at 3 with no
-outcome in 15 seconds behind the connection, which record settles.
+instruction beside the result that states a version above the set's or is an attempt's and not
+whole or gone from its directory, one line for each, the holder's instruction or the hold of the
+result's path where the worker would refuse it behind the start, a clock behind the record's last
+moment, an update of the id on the server, a start the update refused, an install the target
+refused, or a record it saw closed with no result; and at 3 with no outcome in 15 seconds behind
+the connection, which record settles.
 allocate: sends the limits' file <f> as a change of the namespace's allocation where it stands at
 version <n>, and ends at 0 where the allocation stands at n+1 with the file's limits, at 3
 where it still stands at n, no connection came or no value came in 15 seconds, and at 1 where
@@ -1927,9 +1933,9 @@ fn a_request_of_the_allocation_s_id_is_refused_by_id() {
 
 /// `--request` with the allocation's id ends `answer`, `transfer` and `record` at 1 each, in the
 /// request reader's words on the rule of an `id`, ahead of any connection. Rejects an `answer`
-/// that hands the id to the engine, which writes its signal to the allocation's history and ends
-/// at 0, a `transfer` or a `record` that asks the allocation's run, and one of the three that ends
-/// above 0 for want of a server alone.
+/// that hands the id to the engine, which writes its signal to the allocation's history and has no
+/// verdict of it, a `transfer` or a `record` that asks the allocation's run, and one of the three that
+/// ends above 0 for want of a server alone.
 #[test]
 fn an_answer_a_transfer_and_a_record_of_the_allocation_s_id_are_refused_by_id() {
     let id = factory_runtime::workflow::ALLOCATION_ID;

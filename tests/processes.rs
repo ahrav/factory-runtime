@@ -2181,26 +2181,38 @@ fn the_runners_line_names_a_working_directory_with_its_control_characters_escape
 }
 
 /// A command that cannot start ends with its reason: one with no word reaches no start and lays
-/// nothing, and a program that does not stand leaves in the attempt's output log, behind the
-/// runner's first line, one with the program and the cause, and no argument. A directory that
+/// nothing, and reads `the process cannot start: the command holds no word`, as ahead of issue
+/// 296, which moved those words from the error's display into the error; a program that does not
+/// stand leaves in the attempt's output log, behind the
+/// runner's first line, one with the program and the cause, and no argument; its error's text
+/// names the program and that log (issue 296). A directory that
 /// cannot be made is a system error
 /// ahead of the start. Rejects a run that cannot start read as a refused write, which the
-/// application tries again, and a log that holds no reason (issue 58's line on a command that did
-/// not start).
+/// application tries again, a log that holds no reason (issue 58's line on a command that did
+/// not start), and a command with no word that reads as no run that cannot start.
 #[test]
 fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     let dir = TempDir::new();
     let empty: [&str; 0] = [];
-    assert!(matches!(
-        run(&empty, "# Nothing\n", dir.path()),
-        Err(RunError::Unstartable(_))
-    ));
+    let wordless = run(&empty, "# Nothing\n", dir.path()).expect_err("a command with no word");
+    assert!(matches!(wordless, RunError::Unstartable(_)), "{wordless:?}");
+    let told = "the process cannot start: the command holds no word";
+    assert_eq!(wordless.to_string(), told);
     // A command with no word reaches no start, and leaves no attempt.
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     let missing = dir.path().join("no-such-program");
     let command = [missing.as_os_str(), OsStr::new("--an-argument")];
-    match run(&command, "# Nothing\n", &dir.path().join("stage")) {
-        Err(RunError::Unstartable(error)) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    let ended = run(&command, "# Nothing\n", &dir.path().join("stage"));
+    let ended = ended.expect_err("a run that cannot start");
+    let named = format!(
+        "the program {} cannot start: No such file or directory (os error 2); its output stands in \
+         {}/stage/attempt-1/output.log",
+        missing.display(),
+        dir.path().display()
+    );
+    assert_eq!(ended.to_string(), named);
+    match ended {
+        RunError::Unstartable(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
         other => panic!("expected a run that cannot start, found {other:?}"),
     }
     // No process wrote the attempt's output, so the runner wrote there the program and the
@@ -2218,11 +2230,40 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     ));
 }
 
+/// The error of a program whose name no file system takes, 60,001 bytes here, holds the name's
+/// first 1,024 bytes at most, whole characters alone: the `/` and 511 of its two-byte letters,
+/// 1,023 bytes, by hand, and of a name of one-byte letters, 30,001 bytes, the `/` and 1,023 of
+/// them, the 1,024 bytes whole. The attempt's log holds the name whole. Rejects a message that
+/// carries the whole word, which each failed attempt adds to the update's history (issue 296's
+/// review, the two findings at high), a cut inside a character, and a bound one byte short.
+#[test]
+fn a_program_with_a_name_past_the_bound_is_named_by_its_first_bytes() {
+    for (letter, kept) in [("é", 511), ("a", 1_023)] {
+        let dir = TempDir::new();
+        let program = format!("/{}", letter.repeat(30_000));
+        let ended = run(&[&program], "# Nothing\n", dir.path());
+        let told = format!(
+            "the program /{} cannot start: File name too long (os error 36); its output stands in \
+             {}/attempt-1/output.log",
+            letter.repeat(kept),
+            dir.path().display()
+        );
+        assert_eq!(ended.expect_err("no such program").to_string(), told);
+        let log = fs::read_to_string(dir.path().join("attempt-1/output.log")).unwrap();
+        let line =
+            format!("the runner did not start {program}: File name too long (os error 36)\n");
+        assert!(log.ends_with(&line), "{} bytes of log", log.len());
+    }
+}
+
 /// The bytes of an entry that a party other than the runner lays in an attempt's directory.
 const LAID: &str = "laid by another party\n";
 
 /// Tells this test binary, run again as a child, the directory of the one run that it makes.
 const MADE_STOPPED: &str = "FACTORY_RUNTIME_TEST_MADE_STOPPED";
+
+/// Tells that child the name of the entry that the case lays in its run's attempt.
+const LAID_AT: &str = "FACTORY_RUNTIME_TEST_LAID_AT";
 
 /// The directory `named` to a child of the case below, where its name holds the process id
 /// `parent` between dashes, as the `TempDir` of the case that started the child does. So a
@@ -2270,9 +2311,10 @@ fn stopped_behind_a_making(dir: &Path) -> fs::File {
 /// attempt's directory between the runner's making of that directory and its own creation of
 /// that name, stands behind the refused run with its bytes, and the directory with it: the
 /// runner removes the names it made alone. The run is a child's, which the kernel stops behind
-/// its making of the directory, and the entry is laid while it is stopped. Rejects a runner
-/// that removes both names and the directory behind each refused creation, as `unmake` did
-/// ahead of this case.
+/// its making of the directory, and the entry is laid while it is stopped. The error names the
+/// entry's path (issue 296). Rejects a runner that removes both names and the directory behind
+/// each refused creation, as `unmake` did ahead of this case, and one that tells the refusal by
+/// the system's words alone.
 #[test]
 fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
     let parent = std::os::unix::process::parent_id();
@@ -2285,10 +2327,14 @@ fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
             parent,
             "the case ended"
         );
+        let name = std::env::var(LAID_AT).expect("the name of the entry that the case lays");
+        let entry = dir.join("attempt-1").join(&name);
         let _watched = stopped_behind_a_making(&dir);
         match run(&[dir.join("no-such-program")], "# Nothing\n", &dir) {
             Err(RunError::Io(error)) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+                let told = format!("{}: File exists (os error 17)", entry.display());
+                assert_eq!(error.to_string(), told);
             }
             other => panic!("expected a refused making, found {other:?}"),
         }
@@ -2309,6 +2355,7 @@ fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
                 "an_entry_the_runner_did_not_make_stands_behind_its_refused_making",
             ])
             .env(MADE_STOPPED, dir.path())
+            .env(LAID_AT, name)
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("run this test again as a child");
@@ -3128,7 +3175,8 @@ fn a_command_that_outlives_its_limit_is_stopped_with_its_descendants() {
     assert!(!dir.path().join("stage/attempt-1/evidence.md").exists());
 }
 
-/// A stopped run reads as one in the error's text, with its limit.
+/// A stopped run reads as one in the error's text, with its limit in seconds to one decimal
+/// place. Rejects the duration's own form, which for what is left of a limit runs to nanoseconds.
 #[test]
 fn a_stopped_run_names_its_limit() {
     let dir = TempDir::new();
@@ -3138,7 +3186,7 @@ fn a_stopped_run_names_its_limit() {
         .expect_err("the run is stopped");
     assert_eq!(
         stopped.to_string(),
-        "the process ran past its limit of 100ms and was stopped"
+        "the process ran past its limit of 0.1 seconds and was stopped"
     );
 }
 
