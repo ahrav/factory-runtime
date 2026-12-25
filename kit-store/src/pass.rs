@@ -124,8 +124,8 @@ fn waits(seen: &Observation, tried: u64) -> bool {
     })
 }
 
-/// Whether a join goes from the generation FROM to TO. A freeze leaves it its own revisions of the release that it
-/// runs, and the way back from a stopped one.
+/// Revisions of the release containing `from` always qualify. For other releases, `back` sets the minimum target
+/// generation when present. A freeze covering `key.kit` permits only `to == back` among those targets.
 fn goes(
     top: &Top,
     key: &Subscription,
@@ -135,8 +135,11 @@ fn goes(
 ) -> bool {
     let own = from.is_some_and(|from| from / STEP == to / STEP);
     let back = top.checks(&key.campaign, &key.kit).join("back");
-    let back = files::optional::<u64>(&back).ok().flatten() == Some(to);
-    own || back || !frozen.is_some_and(|frozen| frozen.covers(&key.kit))
+    let back = files::optional::<u64>(&back).ok().flatten();
+    own || match back {
+        Some(back) if to <= back => to == back,
+        _ => !frozen.is_some_and(|frozen| frozen.covers(&key.kit)),
+    }
 }
 
 // Keeps the campaign's directory at the release that passed.
@@ -714,14 +717,11 @@ fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<(
     let cut =
         (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
     let due = !current && (seen.misfit.is_none() || cut.is_some());
-    // An exercise that was cut is taken up again ahead of the target.
-    let next = (seen.active).filter(|active| Some(*active) != seen.exercised);
-    let next = next.unwrap_or(seen.desired);
-    let due = due && goes(top, key, frozen, seen.exercised, next);
-    if due && !waits(&seen, cut.unwrap_or(seen.desired)) {
+    if due {
         let verifier = top.verifier(&key.campaign, &key.kit);
+        let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(&seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile(&store, &verifier, key) {
+        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }

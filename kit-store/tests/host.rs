@@ -6064,3 +6064,98 @@ fn a_revision_under_the_number_of_a_refused_release_is_lost_to_no_later_one() {
     let said = whole.host.pass();
     assert_eq!([whole.read("a"), whole.read("b")], ["mine", "3"], "{said}");
 }
+
+/// Kills a pass inside the checks of the revision TREE, and then two more passes.
+fn cut_revision(host: &Host, tree: &str) {
+    let (gate, held) = (host.dir.join("gate"), host.dir.join("held"));
+    fs::write(&gate, "").unwrap();
+    let mut call = host.command();
+    call.args(["--top", &host.path("store"), "revise", "made", "tool", tree]);
+    let mut call = call.spawn().unwrap();
+    while !held.exists() {
+        assert!(call.try_wait().unwrap().is_none(), "the call ended early");
+        std::thread::yield_now();
+    }
+    call.kill().unwrap();
+    call.wait().unwrap();
+    fs::remove_file(&gate).unwrap();
+    while held.exists() {
+        std::thread::yield_now();
+    }
+    assert!(cut(host) && cut(host));
+}
+
+#[test]
+fn a_freeze_gives_no_release_the_place_of_a_revision_that_was_cut_three_times() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    publish(&["sign", "tool"]);
+    gated(&host);
+    // The next release is delivered while the revision is under its checks.
+    let tree = host.dir.join("own-tree");
+    script(&tree.join("bin/tool"), "echo release 1 repaired \"$@\"");
+    host.ship("echo release 2 \"$@\"");
+    let head = host.dir.join("channel/head.json");
+    let open = fs::read(&head).unwrap();
+    fs::rename(&head, head.with_extension("away")).unwrap();
+    cut_revision(&host, tree.to_str().unwrap());
+    fs::write(&head, open).unwrap();
+    let selection = host
+        .dir
+        .join("store/store/made.tool/subscriptions/made/tool/selection.json");
+    let state = |name: &str| {
+        let held: Value = serde_json::from_slice(&fs::read(&selection).unwrap()).unwrap();
+        held[name].clone()
+    };
+    assert_eq!(state("active")["generation"], 1001);
+    assert_eq!(state("failure")["attempts"], 3);
+    // This pass takes the release in, and its program ends ahead of the campaign's turn.
+    let desired = selection.with_file_name("desired.json");
+    let verify = host.dir.join("store/checks/made/tool/verify");
+    let whole = fs::read(&verify).unwrap();
+    fs::remove_file(&verify).unwrap();
+    host.pass();
+    fs::write(&verify, whole).unwrap();
+    fs::set_permissions(&verify, Permissions::from_mode(0o700)).unwrap();
+    let arrived: Value = serde_json::from_slice(&fs::read(&desired).unwrap()).unwrap();
+    assert_eq!(arrived["release"]["generation"], 2000);
+    publish(&["freeze", "a doubt"]);
+    // The revision waits like any other that failed so often, and is tried again behind that wait.
+    host.pass();
+    assert_eq!(host.start(), "release 1 x");
+    change(&selection, |held| held["failure"]["at"] = ago(120).into());
+    host.pass();
+    assert_eq!(host.start(), "release 1 repaired x");
+    let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
+    assert_eq!(judged, "1001\n1001\n1001\n1001\n");
+}
+
+#[test]
+fn a_stopped_release_whose_checks_were_cut_is_exercised_no_more() {
+    for frozen in [false, true] {
+        let host = Host::new();
+        let publish = |words: &[&str]| {
+            let (channel, key) = (host.path("channel.json"), host.path("key"));
+            host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+        };
+        host.ship("echo release 1 \"$@\"");
+        host.pass();
+        publish(&["sign", "tool"]);
+        gated(&host);
+        host.ship("echo release 2 \"$@\"");
+        assert!(cut(&host));
+        if frozen {
+            publish(&["freeze", "a bad week"]);
+        }
+        publish(&["stop", "tool", "a doubt"]);
+        host.pass();
+        assert_eq!(host.start(), "release 1 x");
+        let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
+        assert_eq!(judged, "2000\n3000\n", "frozen: {frozen}");
+    }
+}
