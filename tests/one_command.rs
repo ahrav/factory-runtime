@@ -144,13 +144,14 @@ on_the_stack() {
 }
 case "$name $*" in
 "rustc --version")
-    # The pin's channel, and in the case compiler another build of it; in the case two-lines an
-    # empty second line stands behind it, in the one write, and in the case unended no line feed
-    # ends its one line.
+    # The pin's channel, and in the case compiler another build of it; in the case unended no line
+    # feed ends its one line. In the case two-lines an empty second line stands behind it, written
+    # 0.2 s later: a reader that left at the first line has closed its end by then, so a caller
+    # that pipes this output into such a reader under pipefail reads a failure.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
-    [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'
     [ "$STAND_IN_CASE" != unended ] || unended=-n
-    echo ${unended-} "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
+    echo ${unended-} "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    [ "$STAND_IN_CASE" != two-lines ] || { sleep 0.2 && echo; }
     ;;
 "rustc -vV")
     # The long version as rustc prints it; in the case hostless it names no host.
