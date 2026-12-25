@@ -19,8 +19,10 @@
 set -uf
 # Job control would make setsid fork, and the cases would wait for that launcher alone.
 set +m
+# No command of a worker receives these two.
+unset TEMPORAL_ADDRESS TEMPORAL_NAMESPACE
 
-for program in cat date grep mkdir mktemp rm sed setsid sleep timeout; do
+for program in cat date grep iconv mkdir mktemp rm sed setsid sleep timeout; do
     command -v "$program" >/dev/null || {
         echo "cases.sh: the cases need the program $program, and the PATH names none" >&2
         exit 2
@@ -41,9 +43,18 @@ root='' running=' ' begun='' count=0
 passed=0 failed=0 unjudged=0 bad='' lacks=''
 
 # signal <name> <pid> signals the group that a command leads, or the command alone where it has
-# yet to make its group.
+# yet to make its group, and then the group once more, which can have come between the two.
 signal() {
-    kill -s "$1" -- "-$2" 2>/dev/null || kill -s "$1" "$2" 2>/dev/null
+    kill -s "$1" -- "-$2" 2>/dev/null ||
+        { kill -s "$1" "$2" && kill -s "$1" -- "-$2"; } 2>/dev/null
+}
+
+# clear removes what the cases made, but where the list of mounts names a directory of theirs or
+# cannot be read: a removal would go on into a file system that FRESH mounted there. No other path
+# holds the name that mktemp made.
+clear() {
+    grep -qF "/${root##*/}" /proc/self/mountinfo 2>/dev/null
+    [ $? = 1 ] && rm -rf -- "$root" 2>/dev/null
 }
 
 # cleanup kills each group that still runs and removes what the cases made. A signal can come
@@ -55,10 +66,8 @@ cleanup() {
         signal KILL "$each"
         wait "$each" 2>/dev/null
     done
-    [ -z "$root" ] || rm -rf -- "$root" 2>/dev/null || {
-        sleep 1
-        rm -rf -- "$root"
-    }
+    [ -z "$root" ] || clear || { sleep 1 && clear; } ||
+        echo "cases.sh: $root is left, since a file system is mounted there or a removal failed" >&2
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -68,12 +77,19 @@ trap 'exit 141' PIPE
 trap 'exit 143' TERM
 root=$(mktemp -d "${TMPDIR:-/tmp}/fence-cases.XXXXXX") || exit 2
 case $root in /*) ;; *) root=$PWD/$root ;; esac
+# An instruction gives the target on one line, and its rest would name another target.
+case $root in *[[:cntrl:]]*)
+    echo "cases.sh: the path of the temporary directory holds a control character" >&2
+    exit 2
+    ;;
+esac
 mkdir -- "$root/here" "$root/elsewhere" "$root/tmp" || exit 2
 # What a killed command leaves among its temporary files goes with the cases' own.
 export TMPDIR="$root/tmp"
 
-# start <directory> <word>... starts a command there as the worker does, as the leader of a group
-# of its own, under the 60 seconds that part 4 gives a command, and names it in $last.
+# start <directory> <word>... starts a command there in a group of its own, as the worker does,
+# under the 60 seconds that part 4 gives a command, and names it in $last. The group's leader is
+# the program that holds that limit, where the worker's is the command.
 start() {
     where=$root/$1
     shift
@@ -89,14 +105,16 @@ finish() {
     status=$?
     kill -s KILL -- "-${1%:*}" 2>/dev/null
     running="${running%%" ${1%:*} "*} ${running#*" ${1%:*} "}"
-    ev=$root/${1#*:}-evidence.md
+    ev=$root/${1#*:}/evidence.md
 }
 
 # instruct <kind> <id> <change> <version> writes a new instruction for $target, word for word as
-# part 4 states that kind, and names it in $ins and its evidence path in $ev.
+# part 4 states that kind, in a directory of its own, and names it in $ins and its evidence path
+# in $ev.
 instruct() {
     count=$((count + 1))
-    ins=$root/$count-instruction.md ev=$root/$count-evidence.md
+    mkdir -- "$root/$count" || exit 2
+    ins=$root/$count/instruction.md ev=$root/$count/evidence.md
     {
         case $1 in
         apply)
@@ -152,20 +170,32 @@ fresh() {
     }
 }
 
+# written tells whether the last command left a file as its evidence, and no link.
+written() {
+    [ -f "$ev" ] && [ ! -L "$ev" ]
+}
+
 # item <name> prints the value of the evidence's item of that name as the worker reads it: the
-# first line that begins with the name counts, and one above 256 bytes with its end states nothing.
+# first line that begins with the name counts, less one carriage return at its end, and one above
+# 256 bytes with its end, or one that is no UTF-8, states nothing.
 item() {
-    [ ! -f "$ev" ] || LC_ALL=C sed -n "/^- $1: /{/.\{256\}/!s/^- $1: //p;q;}" "$ev"
+    written || return
+    value=$(LC_ALL=C sed -n "/^- $1: /{/.\{256\}/!{s/\r\$//;s/^- $1: //p;};q;}" "$ev")
+    # UTF-16 refuses what lies above the last code point, which iconv lets through as UTF-8.
+    printf '%s' "$value" | iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1 && printf '%s' "$value"
 }
 
 # look <id> <change> reads the target by the verifier. It leaves in $revision what the read
 # states, and in $found `present` where it passes with that finding, `passed` where it passes with
-# none, `absent` where it fails with that finding, and `nothing` for every other read.
+# none, `absent` where it fails with that finding, and `nothing` for every other read. The worker
+# reads no evidence of a command that it stopped, so such a read breaks its case.
 look() {
     instruct verify "$1" "$2" ''
     # shellcheck disable=SC2086 # the command splits into its words
     start here $VERIFY "$ins" "$ev"
     finish "$last"
+    [ "$status" != 137 ] ||
+        bad="$bad; a read ended at status 137, as one stopped at its 60 seconds does"
     revision=$(item revision)
     case $revision in *[![:space:]]*) ;; *) revision='' ;; esac
     case $status:$(item found) in
@@ -191,7 +221,7 @@ lack() {
 ended() {
     if [ "$status" != "$2" ]; then
         bad="$bad; $1 ended at status $status and not at $2"
-    elif ! { [ -f "$ev" ] && LC_ALL=C grep -q '[^[:space:]]' "$ev"; }; then
+    elif ! { written && LC_ALL=C grep -q '[^[:space:]]' "$ev"; }; then
         bad="$bad; $1 left no evidence"
     fi
 }
@@ -269,6 +299,8 @@ nothing) lack "no '- found: absent' stated" ;;
 *) bad="$bad; behind the refusal the verifier finds the change" ;;
 esac
 unmoved 'behind the refusal'
+act here apply two "$change" 1
+ended 'a second application under version 1' 3
 verdict '2. an application under a former version is refused and leaves the target as it was'
 
 # Part 4: "the version is stored durably where a later lower version is refused".
@@ -323,8 +355,9 @@ verdict "5. an applier behind a killed one makes the change, at each of $trials 
 
 # Part 4: "The comparison, the store and the change cannot interleave with another applier's". An
 # application under version 1 is stopped and version 2 is installed. An install that does not
-# return inside a second waits for the stopped application, which then runs on; behind one that
-# returned, the target stays as it is when the application runs on.
+# return inside a second waits for the stopped application, which then runs on until the install
+# returned. Behind the install's return the application stands stopped, and from the look there to
+# the application's end the target stays as it is.
 moment=0 returned=0
 while [ "$moment" -lt "$trials" ]; do
     at="at moment $((moment + 1))"
@@ -341,20 +374,18 @@ while [ "$moment" -lt "$trials" ]; do
     done
     if kill -0 "${install%:*}" 2>/dev/null; then
         signal CONT "${former%:*}"
-        finish "$former"
-        finish "$install"
-        ended "$at the install of version 2" 0
     else
         returned=$((returned + 1))
-        finish "$install"
-        ended "$at the install of version 2" 0
-        look six "$change"
-        keep
-        signal CONT "${former%:*}"
-        finish "$former"
-        look six "$change"
-        unmoved "$at"
     fi
+    finish "$install"
+    signal STOP "${former%:*}"
+    ended "$at the install of version 2" 0
+    look six "$change"
+    keep
+    signal CONT "${former%:*}"
+    finish "$former"
+    look six "$change"
+    unmoved "$at"
     moment=$((moment + 1))
 done
 [ "$returned" -gt 0 ] || lack 'no install returned ahead of the stopped application'
@@ -391,6 +422,8 @@ while [ "$round" -le 8 ]; do
     done
     act here apply eight "$change" 8
     ended "in round $round the application under version 8" 3
+    act here apply eight "$change" 9
+    ended "in round $round the application under version 9" 0
     round=$((round + 1))
 done
 verdict '8. installs of versions 9 down to 2 at once leave version 9 stored, in each of 8 rounds'
