@@ -4640,6 +4640,24 @@ mod tests {
         assert_eq!(told, pushed);
     }
 
+    /// A missing entry is told as pushed out only by a count of a group that can be the answer's own,
+    /// its name's or that of all others. In an update whose tasks were taken as one the entry stands
+    /// at another moment, beside a count of another holder's four answers: the end is 3. Rejects any
+    /// group's count taken for the proof that this answer was refused and pushed out.
+    #[test]
+    fn a_count_of_another_names_group_pushes_no_answer_out() {
+        let (start, record) = moved_to_kai(0);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let kai = (0..4).map(|_| answers("kai", Some(1))).collect();
+        let record = record::task(record, kai, at(4));
+        let record = record::task(record, vec![answers("ada", None)], at(5));
+        assert!(record.read_out().contains("\"count\": 4"));
+        let told = by_ada(None, |t| t.judged(&sent(at(3)), Ok(record.read_out())));
+        assert_eq!(told.status, 3, "{}", told.line);
+        let none = "the record holds no entry of it at that moment";
+        assert!(told.line.contains(none), "{}", told.line);
+    }
+
     /// The ends at 3, each line by hand, one for each way in which no verdict was read: no
     /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
     /// update; a read-out under a made cap that keeps no entry; an entry at another moment

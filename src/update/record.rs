@@ -2974,9 +2974,12 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let held = held.map(|row| (Some(row.name), row.count));
     let others_count = read.refused.others.map(|count| (None, count));
     let stated: Vec<_> = held.chain(others_count).collect();
-    // A counted entry is never dropped, so one behind the task can be this answer's own.
+    // A counted entry is never dropped, so one behind the task can be this answer's own. A count of
+    // another name's group tells nothing of this answer, whose group is its name's or the others'.
     let later = |a: &&Answer| counts(a) && a.at.0 > judged.at;
-    if stated.is_empty() || others.iter().any(later) {
+    let own_group =
+        |(name, _): &(Option<String>, u64)| name.as_ref().is_none_or(|name| *name == judged.name);
+    if !stated.iter().any(own_group) || others.iter().any(later) {
         return Ok(Verdict::Elsewhere);
     }
     Ok(Verdict::Dropped(stated))
