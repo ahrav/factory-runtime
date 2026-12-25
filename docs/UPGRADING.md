@@ -64,25 +64,24 @@ needs a kill, which loses nothing where it runs no script. While such a worker p
 later build may send both commands where the run stands on its own queue or none stands, and
 neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
 
-A later build may cut a long history of an update: the update then goes on in a new workflow run
-under the same id, whose one input is a carried record, a JSON object that holds the member
-`carried`. The build of issue 292, one of `main` behind the tag `v0.2.0`, cuts no history and knows
-that member alone. A rollback over such a cut stalls the update: under that build each workflow task
-of it fails, also past its deadlines, and nothing of it is lost, until a worker of the later build
-serves the namespace again and carries it on.
-Meanwhile `record` and `export` each end at status 3 with the one line that says so
-(part 6 of [the contract's document](contract/v0.md)), `transfer` ends at status 3 with no outcome,
-and none of the three ends a worker of that build, where the input is no reference to the library's
-external storage, which fails ahead of the workflow's own code. Under a build ahead of it, `v0.2.0`
-among them, the first `record` or `export` of such an update whose workflow run holds a completed
-task ends the worker that takes it, and with it that worker's service of every other update. No
-build cuts a history yet, so no such workflow run stands unless another client starts one. The rule
-above keeps an open update from crossing so, and no ended one: `record` and `export` replay an ended
-update's history as well, so take the ones you need ahead of a rollback to such a build. A start
-that is not one JSON payload is no carried record, whatever its first payload holds: under the build
-of issue 292 `record` and `export` of it end at status 1 with the worker's refusal of an input that
-does not read or, where no record came, at status 3 with `record`'s line, never with a carried
-record's.
+A later build may cut a long history of an update: the update then goes on in a new workflow
+run under the same id, whose one input is a carried record, a JSON object that holds the member
+`carried`. The build of issue 292, one of `main` behind the tag `v0.2.1`, cuts no history and knows
+that member alone. A rollback over such a cut stalls the update: under that build each workflow
+task of it fails, also past its deadlines, and nothing of it is lost, until a worker of the later
+build serves the namespace again and carries it on. Meanwhile `record` and `export` each end at
+status 3 with the one line that says so (part 6 of [the contract's document](contract/v0.md)),
+`transfer` ends at status 3 with no outcome, and none of the three ends a worker of that build,
+where the input is no reference to the library's external storage, which fails ahead of the
+workflow's own code. Under a build ahead of it, `v0.2.0` and `v0.2.1` among them, the first
+`record` or `export` of such an update whose workflow run holds a completed task ends the worker
+that takes it, and with it that worker's service of every other update. No build cuts a history
+yet, so no such workflow run stands unless another client starts one. The rule above keeps an open
+update from crossing so, and no ended one: `record` and `export` replay an ended update's history
+as well, so take the ones you need ahead of a rollback to such a build. A start that is not one
+JSON payload is no carried record, whatever its first payload holds: under the build of issue 292
+`record` and `export` of it end at status 1 with the worker's refusal of an input that does not
+read or, where no record came, at status 3 with `record`'s line, never with a carried record's.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
@@ -406,10 +405,7 @@ contract.
 ## From v0.1.0 to v0.2.0 and back
 
 `v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
-so "a later build" and "this build" read as `v0.2.0` here.
-Behind `v0.2.0` these changes landed, which this document or REPLAY-BREAKS.md names and which
-`v0.2.0` does not hold: the refusal of a carried input (issue 292).
-No update crosses between the two
+so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
 is left open across the move waits past its deadlines until a worker of its own release runs again.
@@ -461,6 +457,9 @@ whole for a factory that keeps to the rule of every move. A factory that lets up
 stops a worker of `v0.2.0` by SIGTERM, waits for its end and starts the worker of `v0.2.1`, and the
 other way round in a rollback. The adapter's profile names the release and the binary's sum, so a
 round of the adapter over an open update takes the profile of the release whose adapter it runs.
+
+Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
+`v0.2.1` does not hold: the refusal of a carried input (issue 292).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
@@ -672,7 +671,7 @@ has completed, ends the process at status 1 with the line
 queue the worker says that it serves the allocation no longer and goes on with its duties. A
 `transfer` to such a workflow run ends at status 3 behind its 15 seconds with no outcome and ends no
 worker. A workflow run of an update whose input the build does not know is no such cause under a
-build of `main` that holds the change of issue 292, behind the tag `v0.2.0`, a payload that the
+build of `main` that holds the change of issue 292, behind the tag `v0.2.1`, a payload that the
 library takes as a reference to its external storage aside: `record` and `export` of it end no
 worker of that build, and for a carried record each ends with the line
 that says so ("Two builds serve one queue" above). Each script
