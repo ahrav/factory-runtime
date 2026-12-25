@@ -309,7 +309,8 @@ ends at status 3, no outcome of its run, where the update ended with no result o
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where its wait saw no end of the update, and where the wait got no word of
 the update from the server: with no result of its `id` at the path, it then says where the result
-will stand, and behind either of the two a line on standard error names `factory-runtime updates
+will stand, and behind either of the two, with a result of its `id` at the path or with none, a
+line on standard error names `factory-runtime updates
 --prefix <id>`, which shows with no worker what the update waits on and when a worker of the
 namespace last polled ("Every open update in one read"); and where it started no update or its
 start got no answer. Where one of its `id` stands
@@ -1233,7 +1234,9 @@ message, with one query buffered for an update; `docs/DECISIONS.md` gives the me
 An `--out` that ends with `/` or `/.` names a directory and no file: `record` ends at status 1 with
 that path in its line ahead of any connection, and writes nothing.
 Ahead of any staging `record` checks `--out` in this order: against the result, against the three
-directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
+directories the runtime writes beside it, and for a reserved staging name; a directory of `--out`
+that does not stand is told ahead of them, and of any connection, where the path alone tells it
+(below). An `--out` gets the
 line of the first check that refuses it, and each line below follows the program's name on
 standard error, as `factory-runtime: <line>`. If
 `--out` names this request's result entry, or lies at any depth in `assignments/`, `runs/` or
@@ -1243,15 +1246,16 @@ the three directories beside the result of the request whose record is read: onl
 paths are checked, and no other request is looked up, so an `--out` in directories that only
 another request's result stands beside is not told. Where `record` cannot tell whether `--out`
 lies in those directories, as where its directory has no absolute path, or lies outside them and
-does not resolve whole, as through a directory that gives no search right,
+does not resolve whole, as below a file,
 it ends at status 1 ahead of any staging with `request <id>: invalid: <out>: not compared with the
 directories the runtime writes beside its result: <error>, and no record was written; choose a
-separate output file` and creates nothing. Where it lies outside them and the lookup of its
+separate output file` and creates nothing. Where it lies outside them under another name than the
+result's and the lookup of its
 directory finds nothing, as through a directory that does not stand or a link that points to
 nothing, the line is `request <id>: invalid: <out>: the directory of --out does not stand, and no
 record was written; make that directory, or name an --out in a directory that stands`; where no
 name of the path, its directory resolved, is one of the three in any ASCII letter case, the path
-alone tells it, and `record` ends so ahead of any connection.
+alone tells it, and `record` ends so ahead of any connection, whatever the name.
 Those directories are told by `--out`'s directory resolved, so that neither a link in it nor a `..`
 passes, its last name as given, and the names alone where the directories do not stand yet; as in
 `request`'s check, each of the three names in any ASCII letter case.

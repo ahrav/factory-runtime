@@ -312,5 +312,10 @@ async fn a_request_that_no_worker_serves_ends_on_the_command_that_asks_the_engin
     assert_eq!(said.lines().last(), Some(&*step), "{said}");
     let read = case.updates(&["--prefix", id], &[]).await;
     assert_eq!(pending(&read.lines[id]), [("task", false)], "{}", read.last);
-    assert_eq!(read.last["polled_at"], Value::Null, "{}", read.last);
+    assert_eq!(
+        read.last.get("polled_at"),
+        Some(&Value::Null),
+        "{}",
+        read.last
+    );
 }

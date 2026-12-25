@@ -393,10 +393,11 @@ async fn reading_a_duty_does_not_displace_its_pending_result() {
 /// at that name given bare from beside the result while `runs` does not stand, ends at status 1
 /// with the line that names the directory, and the instruction stands byte for byte with its
 /// mode; behind the reply, `record` at a new name in the standing `runs/<id>/`, and at one in the
-/// standing `holds/`, ends so as well and creates nothing there, and two calls that need only a
-/// record that reads follow them: `record` at a
+/// standing `holds/`, ends so as well and creates nothing there, and three kinds of call that
+/// need only a record that reads follow them: `record` at a
 /// name in a directory that stands nowhere, outside the trees, ends at status 1 with the line that
-/// its directory does not stand, and creates nothing, and `record` at `.result-staging-1-0` beside the
+/// its directory does not stand, and creates nothing, `record` at a name below a file ends with
+/// the line that it compared nothing, as before, and `record` at `.result-staging-1-0` beside the
 /// result, a name the writer reserves for its staging files, ends at status 1 with the line that
 /// names it so, and creates nothing. Rejects a `record` that replaces the instruction or lays a
 /// file in `runs` or in `holds`, where it would stand as the hold of a result of its name, a
@@ -504,6 +505,16 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         !case.path("gone").exists(),
         "gone came to stand behind record"
     );
+    // Another fault of that comparison keeps its line: a directory of `--out` below a file.
+    let below = "request.json/sub/record.json";
+    let (read, _) = case.record(id, below, until).await;
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let kept = format!(
+        "factory-runtime: request {id}: invalid: {below}: not compared with the directories the \
+         runtime writes beside its result: Not a directory (os error 20), and no record was \
+         written; choose a separate output file"
+    );
+    assert_eq!((read.code(), log.lines().last()), (Some(1), Some(&*kept)));
     // A name the writer reserves for the result's staging files, beside the result.
     let staged = ".result-staging-1-0";
     let standing_entries = entries(&case);
