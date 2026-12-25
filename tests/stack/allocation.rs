@@ -814,3 +814,33 @@ async fn a_failed_run_of_either_worker_ends_with_its_line() {
         case.log("worker")
     );
 }
+
+/// Behind a failed run of the allocation's worker, which serves its duties on, a worker started
+/// anew beside it serves the allocation: it takes a change that expects version 0 and each of
+/// four reads behind it, every command at status 0 inside the case's bound. Rejects a worker that
+/// is not asked for its shutdown behind its failed run: its polls of the allocation's queue stand
+/// on, and a task that one of them takes waits out its bound with nobody to run it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_started_behind_a_failed_run_of_the_allocation_takes_each_task_of_it() {
+    let mut case = Case::allocating("failed-run-beside").await;
+    let until = Instant::now() + BOUND;
+    let run = within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
+    while !case.log("worker").contains(&unserved(&run)) {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let anew = ["worker", "--verify", "sh verify.sh", "--apply", "sh true"];
+    let _second = case.start("second-worker", &anew);
+    while !case.log("second-worker").ends_with('\n') {
+        assert!(Instant::now() < until, "the second worker said no line");
+        tokio::time::sleep(POLL).await;
+    }
+    case.dir.write("limits.json", &limits("beside", (2, 2, 60)));
+    let first = case.allocated("first", "limits.json", 0, until).await;
+    assert_eq!(first, (0, "allocation: version 1\n".into()));
+    for n in 0..4 {
+        let (status, printed) = case.allocation(&format!("read-{n}"), until).await;
+        assert_eq!(status, 0, "read {n}: {printed}");
+    }
+}
