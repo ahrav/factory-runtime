@@ -2281,6 +2281,7 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// reply lays once, it ends at status 1 ahead of any staging, and ahead of any connection where
 /// `out` ends with `/` or `/.` or otherwise names no file.
 /// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
+/// So it does where the record is of another request, with the word `invalid` and both ids named.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = if out.as_os_str() == "-" {
@@ -2316,7 +2317,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         Ok(text) => text,
         Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
     };
-    let request = carried(id, &text)?;
+    let request = checked(id, &text)?;
     let place = match name {
         None => {
             let mut stdout = io::stdout().lock();
@@ -2380,10 +2381,10 @@ async fn in_turn<Q: Future, S: Future>(
     (answer, standing().await)
 }
 
-/// The request that the record `text` that came for the request `id` carries, or the line of
-/// `record`'s refusal, with nothing written: where the text carries none that reads, and where it
-/// carries one of another id, by [`of_id`].
-fn carried(id: &str, text: &str) -> Result<Request, String> {
+/// The request of the record `text` that came for the request `id`, checked to be that of `id`, or
+/// the line of `record`'s refusal, with nothing written: where the text carries none that reads,
+/// and where it carries one of another id, by [`of_id`].
+fn checked(id: &str, text: &str) -> Result<Request, String> {
     let request = factory_runtime::update::record::request_of(text).map_err(|e| {
         let stands = format!("its record carries no request that reads: {e}");
         End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
@@ -6054,7 +6055,7 @@ mod tests {
         let request = serde_json::json!({ "path": "/updates/b.json", "text": text });
         let read_out = serde_json::json!({ "request": request }).to_string();
         let [refused, handed] =
-            ["a", "b"].map(|id| carried(id, &read_out).map(|request| request.id().to_owned()));
+            ["a", "b"].map(|id| checked(id, &read_out).map(|request| request.id().to_owned()));
         let line =
             "request a: invalid: the record that came is that of request b, and no record was \
                     written; the same command again is refused alike";
