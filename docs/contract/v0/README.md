@@ -90,8 +90,9 @@ With its absolute path in `fresh`, this runs the cases from the repository's top
 `TRIALS` is the count of moments in cases 5 and 6, 24 where it is not set. The script needs a POSIX
 shell, `setsid` of util-linux, `grep`, `sed`, `iconv`, and `cat`, `date`, `mkdir`, `mktemp`, `rm`,
 `sleep` and `timeout` of GNU coreutils, and starts no engine and no store. Its standard output
-holds one line a case, which begins with `ok`, `FAILED` or `not judged`, and a last line with the
-three counts. What the commands print goes to its standard error. It ends at status
+holds one line a case, which begins with `ok`, `FAILED` or `not judged`, and a line with the three
+counts. Where a case failed, one line more says that it can ask more of a pair than part 4 does, and
+names the last section below. What the commands print goes to its standard error. It ends at status
 
 - 0 where all eight cases passed;
 - 1 where a case failed;
@@ -110,7 +111,21 @@ sentences of the cases named. The party has its verifier state the item where it
 holds those sentences by a check of its own. Case 6 reads so as well where no install returned
 within a second beside the stopped application, as at a target whose installs take longer.
 
-The cases ask more of a pair than part 4 does, and one that keeps part 4 fails a case where:
+A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
+one and a half times one measured run, and a fault whose window lies between two moments passes; a
+higher `TRIALS` sets the moments closer. A moment of case 6 at which the application had already
+ended when the install returned counts as a moment and probes nothing. The cases do not see:
+
+- a lock released ahead of the store's sync, or behind it on an install's course;
+- an id's lifetime at a target, and an install at a target that does not stand;
+- the evidence's text, beyond that it is not blank;
+- how long an applier waits for its exclusion, but that each command of the cases ends inside the 60
+  seconds of part 4;
+- a verifier that states one revision whatever the target holds.
+
+### The cases ask more of a pair than part 4 does
+
+A pair that keeps part 4 fails a case where:
 
 - its read side lags: a read that states no finding and ends above status 0, behind an application
   that ended at 0, fails the case, and the cases read once;
@@ -125,15 +140,3 @@ The cases ask more of a pair than part 4 does, and one that keeps part 4 fails a
 - its command counts on leading its process group, which here the program that holds the limit does;
 - `FRESH` starts the service that a target needs: what is left of its group is killed at its end, as
   behind each command, so that service runs ahead of the cases and is the party's to stop.
-
-A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
-one and a half times one measured run, and a fault whose window lies between two moments passes; a
-higher `TRIALS` sets the moments closer. A moment of case 6 at which the application had already
-ended when the install returned counts as a moment and probes nothing. The cases do not see:
-
-- a lock released ahead of the store's sync, or behind it on an install's course;
-- an id's lifetime at a target, and an install at a target that does not stand;
-- the evidence's text, beyond that it is not blank;
-- how long an applier waits for its exclusion, but that each command of the cases ends inside the 60
-  seconds of part 4;
-- a verifier that states one revision whatever the target holds.

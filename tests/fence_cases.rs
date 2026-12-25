@@ -33,6 +33,11 @@ const CASES: [&str; 8] = [
 /// A fresh target of the shipped example: a dashboard with no request's line.
 const FRESH: &str = "set -eu\nmkdir -- \"$1\"\nprintf '# Dashboard\\n' >\"$1/dashboard.md\"\n";
 
+/// The line behind the counts where a case failed, and nowhere else.
+const ASKS_MORE: &str = "cases.sh: a failed case can ask more of a pair than part 4 of the \
+    contract does: see \"The cases ask more of a pair than part 4 does\" in \
+    docs/contract/v0/README.md";
+
 fn sh(script: &Path) -> String {
     format!("sh {}", script.display())
 }
@@ -62,12 +67,14 @@ fn cases(dir: &TempDir, fresh: &str, apply: &str, verify: &str, trials: &str) ->
 }
 
 /// Runs the cases against the dashboard's `apply` and `verify` at 12 moments and holds them to
-/// the status, to each case's verdict in turn and to the last line.
+/// the status, to each case's verdict in turn, to the line of counts, and to the line that a
+/// failed case brings, which no other run prints.
 fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str; 8], last: &str) {
     let fresh = sh(&dir.write("fresh.sh", FRESH));
     let (ended, printed) = cases(dir, &fresh, &sh(apply), &sh(verify), "12");
     let lines: Vec<&str> = printed.lines().collect();
-    assert_eq!(lines.len(), 9, "{printed}");
+    let failed = verdicts.contains(&"FAILED");
+    assert_eq!(lines.len(), 9 + usize::from(failed), "{printed}");
     for ((line, verdict), case) in lines.iter().zip(verdicts).zip(CASES) {
         let named = line.strip_prefix(verdict).map(str::trim_start);
         assert!(
@@ -76,6 +83,7 @@ fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str
         );
     }
     assert_eq!(lines[8], last, "{printed}");
+    assert_eq!(lines.get(9), failed.then_some(&ASKS_MORE), "{printed}");
     assert_eq!(ended, status, "{printed}");
 }
 

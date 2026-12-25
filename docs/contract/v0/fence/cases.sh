@@ -12,10 +12,11 @@
 # print goes to the standard error. TRIALS, 24 where it is not set, is how many moments cases 5
 # and 6 try.
 #
-# The standard output holds one line a case, `ok`, `FAILED` or `not judged`, and a last line with
-# the three counts. The status is 0 where all eight passed, 1 where a case failed, 3 where none
-# failed and one was not judged, as where the verifier left out an item that part 4 leaves to it,
-# and 2 where the cases could not run. ../README.md says what they do not see.
+# The standard output holds one line a case, `ok`, `FAILED` or `not judged`, a line with the three
+# counts, and behind a failed case one more that names where the cases ask more than part 4 does.
+# The status is 0 where all eight passed, 1 where a case failed, 3 where none failed and one was
+# not judged, as where the verifier left out an item that part 4 leaves to it, and 2 where the
+# cases could not run. ../README.md says what they do not see.
 set -uf
 # Job control would make setsid fork, and the cases would wait for that launcher alone.
 set +m
@@ -430,5 +431,8 @@ done
 verdict '8. installs of versions 9 down to 2 at once leave version 9 stored, in each of 8 rounds'
 
 echo "cases.sh: $passed ok, $failed failed, $unjudged not judged"
-[ "$failed" = 0 ] || exit 1
+[ "$failed" = 0 ] || {
+    echo 'cases.sh: a failed case can ask more of a pair than part 4 of the contract does: see "The cases ask more of a pair than part 4 does" in docs/contract/v0/README.md'
+    exit 1
+}
 [ "$unjudged" = 0 ] || exit 3
