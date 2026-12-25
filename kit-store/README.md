@@ -117,7 +117,8 @@ or a `leave`.
 
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
-it. Each host keeps the last stop that it read, so it holds without the channel too. A lay that a kill cut is taken
+it. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
+host lays no other release of the kit, and `status` names the file until a head reads. A lay that a kill cut is taken
 back. A revision that the campaign makes then is one of the release that its directory holds.
 
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
@@ -348,9 +349,11 @@ Hosts run different builds of the store for days, so each build meets files that
   key, in `config.json`, in a report or in `state.json`. The build passes over it. In `CHANNEL.json` it stays a fault,
   since a person writes that file.
 - **A field that an earlier build must not pass over** comes with `needs`, the number of the head's form. A build that
-  reads a lower form takes the store's own next release from that head and no other. `status` says so. Each form has to
-  keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+  reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
+  since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
+  Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
+  A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
 - **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
   until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
 

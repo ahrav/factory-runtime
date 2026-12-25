@@ -299,20 +299,38 @@ pub struct Force {
     pub head: Res<Option<Head>>,
     /// The freeze of the last valid head. It holds where no head reads now, so nobody lifts it by removing one.
     pub frozen: Option<Frozen>,
+    /// The form that the last valid head needs.
+    needs: u64,
 }
 
 impl Force {
     pub fn of(top: &Top, config: &Config) -> Force {
-        let mut verified = None;
-        let head = of(top, config, &mut verified);
+        let (mut verified, mut needs) = (None, None);
+        let head = of(top, config, &mut verified, &mut needs);
         Force {
             head,
             frozen: verified.or_else(|| frozen(top)),
+            needs: needs.unwrap_or_else(|| needed(top)),
         }
+    }
+
+    /// Whether the last valid head is for a later build, which alone reads its row of KIT.
+    pub fn hides(&self, kit: &str) -> bool {
+        self.needs > FORM && kit != SELF
+    }
+
+    /// Whether this host takes and lays nothing new of KIT.
+    pub fn holds(&self, kit: &str) -> bool {
+        self.hides(kit) || (self.frozen.as_ref()).is_some_and(|frozen| frozen.covers(kit))
     }
 }
 
-fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<Head>> {
+fn of(
+    top: &Top,
+    config: &Config,
+    verified: &mut Option<Frozen>,
+    needs: &mut Option<u64>,
+) -> Res<Option<Head>> {
     let least = seen(top, config)?;
     let Some((head, _)) = read(&config.channel, &top.scratch())? else {
         return match least {
@@ -334,8 +352,13 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
             head.serial, head.expires
         ));
     }
-    // `verified` holds the freeze for this pass even if a save below fails.
+    // `verified` and `needs` hold for this pass even if a save below fails.
     verified.clone_from(&head.frozen);
+    *needs = Some(head.needs);
+    let last = (head.needs > FORM).then_some(head.needs);
+    if last.is_some() && files::optional(&needs_at(top)) != Ok(last) {
+        files::save(&needs_at(top), &head.needs)?;
+    }
     let held = head.frozen.clone().map(|frozen| Held {
         serial: head.serial,
         frozen,
@@ -349,6 +372,9 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
     if held.is_none() {
         files::remove(&frozen_at(top))?;
     }
+    if last.is_none() {
+        files::remove(&needs_at(top))?;
+    }
     Ok(Some(head))
 }
 
@@ -357,6 +383,15 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
 struct Held {
     serial: u64,
     frozen: Frozen,
+}
+
+fn needs_at(top: &Top) -> PathBuf {
+    top.at("joins").join("needs")
+}
+
+// A file that does not read counts as the word of a later build.
+fn needed(top: &Top) -> u64 {
+    files::optional(&needs_at(top)).map_or(u64::MAX, Option::unwrap_or_default)
 }
 
 fn frozen_at(top: &Top) -> PathBuf {
@@ -995,7 +1030,7 @@ fn freeze_one(
     // updated head with `head.serial` incremented.
     let (head, over) = match shown(channel, scratch) {
         Ok(_) => current(channel, key, scratch).map(|(head, over)| (head, Ok(over)))?,
-        Err(why) => match saved(channel, key)? {
+        Err(why) => match saved(channel, key).and_then(known)? {
             None => return Err(why),
             head => (head, Err(why)),
         },
@@ -1153,6 +1188,9 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             line += &format!(". LATE: `advance` has not run for {} hours", hours(old));
         }
         said.push(line);
+        if let Err(why) = known(Some(head.clone())) {
+            said.push(format!("  {why}"));
+        }
         if let Some(frozen) = &head.frozen {
             let sentence = frozen.sentence().replacen("frozen", "FROZEN", 1);
             said.push(format!("  {sentence}"));

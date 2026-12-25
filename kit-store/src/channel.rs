@@ -12,7 +12,8 @@ use factory_runtime::deployment::{self, bundle};
 use factory_runtime::update::{check_id, rfc3339};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -53,6 +54,9 @@ pub struct Release {
     pub digest: String,
     pub ready_at: String,
     pub checks: BTreeSet<String>,
+    /// The fields of a later build. A release that is signed again keeps them.
+    #[serde(flatten)]
+    pub more: BTreeMap<String, Value>,
 }
 
 impl Release {
@@ -80,6 +84,8 @@ pub struct Parcel {
     /// The digests of the campaigns' own revisions whose changes this release holds.
     #[serde(default)]
     pub holds: BTreeSet<String>,
+    #[serde(flatten)]
+    more: BTreeMap<String, Value>,
 }
 
 /// The signature covers `body` byte for byte, so its text is kept as it was signed.
@@ -591,6 +597,7 @@ impl Channel {
             digest,
             ready_at: rfc3339(SystemTime::now()),
             checks,
+            more: BTreeMap::new(),
         };
         // Every host would refuse what its store does not take, and a later release keeps these checks. A host
         // counts in larger numbers than the channel.
@@ -617,6 +624,7 @@ impl Channel {
             from: from.to_owned(),
             urgent: plan.urgent.clone(),
             holds,
+            more: BTreeMap::new(),
         };
         let file = self.number(key, &mut parcel, scratch)?;
         let release = parcel.release;

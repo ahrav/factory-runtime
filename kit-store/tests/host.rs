@@ -5778,6 +5778,345 @@ fn a_release_stopped_ahead_of_its_checks_starts_no_job() {
     assert_eq!(fleet.work(1, 1), "own x");
 }
 
+#[test]
+fn a_head_for_a_later_build_keeps_a_stop_and_lets_no_release_that_waits_be_laid() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.publish(&["sign"]);
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", "1")]);
+    let head = whole.host.dir.join("channel/head.json");
+    let later = || {
+        let mut now = body(&head);
+        now["needs"] = 2.into();
+        now["serial"] = (now["serial"].as_u64().unwrap() + 1).into();
+        now["kits"]["camp"] = json!({"form": "of tomorrow"});
+        sign_head(&whole.host, &now);
+        now["serial"].clone()
+    };
+    ship("1");
+    whole.go();
+    ship("2");
+    whole.host.pass();
+    whole.publish(&["stop", "camp", "it holds a served page"]);
+    whole.host.pass();
+    let stop = whole.host.dir.join("store/checks/whole/camp/stopped");
+    let before = fs::read(&stop).unwrap();
+    let today = body(&head);
+    let last = later();
+    let said = whole.go();
+    let line = "The channel's head is for a later build of the store";
+    assert!(said.contains(line) && !said.contains("fault"), "{said}");
+    assert_eq!(
+        (whole.read("a"), fs::read(&stop).unwrap()),
+        ("1".into(), before)
+    );
+    // A head without a row of the kit lifts no stop either.
+    let mut none = today.clone();
+    none["serial"] = (last.as_u64().unwrap() + 1).into();
+    none["kits"] = json!({});
+    sign_head(&whole.host, &none);
+    whole.go();
+    assert!(stop.exists() && whole.read("a") == "1");
+    // The same for a release that nobody stopped.
+    let mut back = today;
+    back["serial"] = (last.as_u64().unwrap() + 2).into();
+    sign_head(&whole.host, &back);
+    fs::write(whole.host.dir.join("key.head.plain"), "").unwrap();
+    for file in fs::read_dir(&whole.host.dir).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.starts_with("key.head.") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    ship("3");
+    let waits = "the driver has given no word";
+    assert!(whole.host.pass().contains(waits));
+    let trial = json_at(&whole.host.dir.join("store/state.json"))["trials"].clone();
+    assert!(trial["whole/camp"].is_object(), "{trial}");
+    let known = body(&head);
+    later();
+    let (here, away) = (whole.host.dir.join("channel"), whole.host.dir.join("away"));
+    for offline in [false, true] {
+        if offline {
+            fs::rename(&here, &away).unwrap();
+        }
+        let said = whole.go();
+        assert!(said.contains(line), "{said}");
+        assert_eq!(whole.read("a"), "1", "{said}");
+    }
+    let needs = whole.host.dir.join("store/joins/needs");
+    fs::write(&needs, "{").unwrap();
+    whole.go();
+    assert_eq!(whole.read("a"), "1");
+    let state = json_at(&whole.host.dir.join("store/state.json"));
+    assert!(state["trials"]["whole/camp"].is_object(), "{state}");
+    fs::rename(&away, &here).unwrap();
+    // A revision of the campaign goes on.
+    fs::write(whole.at("b"), "mine").unwrap();
+    let said = whole.host.top(&["revise", "whole", "camp"], 0);
+    assert!(
+        said.contains("own revision 1 has passed its checks"),
+        "{said}"
+    );
+    let mut now = known;
+    now["serial"] = 90.into();
+    sign_head(&whole.host, &now);
+    let said = whole.go();
+    assert!(!said.contains(line) && !needs.exists(), "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["3", "mine"], "{said}");
+}
+
+#[test]
+fn a_file_of_a_stop_that_does_not_read_holds_each_release_back_until_a_head_reads() {
+    for name in ["stopped", "back", "bases"] {
+        let whole = driven();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.publish(&["sign"]);
+        let ship = |n: &str| whole.ship(&[lead, tick, ("a", n)]);
+        ship("1");
+        whole.go();
+        ship("2");
+        whole.host.pass();
+        whole.publish(&["stop", "camp", "a doubt"]);
+        if name != "stopped" {
+            whole.host.pass();
+            ship("3");
+        }
+        assert!(name == "stopped" || whole.host.pass().contains("no word"));
+        whole.host.pass();
+        let file = whole
+            .host
+            .dir
+            .join(format!("store/checks/whole/camp/{name}"));
+        let kept = fs::read(&file).ok();
+        fs::write(&file, "{").unwrap();
+        let (here, away) = (whole.host.dir.join("channel"), whole.host.dir.join("away"));
+        fs::rename(&here, &away).unwrap();
+        let said = whole.go();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(said.contains(&format!("camp/{name}: ")), "{name}: {said}");
+        fs::rename(&away, &here).unwrap();
+        // No row of the head says what `bases` held.
+        match kept.filter(|_| name == "bases") {
+            Some(kept) => fs::write(&file, kept).unwrap(),
+            None if name == "bases" => fs::remove_file(&file).unwrap(),
+            None => {}
+        }
+        let said = whole.go();
+        assert!(!said.contains("fault"), "{name}: {said}");
+        let now = if name == "stopped" { "1" } else { "3" };
+        assert_eq!(whole.read("a"), now, "{name}: {said}");
+    }
+}
+
+#[test]
+fn a_freeze_without_the_channel_changes_no_copy_of_a_head_with_a_field_of_a_later_build() {
+    let host = headed();
+    let own = fs::read_dir(&host.dir).unwrap().map(|e| e.unwrap().path());
+    let own = own.into_iter().find(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("key.head.")
+    });
+    let own = own.unwrap();
+    change(&own, |head| head["later"] = 1.into());
+    let before = fs::read(&own).unwrap();
+    fs::rename(host.dir.join("channel"), host.dir.join("away")).unwrap();
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    for words in [
+        vec!["freeze", &channel, &key, "a doubt"],
+        vec!["lift", &channel, &key],
+    ] {
+        let out = host.command().args(&words).output().unwrap();
+        let said = text(&out.stderr);
+        assert!(said.contains("does not know its field `later`"), "{out:?}");
+        assert_eq!(fs::read(&own).unwrap(), before);
+    }
+    fs::rename(host.dir.join("away"), host.dir.join("channel")).unwrap();
+    let mut head = body(&host.dir.join("channel/head.json"));
+    head["later"] = 1.into();
+    sign_head(&host, &head);
+    let said = host.ok(&["fleet", &channel]);
+    assert!(said.contains("does not know its field `later`"), "{said}");
+}
+
+#[test]
+fn a_release_that_a_stop_signs_again_keeps_each_field_of_a_later_build() {
+    let host = Host::new();
+    host.ship("echo release 1 \"$@\"");
+    let first = "channel/tool/releases/1.json";
+    let mut parcel = body(&host.dir.join(first));
+    parcel["later"] = json!({"of": "tomorrow"});
+    parcel["release"]["later"] = 2.into();
+    sign_at(&host, first, &parcel);
+    sign_at(&host, "channel/tool/latest.json", &parcel);
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    host.ok(&["sign", &channel, &key, "tool"]);
+    host.pass();
+    host.ship("echo release 2 \"$@\"");
+    host.pass();
+    host.ok(&["stop", &channel, &key, "tool", "a doubt"]);
+    let again = body(&host.dir.join("channel/tool/releases/3.json"));
+    assert_eq!(again["later"], parcel["later"]);
+    assert_eq!(again["release"]["later"], 2);
+    let said = host.pass();
+    assert_eq!(host.start(), "release 1 x", "{said}");
+}
+
+impl Whole {
+    /// Changes the bytes of FILE in the store's copy of each tree that has HAVE, in PLACE.
+    fn damage(&self, place: &str, have: &[(&str, &str)], file: &str) {
+        let mut done = 0;
+        for tree in fs::read_dir(self.host.dir.join("store/store/whole.camp").join(place)).unwrap()
+        {
+            let tree = tree.unwrap().path();
+            let is = |(path, text): &(&str, &str)| {
+                fs::read_to_string(tree.join(path)).is_ok_and(|now| now == *text)
+            };
+            if have.iter().all(is) {
+                fs::set_permissions(tree.join(file), Permissions::from_mode(0o644)).unwrap();
+                fs::write(tree.join(file), "damaged").unwrap();
+                done += 1;
+            }
+        }
+        assert_eq!(done, 1, "{place}: {have:?}");
+    }
+}
+
+#[test]
+fn a_revision_behind_a_stop_is_made_of_no_tree_that_changed_on_disk() {
+    for places in [vec!["releases"], vec!["releases", "registry/camp"]] {
+        let whole = driven();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.publish(&["sign"]);
+        let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", "1"), ("c", "1")]);
+        ship("1");
+        whole.go();
+        ship("2");
+        whole.host.pass();
+        whole.publish(&["stop", "camp", "a doubt"]);
+        whole.host.pass();
+        fs::write(whole.at("b"), "mine").unwrap();
+        for place in &places {
+            whole.damage(place, &[("a", "1"), ("b", "1")], "c");
+        }
+        let status = i32::from(places.len() > 1);
+        let said = whole.host.top(&["revise", "whole", "camp"], status);
+        if status == 1 {
+            assert!(said.contains("camp: no copy of the tree "), "{said}");
+            continue;
+        }
+        let said = whole.host.pass();
+        let now = ["b", "c"].map(|path| whole.read(path));
+        assert_eq!(now, ["mine", "1"], "{said}");
+    }
+}
+
+#[test]
+fn a_stop_carries_no_byte_that_changed_on_disk_into_the_way_back() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", "1"), ("c", "1")]);
+    ship("1");
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    ship("2");
+    whole.host.pass();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    whole.damage("releases", &[("a", "2"), ("b", "mine")], "c");
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    let now = ["a", "b", "c"].map(|path| whole.read(path));
+    assert_eq!(now, ["1", "mine", "1"], "{said}");
+}
+
+#[test]
+fn a_tree_of_the_store_that_changed_on_disk_counts_as_no_change_of_the_campaign() {
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let first = [lead, tick, ("a", "1"), ("b", "1"), ("c", "1")];
+    // The revision in use, and the one that the release names.
+    for (a, c) in [("own", "1"), ("1", "2")] {
+        let whole = Whole::new();
+        whole.ship(&first);
+        whole.host.pass();
+        fs::write(whole.at("b"), "mine").unwrap();
+        let named = whole.revise();
+        fs::write(whole.at("a"), "own").unwrap();
+        whole.revise();
+        whole.damage("releases", &[("a", a), ("b", "mine")], "c");
+        let next = [lead, tick, ("a", "1"), ("b", "mine"), ("c", c), ("d", "2")];
+        whole.ship_on(&next, &[&named]);
+        let said = whole.host.pass();
+        let now = ["a", "b", "c", "d"].map(|path| whole.read(path));
+        assert_eq!(now, ["own", "mine", c, "2"], "{said}");
+    }
+    // One that a channel gets late.
+    let whole = Whole::new();
+    whole.ship(&first);
+    whole.host.pass();
+    fs::write(whole.at("b"), "mine").unwrap();
+    let (here, away) = (whole.host.dir.join("channel"), whole.host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 1);
+    let revision = whole.revision();
+    whole.damage("releases", &[("b", "mine")], "c");
+    fs::rename(&away, &here).unwrap();
+    whole.host.pass();
+    let sent = here.join(format!("revisions/made-host.whole.camp/{revision}.tar.zst"));
+    let mut tar = Command::new("tar");
+    let out = tar.args(["--zstd", "-xOf"]).arg(&sent).arg("./c").output();
+    assert_eq!(text(&out.unwrap().stdout), "1");
+}
+
+#[test]
+fn a_release_that_waited_is_laid_as_it_was_signed() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("c", "1")]);
+    ship("1");
+    whole.go();
+    ship("2");
+    whole.host.pass();
+    whole.damage("releases", &[("a", "2")], "c");
+    let said = whole.go();
+    assert_eq!(
+        ["a", "c"].map(|path| whole.read(path)),
+        ["2", "1"],
+        "{said}"
+    );
+}
+
+#[test]
+fn a_record_of_a_lay_that_does_not_read_lets_the_cleanup_remove_nothing_there() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n)]);
+    ship("1");
+    whole.go();
+    let digest = whole.revision();
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let kept = fs::read(&record).unwrap();
+    for n in ["2", "3", "4"] {
+        ship(n);
+        whole.host.pass();
+    }
+    fs::write(&record, "{").unwrap();
+    whole.host.config(0, 0);
+    whole.host.pass();
+    let said = whole.host.pass();
+    let tree = whole
+        .host
+        .dir
+        .join("store/store/whole.camp/releases")
+        .join(digest);
+    assert!(tree.is_dir(), "{said}");
+    assert!(said.contains("it removes nothing of whole/camp"), "{said}");
+    fs::write(&record, kept).unwrap();
+    let said = whole.host.pass();
+    assert!(tree.is_dir() && !said.contains("removes nothing"), "{said}");
+}
+
 impl Whole {
     fn mode(&self, path: &str) -> u32 {
         self.at(path).metadata().unwrap().permissions().mode() & 0o7777
@@ -6603,6 +6942,23 @@ fn a_change_that_an_earlier_build_forgot_through_a_join_is_found_again() {
         let all = ["LEAD.md", "a", "b", "c"].map(|path| whole.read(path));
         assert_eq!(all, ["read three\n", "1", "mine again", c], "{said}");
     }
+}
+
+#[test]
+fn a_record_of_an_earlier_build_is_completed_from_no_tree_that_changed_on_disk() {
+    let whole = Whole::new();
+    open_as_laid(&whole);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let release = [lead, tick, ("a", "1"), ("b", "1"), ("c", "1")];
+    whole.ship(&release);
+    whole.host.pass();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    as_an_earlier_build(&whole, &json!({"b": [sum_of("1"), false]}));
+    whole.damage("releases", &[("b", "mine")], "c");
+    let said = whole.host.pass();
+    let record = json_at(&whole.host.dir.join("store/lays/whole.camp.json"));
+    assert_eq!(record["own"], json!({"b": [sum_of("1"), false]}), "{said}");
 }
 
 #[test]
