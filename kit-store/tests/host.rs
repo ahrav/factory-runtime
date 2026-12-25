@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -5507,11 +5507,153 @@ fn a_store_that_is_removed_says_so_and_holds_no_stage() {
     let out = fleet.on(5, &["remove"]);
     assert!(out.status.success(), "{out:?}");
     assert!(
-        text(&out.stdout).contains("its report stays in the channel: "),
+        text(&out.stdout)
+            .contains("its report stays in the channel, where `forget` takes it out: "),
         "{out:?}"
     );
     assert!(!fleet.host.dir.join("store-5").exists());
     fs::rename(&away, &here).unwrap();
+}
+
+#[test]
+fn a_publisher_forgets_a_host_that_reports_no_more_until_it_reports_again() {
+    let fleet = Fleet::new();
+    let place = fleet.host.dir.join("channel/hosts/h5.json");
+    let tree = fleet.host.made("rests", "echo release rests");
+    let ship = || {
+        let words = ["tool", "v1", &tree, "says", "--stages", "h1 / *"];
+        fleet.call("ship", &[&words[..], &["--rest", "5"]].concat())
+    };
+    // The store of release 15 leaves this report where it was removed.
+    change(&place, |report| {
+        report.as_object_mut().unwrap().remove("frozen");
+        report["removed"] = json!([]);
+    });
+    let out = ship();
+    let why = "the store of h5 does not know it";
+    assert!(text(&out.stderr).contains(why), "{out:?}");
+    let refused = |words: &[&str], why: &str| {
+        let before = fs::read(&place).unwrap();
+        let out = fleet.call("forget", words);
+        assert!(
+            !out.status.success() && text(&out.stderr).contains(why),
+            "{words:?}: {out:?}"
+        );
+        assert_eq!(fs::read(&place).unwrap(), before);
+    };
+    let word = ["h5", "its cloud is gone"];
+    refused(&word, "h5 still reports, last at ");
+    let at = |minutes: i64| change(&place, |report| report["at"] = ago(minutes).into());
+    for minutes in [19, -5] {
+        at(minutes);
+        refused(&word, "h5 still reports, last at ");
+    }
+    at(21);
+    refused(&["h5", " "], "it needs the reason");
+    refused(&["h9", "gone"], "no host h9 has reported here");
+    let latest = fleet.host.dir.join("channel/tool/latest.json");
+    let before = fs::read(&latest).unwrap();
+    refused(
+        &["../tool/latest", "gone"],
+        "no host ../tool/latest has reported here",
+    );
+    assert_eq!(fs::read(&latest).unwrap(), before);
+    fleet.host.ok(&["key", &fleet.host.path("other")]);
+    let (channel, other) = (fleet.host.path("channel.json"), fleet.host.path("other"));
+    let words = ["forget", &channel, &other, "h5", "gone"];
+    let out = fleet.host.command().args(words).output().unwrap();
+    assert!(text(&out.stderr).contains("it is not the key"), "{out:?}");
+    assert!(fleet.publish("forget", &word).contains("h5 is forgotten"));
+    let names = fs::read_dir(place.parent().unwrap()).unwrap();
+    let hidden = |entry: &fs::DirEntry| entry.file_name().to_string_lossy().starts_with('.');
+    assert_eq!(names.map(Result::unwrap).filter(hidden).count(), 0);
+    assert!(fleet.publish("forget", &word).contains("h5 is gone since "));
+    let said = fleet.says();
+    assert!(said.contains("h5: the publisher forgot it at "), "{said}");
+    assert!(
+        said.contains(": its cloud is gone") && !said.contains("c5 tool"),
+        "{said}"
+    );
+    let out = ship();
+    assert!(out.status.success(), "{out:?}");
+    // The host is back.
+    change(&fleet.host.dir.join("store-5/state.json"), |state| {
+        state["reported"][0] = ago(11).into();
+    });
+    fleet.pass(5);
+    assert!(fleet.says().contains("c5 tool: runs release 1"));
+}
+
+#[test]
+fn a_report_that_arrives_while_its_host_is_forgotten_stays() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir_all(root.join("made/channel/hosts")).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    let report = root.join("made/channel/hosts/h.json");
+    fs::write(&report, json!({"host": "h", "at": ago(30)}).to_string()).unwrap();
+    let forget = |race: &str| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", "none").env("MADE_RACE", race);
+        command.args(["forget", &channel, &key, "h", "gone"]);
+        command.output().unwrap()
+    };
+    let out = forget("h.json");
+    assert!(
+        text(&out.stderr).contains("h has reported meanwhile"),
+        "{out:?}"
+    );
+    assert!(json_at(&report)["forgotten"].is_null());
+    let out = forget("none");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(json_at(&report)["forgotten"], "gone");
+}
+
+/// The report that the publisher reads is a pipe, so its call stands between the read and the write until the test has
+/// laid the next report.
+#[test]
+fn a_report_that_arrives_in_a_directory_while_its_host_is_forgotten_stays() {
+    let host = Host::bare();
+    let hosts = host.dir.join("channel/hosts");
+    fs::create_dir_all(&hosts).unwrap();
+    let (report, next) = (hosts.join("h.json"), host.dir.join("next"));
+    let pipe = Command::new("mkfifo").arg(&report).status().unwrap();
+    assert!(pipe.success());
+    fs::write(&next, json!({"host": "h", "at": ago(0)}).to_string()).unwrap();
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let mut call = host.command();
+    call.args(["forget", &channel, &key, "h", "gone"]);
+    let call = call.stderr(Stdio::piped()).spawn().unwrap();
+    // The pipe opens for writing once the call reads it.
+    let flags = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+    let mut stale = None;
+    for _ in 0..2000 {
+        let opened = fs::File::options()
+            .write(true)
+            .custom_flags(flags)
+            .open(&report);
+        stale = opened.ok();
+        if stale.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let old = json!({"host": "h", "at": ago(30)}).to_string();
+    let mut stale = stale.expect("the call reads the report");
+    stale.write_all(old.as_bytes()).unwrap();
+    fs::rename(&next, &report).unwrap();
+    drop(stale);
+    let out = call.wait_with_output().unwrap();
+    let said = text(&out.stderr);
+    assert!(said.contains("h has reported meanwhile"), "{out:?}");
+    assert!(json_at(&report)["forgotten"].is_null());
+    assert_eq!(fs::read_dir(&hosts).unwrap().count(), 1);
 }
 
 /// The wrapper runs `body` first. If `body` returns, the wrapper executes the original program with the caller's arguments.
@@ -6373,9 +6515,11 @@ fn scanned() -> bool {
         let made = std::env::temp_dir().join(format!("kit-store-scanned-{}", std::process::id()));
         fs::create_dir(&made).unwrap();
         let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
-        for name in ["a", "b", "c"] {
-            fs::write(made.join(name), "a file").unwrap();
-            inotify::add_watch(&watch, made.join(name), inotify::WatchFlags::OPEN).unwrap();
+        // A scanner can open a file ahead of its watch, so one file alone can miss it.
+        for name in 0..12 {
+            let file = made.join(name.to_string());
+            fs::write(&file, "a file").unwrap();
+            inotify::add_watch(&watch, &file, inotify::WatchFlags::OPEN).unwrap();
         }
         let opened = (0..200).any(|_| {
             std::thread::sleep(Duration::from_millis(10));

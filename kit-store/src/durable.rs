@@ -1,4 +1,4 @@
-//! Files that outlive a loss of power: the store's one call of a sync, the replacement of a file in
+//! Files that outlive a loss of power: the syncs of the deployment records, the replacement of a file in
 //! one step, the name of an unfinished copy, and the sum of a file's bytes.
 //!
 //! A file's content is durable once that file was synced, and a name once the directory that holds
@@ -49,7 +49,7 @@ pub fn sync(what: Durable<'_>) -> io::Result<()> {
     }
 }
 
-/// The one call of `sync_all`; in the crate's tests the recorder stands in for it.
+/// The call of `sync_all` for the deployment records; in the crate's tests the recorder stands in for it.
 fn sync_one(path: &Path, handle: Option<&File>) -> io::Result<()> {
     let failed = |what: &str, error: Error| {
         let failed = Error::new(error.kind(), format!("the {what} failed: {error}"));

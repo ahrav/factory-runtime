@@ -14,7 +14,8 @@ the tag `temporal-part`.
   A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
 - No merge waits for the owner's word or act, a change of `AGENTS.md`, of a decision or of a workflow
   among them.
-- A run of `main` is never cancelled: the queue reads it.
+- A run at work on `main` is never cancelled: the queue reads it. Of the commits that wait behind it, the newest
+  alone gets a run.
 
 **Reason:** the repository has no branch protection, so the command is what holds a red head back. The owner
 asked on 25 December 2026 for one merge program for every repository, for all checks on every pull request,

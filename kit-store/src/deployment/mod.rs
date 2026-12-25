@@ -257,7 +257,7 @@ impl Selection {
     }
 }
 
-/// A bounded report for the history. Each generation belongs to this subscription.
+/// A bounded report. Each generation belongs to this subscription.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Observation {
     pub subscription: Subscription,

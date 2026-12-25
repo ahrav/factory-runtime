@@ -856,7 +856,9 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     }
     // No pass follows, so the host's last report says that. A channel that does not answer keeps no store.
     if let Err(why) = part(top, &config) {
-        said.push(format!("its report stays in the channel: {why}"));
+        said.push(format!(
+            "its report stays in the channel, where `forget` takes it out: {why}"
+        ));
     }
     let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {

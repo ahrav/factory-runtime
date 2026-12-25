@@ -7,7 +7,8 @@ use crate::deployment::{self, bundle};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Staged, ALL};
-use crate::text::{check_id, rfc3339};
+use crate::pass::QUIET;
+use crate::text::{check_id, parse_rfc3339, rfc3339};
 use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::de::DeserializeOwned;
@@ -251,9 +252,10 @@ impl Channel {
                 }
                 Err(e) => return Err(format!("{}: {e}", from.display())),
             };
+            let version = files::version(&file.metadata().at(from.display())?);
             let mut out = File::create(to).at(to.display())?;
             std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
-            return Ok(Some(String::new()));
+            return Ok(Some(version));
         };
         let key = format!("{prefix}/{name}");
         let range = format!("bytes=0-{limit}");
@@ -285,11 +287,15 @@ impl Channel {
             let to = Path::new(&self.source).join(name);
             fs::metadata(&self.source).at(&self.source)?;
             files::directory(to.parent().unwrap_or(Path::new("/")))?;
-            // The call itself writes a directory, under the publisher's lock, so no version is asked.
+            // The publisher's lock keeps every other writer off its own files, so no version is asked there. A host
+            // writes its report at any time.
             if matches!(when, When::Absent) && to.symlink_metadata().is_ok() {
                 return Ok(false);
             }
             let bytes = fs::read(from).at(from.display())?;
+            if let (When::Still(seen), true) = (&when, name.starts_with("hosts/")) {
+                return files::swap(&to, seen, &bytes);
+            }
             return files::write(&to, &bytes, 0o600).map(|()| true);
         };
         let key = format!("{prefix}/{name}");
@@ -681,6 +687,42 @@ impl Channel {
     pub fn report(&self, host: &str, file: &Path) -> Res<()> {
         self.put(file, &format!("hosts/{host}.json"), When::Always)
             .map(|_| ())
+    }
+
+    /// Puts a mark in the place of the last report of HOST. None says that no report of it stands here.
+    pub fn forget(&self, key: &Path, host: &str, why: &str, scratch: &Path) -> Res<Option<String>> {
+        self.pair(key)?;
+        let name = format!("{host}.json");
+        if !self.names("hosts", "")?.contains(&name) {
+            return Ok(None);
+        }
+        let (object, file) = (format!("hosts/{name}"), scratch.join("forget.json"));
+        let Some(version) = self.get(&object, &file, MAX_REPORT)? else {
+            return Ok(None);
+        };
+        let last: serde_json::Value = files::read(&file).unwrap_or_default();
+        if let Some(at) = last["removed"].as_str() {
+            return Ok(Some(format!("{host} is gone since {at}")));
+        }
+        let recent = |at: &&str| {
+            // A host whose clock is ahead writes a time that is still to come.
+            let apart = |at: SystemTime| at.elapsed().unwrap_or_else(|ahead| ahead.duration());
+            parse_rfc3339(at).is_some_and(|at| apart(at) < QUIET)
+        };
+        if let Some(at) = last["at"].as_str().filter(recent) {
+            return Err(format!(
+                "{host} still reports, last at {at}. `remove` its store there, or call again once no report came for \
+                 {} minutes",
+                QUIET.as_secs() / 60
+            ));
+        }
+        let now = rfc3339(SystemTime::now());
+        let mark = serde_json::json!({"host": host, "at": now, "removed": now, "forgotten": why});
+        files::save(&file, &mark)?;
+        match self.put(&file, &object, When::Still(version))? {
+            true => Ok(Some(format!("{host} is forgotten"))),
+            false => Err(format!("{host} has reported meanwhile")),
+        }
     }
 
     pub fn names(&self, place: &str, after: &str) -> Res<Vec<String>> {

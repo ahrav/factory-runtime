@@ -9,7 +9,7 @@ use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOpt
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -19,8 +19,9 @@ use std::time::{Duration, Instant};
 /// The most bytes that a verifier's output may hold at a look, and the time between two looks.
 const OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 const LOOK: Duration = Duration::from_millis(100);
-/// How far back from its end a failure quotes the output.
-const QUOTED_BYTES: u64 = 8 * 1024;
+/// How far back from its end a failure quotes the output. The record of a failure keeps the last 2,048 characters
+/// of its text, so the cause ahead of the quotation stays.
+const QUOTED_BYTES: u64 = 1536;
 
 /// Runs `program REQUEST EVIDENCE` and returns the path of the evidence, where the program ended at
 /// status 0 inside `limit` and left a regular file there. Each run has a new directory
@@ -43,20 +44,20 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
             .spawn()
     });
     let mut child = started.map_err(|error| {
-        // Nothing ran, so the attempt leaves no directory that reads as a run.
-        let _ = fs::remove_dir_all(&attempt);
+        unmake(&attempt);
         named(program, error).to_string()
     })?;
     let why = match wait(&mut child, limit, &output) {
         Err(error) => format!("the verifier was lost: {error}"),
-        Ok((_, Some(Stop::Limit))) => {
+        // A kill that came behind the program's own end stopped nothing.
+        Ok((status, Some(Stop::Limit))) if killed(status) => {
             let limit = limit.as_secs_f64();
             format!("the verifier ran past its limit of {limit:.1} seconds and was stopped")
         }
-        Ok((_, Some(Stop::Output))) => {
+        Ok((status, Some(Stop::Output))) if killed(status) => {
             format!("the verifier's output passed {OUTPUT_BYTES} bytes and it was stopped")
         }
-        Ok((status, None)) if !status.success() => format!("the verifier ended with {status}"),
+        Ok((status, _)) if !status.success() => format!("the verifier ended with {status}"),
         Ok(_) if evidence.symlink_metadata().is_ok_and(|e| e.is_file()) => return Ok(evidence),
         Ok(_) => "the verifier wrote no evidence".to_owned(),
     };
@@ -93,9 +94,29 @@ fn prepare(request: &str, dir: &Path) -> io::Result<(PathBuf, File)> {
         new.read(true).append(true).create_new(true).mode(0o600);
         new.open(&path).map_err(|error| named(&path, error))
     };
-    new("instruction.md")?.write_all(request.as_bytes())?;
-    let output = new("output.log")?;
-    Ok((attempt, output))
+    let output = new("instruction.md")
+        .and_then(|mut file| file.write_all(request.as_bytes()))
+        .and_then(|()| new("output.log"));
+    match output {
+        Ok(output) => Ok((attempt, output)),
+        Err(error) => {
+            unmake(&attempt);
+            Err(error)
+        }
+    }
+}
+
+/// Takes away the directory of an attempt that ran nothing, by names alone, so it also works in a process that can
+/// open no further file.
+fn unmake(attempt: &Path) {
+    for name in ["instruction.md", "output.log"] {
+        let _ = fs::remove_file(attempt.join(name));
+    }
+    let _ = fs::remove_dir(attempt);
+}
+
+fn killed(status: ExitStatus) -> bool {
+    status.signal() == Some(Signal::KILL.as_raw())
 }
 
 enum Stop {
@@ -153,8 +174,10 @@ fn wait(
     waited.and_then(|stopped| Ok((status?, stopped)))
 }
 
+/// The length as this host knows it. A server that does not answer then holds no kill back.
 fn length(file: &File) -> u64 {
-    statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::SIZE).map_or(0, |entry| entry.stx_size)
+    let known = AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC;
+    statx(file, "", known, StatxFlags::SIZE).map_or(0, |entry| entry.stx_size)
 }
 
 fn last_of(output: &File) -> String {
@@ -220,13 +243,15 @@ mod tests {
             ("echo done", "wrote no evidence; its last output:\ndone"),
             (r#"ln -s /etc/hostname "$2""#, "wrote no evidence"),
             ("kill -9 $$", "signal: 9"),
+            ("yes | head -c 9000; kill -9 $$", "signal: 9"),
         ] {
             let said = scratch.run(script, LONG).unwrap_err();
-            assert!(said.contains(why), "{script}: {said}");
+            let kept = crate::deployment::end_of(&said);
+            assert!(kept.contains(why), "{script}: {kept}");
         }
         let absent = run(&scratch.0.join("none"), "", &scratch.0.join("checks"), LONG).unwrap_err();
         assert!(absent.contains("none: No such file"), "{absent}");
-        assert_eq!(attempts(&scratch.0.join("checks")).unwrap().len(), 4);
+        assert_eq!(attempts(&scratch.0.join("checks")).unwrap().len(), 5);
     }
 
     /// The child that a verifier leaves holds its output open, and dies with the verifier's group.

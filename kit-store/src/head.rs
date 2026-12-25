@@ -1078,6 +1078,31 @@ fn freeze_one(
     Ok(word)
 }
 
+/// Forgets HOST, which reports no more, in each channel that holds a report of it.
+pub fn forget(
+    channels: &[Channel],
+    key: &Path,
+    host: &str,
+    why: &str,
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    if why.trim().is_empty() {
+        return Err("forget: it needs the reason".into());
+    }
+    let _turn = turn(key)?;
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    for channel in channels {
+        match channel.forget(key, host, why, scratch) {
+            Ok(word) => said.extend(word.map(|word| format!("{}: {word}", channel.source))),
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
+    }
+    if said.is_empty() && faults.is_empty() {
+        return Err(format!("no host {host} has reported here"));
+    }
+    Ok((said, faults))
+}
+
 /// Takes the release of KIT back that is on trial, by the publisher's own word.
 pub fn stop(
     channels: &[Channel],
