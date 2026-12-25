@@ -11,12 +11,15 @@ reader rebuilds the writer's result, `failed` at `application` in that answer's 
 effect that the resume's read stated, whether the reply wrote it, ended with no result or is open,
 and `export` writes the closed duty's set. The writer and the read-out's form stay as they were.
 
-Three entries stay as written. The resume's (`52-resume.md`) states the writer's rule, which the
-reader now follows. "A cancel request is taken as the request's deadline" (issue 185) fails the
-assignment where an answer of the request's own task counted and no application started: the entry
-that a resume adds is an application of the record, so on such a duty the stage is the
-application. "A closed duty is read and exported whatever an earlier attempt of it read" (issue
-119) now holds for this duty too.
+Of the landed entries, this one narrows a sentence of "A cancel request is taken as the request's
+deadline" (issue 185), which stays as written: where an answer of the request's own task counted
+and no application started, the failed stage is the assignment, but on a duty that a resume took
+up it is the application, by the writer and by part 4 of `docs/contract/v0.md`. Part 6's sentence
+of that course ("Where no application had started before, the result then reads `failed` at
+`assignment`") gains the exception in its own words. It leaves the resume's entry
+(`52-resume.md`), whose rule of the completing read the reader now follows, and "A closed duty is
+read and exported whatever an earlier attempt of it read" (issue 119), which now holds for this
+duty too.
 
 **Reason:** the reader took the resume's read for the read that completed the update once any
 answer had counted, whenever it counted. It rebuilt `completed` for a duty whose record and result
