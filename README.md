@@ -1573,7 +1573,8 @@ named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
 line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
-authority version above the set's, and refuses an instruction there that is a link, no plain file or
+authority version above the set's, and for each attempt's instruction there that is not whole or
+is gone from its directory, and refuses an instruction there that is a link, no plain file or
 longer than 262,144 bytes, with that file named. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
@@ -1600,8 +1601,10 @@ the checkpoint is then behind, or where it saw the record closed with no result,
 deadline closes it once no install is open and none has returned, and with
 one line for each instruction beside the result that states a version above the set's, which a
 raise behind the export leaves there, and an earlier duty of the id or an earlier resume can as
-well, or with one line for the first of them that `next --trees` refuses; and at status 3 where 15
-seconds for the start and the query, counted behind the connection, bring no outcome, which `record` settles once a worker
+well, or for an attempt's instruction there that is not whole or is gone from its directory, as a
+carry that ended early leaves it, or with one line for the first of them that `next --trees` refuses;
+and at status 3 where 15 seconds for the start and the query, counted behind the connection,
+bring no outcome, which `record` settles once a worker
 answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead of a migration, what
 the new version fences and what a result says.
 

@@ -794,7 +794,9 @@ and ahead of its rename leaves no `<dir>` and its staging directory, which no co
 unless a caller names it, and which holds up no later export: a second export passes beside it
 (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). One stopped behind its rename
 leaves a whole set (`an_export_stopped_at_each_point_leaves_no_set_or_a_whole_one`). The
-operator removes a staging directory left by a stopped export (no case shows it).
+operator removes a staging directory left by a stopped export, and names no such directory to
+`next` or `resume`: it can read as whole though the export never held it to its second read (no
+case shows it).
 
 The export reads a record and copies files: it changes nothing in the duty it read, sends no
 signal and no update, and grants no use of the runtime
@@ -804,8 +806,9 @@ application).
 
 ## What must finish ahead of a migration
 
-In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`;
-`three_duties_move_between_two_installations` and the three cases behind it stand in
+In this section a case named with `resume::` ahead of it stands in `tests/checkpoint/resume.rs`,
+and one with `damaged::` in `tests/checkpoint/damaged.rs`;
+`three_duties_move_between_two_installations` and the cases behind it stand in
 `tests/stack/checkpoint.rs` and run on the stack of `./check.sh`; and
 `a_resume_from_every_safe_pause_installs_then_reads_ahead_of_all_else` stands in
 `tests/transitions.rs`.
@@ -822,6 +825,15 @@ shows a break of it). In order:
 3. See that the target, the version stored beside it, the result's path and the files that the
    record names stand where they stood: a resume lays and restores none. Both installations
    address one target, one store of versions and one result path.
+   Of a file that a carry between two hosts cut short, `resume` tells three ahead of any start,
+   each by one line that names the file: the present holder's instruction and the hold of the
+   result's path ("The resume" below), and an attempt's instruction under `runs/<id>/`
+   ("A set that is behind"), also where the carry brought the attempt's directory and not the
+   file. Every other file that the record names stays this step's: a former
+   holder's file or an attempt's evidence that differs from its copy in the set starts a resume
+   all the same
+   (`damaged::a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_each_other`),
+   so compare each with its copy, whose name `manifest.json` gives beside the file's path.
    See as well that the new installation's worker can open each directory it can make a name in,
    from the result's up to the first in which it can make none: one that it cannot open there
    refuses each start of an install or an application, each take of the hold and each laying below
@@ -939,7 +951,8 @@ set and `next` reads it, and `resume` refuses it, since a resume takes a duty up
 a set that is not whole, a record outside a safe pause, one that stands in the verification, a
 result that stands at the result's path and that the set's record lacks, over an open record or a
 closed one, and, for an open record, a set that the duty's own trees show to be behind, with one
-line for each file, and a host whose clock is
+line for each file, a file at the present holder's instruction or at the hold of the result's
+path that the worker would refuse behind the start, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
 a path that leads through a link into the runtime's own trees on this host, one whose links do not
@@ -960,6 +973,35 @@ with no outcome). The request's deadline is no status by itself: an install that
 deadline can return behind it, and a resume that sees that return ends at status 0 (no case shows
 the command there). It ends at status 2 with the usage (in `tests/command.rs`,
 `a_misuse_is_named_on_the_last_line_behind_the_usage`).
+
+The two looks that the worker makes behind a start, `resume` makes ahead of it for an open record,
+behind the trees, and writes nothing. The file at the present holder's instruction is judged as
+the laying of the raised version judges it: nothing there, the request's own instruction of that
+version, and its own file of a lower one, an instruction or a notice, pass, and every other entry,
+a file cut short among them, is refused by `<file>: it is not the request's own file for the
+holder <name> under version <n> or a lower one, whole as the runtime laid it; a laying for <name>
+behind a resume would fail for good over it`. The hold of the result's path is read as the take
+reads it: nothing there and the one line of the request's id pass, and every other entry is refused
+by `<hold>: an entry that is no hold of this request stands there; the resumed update would lay,
+apply and write nothing over it`, or by the id of the request whose line it is. The id stays free.
+The request's own file of a higher version at the holder's path, as the notice that a raise
+behind the export lays there, is refused by `<file>: it is the request's own file of version <n>,
+above the set's <v>, as a raise behind the export leaves it; the set can be behind`, and "A set
+that is behind" says what follows: lay nothing over it. Over any other refused file, rule out a
+raise first, by the file on the host that the duty left. Where that file stands whole there, carry
+it again; where the carry cut it and `manifest.json` lists its path, the set's copy is that file.
+A copy holds the bytes that stood at the export, so it does not help over a file that was no
+instruction of the request then, for which the contract's part 4 gives the way. A link at
+`assignments`, at the holder's directory or at `holds` is refused by its name, as the laying and
+the take refuse it. The set holds no
+copy of the hold,
+whose one line is the request's id (`damaged::a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path`,
+`damaged::a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_each_other`,
+`damaged::a_resume_refuses_a_hold_that_stands_cut_short_at_its_path`, and on the stack
+`a_resume_refuses_a_duty_whose_instruction_the_carry_cut_short` and
+`a_resume_refuses_a_duty_whose_hold_the_carry_left_empty`). Where the duty's deadline is due in
+the resume's first task, the laying is the successor's, or none behind the request's deadline:
+the present holder's file was judged all the same, and the successor's was not (no case shows it).
 
 One declared break of replay stands with this change, beside the break of the engine's names
 (`docs/UPGRADING.md`, `docs/decisions/general-update-name.md`): a history on the task queue
@@ -1006,7 +1048,8 @@ install's return, and an application's under `runs/<id>/apply/` behind the answe
 start `resume` reads these two trees beside the result, and refuses an open set at status 1 where
 an instruction there states a version above the set's. It prints one line for each such file: its
 path, the version it states, the set's version, the file's last writing beside the set's
-`accepted_at`, and the holder where the file is a holder's. No other sign refuses, and no count of
+`accepted_at`, and the holder where the file is a holder's. One other sign refuses, in the next
+paragraph, and no count of
 attempts does (`resume::a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_named`).
 A former holder's notice states its version in another item and gives no line: the instruction that
 was laid ahead of it, or a later one, gives its own.
@@ -1018,6 +1061,31 @@ with that file named, by `next --from <dir> --trees` as well
 An instruction whose `- request:` item names another id is passed over, since on a directory that
 folds case it can be that id's; the check by hand below lists it all the same
 (`resume::a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty`).
+
+An attempt's instruction that is not whole refuses as well. Each one that the runtime lays
+under `runs/<id>/install/` or `runs/<id>/apply/` ends with its one line `- authority: <n>` and a
+line feed, in this build, in v0.2.0 and in v0.1.0, and a copy cut short can state a lower version
+than the file was laid under, or none. So a file at such a path that does not end so gives the
+line ``<file>: it does not end with its one line `- authority: <n>` and a line feed, as each
+instruction that the runtime lays for an attempt does; the version it was laid under is not read
+from it, so the set can be behind``
+(`damaged::a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_trees`,
+`damaged::a_resume_takes_a_whole_instruction_of_an_attempt_as_each_release_laid_it`, and on the
+stack `a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short`). An attempt's
+directory that stands with no `instruction.md` gives a line of the same kind, ``<file>: it does
+not stand, while its attempt's directory does; the version that the attempt was made under is not
+read, so the set can be behind``
+(`damaged::a_resume_refuses_an_attempts_directory_that_the_carry_brought_with_no_instruction`),
+and is judged as a short file is, on both hosts. Neither line names
+a version: carry the file again from the host that the duty left. One that stands short there as
+well, or does not stand there, was left by a worker that ended while it wrote the file or between
+making the directory and writing it, or by a loss of power under an
+earlier build ("What stays open"). A further export does not end the refusal, since each set of
+the duty meets the same file. Such a file is moved out of the tree with its attempt's directory,
+and kept with its printed
+line, only where a record outside the two trees shows that no raise stands behind the export;
+where none shows it, the set counts as stale (no case shows these steps). A holder's file
+that states no version gives no line.
 
 The lines state what the files hold. They do not say who holds the duty or that a transfer
 completed: a file can be an earlier duty's of the same id, or a resume's own install behind a
@@ -1035,7 +1103,8 @@ that resume; a query with no answer settles nothing. Where the file is a resume'
 record outside the two trees shows that an earlier duty of the same id wrote it. Its path, holder,
 version and time of last writing do not show that, since each cause writes the same text and a copy
 can set the time. An operator who has judged each named file foreign by such a record moves it out
-of both trees, keeps it with its printed line and a note of both paths, and resumes again. A wrong
+of both trees, an attempt's with its directory, keeps it with its printed line and a note of both
+paths, and resumes again. A wrong
 move takes away the one sign that this check reads. Where the target stores the very version that
 the resume then raises, it admits the install as equal, and the duty can go back to the holder that
 the raise removed; where it stores a higher one, it refuses the install. Else, and where a file's
@@ -1058,8 +1127,12 @@ What stays open (no case shows these):
   directory above it for as long as the worker can make a name in the next one
   (`an_acting_command_starts_behind_the_syncs_of_its_instruction` in
   `src/workflow/activities/order.rs`, for the order of the calls); a name of the path above that
-  walk's end is its maker's to have synced, and no case cuts power. Neither the command nor the
-  check by hand shows a raise that such a loss took.
+  walk's end is its maker's to have synced, and no case cuts power. The check by hand shows no
+  raise that such a loss took, and the command shows one only where the file stands empty or short,
+  or is gone from a directory that stands.
+- An attempt's directory that a carry did not bring at all leaves no sign in the trees, and a later
+  holder's file that a carry cut inside its item `- authority: <n>` reads as one that states no
+  version: neither gives a line.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 
