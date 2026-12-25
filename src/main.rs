@@ -893,6 +893,14 @@ async fn report(
         ),
         false => standing.open(request),
     };
+    // Behind either end that the wait did not see, the one command that asks the engine alone.
+    let step = || {
+        let shows = "shows, with no worker, what the update waits on and when a worker of the \
+                     namespace last polled";
+        let line = format!("request {id}: `factory-runtime updates --prefix {id}` {shows}");
+        say(io::stderr(), &format!("factory-runtime: {line}"));
+        Ok(ExitCode::from(NO_OUTCOME))
+    };
     match end {
         None if !replied => {
             let next = format!("; {record}");
@@ -904,7 +912,7 @@ async fn report(
                      inside its wait of {seconds} seconds; {stands}{next}"
                 ),
             );
-            Ok(ExitCode::from(NO_OUTCOME))
+            step()
         }
         Some(Err(_)) if unseen && !replied => {
             say(
@@ -914,7 +922,7 @@ async fn report(
                      no word of it from the server; {record}, and {stands}"
                 ),
             );
-            Ok(ExitCode::from(NO_OUTCOME))
+            step()
         }
         ended => {
             let taken = replied || matches!(ended, Some(Ok(())));
@@ -2322,6 +2330,10 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         })?;
         Some(out_name(out)?)
     };
+    // Ahead of the connection where the path alone tells it: no worker replays a history for it.
+    if name.is_some() && Request::stands_nowhere(out) {
+        return Err(no_directory(out).line(id));
+    }
     let target = Target::from_env().map_err(|e| e.to_string())?;
     let client = match target.connect().await {
         Err(e @ Connect(..)) => return Ok(finish((3, Some(e.to_string())))),
@@ -2358,13 +2370,14 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         Some(name) => {
             apart_from_result(&request, id, out)?;
             let inside = request.in_trees(out).map_err(|e| {
-                apart(
-                    out,
-                    &format!(
-                        "not compared with the directories the runtime writes beside its result: {e}"
-                    ),
-                )
-                .line(id)
+                let compared = format!(
+                    "not compared with the directories the runtime writes beside its result: {e}"
+                );
+                // Its lookup found no directory of `--out`, where the path has an absolute form.
+                match e.kind() == ErrorKind::NotFound && std::path::absolute(out).is_ok() {
+                    true => no_directory(out).line(id),
+                    false => apart(out, &compared).line(id),
+                }
             })?;
             if inside {
                 let conflict = "--out lies in a directory the runtime writes beside its result";
@@ -2395,6 +2408,14 @@ fn apart_from_result(request: &Request, id: &str, out: &Path) -> Result<(), Stri
 fn apart(out: &Path, conflict: &str) -> End {
     let stands = format!("{}: {conflict}, and no record was written", out.display());
     End::new(Word::Invalid, stands, "choose a separate output file")
+}
+
+/// The end of a `record` whose `out` lies in a directory that does not stand: [`apart`]'s, with
+/// the step that cures it, ahead of the connection and behind the comparison with the trees.
+fn no_directory(out: &Path) -> End {
+    let next = "make that directory, or name an --out in a directory that stands".to_owned();
+    let end = apart(out, "the directory of --out does not stand");
+    End { next, ..end }
 }
 
 /// Waits for `query` to end and only then asks `standing`, so that the engine's word of the

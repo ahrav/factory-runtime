@@ -6,6 +6,9 @@ use super::result::{holds_result, names_a_file, STAGING};
 use crate::checkpoint::lent;
 use rustix::fs::{FsWord, PROC_SUPER_MAGIC};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
@@ -100,7 +103,8 @@ impl Request {
             return Err(FormatError::io(path, source));
         }
         let (path, text) = read_text(path)?;
-        Request::parse(RequestFile { path, text })
+        let file = RequestFile { path, text };
+        Request::parse(file.clone()).map_err(|e| misnamed(e, &file.text))
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
@@ -468,11 +472,29 @@ impl Request {
     /// `Request::tree_of`; an error where its directory has no absolute path, where [`resolved`]
     /// cannot tell it or the result's, or, outside the trees, where it does not resolve.
     pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
+        let (dir, at) = Self::placed(out)?;
+        Self::tree_of(&at, &resolved(self.beside())?, folds)
+            .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
+    }
+
+    /// The directory of `out` made absolute, and `out` in it with that directory resolved.
+    fn placed(out: &Path) -> io::Result<(PathBuf, PathBuf)> {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
         let at = resolved(&dir)?.join(out.file_name().unwrap_or_default());
-        Self::tree_of(&at, &resolved(self.beside())?, folds)
-            .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
+        Ok((dir, at))
+    }
+
+    /// Whether the path of `out` alone tells that [`Request::in_trees`] ends, for every request,
+    /// on a directory of `out` that does not stand: its lookup finds nothing, and no name of
+    /// `out` as placed is a tree's in any ASCII letter case, so it lies in no request's trees.
+    pub fn stands_nowhere(out: &Path) -> bool {
+        let trees = [ASSIGNMENTS, RUNS, HOLDS];
+        let tree = |name: &OsStr| trees.iter().any(|tree| name.eq_ignore_ascii_case(tree));
+        Self::placed(out).is_ok_and(|(dir, at)| {
+            let found = dir.canonicalize();
+            !at.iter().any(tree) && found.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        })
     }
 
     /// `runs/<id>` beside the result file groups attempts by stage.
@@ -710,6 +732,36 @@ fn folding(flags: u32, held_by: FsWord) -> Option<bool> {
 fn too_long(found: impl std::fmt::Display) -> FormatError {
     let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
     refuse("text", problem)
+}
+
+/// The names of a request's fields: each name that [`Request::parse`] takes.
+const FIELDS: &str = "version id scope responsibility target change owner successor \
+                      duty_deadline_seconds deadline_seconds result tell";
+
+/// Behind the refusal `e` of a missing field, the first field of `text`, in the file's order,
+/// that is none of a request's, and how many more there are: a misspelled name leaves its field
+/// missing. Any other refusal, and one over a text with no such field, stays as it is.
+fn misnamed(e: FormatError, text: &str) -> FormatError {
+    // Each value borrows its text from `text`, so the values' addresses give the file's order.
+    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).unwrap_or_default();
+    let known = |name: &str| FIELDS.split(' ').any(|field| field == name);
+    let mut others: Vec<_> = fields.iter().filter(|(name, _)| !known(name)).collect();
+    others.sort_by_key(|(_, value)| value.get().as_ptr());
+    match (e, others.first()) {
+        (FormatError::Field { field, problem }, Some((name, _)))
+            if problem.starts_with("missing") =>
+        {
+            let name = excerpt(name);
+            let held = format!("the file holds `{name}`, a field that a request does not have");
+            let more = others.len() - 1;
+            let more = (more > 0).then(|| format!(", and {more} more such"));
+            refuse(
+                &field,
+                format!("{problem}; {held}{}", more.unwrap_or_default()),
+            )
+        }
+        (e, _) => e,
+    }
 }
 
 /// The file at `path` as a reader of the runtime takes it: its path made absolute against the

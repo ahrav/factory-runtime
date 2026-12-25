@@ -43,7 +43,13 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Unset(var) => write!(f, "{var} is unset, empty or not Unicode"),
+            Error::Unset(var) => {
+                let holds = match *var {
+                    ADDRESS_VAR => "the address of the Temporal server, as host:port",
+                    _ => "the name of a namespace that the server holds",
+                };
+                write!(f, "{var} is unset, empty or not Unicode; set it to {holds}")
+            }
             Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
                 write!(
