@@ -17,18 +17,24 @@ are as before.
 `tests/transitions/read_in_verdicts` holds the read-in to its verdicts: the
 read-outs of the walk of every order of events, one edit of each, and a record
 of 2,000 moves with its edits, as one line for each kind of text with a count,
-the count refused and a digest of the verdicts. The read-in that walked the
-lists made the file, in the commit ahead of the change. A change of the read-in
+the count refused and a digest of the verdicts; and the read-outs of seeded
+courses under seeded edits, as one such line for each run of seeds. The read-in
+that walked the lists made the file: the walk's lines in the commit ahead of the
+change, and the seeded courses' by their own case over that commit's read-in. A
+change of the read-in
 that means to keep every verdict leaves the file as it stands; one that means to
 change a verdict rewrites the lines it moves and names the texts. A line moves as
 well where the walk reaches other texts, or where what a verdict prints of a
 record changes; such a change makes the file again in a commit that leaves the
 read-in as it stands, and names the cause.
 
-Among what the file leaves unheld: a text under two edits, a retry of an install
-or an application behind a failed one and its wait, a request that names no pair,
-and a record behind a resume. It holds a read's retry behind a read that found the
-change absent.
+The walk's lines leave unheld a text under two edits, a retry of an install or an
+application behind a failed one and its wait, a request that names no pair, and a
+record behind a resume; they hold a read's retry behind a read that found the
+change absent. The seeded courses hold what the walk's lines leave, at the texts
+that their seeds reach and at no others. A verdict holds no value of a record that
+a later task alone reads, as the moment that named the present laying is; a seeded
+course reads such a value only where a task behind one of its resumes does.
 
 Three walks of the lists stay as they were. `Record::files` and the checkpoint's
 comparison of paths each look through the paths ahead of a path. `Refused::stated`,
