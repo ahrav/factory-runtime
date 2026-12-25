@@ -184,7 +184,7 @@ impl World {
     /// caller also has git read each path by each of three other rules, and no path follows one.
     /// It exports the names that the two scripts give a file's text, and no program is handed that
     /// text: the system bounds one string of an environment below the bound of a file. In one run of
-    /// three of the maintainers' check the shell exports each name that the script sets as well.
+    /// three the shell exports each name that the script sets as well.
     /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
@@ -206,7 +206,7 @@ impl World {
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
                 .args(*options)
-                .args((script == "release/withdrawals.sh" && path == "ICASE").then_some("-a"))
+                .args((path == "ICASE").then_some("-a"))
                 .arg(tree().join(script))
                 .args(arguments)
                 .output()
