@@ -96,8 +96,9 @@
 //!
 //! Group 8, the kept verdicts (issue 326): what the read-in makes of each read-out of the walk of
 //! every order of events and of one edit of each, and of the read-outs of seeded courses and of
-//! their edits, held to `transitions/read_in_verdicts`, which the read-in made ahead of its change
-//! to one pass over a record's entries.
+//! their edits, held to `transitions/read_in_verdicts`. The read-in made it ahead of its change to
+//! one pass over a record's entries, but for ten seeded lines, which issue 355 wrote again. Beside
+//! it, texts edited by hand, each refused by one rule, and what a record read in gives a later task.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -6232,9 +6233,9 @@ const SEEDED_LINES: u64 = 16;
 /// The lines were made as the walk's were, by the read-in that walked a list for each entry of
 /// another: from what this case prints over `src/update/record.rs` of the commit that added the
 /// file. The change of issue 355 wrote ten of them again, since it refuses a transfer's version
-/// behind the mark of a resume.
-/// A line's seeds make its texts again in any process, and `READ_IN_VERDICTS` writes them
-/// with their verdicts as the walk's case does. Rejects a read-in that takes an answer in a name
+/// behind the mark of a resume. A line's seeds make its texts again in any process, and
+/// `READ_IN_VERDICTS` writes them with their verdicts as the walk's case does. Rejects a read-in
+/// that takes an answer in a name
 /// that its version did not hold; one that searches the stated moments out of their order; one
 /// that holds a version to wait at the moment of its own step or of its install's return; one
 /// that takes an action under a version that did not stand at its start; one that finds the first
@@ -6370,10 +6371,11 @@ fn a_text_that_breaks_one_rule_on_the_other_entries_is_refused_by_it() {
 /// Group 8, the moment that names the present laying comes back through the read-in: a duty that a
 /// transfer gave to a third name is held from the return of version 2's install at 2 seconds, and
 /// that task names the new holder's laying. A cancel request in a second task of that same moment
-/// stops naming a laying that no driver has started, so the duty fails with no entry of it; one a
-/// second later lists the laying as failed by the request. The record read in from the read-out
-/// gives what the record never read out gives, at both. Rejects a read-in that takes the first
-/// version's moment for the one that named the present laying, which lists an entry at the first.
+/// stops naming a laying that the record, which tells a task by its time, reads as named in that
+/// same task, so the duty fails with no entry of it; one a second later lists the laying as failed
+/// by the request. The record read in from the read-out gives what the record never read out gives,
+/// at both. Rejects a read-in that takes the first version's moment for the one that named the
+/// present laying, which lists an entry at the first.
 #[test]
 fn a_moved_duty_read_in_lists_no_laying_that_its_own_moment_named() {
     let moving = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
@@ -6396,42 +6398,43 @@ fn a_moved_duty_read_in_lists_no_laying_that_its_own_moment_named() {
     }
 }
 
-/// Group 8, the mark that a resume leaves on the application it enters lets a text claim the
+/// Group 8, the mark that a resume leaves on the application it enters lets a text claim the two
 /// exceptions of a resume alone. At 18 seconds a resumed duty takes version 2 by the cause
-/// `resume`; an answer in nobody's name is read behind the duty's deadline of 20 seconds, while
-/// that version waits for its install; and the return at 24 seconds hands the duty to the
-/// successor. The read-out reads in. With version 2 a transfer's to a third name by hand, its
-/// install in that name, no resume raised it, so nothing held the duty's deadline back over the
-/// answer: the text is refused at `actions`. Rejects a read-in that takes the version behind the
-/// mark as a resume's by the mark alone.
+/// `resume`. In one course an answer in nobody's name is read behind the duty's deadline of 20
+/// seconds, while that version waits for its install, whose return at 24 seconds hands the duty to
+/// the successor. In the other the install returns behind the request's deadline of 120 seconds,
+/// and that task closes the duty. Each read-out reads in. With version 2 a transfer's to a third
+/// name by hand, its install in that name, no resume raised it, so it has neither exception: each
+/// text is refused at `actions`. Rejects a read-in that takes the version behind the mark as a
+/// resume's by the mark alone, and one that asks its cause for one of the two exceptions.
 #[test]
 fn a_resumes_mark_ahead_of_a_transfers_version_is_refused() {
-    let tasks = [
-        (vec![], 18),
-        (vec![nobody(NO_ANSWER)], 21),
-        (vec![installed(2, Acted::Completed(application()))], 24),
-    ];
-    let step = |record, (events, seconds)| record::task(record, events, at(seconds));
-    let record = tasks.into_iter().fold(resumed(), step);
-    let versions = json!([[1, "accepted"], [2, "resume"], [3, "deadline"]]);
-    assert_eq!(taken(&record)[0], versions);
-    let text = record.read_out();
-    Record::read_in(&text).expect("the record's own read-out reads in");
+    let returned = |seconds| (vec![installed(2, Acted::Completed(application()))], seconds);
+    let waited = vec![(vec![], 18), (vec![nobody(NO_ANSWER)], 21), returned(24)];
+    let outlasted = vec![(vec![], 18), returned(DEADLINE_SECONDS + 1)];
+    for (tasks, cause) in [(waited, "deadline"), (outlasted, "close")] {
+        let step = |record, (events, seconds)| record::task(record, events, at(seconds));
+        let record = tasks.into_iter().fold(resumed(), step);
+        let versions = json!([[1, "accepted"], [2, "resume"], [3, cause]]);
+        assert_eq!(taken(&record)[0], versions);
+        let text = record.read_out();
+        Record::read_in(&text).expect("the record's own read-out reads in");
 
-    let second = |_| 1;
-    let moved = with_list(&text, "versions", second, |versions, n| {
-        set(&mut versions[n], "holder", STRANGER)?;
-        set(&mut versions[n], "cause", "transfer")
-    });
-    let edited = with_list(
-        &moved.expect("version 2"),
-        "actions",
-        second,
-        |actions, n| set(&mut actions[n], "holder", STRANGER),
-    );
-    let edited = edited.expect("the install of version 2");
-    let Err(refused) = Record::read_in(&edited) else {
-        panic!("the edited text reads in");
-    };
-    assert_eq!(refused.field(), Some("actions"), "{refused}");
+        let second = |_| 1;
+        let moved = with_list(&text, "versions", second, |versions, n| {
+            set(&mut versions[n], "holder", STRANGER)?;
+            set(&mut versions[n], "cause", "transfer")
+        });
+        let edited = with_list(
+            &moved.expect("version 2"),
+            "actions",
+            second,
+            |actions, n| set(&mut actions[n], "holder", STRANGER),
+        );
+        let edited = edited.expect("the install of version 2");
+        let Err(refused) = Record::read_in(&edited) else {
+            panic!("the edited text reads in ahead of the {cause}'s version");
+        };
+        assert_eq!(refused.field(), Some("actions"), "{refused}");
+    }
 }

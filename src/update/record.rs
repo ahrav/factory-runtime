@@ -1493,6 +1493,9 @@ impl Record {
                     })
             };
             let first = ahead.count == 0;
+            // The next version, found with no arithmetic past the form's greatest number; an
+            // action under a version that `versions` does not give stood under none.
+            let next = action.version.checked_add(1).and_then(version_of);
             let placed = match action.kind {
                 "install" => version_of(action.version).is_some_and(|v| {
                     let retry = v.cause != "close" && behind("install", &["failed", "unknown"]);
@@ -1502,14 +1505,12 @@ impl Record {
                 }),
                 // A resume's application is no attempt: it ends as it starts, and the install of
                 // the version that its first task took, by a cause of `Record::reckon`, follows it.
-                "apply" if action.left() => {
-                    let raised = action.version.checked_add(1);
-                    let follows = |p: &Action| p.kind == "install" && Some(p.version) == raised;
-                    let by = |v: &Version| matches!(v.cause, "resume" | "deadline" | "close");
+                "apply" if action.left() => next.is_some_and(|raised| {
+                    let follows = |p: &Action| p.kind == "install" && p.version == raised.version;
                     action.ended_at == Some(start)
                         && actions.get(n + 1).is_some_and(follows)
-                        && raised.and_then(version_of).is_some_and(by)
-                }
+                        && matches!(raised.cause, "resume" | "deadline" | "close")
+                }),
                 "apply" => answer_under.get(&action.version).is_some_and(|a| {
                     let absent = behind("verify", &["failed"])
                         && before.is_some_and(|p| p.found == Some("absent"));
@@ -1531,9 +1532,6 @@ impl Record {
             let under = |v: &Version| action.holder == v.holder && stood(v, start.0);
             let read =
                 action.revision.is_none() || action.kind == "verify" && action.evidence.is_some();
-            // The next version, found with no arithmetic past the form's greatest number; an
-            // action under a version that `versions` does not give stood under none.
-            let next = action.version.checked_add(1).and_then(version_of);
             let blank = action.evidence.is_none() && action.revision.is_none();
             // An open action has written nothing yet and stands last under the present version;
             // one the next step ended `unknown` neither, nor one the duty's end left, and an
