@@ -242,8 +242,10 @@ runs again, as this section says of the engine's names above. The other way an e
 worker takes a later build's laying, passes over what it does not know, and lays its own words with
 no notice; where the later build had laid its own words there already and the laying had not ended,
 the earlier build's worker refuses that file and the update fails at its open stage. That way back
-holds where the later build hands a laying the request's file. This build hands it to no activity,
-so an earlier build's worker fails each attempt of its laying and lays nothing, and the laying goes
+holds where the later build hands a laying the request's file. A build of `main` behind the merge of
+issue 185's unit (d), which stands behind the tag `v0.2.0` and in no release, hands it to no
+activity, so a worker of `v0.2.0`, or of another build ahead of that merge, fails each attempt of
+such a build's laying and lays nothing, and the laying goes
 to its bound as above (the row of issue 185, unit d, in
 [REPLAY-BREAKS.md](REPLAY-BREAKS.md)). The two-build
 stage below shows none of this, since no laying is open at its crossing; the row of issue 156 in
@@ -390,7 +392,7 @@ contract.
 ## From v0.1.0 to v0.2.0 and back
 
 `v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
-so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
+but for those named as behind its tag, so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
 is left open across the move waits past its deadlines until a worker of its own release runs again.
@@ -416,7 +418,8 @@ The declared breaks of the pair, each with its direction, by the rows of REPLAY-
 - **The request's field `tell` (106), back.** The earlier release refuses the request.
 
 The rows of 52, 156, 233, 289 and 182's unit (c), and 185's row on a resumed duty, speak of builds
-of `main` between the two releases or of commands that `v0.1.0` has not.
+of `main` between the two releases or of commands that `v0.1.0` has not. 185's row of unit (d) is a
+break behind `v0.2.0` and none of this pair's.
 
 What each kind's command gives for the pair, with `v0.1.0` as the base, stands under "What the
 replay's stage shows for a pair": the replay's case ends at status 101 where the first task behind
