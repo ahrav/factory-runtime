@@ -28,11 +28,15 @@ look stood, on Linux 6.12 on aarch64, three runs of each course:
   wait returned milliseconds behind the last line.
 
 In each run the worker wrote its last line at once and its status was 0. An NFS mount, another
-kernel, another architecture and a host under load are not shown. So what `297-worker-lines.md` and
-part 6 of the contract say of the look, that it holds nothing back, holds for the worker's lines,
-its polls and its stop, and not for the end of its process. The repair follows in a change of its
-own, which brings part 6 to it. The case cannot show that end: `strace` keeps the held thread, and
-with it the process, until it lets the call go. Part 9 now names it among what has no test.
+kernel, another architecture and a host under load are not shown. So of what `297-worker-lines.md`
+and part 6 of the contract say of the look, that it holds nothing back, the runs showed this much:
+the worker wrote its two lines of the stop within milliseconds of the signal, at status 0, on every
+mount; the wait for its process returned with the mount's answer on the suspended block device and
+on the FUSE server that held the look-up, and milliseconds behind the last line on the FUSE server
+that read no request. They do not show when the worker's polls began or whether it wrote a warning
+at its start. The repair follows in a change of its own, which brings part 6 to it. The case cannot
+show the end of the process: `strace` keeps the held thread, and with it the process, until it lets
+the call go. Part 9 now names it among what has no test.
 
 This stands on `main` behind the tag v0.2.1 and in no release.
 
