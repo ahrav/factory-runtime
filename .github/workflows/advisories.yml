@@ -1,0 +1,24 @@
+# Twice a day, the RustSec advisories against Cargo.lock on main, so that a new
+# advisory shows without a change here. The code host can drop a scheduled run
+# under load, and the second one is another chance. It mails a failed run to the
+# account that last changed this schedule. It stops the schedule of a public
+# repository after 60 days with no commit.
+name: advisories
+
+on:
+  schedule:
+    - cron: "37 11,23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/advisories.sh

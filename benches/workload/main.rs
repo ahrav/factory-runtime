@@ -14,6 +14,7 @@ pub mod rules;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime};
@@ -23,8 +24,21 @@ use serde_json::{json, Value};
 use record::Fault;
 use rules::{comparable, judge_runs, spread, worse, Reading};
 
-const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
-[--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]";
+pub const USAGE: &str = "usage: ./bench.sh [--against REVISION] [--scenario load|idle|recovery] \
+[--rate PER_SECOND] [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY] [--examples-differ]";
+
+/// What the build compiled the harness with, by the names under which cargo hands the program that
+/// it starts the same two: the tree, and the worker's program.
+const BUILT: [(&str, &str); 2] = [
+    ("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR")),
+    (
+        "CARGO_BIN_EXE_factory-runtime",
+        env!("CARGO_BIN_EXE_factory-runtime"),
+    ),
+];
+
+/// The shipped example of the tree that the harness was built in.
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/dashboard-update");
 
 /// A scenario of the workload.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -45,13 +59,15 @@ impl Scenario {
 }
 
 /// The program's options. `rate`, `seconds` and `example` stay unset where the caller gave none,
-/// so each arm's `run` takes its own defaults.
+/// so each arm's `run` takes its own defaults. `examples_differ` is the report's own: no arm's `run`
+/// is handed it, since an earlier harness's ends on a word it does not know.
 pub struct Options {
     scenario: Scenario,
     rate: Option<f64>,
     seconds: Option<u64>,
     runs: usize,
     example: Option<PathBuf>,
+    examples_differ: bool,
     base: Option<String>,
     base_run: Option<PathBuf>,
 }
@@ -63,6 +79,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         seconds: None,
         runs: rules::RUNS,
         example: None,
+        examples_differ: false,
         base: None,
         base_run: None,
     };
@@ -74,6 +91,10 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
     };
     let mut args = args.iter();
     while let Some(flag) = args.next() {
+        if flag == "--examples-differ" {
+            options.examples_differ = true;
+            continue;
+        }
         let value = args.next().ok_or_else(|| format!("{flag} takes a value"))?;
         let bad = || format!("{flag} takes a value of its form, not {value}");
         match flag.as_str() {
@@ -187,11 +208,7 @@ pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), 
 /// One run in a namespace of its own: its line of JSON on the output and status 0, or its
 /// fault and status 1.
 fn run(options: &Options) -> ExitCode {
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = options
-        .example
-        .clone()
-        .unwrap_or_else(|| tree.join("examples/dashboard-update"));
+    let example = options.example.clone().unwrap_or(SHIPPED.into());
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -253,10 +270,9 @@ impl Arm {
     }
 }
 
-/// Runs the arm's program `run` once with the caller's options, and reads its line, the last
-/// line of its output, held to [`rules::whole`] beside the command's first line, `first`, or why
-/// it gave none.
-fn run_arm(program: &Path, options: &Options, first: Option<&Value>) -> Result<Value, String> {
+/// Runs the arm's program `run` once with the caller's options, and reads the last line of its
+/// output as JSON, or gives why there is none.
+fn run_arm(program: &Path, options: &Options) -> Result<Value, String> {
     let mut command = Command::new(program);
     command.args(["run", "--scenario", options.scenario.name()]);
     if let Some(rate) = options.rate {
@@ -282,19 +298,43 @@ fn run_arm(program: &Path, options: &Options, first: Option<&Value>) -> Result<V
         .rev()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
-    let none = |why: String| format!("its last line is no line of a run: {why}");
-    let line = serde_json::from_str(last).map_err(|e| none(e.to_string()))?;
-    rules::whole(&line, first).map_err(none)?;
-    Ok(line)
+    serde_json::from_str(last).map_err(|e| no_line(e.to_string()))
+}
+
+/// That a run's last line is no line of a run, for the reason `why`.
+fn no_line(why: String) -> String {
+    format!("its last line is no line of a run: {why}")
+}
+
+/// Refuses a harness that runs in another tree than the one it was built in, or with another
+/// worker's program: `run` holds what cargo names at the run for each of [`BUILT`], and one that it
+/// does not name is the build's. Two names of one directory or file are one place.
+fn built_here(run: &[Option<OsString>; 2]) -> Result<(), String> {
+    let place = |path: &Path| std::fs::metadata(path).map(|at| (at.dev(), at.ino())).ok();
+    for ((name, built), run) in BUILT.iter().zip(run) {
+        let Some(run) = run.as_deref().map(Path::new) else {
+            continue;
+        };
+        let built = Path::new(built);
+        if run != built && (place(run).is_none() || place(run) != place(built)) {
+            return Err(format!(
+                "the harness was built with {name} at {} and runs with it at {}; build it anew in \
+                 the tree it runs in, behind a `cargo clean` there; no run is started",
+                built.display(),
+                run.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Prints the report of the program's own runs, or the comparison where a base arm is given;
-/// behind a run with no line, or arms whose workloads differ, it prints why and no figure, and
-/// ends the command above status 0.
+/// where [`reported`] gives none, it prints why and no figure, and ends the command above status 0.
 fn report(options: &Options) -> ExitCode {
+    let run = BUILT.map(|(name, _)| std::env::var_os(name));
     let reported = std::env::current_exe()
         .map_err(|e| format!("the program's own path does not read: {e}"))
-        .and_then(|head| reported(&head, options));
+        .and_then(|head| reported(&head, &run, options));
     match reported {
         Ok(text) => {
             print!("{text}");
@@ -308,12 +348,32 @@ fn report(options: &Options) -> ExitCode {
 }
 
 /// Runs the runs one by one on the one stack, the head arm's by the program `head`, and gives
-/// the report's text, or the comparison's where a base arm is given. A run with no line leaves
-/// no text, and so do two arms whose workloads differ.
-pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
+/// the report's text, or the comparison's where a base arm is given. A harness that
+/// [`built_here`] refuses starts no run. A run with no line leaves no text, and so do two arms whose
+/// workloads differ, an arm whose runs ran on two examples, and two arms that ran on two unless the
+/// options say that they differ; no run starts behind the line that shows it. A line is held to the
+/// first by what names its workload ahead of anything else it holds, which is that workload's to
+/// say, and by its example ahead of its counts and figures. The report says whether the arms ran the
+/// tree's own example, whose digest is read ahead of the first run where the options name another
+/// directory.
+pub fn reported(
+    head: &Path,
+    run: &[Option<OsString>; 2],
+    options: &Options,
+) -> Result<String, String> {
+    built_here(run)?;
     let arms = 1 + usize::from(options.base_run.is_some());
     let of = (options.runs.checked_mul(arms))
         .ok_or_else(|| format!("{} runs an arm are past the command's count", options.runs))?;
+    // With no `--example` each arm runs the shipped example of its own tree. A caller's is a copy of
+    // the shipped one only by its digest.
+    let shipped = match &options.example {
+        Some(_) => Some(
+            drive::example_digest(Path::new(SHIPPED))
+                .map_err(|e| format!("the shipped example was not read: {e}; no run is started"))?,
+        ),
+        None => None,
+    };
     let mut lines: Vec<(Arm, Value)> = Vec::new();
     for at in 0..of {
         // The arm that goes first changes from pair to pair.
@@ -324,31 +384,53 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
         let (number, name) = (at + 1, arm.name());
         eprintln!("workload: run {number} of {of}, {name}");
         let first = lines.first().map(|(_, line)| line);
-        let line = run_arm(program, options, first).map_err(|why| {
+        let none = |why: String| {
             format!("run {number} of {of} ({name}) gave no line: {why}; no figure is printed")
-        })?;
-        let differs = first.is_some_and(|first| !comparable(&line, first));
-        lines.push((arm, line));
-        if differs {
-            break;
+        };
+        let line = run_arm(program, options).map_err(none)?;
+        rules::named(&line).map_err(|why| none(no_line(why)))?;
+        if let Some(first) = first.filter(|first| !rules::one_workload(&line, first)) {
+            return Err(workloads_differ(arm, &line, first));
         }
+        let example = rules::example(&line).map_err(|why| none(no_line(why)))?;
+        // Every run copies the one directory that `--example` names, so there two digests are its
+        // change under the command; with none they are the trees' own.
+        let changed = |earlier: usize, read: &str| {
+            let dir = options.example.as_ref()?.display();
+            Some(format!(
+                "the example's directory {dir} changed under the command: run {} read {read}, run \
+                 {number} read {example}; no figure is printed; leave the directory as it is while \
+                 the command runs",
+                earlier + 1
+            ))
+        };
+        let of_arm = lines.iter().position(|(of, _)| *of == arm);
+        let earlier = of_arm.map(|at| (at, digest(&lines[at].1)));
+        if let Some((at, earlier)) = earlier.filter(|(_, earlier)| *earlier != example) {
+            return Err(changed(at, earlier).unwrap_or_else(|| {
+                format!(
+                    "the runs of one arm ran on two examples ({name}: {earlier}, then {example}); \
+                     no figure is printed"
+                )
+            }));
+        }
+        // The first line is the head's, and each arm's own digests are equal by here.
+        let head = first.map(digest).filter(|head| *head != example);
+        if let Some(head) = head.filter(|_| !options.examples_differ) {
+            return Err(changed(0, head).unwrap_or_else(|| {
+                format!(
+                    "the arms ran two examples (head: {head}, base: {example}); no figure is \
+                     compared; --examples-differ compares them"
+                )
+            }));
+        }
+        rules::whole(&line, first).map_err(|why| none(no_line(why)))?;
+        if let Some(first) = first.filter(|first| !comparable(&line, first)) {
+            return Err(workloads_differ(arm, &line, first));
+        }
+        lines.push((arm, line));
     }
     let first = &lines[0].1;
-    if let Some((arm, differs)) = lines.iter().find(|(_, line)| !comparable(line, first)) {
-        return Err(format!(
-            "the arms' workloads differ ({} runs {} {} with {} and starts {} updates, against {} {} \
-             with {} and {}); no figure is compared",
-            arm.name(),
-            differs["workload"],
-            differs["scenario"],
-            differs["parameters"],
-            differs["counts"]["started"],
-            first["workload"],
-            first["scenario"],
-            first["parameters"],
-            first["counts"]["started"]
-        ));
-    }
     let mut text = format!(
         "The workload {}, scenario {}, parameters {}.\n",
         first["workload"].as_str().unwrap_or(""),
@@ -356,6 +438,31 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
         first["parameters"]
     );
     let _ = writeln!(text, "{}, on {}.", commits(options), host());
+    let base = lines.iter().find(|(arm, _)| *arm == Arm::Base);
+    // The shipped example's digest where a run ran on another, which only `--example` can name.
+    let other = shipped.filter(|shipped| lines.iter().any(|(_, line)| digest(line) != shipped));
+    let head = digest(first);
+    let whose = match &other {
+        None => "the tree's examples/dashboard-update.".to_owned(),
+        Some(tree) => format!(
+            "a directory of the caller's; the tree's examples/dashboard-update reads {tree}."
+        ),
+    };
+    let _ = match base.map(|(_, line)| digest(line)) {
+        None => writeln!(text, "The example's digest is {head}, {whose}"),
+        Some(base) if base == head => {
+            writeln!(text, "The example's digest is {head} in both arms, {whose}")
+        }
+        Some(base) => {
+            let reads = |tree| format!(" The tree's examples/dashboard-update reads {tree}.");
+            let reads = other.as_ref().map(reads).unwrap_or_default();
+            writeln!(
+                text,
+                "By --examples-differ, the arms ran two examples: the head's digest is {head}, the \
+                 base's {base}.{reads}"
+            )
+        }
+    };
     let arms = match options.base {
         Some(_) => {
             let _ = writeln!(
@@ -381,14 +488,39 @@ pub fn reported(head: &Path, options: &Options) -> Result<String, String> {
         }
     };
     text.push('\n');
-    table(&mut text, &arms, &lines);
+    table(&mut text, &arms, &lines, other.is_none());
     Ok(text)
+}
+
+/// The digest that the line `line` states of its run's example, held to its form already.
+fn digest(line: &Value) -> &str {
+    line["example"].as_str().unwrap_or("")
+}
+
+/// The refusal of the line `line` of the arm `arm` whose workload, or whose count of started
+/// updates, is not the command's first line's, `first`.
+fn workloads_differ(arm: Arm, line: &Value, first: &Value) -> String {
+    format!(
+        "the arms' workloads differ ({} runs {} {} with {} and starts {} updates, against {} {} \
+         with {} and {}); no figure is compared",
+        arm.name(),
+        line["workload"],
+        line["scenario"],
+        line["parameters"],
+        line["counts"]["started"],
+        first["workload"],
+        first["scenario"],
+        first["parameters"],
+        first["counts"]["started"]
+    )
 }
 
 /// Writes each count and figure of the lines with its least, median and greatest for each arm,
 /// over the arm's runs that hold it and with their count where a run holds none, and, behind two
-/// arms, its reading; a name that [`rules::names`] does not hold is no figure of the harness.
-fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
+/// arms, its reading; a name that [`rules::names`] does not hold is no figure of the harness. The
+/// figures of [`rules::HELD_TO_SHIPPED`] are judged only where `shipped` says that each arm ran the
+/// shipped example.
+fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)], shipped: bool) {
     let cell = |text: String| format!("  {text:>30}");
     let heads: Vec<String> = arms
         .iter()
@@ -396,7 +528,7 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
         .collect();
     let compared = arms.len() > 1;
     let reading = if compared { "  reading" } else { "" };
-    let _ = writeln!(text, "{:<34}{}{reading}", "figure", heads.join(""));
+    let _ = writeln!(text, "{:<37}{}{reading}", "figure", heads.join(""));
     let (first, known) = (&lines[0].1, rules::names());
     for section in ["counts", "figures"] {
         let Some(held) = first[section].as_object() else {
@@ -426,7 +558,8 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
                     }
                 })
                 .collect();
-            let reading = match (compared, worse(name)) {
+            let held_back = !shipped && rules::HELD_TO_SHIPPED.contains(&name.as_str());
+            let reading = match (compared, worse(name).filter(|_| !held_back)) {
                 (false, _) => String::new(),
                 (true, None) if known.iter().any(|(known, _)| known == name) => {
                     "  not judged".into()
@@ -453,7 +586,7 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
                     format!("  {}{why}", reading.name())
                 }
             };
-            let _ = writeln!(text, "{name:<34}{}{reading}", cells.join(""));
+            let _ = writeln!(text, "{name:<37}{}{reading}", cells.join(""));
         }
     }
 }

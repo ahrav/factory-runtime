@@ -2,7 +2,7 @@
 //! into a task of its own, and none lets an answer meet a timer that fired, so they pass a driver
 //! that keeps one answer of a task, one that hands a task's answers to the record ahead of its
 //! timers or with the time of an earlier task, and one that starts again what it started or
-//! cancels what the record no longer names. Each case here withholds or stops the worker, so that
+//! cancels a timer that the record no longer names. Each case here withholds or stops the worker, so that
 //! the server holds several events for the next task.
 
 use super::*;

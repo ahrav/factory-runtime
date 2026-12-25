@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Cleaned, Keep};
-pub use start::{last_start, start, BrokenPipe, Start};
+pub use start::{last_start, start, starts, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);
 const PROBE: Duration = Duration::from_secs(45);
@@ -23,6 +23,9 @@ const MAX_DOCUMENT: u64 = 64 * 1024;
 const MAX_CLOCKS: usize = 256;
 // A reason holds a check's last lines and stays far below a record's bound.
 const MAX_REASON: usize = 2048;
+/// The tries of one release that may end their caller before the release waits like one that failed,
+/// and gives way to a newer one that fits.
+pub const INTERRUPTED_TRIES: u32 = 3;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -963,11 +966,24 @@ fn exercise(
 /// One serialized pass. Publications use a different lock so the current
 /// activation can finish while newer generations arrive.
 pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<Observation> {
+    reconcile_within(root, verify, key, "", |_| true)
+}
+
+/// `reconcile_within` exercises and activates a release only if `may(release.generation)` returns true. The count of
+/// failed attempts begins anew behind `since`, the time at which the caller last changed what a release has to pass.
+pub fn reconcile_within(
+    root: &Path,
+    verify: &Path,
+    key: &Subscription,
+    since: &str,
+    may: impl Fn(u64) -> bool,
+) -> io::Result<Observation> {
     validate_worker(root, verify)?;
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
     let path = dir.join("selection.json");
     let mut local = selection(&dir)?;
+    local.failure = local.failure.filter(|f| f.at.as_str() >= since);
     let target = reconcile_target(root, &dir, key, &local)?;
     let mut resumed = local.active != local.exercised;
     let mut release = if resumed {
@@ -988,10 +1004,21 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         "selection and target do not agree",
     )?;
     let policy = policy(&dir)?;
-    if resumed && !release.compatible(key, &policy)? {
-        // Policy changed while the exercise was interrupted. Roll back before
-        // trying its successor.
-        local.fail(release.generation, "the policy changed during its exercise");
+    let interrupted = local.failure.as_ref().is_some_and(|f| {
+        f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
+    });
+    let spent = resumed
+        && release.generation < target.release.generation
+        && target.incompatible != Some(target.release.generation)
+        && may(target.release.generation)
+        && (interrupted || !may(release.generation));
+    let forbidden = resumed && !release.compatible(key, &policy)?;
+    if forbidden || spent {
+        // Policy changed while the exercise was interrupted, or the exercise has ended its caller
+        // that often while a newer release fits. Roll back before trying its successor.
+        if forbidden {
+            local.fail(release.generation, "the policy changed during its exercise");
+        }
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
         save(&path, &local)?;
@@ -1004,9 +1031,12 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         }
         release.validate(key, &policy)?;
     }
+    let settled = local.exercised.as_ref() == Some(&release);
+    if !settled && !may(release.generation) {
+        return report(key, &policy, &target, &local);
+    }
 
     let cache = root.join("releases");
-    let settled = local.exercised.as_ref() == Some(&release);
     // An idle pass comes every scan for each subscription. Each pin hashes the tree
     // ahead of a job, so the idle pass looks only for its presence.
     if settled && cache.join(&release.digest).is_dir() {

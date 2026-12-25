@@ -6,11 +6,11 @@
 use std::time::{Duration, SystemTime};
 
 use factory_runtime::update::Outcome;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The workload's identifier, carried by every run's line. Change it where the workload that
-/// `docs/PERFORMANCE.md` defines changes; it covers no script of the example.
-pub const WORKLOAD: &str = "dashboard-update-2";
+/// `docs/PERFORMANCE.md` defines changes; the example's own bytes are told by the digest beside it.
+pub const WORKLOAD: &str = "dashboard-update-3";
 
 /// The reference workload (working values): the arrival rate a second and the arrival window.
 pub const LOAD_RATE: f64 = 1.0;
@@ -178,7 +178,7 @@ const COUNTS: [&str; 4] = ["started", "completed", "failed", "timed_out"];
 
 /// Every count and figure a run's line can hold, in the report's order, each with the side a
 /// comparison judges the worse; the counts and the groups' CPU time over the arrivals are
-/// printed and judged by none.
+/// printed and judged by none, and those of [`HELD_TO_SHIPPED`] by none over a caller's example.
 pub fn names() -> Vec<(String, Option<Worse>)> {
     let counts = COUNTS.into_iter().chain(["open_at_kill"]);
     let mut names: Vec<(String, Option<Worse>)> =
@@ -196,7 +196,15 @@ pub fn names() -> Vec<(String, Option<Worse>)> {
     }
     for group in GROUPS {
         names.push((format!("{group}_cpu_ms"), None));
-        for reading in ["cpu_per_completion_ms", "idle_cpu_s", "peak_mib"] {
+        // The worker's time stands with its two parts beside it.
+        let parts: &[&str] = match group {
+            "worker" => &["worker", "worker_own", "worker_commands"],
+            _ => &[group],
+        };
+        for of in parts {
+            names.push((format!("{of}_cpu_per_completion_ms"), Some(Worse::Greater)));
+        }
+        for reading in ["idle_cpu_s", "peak_mib"] {
             names.push((format!("{group}_{reading}"), Some(Worse::Greater)));
         }
     }
@@ -212,23 +220,40 @@ pub fn worse(name: &str) -> Option<Worse> {
         .and_then(|(_, side)| side)
 }
 
-/// Holds `line` to the form of a run's line, or says where it leaves it: the workload's
-/// identifier and the scenario are text and the parameters an object; each count is a whole number
-/// of 0 or more, the four that every line holds among them; each figure is empty or a number of 0
-/// or more, finite as every number the parser takes; and the counts and the figures have the
-/// names of the command's first line, `first`, so every run holds each row's name, with a value or
-/// an empty one.
-pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
+/// The object `key` of a run's line, or that it holds none.
+fn object<'a>(line: &'a Value, key: &str) -> Result<&'a Map<String, Value>, String> {
+    let held = line[key].as_object();
+    held.ok_or_else(|| format!("its {key} are no object"))
+}
+
+/// Holds what `line` names its run's workload by to its form, or says where it leaves it: the
+/// workload's identifier and the scenario are text and the parameters an object. What else a line
+/// holds is its identifier's to say, so it is read behind [`one_workload`].
+pub fn named(line: &Value) -> Result<(), String> {
     for key in ["workload", "scenario"] {
         if !line[key].is_string() {
             return Err(format!("its {key} is no text"));
         }
     }
-    let object = |key: &str| {
-        let held = line[key].as_object();
-        held.ok_or_else(|| format!("its {key} are no object"))
-    };
-    object("parameters")?;
+    object(line, "parameters").map(drop)
+}
+
+/// The digest of the example that the run of `line` ran on, or that it states none: 64 lower-case
+/// hex digits.
+pub fn example(line: &Value) -> Result<&str, String> {
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    let digest = line["example"].as_str();
+    let digest = digest.filter(|text| text.len() == 64 && text.bytes().all(hex));
+    digest.ok_or_else(|| "it states no digest of its example".into())
+}
+
+/// Holds the counts and the figures of `line` to the form of a run's line, or says where they leave
+/// it: each count is a whole number of 0 or more, the four that every line holds among them; each
+/// figure is empty or a number of 0 or more, finite as every number the parser takes; and the
+/// counts and the figures have the names of the command's first line, `first`, so every run holds
+/// each row's name, with a value or an empty one.
+pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
+    let object = |key: &str| object(line, key);
     let (counts, figures) = (object("counts")?, object("figures")?);
     if let Some(name) = COUNTS.iter().find(|name| !counts.contains_key(**name)) {
         return Err(format!("it lacks the count {name}"));
@@ -261,16 +286,25 @@ pub fn whole(line: &Value, first: Option<&Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether two runs' lines may be compared: each holds its workload's identifier, its scenario, its
-/// parameters and its count of started updates, and the four are equal. Two revisions whose rules
-/// of the schedule differ can start another count at one rate, which the other three do not tell.
+/// Whether two runs' lines both hold a value at each place of `places`, the same in both.
+fn equal(one: &Value, other: &Value, places: &[&str]) -> bool {
+    (places.iter()).all(|at| match (one.pointer(at), other.pointer(at)) {
+        (Some(one), Some(other)) => !one.is_null() && one == other,
+        _ => false,
+    })
+}
+
+/// Whether two runs' lines name one workload: each holds its identifier, its scenario and its
+/// parameters, and the three are equal.
+pub fn one_workload(one: &Value, other: &Value) -> bool {
+    equal(one, other, &["/workload", "/scenario", "/parameters"])
+}
+
+/// Whether two runs' lines may be compared: they name one workload, by [`one_workload`], and hold
+/// one count of started updates. Two revisions whose rules of the schedule differ can start another
+/// count at one rate, which the workload's three names do not tell.
 pub fn comparable(one: &Value, other: &Value) -> bool {
-    ["/workload", "/scenario", "/parameters", "/counts/started"]
-        .iter()
-        .all(|at| match (one.pointer(at), other.pointer(at)) {
-            (Some(one), Some(other)) => !one.is_null() && one == other,
-            _ => false,
-        })
+    one_workload(one, other) && equal(one, other, &["/counts/started"])
 }
 
 /// The reading of one judged figure of a comparison.
@@ -326,6 +360,14 @@ pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> R
         _ => Reading::Inconclusive,
     }
 }
+
+/// The figures that a comparison judges only where each arm ran the shipped example. The kernel puts
+/// the time of a child whose parent ignores the signal of its end into no record, so both read low
+/// over a caller's applier or verifier that starts its programs so; the shipped scripts start none so.
+pub const HELD_TO_SHIPPED: [&str; 2] = [
+    "worker_cpu_per_completion_ms",
+    "worker_commands_cpu_per_completion_ms",
+];
 
 /// The figures that read `inconclusive` where [`open_differs`]: a latest result among more
 /// updates open at the kill comes later by a recovery no slower.

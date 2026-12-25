@@ -40,9 +40,10 @@ pub struct Times {
     pub replied: Option<SystemTime>,
 }
 
-/// One update of a run: its id, its result file, its target file, the line its change adds, its
-/// request's deadline, its times, and the moment its result appeared at its name, which the
-/// runtime links into place: the file's change time, read behind the run's wait.
+/// One update of a run: its id, its result file and its target file, each by the path that
+/// [`in_place`] reads, the line its change adds, its request's deadline, its times, and the moment
+/// its result appeared at its name, which the runtime links into place: the file's change time,
+/// read behind the run's wait.
 #[derive(Clone, Debug)]
 pub struct Update {
     pub id: String,
@@ -89,15 +90,22 @@ impl Kind {
     }
 }
 
-/// A run as the driver saw it. `figures` holds those the driver read itself: in `load` each
+/// A run as the driver saw it. `example` is the digest of the copy of the example that its worker
+/// ran on, by `drive::example_digest`. `figures` holds those the driver read itself: in `load` each
 /// group's CPU time from 50 ms ahead of the first arrival to the run's sight of the last result,
-/// `<group>_cpu_ms`, which the line divides by the completed updates, and its peak memory.
+/// `<group>_cpu_ms`, which the line divides by the completed updates, and its peak memory; and
+/// [`WORKER_OWN_CPU_MS`], which the line states for each completed update alone.
 pub struct Run {
+    pub example: String,
     pub parameters: Value,
     pub kind: Kind,
     pub updates: Vec<Update>,
     pub figures: Map<String, Value>,
 }
+
+/// The name under which `load` hands the line the part of `worker_cpu_ms` that the worker process
+/// itself took; the rest is its commands'.
+pub const WORKER_OWN_CPU_MS: &str = "worker_own_cpu_ms";
 
 /// An update's times as the line reads them, its reply recorded, with its result's appearance.
 struct Read<'a> {
@@ -118,6 +126,29 @@ pub fn plain(path: &Path) -> io::Result<fs::Metadata> {
     }
 }
 
+/// Holds the directory `dir` of an update's files to the place that the run named. A run names its
+/// own directory as it resolved at its making, and each directory below it is new behind that, so
+/// where `dir` resolves to another place now, a link took the place of one of them: an error that
+/// names it and that place.
+pub fn unmoved(dir: &Path) -> io::Result<()> {
+    let now = fs::canonicalize(dir)?;
+    if now != dir {
+        let (dir, now) = (dir.display(), now.display());
+        return Err(io::Error::other(format!(
+            "its directory {dir} resolves to {now}"
+        )));
+    }
+    Ok(())
+}
+
+/// The metadata of the file of an update at `path`, by [`plain`], in the directory that the run
+/// named, by [`unmoved`]: an error where a link took that directory's place, also where the file it
+/// leads to is a regular one.
+pub fn in_place(path: &Path) -> io::Result<fs::Metadata> {
+    unmoved(path.parent().unwrap_or(path))?;
+    plain(path)
+}
+
 /// The fault of an update whose history gives no times, by `drive::times`.
 pub fn untimed(id: &str) -> Fault {
     Fault(format!(
@@ -127,9 +158,9 @@ pub fn untimed(id: &str) -> Fault {
 }
 
 /// How each update ended, by the files, each read only where the entry at its name is itself a
-/// regular file: every update started has its one result, naming its request, and every
-/// `completed` one has its line exactly once in its target. A failed or timed-out update's target
-/// is asked nothing.
+/// regular file in the directory that the run named, by [`in_place`]: every update started has its
+/// one result, naming its request, and every `completed` one has its line exactly once in its
+/// target. A failed or timed-out update's target is asked nothing.
 pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
     updates
         .iter()
@@ -137,7 +168,7 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
             let fault = |what: String| Fault(format!("update {}: {what}", update.id));
             let path = &update.result;
             let unread = |e: String| fault(format!("its result does not read: {e}"));
-            plain(path).map_err(|e| match e.kind() {
+            in_place(path).map_err(|e| match e.kind() {
                 io::ErrorKind::NotFound => fault("no result".into()),
                 _ => unread(e.to_string()),
             })?;
@@ -146,13 +177,17 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
                 return Err(fault(format!("its result names {}", result.id)));
             }
             if result.outcome == Outcome::Completed {
-                let text = plain(&update.target)
+                let path = update.target.display();
+                let text = in_place(&update.target)
                     .and_then(|_| fs::read_to_string(&update.target))
-                    .map_err(|e| fault(format!("its target does not read: {e}")))?;
+                    .map_err(|e| fault(format!("its target does not read at {path}: {e}")))?;
                 let held = text.lines().filter(|line| *line == update.line).count();
                 if held != 1 {
                     return Err(fault(format!(
-                        "completed with its line {held} times in its target, where once is due"
+                        "completed with the line `{}` {held} times in {path}, where once is due; \
+                         the harness lays that file and reads there the line that the example's \
+                         applier adds",
+                        update.line
                     )));
                 }
             }
@@ -279,14 +314,16 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 }
             }
             figures.insert("verified_per_second".into(), verified(window)?);
-            for group in GROUPS {
-                let cpu = run
-                    .figures
-                    .get(&format!("{group}_cpu_ms"))
-                    .and_then(Value::as_f64);
+            let cpu = |name: &str| run.figures.get(name).and_then(Value::as_f64);
+            let own = cpu(WORKER_OWN_CPU_MS);
+            let commands = cpu("worker_cpu_ms").zip(own).map(|(all, own)| all - own);
+            figures.remove(WORKER_OWN_CPU_MS);
+            let groups = GROUPS.map(|group| (group, cpu(&format!("{group}_cpu_ms"))));
+            let parts = [("worker_own", own), ("worker_commands", commands)];
+            for (of, cpu) in groups.into_iter().chain(parts) {
                 if let Some(cpu) = cpu {
                     let each = (completed > 0).then(|| cpu / completed as f64);
-                    figures.insert(format!("{group}_cpu_per_completion_ms"), json!(each));
+                    figures.insert(format!("{of}_cpu_per_completion_ms"), json!(each));
                 }
             }
         }
@@ -336,6 +373,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
         "workload": WORKLOAD,
         "scenario": run.kind.name(),
         "parameters": run.parameters,
+        "example": run.example,
         "counts": counts,
         "figures": figures,
     });

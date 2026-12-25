@@ -1,0 +1,315 @@
+//! What this host saw of a release on trial. The host's report carries it, and the publisher moves the
+//! release on by it. A quiet host is no evidence, so each word counts ordinary uses that ended well.
+
+use crate::files::At;
+use crate::head::Staged;
+use crate::host::{systemctl, Config, Join, Top, HOST};
+use crate::lay;
+use crate::pass::{base_in, bases, earlier, key_of, observed, older, part_of, State, STEP};
+use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
+use factory_runtime::update::rfc3339;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+/// A new program of the store that has entered no release proves itself by this time alone.
+const PROVEN: Duration = Duration::from_secs(2 * 3600);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase", from = "String")]
+pub enum Verdict {
+    Waits,
+    Failed,
+    Passed,
+}
+
+impl From<String> for Verdict {
+    fn from(word: String) -> Verdict {
+        match word.as_str() {
+            "failed" => Verdict::Failed,
+            "passed" => Verdict::Passed,
+            _ => Verdict::Waits,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Trial {
+    pub kit: String,
+    pub release: u64,
+    pub verdict: Verdict,
+    pub why: String,
+    /// The time of this word.
+    #[serde(default)]
+    at: String,
+    /// The time since which the release is in use here.
+    #[serde(default)]
+    since: Option<String>,
+    /// The starts that ended, or the passes of the store's new program.
+    #[serde(default)]
+    ended: BTreeSet<String>,
+    /// The new program of the store has entered a release.
+    #[serde(default)]
+    entered: bool,
+}
+
+/// Why a release has not passed: it waits, or it failed.
+type Short = (Verdict, String);
+
+fn waits(why: impl Into<String>) -> Short {
+    (Verdict::Waits, why.into())
+}
+
+fn failed(why: impl Into<String>) -> Short {
+    (Verdict::Failed, why.into())
+}
+
+/// The end of a pass, from which it looks at each release on trial.
+pub struct Look<'a> {
+    pub top: &'a Top,
+    pub config: &'a Config,
+    pub state: &'a State,
+    /// The program of the store that runs this pass.
+    pub me: Option<&'a String>,
+}
+
+impl Look<'_> {
+    /// The word of this pass on STAGED. One failure is the last word on a release.
+    pub fn at(&self, join: &Join, staged: &Staged) -> Trial {
+        let release = staged.release.generation;
+        let earlier = self.state.trials.get(&part_of(join));
+        // A failure under an earlier form of the join is no word on the release.
+        let earlier = earlier.filter(|trial| {
+            let stale = trial.verdict == Verdict::Failed && trial.at < join.since;
+            trial.release == release && !stale
+        });
+        let earlier = earlier.cloned();
+        let mut trial = earlier.unwrap_or_else(|| Trial {
+            kit: join.kit.clone(),
+            release,
+            verdict: Verdict::Waits,
+            why: String::new(),
+            at: String::new(),
+            since: None,
+            ended: BTreeSet::new(),
+            entered: false,
+        });
+        if trial.verdict != Verdict::Failed {
+            let word = match self.in_use(join, release) {
+                Ok((generation, digest)) => {
+                    self.used(join, staged, generation, &digest, &mut trial)
+                }
+                // The time and the uses without a fault begin anew behind this.
+                Err(short) => {
+                    (trial.since, trial.ended) = (None, BTreeSet::new());
+                    Err(short)
+                }
+            };
+            let (verdict, why) = word.map_or_else(|short| short, |why| (Verdict::Passed, why));
+            trial.verdict = verdict;
+            trial.at = rfc3339(SystemTime::now());
+            trial.why = why.replace('\n', " | ").chars().take(500).collect();
+        }
+        trial
+    }
+
+    /// The generation and the digest of RELEASE as the campaign runs it with no fault.
+    fn in_use(&self, join: &Join, release: u64) -> Result<(u64, String), Short> {
+        let (part, key) = (part_of(join), key_of(join));
+        let bases = bases(self.top, &key).map_err(waits)?;
+        let mine = |generation: u64| base_in(&bases, generation) == release;
+        let seen = observed(self.top, &key).map_err(waits)?;
+        let Some(seen) = seen.filter(|seen| seen.desired / STEP == release) else {
+            let fault = self.state.faults.get(&format!("channel for {part}"));
+            let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
+            return Err(waits(why.map_or("it has not arrived", String::as_str)));
+        };
+        if !mine(seen.desired) {
+            return Err(waits(format!(
+                "the campaign runs its own revision of release {}",
+                base_in(&bases, seen.desired)
+            )));
+        }
+        if let Some(misfit) = seen.misfit {
+            return Err(failed(misfit));
+        }
+        if let Some(failure) = seen
+            .failure
+            .filter(|f| mine(f.generation) && f.at >= join.since)
+        {
+            if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
+                // Its last words name the check and its error.
+                let long = failure.why.chars().count().saturating_sub(400);
+                return Err(failed(failure.why.chars().skip(long).collect::<String>()));
+            }
+        }
+        let held = lay::record(self.top, join)
+            .map_err(waits)?
+            .unwrap_or_default();
+        if let Some(refusal) = held
+            .refusal
+            .filter(|r| mine(r.generation) && r.at >= join.since)
+        {
+            return Err(match refusal.waits || refusal.both {
+                true => waits(format!("its files wait: {}", refusal.why)),
+                false => failed(format!("its files were not laid: {}", refusal.why)),
+            });
+        }
+        // The store judges the faults of its own program by itself.
+        let fault = self.state.faults.get(&part);
+        if let Some((at, why)) = fault.filter(|_| join.campaign != HOST) {
+            return Err(waits(format!("a fault since {at}: {why}")));
+        }
+        match (
+            seen.exercised.filter(|generation| mine(*generation)),
+            seen.exercised_digest,
+        ) {
+            // A pass that ended ahead of the lay leaves the files of the release before.
+            (Some(_), Some(digest)) if join.tree.is_some() && held.digest != digest => {
+                Err(waits("its files are not laid"))
+            }
+            (Some(generation), Some(digest)) => Ok((generation, digest)),
+            _ => Err(waits("its checks have not ended")),
+        }
+    }
+
+    /// Whether enough ordinary uses ended well since the release came into use, in words.
+    fn used(
+        &self,
+        join: &Join,
+        staged: &Staged,
+        generation: u64,
+        digest: &str,
+        trial: &mut Trial,
+    ) -> Result<String, Short> {
+        let since = trial
+            .since
+            .get_or_insert_with(|| rfc3339(SystemTime::now()))
+            .clone();
+        let mut what = "uses";
+        let count = if join.campaign == HOST {
+            what = "passes";
+            self.passes(digest, &since, staged.uses, trial)?
+        } else if join.used.is_some() {
+            let store = self.top.store(&join.campaign, &join.kit);
+            let tree = store.join("releases").join(digest);
+            let said = lay::used(self.top, join, &tree, generation, &since).map_err(waits)?;
+            let said = said.map_err(failed)?;
+            let last = said.lines().last().unwrap_or_default();
+            (last.trim().parse()).map_err(|_| waits(format!("`used` printed no count: {last}")))?
+        } else if join.tree.is_some() {
+            return rested(&since, staged.rest);
+        } else {
+            trial
+                .ended
+                .extend(self.ends(join, &since, generation / STEP)?);
+            trial.ended.len() as u64
+        };
+        let uses = staged.uses;
+        while trial.ended.len() as u64 > uses {
+            trial.ended.pop_first();
+        }
+        let said = format!("{} of {uses} {what} since {since}", count.min(uses));
+        if count < uses {
+            return Err(waits(said));
+        }
+        Ok(said)
+    }
+
+    /// The passes that the new program of the store ended well. It has to enter a release in one of them, or to run
+    /// for two hours.
+    fn passes(
+        &self,
+        digest: &str,
+        since: &String,
+        uses: u64,
+        trial: &mut Trial,
+    ) -> Result<u64, Short> {
+        if earlier(self.top, digest) {
+            return Err(waits(
+                "this host runs the program that its setup laid, a later build than this release",
+            ));
+        }
+        if self.state.failed.contains_key(digest) {
+            return Err(failed(
+                "its first pass failed, and the program before it runs again",
+            ));
+        }
+        // It can be the cause of any fault that began under it.
+        let new = self.state.faults.iter().find(|(_, (at, _))| at >= since);
+        if let Some((part, (at, why))) = new {
+            return Err(waits(format!("a fault since {at} in {part}: {why}")));
+        }
+        if self.me.is_some_and(|me| me == digest) {
+            trial.ended.insert(rfc3339(SystemTime::now()));
+            trial.entered |= self.state.entered;
+        }
+        let count = trial.ended.len() as u64;
+        if count >= uses && !trial.entered && !older(since, PROVEN) {
+            return Err(waits(format!(
+                "it has entered no release since {since}, and two hours without one count too"
+            )));
+        }
+        Ok(count)
+    }
+
+    /// The starts from RELEASE that ended. The login keeps the end of a unit's last start alone, so of each unit that
+    /// one counts, and it has to end well. A program that a launcher started leaves no word on how it ended.
+    fn ends(&self, join: &Join, since: &str, release: u64) -> Result<Vec<String>, Short> {
+        let store = self.top.store(&join.campaign, &join.kit);
+        let starts = deployment::starts(&store, &key_of(join)).at("uses.jsonl");
+        let mut starts = starts.map_err(waits)?;
+        starts.retain(|start| start.at.as_str() >= since);
+        if let Some(why) = starts.iter().find_map(|start| start.fallback.as_ref()) {
+            return Err(failed(format!(
+                "a start took the campaign's own program: {why}"
+            )));
+        }
+        starts.retain(|start| {
+            start
+                .generation
+                .is_some_and(|generation| generation / STEP == release)
+                && !Path::new(&format!("/proc/{}", start.pid)).exists()
+        });
+        let mut last = BTreeMap::new();
+        for unit in join.units.keys().filter(|_| self.config.units) {
+            let said = systemctl(&["show", "-p", "ExecMainPID", "-p", "Result", unit]);
+            let said = said.map_err(waits)?;
+            let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
+            let result = value("Result=").unwrap_or_default().to_owned();
+            last.insert(
+                value("ExecMainPID=").unwrap_or_default().to_owned(),
+                (unit, result),
+            );
+        }
+        let mut ended = Vec::new();
+        for start in starts {
+            match last.get(&start.pid.to_string()) {
+                Some((unit, result)) if result != "success" => {
+                    return Err(failed(format!("{unit} ended with the result {result}")))
+                }
+                None if join.units.values().any(|program| *program == start.program) => {}
+                _ => ended.push(format!("{} {}", start.at, start.pid)),
+            }
+        }
+        Ok(ended)
+    }
+}
+
+/// The word on a join that lays files and counts no use of them: they stood for the time that the publisher named, and
+/// nothing says that anyone read them.
+fn rested(since: &str, rest: Option<u64>) -> Result<String, Short> {
+    let Some(minutes) = rest else {
+        return Err(waits(
+            "its join names no program `used` that counts the jobs on it, and its publisher named no --rest",
+        ));
+    };
+    let said = format!(
+        "its files stand since {since}, {minutes} minutes without a fault are asked, and nothing counts its uses"
+    );
+    if !older(since, Duration::from_secs(minutes * 60)) {
+        return Err(waits(said));
+    }
+    Ok(said)
+}

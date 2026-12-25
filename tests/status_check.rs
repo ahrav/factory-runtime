@@ -182,8 +182,11 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
-    /// It exports two names that the check gives a file's text, and no program is handed that text: the
-    /// system bounds one string of an environment below the bound of a file.
+    /// It names an empty file for `git config` to read alone, and the check still reads the clone's
+    /// own configuration.
+    /// It exports the names that the two scripts give a file's text or a part of it, and no program
+    /// is handed that: the system bounds one string of an environment below the bound of a file. In
+    /// one run of three the shell exports each name that the script sets as well.
     /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
@@ -196,15 +199,19 @@ impl World {
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
         let shells = SHELLS.iter().filter(|(shell, _)| stands(shell));
         let paths = ["LITERAL", "GLOB", "ICASE"];
+        let names = "text main table records record found failures issues limits state skip file \
+                     stated_commit made_at made_on stated_failure";
         let mut printed = Vec::new();
         for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
             println!("under {shell}, {path}: {arguments:?}");
             let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
-                .envs([("text", "exported"), ("record", "exported")])
+                .env("GIT_CONFIG", "/dev/null")
+                .envs(names.split(' ').map(|name| (name, "exported")))
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
                 .args(*options)
+                .args((path == "ICASE").then_some("-a"))
                 .arg(tree().join(script))
                 .args(arguments)
                 .output()
@@ -221,10 +228,40 @@ impl World {
         printed
     }
 
-    /// Runs the reader's check of the pin and its local checks at `view` under `sh`, with a program
+    /// Lands `main` as the table at `refs/remotes/origin/main`, and `head` as the one at a commit
+    /// above it, HEAD.
+    fn sides(&self, main: &str, head: &str) {
+        self.write("release/status.tsv", main);
+        let fetched = self.land(ANYONE);
+        self.write("release/status.tsv", head);
+        self.land(ANYONE);
+        let fetch = ["update-ref", "refs/remotes/origin/main", &fetched];
+        self.git(ANYONE, &fetch);
+    }
+
+    /// Holds the maintainers' check to status 2, no row and the one line `said` of the table at `side`.
+    fn compares_none(&self, side: &str, said: &str) {
+        let due = format!("withdrawals.sh: at {side}: {said}\n");
+        for printed in self.script("release/withdrawals.sh", "release", &[], 2) {
+            assert_eq!(printed, (String::new(), due.clone()), "{side}");
+        }
+    }
+
+    /// [`World::doubled`] of the reader's check of the pin and its local checks at `view`.
+    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
+        let call = ["--ref", view, "0.1.0", &self.pin, "local checks"];
+        self.doubled("release/status.sh", &call, double)
+    }
+
+    /// Runs `script` of the tree under test with `arguments` under `sh`, with a program
     /// ahead of the host's that runs its answer at each call whose words hold what is asked and is the
     /// host's for each other, where `double` is the three. Returns its status and its two streams.
-    fn answering(&self, view: &str, double: [&str; 3]) -> (Option<i32>, String, String) {
+    fn doubled(
+        &self,
+        script: &str,
+        arguments: &[&str],
+        double: [&str; 3],
+    ) -> (Option<i32>, String, String) {
         use std::os::unix::fs::PermissionsExt;
         let [program, asked, answer] = double;
         let programs = TempDir::new();
@@ -238,8 +275,8 @@ impl World {
         let dirs = std::env::var("PATH").expect("a PATH stands");
         let output = command("sh", self.dir.path())
             .env("PATH", format!("{}:{dirs}", programs.path().display()))
-            .arg(tree().join("release/status.sh"))
-            .args(["--ref", view, "0.1.0", &self.pin, "local checks"])
+            .arg(tree().join(script))
+            .args(arguments)
             .output()
             .expect("the shell runs");
         let text = |bytes| String::from_utf8(bytes).expect("the check prints UTF-8");
@@ -464,6 +501,184 @@ fn a_change_that_drops_a_withdrawn_row_prints_it_and_ends_above_0() {
     world.git(ANYONE, &["rm", "-q", "release/status.tsv"]);
     world.git(ANYONE, &["commit", "-q", "-m", "No table"]);
     silent();
+}
+
+/// The maintainers' check reads the table at each of its two commits as the reader's check reads one
+/// ("The status" of `docs/RELEASING.md`). By hand: the head drops the withdrawn row that `main` as
+/// fetched holds. A store that gives the head's table under the id of `main`'s, or `main`'s under the
+/// id of the head's, hides that. The check ends at status 2 with one line of the side and prints no
+/// row, where one that compares what the store gave ends at 0. Where the store lacks the object, a
+/// check that takes no bytes for an empty table would end at 0 for `main`'s.
+#[test]
+fn a_store_of_other_bytes_hides_no_dropped_withdrawal() {
+    for side in ["origin/main", "HEAD"] {
+        let world = World::new();
+        let row = |state, issues| format!("{NAMES}\n{}\n", world.release(state, issues));
+        world.sides(&row("withdrawn", "issue 7"), &row("current", "issue 7"));
+        let id = |at| world.git(ANYONE, &["rev-parse", &format!("{at}:release/status.tsv")]);
+        let (named, other) = match side {
+            "HEAD" => (id("HEAD"), id("origin/main")),
+            _ => (id("origin/main"), id("HEAD")),
+        };
+        world.plant(&named, &other, false);
+        world.compares_none(
+            side,
+            "this clone's store gives other bytes for release/status.tsv than the tree names",
+        );
+        world.lose(&named);
+        world.compares_none(side, "release/status.tsv does not read as a file");
+    }
+}
+
+/// The bound of a table, 1048576 bytes. By hand: both tables are filled up to it by rows of other
+/// releases, and end in a withdrawn row that both hold and in the release's, which the head drops. The
+/// check prints that one alone at status 1, where one that compares a part of each table prints none
+/// or both, and one that hands a table to a program as one string of its environment starts none: the
+/// system bounds such a string below that. One byte more at either side ends it at status 2 with one
+/// line, where a check with no bound prints the row as before.
+#[test]
+fn a_table_above_the_bound_is_compared_with_none() {
+    let world = World::new();
+    let (bound, above) = (1_048_576, 1_048_577);
+    let filled = |state, size: usize| {
+        let row = format!("0.2.0\t{}\trelease\tcurrent\t-\n", "a".repeat(40));
+        let kept = format!("0.1.0\t{}\tbudgets\twithdrawn\tissue 9", world.pin);
+        let last = format!("\n{kept}\n{}\n", world.release(state, "issue 7"));
+        let rows = format!("{NAMES}\n{}", row.repeat(size / row.len()));
+        format!("{}{last}", &rows[..size - last.len()])
+    };
+    world.sides(&filled("withdrawn", bound), &filled("current", bound));
+    let due = format!("{}\n", world.release("withdrawn", "issue 7"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (due.clone(), String::new()));
+    }
+    let said =
+        "release/status.tsv is of 1048577 bytes, and the check reads a file of at most 1048576";
+    world.sides(&filled("withdrawn", above), &filled("current", bound));
+    world.compares_none("origin/main", said);
+    world.sides(&filled("withdrawn", bound), &filled("current", above));
+    world.compares_none("HEAD", said);
+}
+
+/// A shell drops a NUL byte of what it captures. By hand: with one in its state, a row of the head's
+/// table is not the withdrawn row that `main` holds, byte for byte, and `main`'s own row is none that
+/// reads `withdrawn`; without the byte each is. The check ends at status 2 with one line of the side,
+/// where one that compares what the shell kept ends at 0. Each other byte is text. By hand: a
+/// withdrawn row of `main` that holds the byte above NUL, the last of ASCII and bytes above it, which
+/// the head drops, is printed byte for byte at status 1, where a look that takes the bytes of ASCII
+/// alone for text ends at 2.
+#[test]
+fn a_table_that_holds_a_nul_byte_is_compared_with_none() {
+    let row = |world: &World, state| format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
+    for (side, main, head) in [
+        ("origin/main", "with\0drawn", "withdrawn"),
+        ("HEAD", "withdrawn", "with\0drawn"),
+    ] {
+        let world = World::new();
+        world.sides(&row(&world, main), &row(&world, head));
+        let said = "release/status.tsv holds a NUL byte, and the check reads text";
+        world.compares_none(side, said);
+    }
+    let world = World::new();
+    let bytes = world.release("withdrawn", "issue 7, \u{1}\u{7f}\u{80}\u{7ff}");
+    world.sides(&format!("{NAMES}\n{bytes}\n"), &format!("{NAMES}\n"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (format!("{bytes}\n"), String::new()));
+    }
+}
+
+/// By hand: the head drops the withdrawn row that `main` as fetched holds, and what compares the two
+/// tables gets the first three lines of the four alone. The check ends at status 2 with one line and
+/// no row, where one that takes the end of its input for the tables' end reads no dropped row and
+/// ends at 0. Several line ends behind the last row, and a table of no byte at either side, are whole
+/// tables: a count that takes the file's bytes for the text's refuses them.
+#[test]
+fn a_comparison_of_a_part_of_the_tables_states_nothing() {
+    let world = World::new();
+    let row = world.release("withdrawn", "issue 7");
+    let withdrawn = format!("{NAMES}\n{row}\n");
+    let current = format!("{NAMES}\n{}\n", world.release("current", "-"));
+    let script = "release/withdrawals.sh";
+    world.sides(&withdrawn, &current);
+    let cut = ["awk", "withdrawn", "head -n 3 | awk \"$@\"; exit"];
+    let said = "withdrawals.sh: at the comparison: awk did not take the two tables whole\n";
+    let end = (Some(2), String::new(), said.to_owned());
+    assert_eq!(world.doubled(script, &[], cut), end);
+    let ends = format!("{withdrawn}\n\n");
+    let lost = format!("{row}\n");
+    for (main, head, status, due) in [
+        (ends.as_str(), "", 1, lost.as_str()),
+        (withdrawn.as_str(), ends.as_str(), 0, ""),
+        ("", ends.as_str(), 0, ""),
+    ] {
+        world.sides(main, head);
+        for printed in world.script(script, "release", &[], status) {
+            assert_eq!(
+                printed,
+                (due.to_owned(), String::new()),
+                "{main:?}, {head:?}"
+            );
+        }
+    }
+}
+
+/// Each side is a commit. By hand: a ref or a detached `HEAD` that holds the commit's tree, whose
+/// table is the same, ends the check at status 2 with one line of the side, as one that does not
+/// stand does, where one that hands git the name lists that tree and ends at 0.
+#[test]
+fn a_side_that_is_no_commit_is_compared_with_none() {
+    let world = World::new();
+    let tree = world.git(ANYONE, &["rev-parse", "HEAD^{tree}"]);
+    let fetched = "refs/remotes/origin/main";
+    let said = |at| format!("no commit stands at {at} in this directory's repository");
+    world.git(ANYONE, &["update-ref", fetched, &tree]);
+    world.compares_none("origin/main", &said(fetched));
+    world.git(ANYONE, &["update-ref", "-d", fetched]);
+    world.compares_none("origin/main", &said(fetched));
+    world.git(ANYONE, &["update-ref", fetched, "HEAD"]);
+    for head in [tree.as_str(), "ref: refs/heads/none"] {
+        world.write(".git/HEAD", &format!("{head}\n"));
+        world.compares_none("HEAD", &said("HEAD"));
+    }
+}
+
+/// Git opens the clone's grafts file at its first read of a commit, and at a FIFO it waits. By hand:
+/// with one there the check prints the row that the head drops, as it does without it, where one that
+/// leaves the grafts to git is ended at the case's bound, at 124.
+#[test]
+fn a_fifo_at_the_grafts_path_holds_no_comparison_back() {
+    let world = World::new();
+    let row = |state| format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
+    world.sides(&row("withdrawn"), &row("current"));
+    let grafts = world.dir.path().join(".git/info/grafts");
+    fs::create_dir_all(grafts.parent().expect("it has a directory")).expect("it is made");
+    let made = command("mkfifo", world.dir.path()).arg(&grafts).status();
+    assert!(made.expect("the program runs").success());
+    let due = format!("{}\n", world.release("withdrawn", "issue 7"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (due.clone(), String::new()));
+    }
+}
+
+/// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
+/// `read_file`. The two are one text, with the six values that they rest on, each set once: a
+/// repair of one alone fails here.
+#[test]
+fn the_two_scripts_read_a_table_by_one_text() {
+    let [reader, copy] = ["release/status.sh", "release/withdrawals.sh"].map(|script| {
+        let text = fs::read_to_string(tree().join(script)).expect("the script reads");
+        let from: Vec<&str> = text.split("\nread_file() {").collect();
+        assert_eq!(from.len(), 2, "{script} has one read_file");
+        let (function, _) = from[1].split_once("\n}\n").expect("the function ends");
+        let mut held = vec![function.to_owned()];
+        for value in ["BOUND=", "LOW=", "LOW_END=", "HIGH=", "HIGH_END=", "TAB="] {
+            let set: Vec<&str> = text.lines().filter(|line| line.contains(value)).collect();
+            assert_eq!(set.len(), 1, "{script} sets {value} once");
+            held.push(set[0].to_owned());
+        }
+        held
+    });
+    assert_eq!(reader, copy);
 }
 
 /// By hand: 23:59:59 on 6 December one hour behind UTC is 00:59:59 on 7 December. The view is a
@@ -934,6 +1149,7 @@ fn a_read_that_fails_does_not_read_current() {
     let shallow =
         "status.sh: git does not say whether this clone is shallow, and git from 2.15 on \
                    does\n";
+    let partial = "status.sh: git does not say whether this clone is partial\n";
     let missing = "result: missing. It grants no use.";
     let records = format!("{view}:release/evidence/v0.1.0/records.tsv");
     let read = format!("blob {}", world.git(ANYONE, &["rev-parse", &records]));
@@ -951,6 +1167,8 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
+        ("git", "partialclonefilter", "exit 128", 2, None, partial),
+        ("git", "s.partialclone", "exit 128", 2, None, partial),
         // The view's instant is printed whole ahead of the failure.
         (
             "git",
@@ -1213,6 +1431,36 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
     }
 }
 
+/// A cell of a row is a part of a file, up to the file's bound, and the system bounds one string of
+/// an environment at 131072 bytes on Linux. By hand, for a cell of 200000 bytes in the place of a
+/// row's issues, of a record's platform, commit and file: the first two state no fault, the others
+/// name no commit and no record of the kind, and the check of the next kind goes on. No program is
+/// handed the cell, though the caller exports each name that holds it.
+#[test]
+fn a_long_cell_of_a_row_keeps_no_program_from_its_start() {
+    let long = "7".repeat(200_000);
+    let world = World::new();
+    let (pin, current) = (world.pin.as_str(), world.current());
+    world.table(&[world.release("current", &long)], ANYONE);
+    world.holds("issues", &[], &["local checks"], 0, &current);
+    let sound = format!("local checks\t0.1.0\t{pin}\tLinux aarch64\tchecks.md");
+    let platform = sound.replace("Linux aarch64", &long);
+    let commit = sound.replace(pin, &long);
+    let file = format!("recovery\t0.1.0\t{pin}\tLinux aarch64\t{long}\n{sound}");
+    let kinds = ["recovery", "local checks"];
+    let missing = "result: missing. It grants no use.";
+    for (case, rows, kinds, status, result) in [
+        ("platform", platform, &kinds[1..], 0, current.as_str()),
+        ("commit", commit, &kinds[1..], 1, missing),
+        ("file", file, &kinds[..], 1, missing),
+    ] {
+        let records = format!("{RECORDS}\n{rows}\n");
+        world.write("release/evidence/v0.1.0/records.tsv", &records);
+        world.land(ANYONE);
+        world.holds(case, &[], kinds, status, result);
+    }
+}
+
 /// A shell drops a NUL byte of what it captures, and what is left can be a line that the file does
 /// not hold. By hand: a NUL and three backquotes are no fence in the record, so the heading
 /// `Commands` behind them stands, with `./check.sh` at status 1 under it; without the byte they
@@ -1267,6 +1515,84 @@ fn a_shallow_clone_runs_no_check() {
         }
         shallow.git(ANYONE, &["fetch", "-q", "--unshallow"]);
         shallow.holds(depth, &[], &kinds[2..], 0, &world.current());
+    }
+}
+
+/// In a partial clone git fetches each object that it reads and the clone lacks, and writes it there;
+/// with the remote out of reach, a table that stands at the view reads as `missing`. By hand: no
+/// check runs in one, whether the remote's own key or the older one of the repository names what
+/// promises its objects, one line says why, and the clone gains no object. A full clone reads.
+/// A filter that leaves commits out can leave out the one that the view's ref names, and the first
+/// read of the ref would fetch it. The ref is written as a file, since git would fetch the commit to
+/// name it. By hand: the line and the objects are those of any other partial clone, also where the
+/// remote's own key reads false and its filter is left, by which git still fetches.
+/// A remote's name can hold a blank and end in the word `true`: by its key's value alone the full
+/// clone reads where that is false, and no check runs where it is true.
+/// Where one remote's key holds no boolean, git gives none of these keys, and no check runs in the
+/// partial clone or in the full one: one line says that git does not tell.
+#[test]
+fn a_partial_clone_runs_no_check() {
+    let world = World::new();
+    world.git(ANYONE, &["config", "uploadpack.allowFilter", "true"]);
+    let source = format!("file://{}", world.dir.path().display());
+    let clone = |options: &[&str]| {
+        let (dir, pin) = (TempDir::new(), world.pin.clone());
+        let clone = World { dir, pin };
+        let call = [&["clone", "-q"], options, &[&source, "."]].concat();
+        clone.git(ANYONE, &call);
+        clone
+    };
+    let partial = clone(&["--no-checkout", "--filter=blob:none"]);
+    let objects = || partial.git(ANYONE, &["count-objects", "-v"]);
+    let (held, kinds) = (objects(), ["0.1.0", &world.pin, "local checks"]);
+    let due = "status.sh: this clone is partial, and the check reads a full one\n";
+    let untold = "status.sh: git does not say whether this clone is partial\n";
+    for (key, value) in [
+        ("remote.origin.url", source.as_str()),
+        ("remote.other.promisor", "word"),
+        ("remote.other.promisor", "false"),
+        ("extensions.partialclone", "origin"),
+        ("remote.origin.promisor", "false"),
+        ("remote.origin.url", "none"),
+    ] {
+        let due = if value == "word" { untold } else { due };
+        partial.git(ANYONE, &["config", key, value]);
+        for (output, errors) in partial.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{key}");
+        }
+        assert_eq!(objects(), held, "{key}: the clone gains no object");
+    }
+    let promised = clone(&["--no-checkout", "--filter=object:type=blob"]);
+    let view = world.git(ANYONE, &["rev-parse", "HEAD~1"]);
+    promised.write(".git/refs/remotes/origin/main", &format!("{view}\n"));
+    let objects = || promised.git(ANYONE, &["count-objects", "-v"]);
+    let held = objects();
+    for url in ["none", &source] {
+        promised.git(ANYONE, &["config", "remote.origin.url", url]);
+        for (output, errors) in promised.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{url}");
+        }
+        assert_eq!(objects(), held, "{url}: the clone gains no object");
+    }
+    promised.git(ANYONE, &["config", "remote.origin.promisor", "false"]);
+    for printed in promised.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), due.to_owned()), "the filter alone");
+    }
+    assert_eq!(objects(), held, "the filter alone: no object is gained");
+    promised.git(ANYONE, &["cat-file", "-e", &view]);
+    assert_ne!(objects(), held, "a read of the view's commit fetches it");
+    let full = clone(&[]);
+    full.holds("a full clone", &[], &kinds[2..], 0, &world.current());
+    let named = "remote.mirror true.promisor";
+    full.git(ANYONE, &["config", named, "false"]);
+    full.holds(named, &[], &kinds[2..], 0, &world.current());
+    full.git(ANYONE, &["config", named, "true"]);
+    for printed in full.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), due.to_owned()), "{named}");
+    }
+    full.git(ANYONE, &["config", "remote.other.promisor", "word"]);
+    for printed in full.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), untold.to_owned()), "a full clone");
     }
 }
 

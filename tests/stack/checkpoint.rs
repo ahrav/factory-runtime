@@ -420,7 +420,7 @@ async fn a_start_ahead_of_the_sets_last_moment_fails_the_update() {
 
     let other = "early-start-under-another-id";
     let options = WorkflowStartOptions::new(TASK_QUEUE, other).build();
-    let input = Input::Record(record.read_out());
+    let input = workflow::record_input(&record.read_out());
     let started = case
         .client
         .start_workflow(TargetUpdate::run, input, options);
@@ -514,8 +514,9 @@ async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_a
     let again = case.transfer(id, "kai", 2).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
     let line = format!(
-        "factory-runtime: request {id}: the duty resumes from version 1 and takes no transfer \
-         until its install returns\n"
+        "factory-runtime: request {id}: early: the duty resumes from version 1 and takes no \
+         transfer until its install returns; the same command again once that install has \
+         returned\n"
     );
     assert_eq!(first, line);
     let out = read_out(&case, id, |out| laid(out, "kai"), until).await;

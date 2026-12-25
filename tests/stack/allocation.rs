@@ -94,10 +94,10 @@ pub(super) async fn within<T>(until: Instant, call: impl std::future::Future<Out
 }
 
 /// The address of a relay to the stack's server that takes one connection and hands on what the
-/// client sends, and of the server's frames those of the connection and of its first call alone, so
-/// the client connects and no later call of it is answered; where `refuses`, the second one, the
-/// question for the namespace, is answered by the status CANCELLED.
-fn first_answer_alone(refuses: bool) -> std::net::SocketAddr {
+/// client sends, and of the server's frames those of the connection and of its first `calls` calls
+/// alone, so the client connects and no later call of it is answered; where `refuses`, the second
+/// one, the question for the namespace, is answered by the status CANCELLED.
+pub(super) fn first_answers_alone(calls: u32, refuses: bool) -> std::net::SocketAddr {
     use std::io::{copy, Read, Write};
     let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
     let relay = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -119,7 +119,9 @@ fn first_answer_alone(refuses: bool) -> std::net::SocketAddr {
             if ends {
                 frame = [b"\0\0\x10", &head[3..], b"\x88\0\x0bgrpc-status\x011"].concat();
             }
-            if (ends || head[5..] <= [0, 0, 0, 1][..]) && client.write_all(&frame).is_err() {
+            // A client's calls take the odd streams in turn, and stream 0 is the connection's.
+            let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]);
+            if (ends || stream < 2 * calls) && client.write_all(&frame).is_err() {
                 return;
             }
         }
@@ -232,14 +234,19 @@ impl Case {
     /// Holds that no line that the allocation's commands printed and no other file at the top of
     /// the case's directory, where those commands write, holds the allocation's id, the namespace
     /// or either task queue's name. The lines of the worker and of `request` are left out: each says
-    /// at its start which namespace it serves or waits in.
+    /// at its start which namespace it serves or waits in. So are the taken lines of `answer` and
+    /// `transfer`, on their standard output: each names the namespace that took the call.
     pub(super) fn names_none(&self) {
         let others =
             ["worker", "request"].map(|name| [format!("{name}.log"), format!("{name}.out.log")]);
         for entry in fs::read_dir(self.dir.path()).expect("list the case's directory") {
             let path = entry.expect("an entry").path();
             let name = path.file_name().and_then(|name| name.to_str());
-            if path.is_dir() || others.iter().flatten().any(|other| name == Some(other)) {
+            let taken = name.is_some_and(|name| {
+                (name.starts_with("answer-") || name.starts_with("transfer-"))
+                    && name.ends_with(".out.log")
+            });
+            if path.is_dir() || taken || others.iter().flatten().any(|other| name == Some(other)) {
                 continue;
             }
             let text = fs::read_to_string(&path).expect("read a file of the case");
@@ -411,8 +418,8 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     let change = ["allocate", "--file", "first.json", "--expect", "0"];
     let unheard = at(address, &change);
     let read = ["allocation", "--out", "out.json"];
-    let unconfirmed = at(first_answer_alone(false), &read);
-    let [sent, asked] = [&change[..], &read].map(|args| at(first_answer_alone(true), args));
+    let unconfirmed = at(first_answers_alone(1, false), &read);
+    let [sent, asked] = [&change[..], &read].map(|args| at(first_answers_alone(1, true), args));
     let started = Instant::now();
     let read = case.allocation("allocation", until).await;
     assert_eq!(read, (1, NO_WORKER.into()));
@@ -499,7 +506,7 @@ async fn a_repeat_and_a_refused_change_add_no_signal_to_the_history() {
 fn a_record_with_no_answer_for_its_namespace_ends_at_3_and_writes_nothing() {
     let dir = TempDir::new();
     let namespace = support::namespace("unconfirmed-record");
-    let (relay, server) = (first_answer_alone(true).to_string(), address());
+    let (relay, server) = (first_answers_alone(1, true).to_string(), address());
     let failed = format!(
         "factory-runtime: the server at {relay} did not confirm the namespace {namespace}: The \
          operation was cancelled\n"
@@ -714,16 +721,30 @@ async fn a_read_of_the_allocation_leaves_an_earlier_build_s_worker_at_work() {
 
 /// Starts on `queue` a workflow that no worker holds, whose first task, ahead of which the engine
 /// asks no run a query, the client completes itself while no worker of `queue` polls, and returns
-/// the query of it, which fails the run of the worker that takes it, each time it is sent; the
-/// task that sends one is returned, and its abort takes back a query that no worker took.
+/// the id of its run and the query of it, which fails the run of the worker that takes it, each
+/// time it is sent; the task that sends one is returned, and its abort takes back a query that no
+/// worker took.
 pub(super) async fn unheld(
     case: &Case,
     queue: &str,
-) -> impl Fn() -> tokio::task::JoinHandle<()> + use<> {
+) -> (String, impl Fn() -> tokio::task::JoinHandle<()> + use<>) {
     let options = WorkflowStartOptions::new(queue, format!("unheld-{queue}")).build();
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
     let run = std::sync::Arc::new(run.await.expect("start the workflow"));
+    complete_first_task(case, queue).await;
+    let id = run.run_id().expect("the engine's id of the run").to_owned();
+    let read = move || {
+        let (run, query) = (run.clone(), UntypedQuery::new("state"));
+        let options = WorkflowQueryOptions::default();
+        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
+    };
+    (id, read)
+}
+
+/// Completes the first task that stands on `queue` by a client of the case's own, with no command,
+/// while no worker of `queue` polls.
+pub(super) async fn complete_first_task(case: &Case, queue: &str) {
     let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
@@ -734,46 +755,100 @@ pub(super) async fn unheld(
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
-    move || {
-        let (run, query) = (run.clone(), UntypedQuery::new("state"));
-        let options = WorkflowQueryOptions::default();
-        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
-    }
 }
 
-/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].
-async fn fail_the_run(case: &mut Case, queue: &str) {
-    let read = unheld(case, queue).await;
+/// What the worker's line says of its run that the query of the run `run` of [`unheld`] failed,
+/// by hand from the contract's part 6, with the library's word behind it.
+pub(super) fn unserved(run: &str) -> String {
+    format!(
+        "a read reached run {run}, whose workflow this build cannot create; a worker of the build \
+         that started that run serves it, and the engine names the run's workflow and type: \
+         workflow activation processing failed"
+    )
+}
+
+/// Fails the run of the worker of `queue`, started here, by the query of [`unheld`], whose run's
+/// id it returns.
+async fn fail_the_run(case: &mut Case, queue: &str) -> String {
+    let (run, read) = unheld(case, queue).await;
     case.start_worker();
     read();
+    run
 }
 
 /// A failed run of each of the process's two workers. The allocation's is said inside 10 seconds, and
-/// a TERM then ends the process at 0; the duties' ends it by itself inside 20 seconds, at 1 with one
-/// line. Rejects a worker that awaits the library's own end behind a failed run, which says nothing
-/// and outlives its TERM, and a duties' end that leaves the allocation's worker to serve.
+/// a TERM then ends the process at 0, which its last line says; the duties' ends it by itself inside
+/// 20 seconds, at 1 with one line. Each line names the run whose query failed it, by the id that the
+/// engine gave at that run's start. Rejects a worker that awaits the library's own end behind a
+/// failed run, which says nothing and outlives its TERM, a duties' end that leaves the allocation's
+/// worker to serve, and a line with the library's message alone.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_failed_run_of_either_worker_ends_with_its_line() {
     let mut case = Case::allocating("failed-run").await;
     let until = Instant::now() + BOUND;
-    within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
-    let line = "factory-runtime: the worker serves the allocation no longer, and its duties on: \
-                workflow activation processing failed; a worker started anew serves both\n";
+    let run = within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
+    let line = format!(
+        "factory-runtime: the worker serves the allocation no longer, and its duties on: {}; a \
+         worker started anew serves both\n",
+        unserved(&run)
+    );
     let soon = Instant::now() + Duration::from_secs(10);
-    while !case.log("worker").contains(line) {
-        assert!(Instant::now() < soon, "nothing said of the failed run");
+    while !case.log("worker").contains(&line) {
+        assert!(Instant::now() < soon, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
     }
     let mut worker = case.worker.take().expect("the worker");
     worker.terminate();
     assert_eq!(worker.wait(until).await.code(), Some(0));
+    let ended = line + STOPS_IDLE + HAS_ENDED;
+    assert!(
+        case.log("worker").ends_with(&ended),
+        "{}",
+        case.log("worker")
+    );
 
-    within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
+    let run = within(until, fail_the_run(&mut case, TASK_QUEUE)).await;
     let mut worker = case.worker.take().expect("the worker");
     let ended = worker.wait(Instant::now() + Duration::from_secs(20)).await;
-    let line = "<evidence>`\nfactory-runtime: the worker stopped: workflow activation processing \
-                failed\n";
+    let line = format!(
+        "{UNHELD}factory-runtime: the worker stopped: {}\n",
+        unserved(&run)
+    );
     assert_eq!(ended.code(), Some(1));
-    assert!(case.log("worker").ends_with(line), "{}", case.log("worker"));
+    assert!(
+        case.log("worker").ends_with(&line),
+        "{}",
+        case.log("worker")
+    );
+}
+
+/// Behind a failed run of the allocation's worker, which serves its duties on, a worker started
+/// anew beside it serves the allocation: it takes a change that expects version 0 and each of
+/// four reads behind it, every command at status 0 inside the case's bound. Rejects a worker that
+/// is not asked for its shutdown behind its failed run: its polls of the allocation's queue stand
+/// on, and a task that one of them takes waits out its bound with nobody to run it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_started_behind_a_failed_run_of_the_allocation_takes_each_task_of_it() {
+    let mut case = Case::allocating("failed-run-beside").await;
+    let until = Instant::now() + BOUND;
+    let run = within(until, fail_the_run(&mut case, ALLOCATION_QUEUE)).await;
+    while !case.log("worker").contains(&unserved(&run)) {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let anew = ["worker", "--verify", "sh verify.sh", "--apply", "sh true"];
+    let _second = case.start("second-worker", &anew);
+    while !case.log("second-worker").ends_with('\n') {
+        assert!(Instant::now() < until, "the second worker said no line");
+        tokio::time::sleep(POLL).await;
+    }
+    case.dir.write("limits.json", &limits("beside", (2, 2, 60)));
+    let first = case.allocated("first", "limits.json", 0, until).await;
+    assert_eq!(first, (0, "allocation: version 1\n".into()));
+    for n in 0..4 {
+        let (status, printed) = case.allocation(&format!("read-{n}"), until).await;
+        assert_eq!(status, 0, "read {n}: {printed}");
+    }
 }

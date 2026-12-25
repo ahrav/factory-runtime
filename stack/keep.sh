@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# A Temporal server that lasts, on a PostgreSQL cluster of its own, for one host and one login. It
+# takes the pins of ./check.sh and the two files stack/temporal.yaml and stack/dynamic.yaml, and it
+# keeps everything in one directory, which each command names.
+#
+#     stack/keep.sh init DIR [PORT_BASE]  make the directory once: programs, cluster, password, settings
+#     stack/keep.sh postgres DIR          run the database in the foreground, for a service manager
+#     stack/keep.sh server DIR            bring the schema up to the pin, run the server in the foreground
+#     stack/keep.sh namespace DIR NAME [DAYS]  register a namespace, which keeps a closed update DAYS (30)
+#     stack/keep.sh dump DIR FILE         write both databases to FILE, whole or not at all
+#     stack/keep.sh load DIR FILE         read a dump into a directory that no server has started on
+#     stack/keep.sh env DIR NAME          print the two variables of the runtime's commands, and the HTTP address
+#
+# `init` refuses a directory that stands. It lays copies of the programs and of the two files, so the
+# server that runs stays as it is while the tree moves on; a new pin is a new directory, with the
+# histories brought over by `dump` and `load`. Every listener stands on the loopback address. The
+# password stands in one file at mode 600. The cluster syncs its writes, as PostgreSQL does by default.
+# `initdb`, `pg_ctl`, `postgres`, `pg_isready`, `pg_dumpall` and `psql` of the pinned major come from
+# the PATH.
+set -euo pipefail
+umask 077
+fail() {
+    echo "keep.sh: $*" >&2
+    exit 1
+}
+usage() {
+    sed -n '6,12s/^# *//p' "$0" >&2
+    exit 2
+}
+# The names that stack/temporal.yaml reads, each at its offset from the base, in the order of check.sh.
+PORTS=(STACK_POSTGRES_PORT STACK_FRONTEND_PORT STACK_FRONTEND_MEMBERSHIP_PORT STACK_FRONTEND_HTTP_PORT
+    STACK_HISTORY_PORT STACK_HISTORY_MEMBERSHIP_PORT STACK_MATCHING_PORT STACK_MATCHING_MEMBERSHIP_PORT
+    STACK_WORKER_PORT STACK_WORKER_MEMBERSHIP_PORT)
+WAIT_SECONDS=60
+
+[ "$#" -ge 2 ] || usage
+command=$1 given=$2
+shift 2
+
+# Reads the settings of a directory that `init` made, and its password, into the environment that the
+# server and the clients of the database read. No line prints the password.
+settings() {
+    dir=$(cd -- "$given" 2>/dev/null && pwd -P) && [ -f "$dir/settings" ] ||
+        fail "$given is no directory that init made"
+    set -a
+    # shellcheck disable=SC1091 # init wrote it
+    . "$dir/settings"
+    STACK_POSTGRES_PASSWORD=$(<"$dir/password")
+    STACK_DYNAMIC_CONFIG=$dir/dynamic.yaml
+    LOCALHOST_IP=127.0.0.1
+    PGPASSWORD=$STACK_POSTGRES_PASSWORD SQL_PASSWORD=$STACK_POSTGRES_PASSWORD
+    set +a
+}
+sql() {
+    "$dir/bin/temporal-sql-tool" --endpoint 127.0.0.1 --port "$STACK_POSTGRES_PORT" \
+        --user "$STACK_POSTGRES_USER" --plugin postgres12 --database "$@"
+}
+database_serves() {
+    local deadline=$((SECONDS + WAIT_SECONDS))
+    until pg_isready -q -h 127.0.0.1 -p "$STACK_POSTGRES_PORT"; do
+        [ "$SECONDS" -lt "$deadline" ] || fail "the database did not serve in ${WAIT_SECONDS}s"
+        sleep 0.5
+    done
+}
+
+case $command:$# in
+init:0 | init:1)
+    base=${1:-7230}
+    case $base in '' | *[!0-9]*) fail "PORT_BASE is a number: $base" ;; esac
+    [ "$base" -ge 1024 ] && [ $((base + ${#PORTS[@]} - 1)) -le 32767 ] ||
+        fail "PORT_BASE leaves its ${#PORTS[@]} ports outside 1024 to 32767: $base"
+    tree=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+    [ ! -e "$given" ] && [ ! -L "$given" ] || fail "$given stands; init makes a new directory"
+    # check.sh holds the pins, and no other place does.
+    pin() { sed -n "s/^$1=\([0-9a-f.]*\)\$/\1/p" "$tree/check.sh"; }
+    version=$(pin TEMPORAL_VERSION) major=$(pin POSTGRES_MAJOR)
+    case $(uname -m) in
+    aarch64 | arm64) arch=arm64 sum=$(pin TEMPORAL_SHA256_LINUX_ARM64) ;;
+    x86_64 | amd64) arch=amd64 sum=$(pin TEMPORAL_SHA256_LINUX_AMD64) ;;
+    *) fail "the platform $(uname -m) has no pinned archive" ;;
+    esac
+    [ -n "$version" ] && [ -n "$major" ] && [ -n "$sum" ] || fail "check.sh states no pin"
+    case $(postgres --version) in
+    *" $major."*) ;;
+    *) fail "the PATH's postgres is $(postgres --version), and the pin is the major $major" ;;
+    esac
+    # The directory takes its name once it is whole, so a run that ends early leaves none of that name.
+    mkdir -p -- "$(dirname -- "$given")"
+    made=$(mktemp -d "$given.XXXXXX")
+    trap 'rm -rf -- "$made"' EXIT
+    mkdir "$made/bin"
+    name=temporal_${version}_linux_$arch.tar.gz
+    kept=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}/$name
+    if [ -f "$kept" ]; then
+        cp -- "$kept" "$made/archive"
+    else
+        curl --disable --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --connect-timeout 30 --max-time 900 --output "$made/archive" \
+            "https://github.com/temporalio/temporal/releases/download/v$version/$name"
+    fi
+    echo "$sum  $made/archive" | sha256sum --check --quiet || fail "$name is not at its pinned sha256"
+    tar --no-same-owner -xzf "$made/archive" -C "$made/bin" temporal-server temporal-sql-tool
+    rm -f -- "$made/archive"
+    cp -- "$tree/stack/temporal.yaml" "$tree/stack/dynamic.yaml" "$made/"
+    od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$made/password"
+    {
+        for offset in "${!PORTS[@]}"; do echo "${PORTS[offset]}=$((base + offset))"; done
+        echo STACK_POSTGRES_USER=temporal
+        echo STACK_DATABASE=temporal
+        echo STACK_VISIBILITY_DATABASE=temporal_visibility
+    } >"$made/settings"
+    initdb -D "$made/cluster" -U temporal --auth=scram-sha-256 --encoding=UTF8 --no-locale \
+        --pwfile="$made/password" >"$made/initdb.log" 2>&1 || {
+        cat "$made/initdb.log" >&2
+        fail "initdb failed"
+    }
+    printf "listen_addresses = '127.0.0.1'\nport = %s\nunix_socket_directories = ''\n" "$base" \
+        >>"$made/cluster/postgresql.conf"
+    # The two databases with their version tables, on a cluster that serves for this step alone.
+    dir=$made STACK_POSTGRES_PORT=$base STACK_POSTGRES_USER=temporal
+    export SQL_PASSWORD
+    SQL_PASSWORD=$(<"$made/password")
+    pg_ctl -D "$made/cluster" -l "$made/first.log" -w -t "$WAIT_SECONDS" start >/dev/null ||
+        fail "the cluster did not start: $(tail -n 3 "$made/first.log")"
+    trap 'pg_ctl -D "$made/cluster" -m immediate stop >/dev/null 2>&1 || true; rm -rf -- "$made"' EXIT
+    for database in temporal temporal_visibility; do
+        sql "$database" create-database >>"$made/first.log" 2>&1 &&
+            sql "$database" setup-schema -v 0.0 >>"$made/first.log" 2>&1 ||
+            fail "$database was not made: $(tail -n 3 "$made/first.log")"
+    done
+    pg_ctl -D "$made/cluster" -m fast -w stop >/dev/null
+    sync -f "$made"
+    mv -T -- "$made" "$given"
+    trap - EXIT
+    echo "keep.sh: $given holds temporal-server $version and an empty cluster on port $base"
+    ;;
+postgres:0)
+    settings
+    exec postgres -D "$dir/cluster"
+    ;;
+server:0)
+    settings
+    database_serves
+    # `update-schema` ends at once on a schema at the pin.
+    for pair in "$STACK_DATABASE temporal" "$STACK_VISIBILITY_DATABASE visibility"; do
+        read -r database schema <<<"$pair"
+        sql "$database" update-schema -s "postgresql/v12/$schema"
+    done
+    cd "$dir"
+    exec "$dir/bin/temporal-server" --config-file "$dir/temporal.yaml" --allow-no-auth start
+    ;;
+namespace:1 | namespace:2)
+    settings
+    case ${2:-30} in *[!0-9]*) fail "DAYS is a number of days: $2" ;; esac
+    body="{\"namespace\":\"$1\",\"workflowExecutionRetentionPeriod\":\"$((${2:-30} * 86400))s\"}"
+    curl --disable --silent --show-error --fail-with-body --noproxy '*' --max-time 30 \
+        --header 'Content-Type: application/json' --data "$body" \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" >&2 ||
+        fail "the namespace $1 was not registered"
+    ;;
+dump:1)
+    settings
+    # The staged name ends at the file's own, so a reader finds a whole dump or the one before it.
+    staged=$1.staged.$$
+    trap 'rm -f -- "$staged"' EXIT
+    pg_dumpall -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" --no-role-passwords |
+        gzip >"$staged"
+    sync "$staged"
+    mv -T -- "$staged" "$1"
+    trap - EXIT
+    ;;
+load:1)
+    settings
+    gzip -t -- "$1" || fail "$1 is no whole dump"
+    database_serves
+    query() { psql -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" "$@"; }
+    # `init` makes the two databases with their version tables alone, and the first start of the server
+    # makes the others. A database that holds one of those can hold updates, so it stays.
+    held=$(query -d "$STACK_DATABASE" -tAc "SELECT to_regclass('namespaces')") ||
+        fail "$given holds no database $STACK_DATABASE: make a new directory by init"
+    [ -z "$held" ] || fail "a server has started on $given: make a new directory by init"
+    # The dump makes both databases and its role anew; the role stands, with this directory's password.
+    query -d postgres -c "DROP DATABASE $STACK_DATABASE" -c "DROP DATABASE $STACK_VISIBILITY_DATABASE"
+    gzip -dc -- "$1" | sed "/^CREATE ROLE $STACK_POSTGRES_USER;\$/d" | query -d postgres >/dev/null ||
+        fail "the load ended part of the way: make a new directory by init and load there"
+    ;;
+env:1)
+    settings
+    echo "TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT"
+    echo "TEMPORAL_NAMESPACE=$1"
+    echo "SERVER_HTTP=http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces/$1"
+    ;;
+*) usage ;;
+esac

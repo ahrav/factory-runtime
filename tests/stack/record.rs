@@ -172,7 +172,11 @@ async fn carried(case: &Case, id: &str) -> Vec<Value> {
 /// Holds that the last line of `record` names its conflict with the result of `id` and the next
 /// step, a separate output.
 fn names_the_result(case: &Case, id: &str) {
-    refused(case, &format!("--out names the result of request {id}"));
+    let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
+    let said = log.lines().last().unwrap_or_default();
+    let opens = format!("factory-runtime: request {id}: invalid: ");
+    assert!(said.starts_with(&opens), "{log}");
+    refused(case, ": --out names its result, and no record was written");
 }
 
 /// Holds that the last line of `record` names `conflict` and the next step, a separate output.
@@ -420,8 +424,13 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     };
     let standing = held(&file);
     std::os::unix::fs::symlink("assignments", case.path("trees")).expect("link the trees");
-    let conflict =
-        format!("--out lies in a directory the runtime writes beside the result of request {id}");
+    std::os::unix::fs::symlink("runs/end.json", case.path("end")).expect("link into runs");
+    let conflict = |out: &str| {
+        format!(
+            "factory-runtime: request {id}: invalid: {out}: --out lies in a directory the runtime \
+             writes beside its result, and no record was written"
+        )
+    };
     let run = format!("runs/{id}/record.json");
     assert!(
         !case.path("runs").exists(),
@@ -432,10 +441,12 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         &format!("trees/ada/{id}.md"),
         &format!("dashboard/../{run}"),
         &run,
+        // A link to a name in `runs`, which does not stand yet (issue #286).
+        "end",
     ] {
         let (read, _) = case.record(id, out, until).await;
         assert_eq!(read.code(), Some(1), "record at {out}");
-        refused(&case, &format!("{out}: {conflict}"));
+        refused(&case, &conflict(out));
         assert_eq!(
             held(&file),
             standing,
@@ -462,7 +473,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         (Some(1), None),
         "status; a record in runs"
     );
-    refused(&case, &format!("{run}: {conflict}"));
+    refused(&case, &conflict(&run));
     assert_eq!(
         names(&format!("runs/{id}")),
         before,
@@ -476,7 +487,7 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
         (Some(1), None),
         "status; a record in holds"
     );
-    refused(&case, &format!("{hold}: {conflict}"));
+    refused(&case, &conflict(&hold));
     assert_eq!(names("holds"), before, "an entry came to stand in holds");
     // A first directory that stands nowhere, outside the trees, does not resolve: no comparison.
     let gone = format!("gone/{id}.json");
@@ -484,12 +495,13 @@ async fn record_writes_nothing_in_the_trees_beside_the_result() {
     let log = fs::read_to_string(case.path("record.log")).expect("read the record's log");
     let said = log.lines().last().unwrap_or_default();
     let uncompared = format!(
-        "{gone}: not compared with the directories the runtime writes \
-         beside the result of request {id}: "
+        "factory-runtime: request {id}: invalid: {gone}: not compared with the directories the \
+         runtime writes beside its result: "
     );
     assert_eq!(read.code(), Some(1), "record at {gone}");
     assert!(
-        said.contains(&uncompared) && said.ends_with("; no record was written"),
+        said.starts_with(&uncompared)
+            && said.ends_with(", and no record was written; choose a separate output file"),
         "{log}"
     );
     assert!(

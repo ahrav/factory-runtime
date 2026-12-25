@@ -761,8 +761,8 @@ pub struct Record {
     ends: Vec<(Stage, SystemTime)>,
     /// The end of each laying and the failed resolution, in the order of those ends: a laying
     /// that laid its file or ended with none, and a resolution that found no holder. A laying
-    /// whose end reaches the record behind the task that stopped naming it is left to run as an
-    /// action the record no longer names, and stands in no entry.
+    /// whose end reaches the record behind the task that stopped naming it, which the workflow
+    /// cancels, stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer that counted and the last [`KEPT`] refused ones of each group, in the order of
     /// their reading.
@@ -1648,13 +1648,21 @@ impl Record {
         // The result by the writer's rules: a failed assignment where no application started;
         // behind the close, what its read stated, or unread; else the read that completed the
         // update, a pass in the verification or one that states the change present, or the stage
-        // the latest application left with what the read behind it stated.
+        // the latest application left with what the read behind it stated. A read that states the
+        // change present completes the update only where an answer stood at it. Behind a
+        // resume's entry that is an answer of the checkpoint's set, which counted under a version
+        // at or below the entry's: one behind the resume counts under the raised version or a
+        // later one, behind the read that settled the entry, and the stage that it opened fails
+        // where the duty ends ahead of its application.
+        let answered = latest_apply.is_none_or(|a| {
+            !a.left() || (counted.iter()).any(|c| effective(c).is_some_and(|v| v <= a.version))
+        });
         let last = actions.last();
         let close_read = last.is_some_and(|a| a.kind == "verify" && a.found.is_some());
         let completing = |a: &&Action| {
             a.kind == "verify"
                 && a.outcome == "completed"
-                && (checked || a.found == Some("present"))
+                && (checked || a.found == Some("present") && answered)
         };
         let completed = last.filter(completing).and_then(|a| a.evidence.clone());
         let applied = latest_apply.is_some() && !counted.is_empty();

@@ -29,6 +29,13 @@ unset "${!STACK_@}" "${!PG@}" "${!SQL_@}" "${!TEMPORAL_@}" FACTORY_RUNTIME_REPLA
 # file or a graft file of the caller's changes no history git reads.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
     GIT_GRAFT_FILE
+# A CDPATH of the caller's would lead a cd by a relative word, as the one into the tree where
+# the command is called by a relative path, into a directory of that name under one of its
+# parts.
+unset CDPATH
+# A caller's options of tar would filter what the archive's and the earlier commit's
+# extractions lay.
+unset TAR_OPTIONS
 
 # The pins. docs/VERSIONS.md names each one; the toolchain's pin is in rust-toolchain.toml and the
 # SDK's in Cargo.lock.
@@ -283,12 +290,16 @@ postmaster_running() {
 }
 
 # unmounted holds where the list of mounts on its input, in the form of the kernel's list of this
-# process's mounts, names no mount point at the directory $1 or below it. The list writes a blank,
+# process's mounts, names no mount point at the directory $1 or below it and holds a line: an
+# empty list, as of a file that gave no line, and a line cut ahead of its fifth field, the
+# mount point, clear no directory. The list writes a blank,
 # a tab, a line's end and a backslash as a backslash and three octal digits. The directory is
-# compared as the kernel spells it: one leading slash.
+# compared as the kernel spells it: one leading slash. A mark behind the name keeps a line's end at
+# the name's own end, which a command substitution drops.
 unmounted() {
     local root
-    root=$(cd -P -- "$1" && pwd) || return 1
+    root=$(cd -P -- "$1" && pwd && echo .) || return 1
+    root=${root%$'\n'.}
     while [ "${root#//}" != "$root" ]; do root=${root#/}; done
     root=$root LC_ALL=C awk 'BEGIN {
         r = ENVIRON["root"]
@@ -297,8 +308,10 @@ unmounted() {
             e = index(" \t\n\\", c)
             w = w (e ? "\\" substr("040011012134", 3 * e - 2, 3) : c)
         }
+        # A mount below the directory begins with its name and a slash; the name of the root is that slash.
+        below = w == "/" ? w : w "/"
     }
-    $5 == w || index($5, w "/") == 1 { found = 1 } END { exit found }'
+    NF < 5 || $5 == w || index($5, below) == 1 { found = 1 } END { exit found || !NR }'
 }
 
 cleanup() {
@@ -476,7 +489,7 @@ done
 # readlink serve the readiness probe of step 9 and the cleanup, and the probe asks find for a link
 # by its target, printed once.
 step "the prerequisites"
-for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find cmp head readlink env; do
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find cmp diff head readlink env; do
     command -v "$program" >/dev/null || missing "$program"
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
@@ -624,9 +637,14 @@ rm -f -- "$copy"
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 # For a command given the stage builds the commit that the variable names and no other: with none
 # named, and with the word `stack`, it is passed over with nothing said.
+# Behind the build, where no command is given, the stage has the script of two builds replay the
+# walks of that commit and of HEAD
+# under each other and hold the kinds that the kept line declares, tests/replay_walk/kept; behind a
+# commit named by the variable, other than the default's, a changed line is reported and not held.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
 earlier=
+hold=default
 if [ -n "$serve" ] || { [ $# -gt 0 ] && [ -z "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; }; then
     :
 elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
@@ -639,6 +657,21 @@ elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
         earlier=$(git rev-parse --verify -q "$earlier^{commit}" 2>/dev/null) &&
         [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
+    by="the commit that FACTORY_RUNTIME_REPLAY_BASE names"
+    # The default's commit, as the last branch finds it with the variable unset, a failed lookup or
+    # merge base among it: a guess would name the base `hand` and hold no declaration.
+    default=
+    exists=0
+    git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" || exists=$?
+    base=$(git show-ref --verify --hash refs/remotes/origin/main 2>>"$scratch/base") ||
+        [ "$exists" -eq 2 ] || [ "$exists" -eq 129 ] ||
+        fail "git show-ref failed: $(head -n 1 "$scratch/base")"
+    [ -z "$base" ] || default=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    [ -n "$default" ] && [ "$default" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+        default=$(git rev-parse --verify -q 'HEAD^1^{commit}') || default=
+    [ "$earlier" = "$default" ] || hold=hand
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
 elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
@@ -646,17 +679,30 @@ elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo
         "repository (git: $(git rev-parse --show-toplevel 2>&1 | head -n 1))"
     step "the two-build runs did not run: the tree is the top level of no repository"
 else
-    # The base is the ref refs/remotes/origin/main itself. git merge-base ends at 1 with no line
+    # The base is the ref refs/remotes/origin/main itself. git show-ref --exists, of git 2.43 or
+    # later, ends at 2 where no such ref stands, and the stage then takes the first parent; on any
+    # other failure of that lookup, or of the read of the ref's id behind it, the command ends with
+    # git's own line. An older git ends at 129 on the option, which it does not know, and tells
+    # no failed lookup from an absent ref: there a failed read of the id is an absent ref, as it
+    # was. git merge-base ends at 1 with no line
     # alone where the two commits have no common commit; on any other failure the command ends
-    # with git's own line.
-    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null ||
-        ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
-        earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
-        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
-        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
-    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+    # with git's own line. A line of the stage names the rule that gave the commit.
+    by="the merge base of HEAD and refs/remotes/origin/main"
+    ! git rev-parse --verify -q 'HEAD^{commit}' >/dev/null || {
+        exists=0
+        git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" || exists=$?
+        base=$(git show-ref --verify --hash refs/remotes/origin/main 2>>"$scratch/base") ||
+            [ "$exists" -eq 2 ] || [ "$exists" -eq 129 ] ||
+            fail "git show-ref failed: $(head -n 1 "$scratch/base")"
+        [ -z "$base" ] || earlier=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+            { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+            fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    }
+    [ -n "$earlier" ] && [ "$earlier" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] || {
+        by="the first parent of HEAD"
         earlier=$(git rev-parse --verify -q 'HEAD^1^{commit}') ||
-        step "the two-build runs did not run: HEAD has no first parent in this clone"
+            step "the two-build runs did not run: HEAD has no first parent in this clone"
+    }
 fi
 if [ -n "$earlier" ]; then
     command -v flock >/dev/null || fail "the program flock is not on the PATH"
@@ -665,21 +711,63 @@ if [ -n "$earlier" ]; then
         fail "the program setpriv is not on the PATH, or refuses --pdeathsig"
     replay=$CACHE/replay
     step "the earlier build of $earlier, beside HEAD"
+    step "the earlier commit is $by"
+    # git archive obeys the clone's own attributes file, which can leave a path out of the tree
+    # and rewrite a file in it under the commit's id, and each git call that reads attributes
+    # opens it. So a file there that holds a byte, or that is no plain file, which an open can
+    # wait on, or a symbolic link, behind which a file can come to stand, ends the stage ahead of
+    # those calls. git names the file, a linked work tree's too.
+    attributes=$(git rev-parse --git-path info/attributes) ||
+        fail "git names no attributes file of the clone"
+    [ ! -L "$attributes" ] &&
+        { [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; }; } ||
+        fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
+            "no plain file; no earlier tree is laid under it"
     # A tree that tracks a symbolic link can lead the build out of the commit, so none is built.
     link=$(git ls-tree -r "$earlier" | awk '$1 == "120000" && !n++ { sub(/^[^\t]*\t/, ""); print }') ||
         fail "git lists no tree of $earlier"
     [ -z "$link" ] || fail "the earlier commit $earlier tracks the symbolic link $link"
     ! git diff --quiet "$earlier" HEAD -- src Cargo.toml Cargo.lock ||
         step "the two builds' src, Cargo.toml and Cargo.lock are equal: the case shows the harness alone"
-    # The record of a build: the commit, the machine and the compiler's version line, one line. The
-    # stage reads one byte past it and its line's end, and compares the whole.
-    record="$earlier ${platform##* } $("$RUSTC" --version)"
+    # A commit whose source reads the variable that the build names its commit in prints that
+    # commit behind a + as its version, and the stage holds its copy to it, since a record vouches
+    # for no program's bytes; of a commit ahead of that reading it cannot tell the program.
+    named=1
+    git grep -q -F FACTORY_RUNTIME_COMMIT "$earlier" -- src 2>"$scratch/grep" ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/grep" ] && named=; } ||
+        fail "git grep failed on the source of $earlier: $(head -n 1 "$scratch/grep")"
+    [ -n "$named" ] || step "the source of $earlier names no commit to its program, so the stage" \
+        "cannot tell that program from another commit's"
+    # The record of a build: the words of a tree whose paths the stage compared, which no record of
+    # an earlier stage begins with, the commit, the machine and the compiler's version line, one
+    # line, to which the stage holds the compiler's output as it is printed, by a mark behind it;
+    # and on a second line the SHA-256 of the stage's copy of the program. The stage compares the
+    # record's file and the mark's with those lines by cmp, byte for byte: a shell's value of a
+    # file drops each NUL byte in it and each line's end at its end.
+    version=$("$RUSTC" --version && echo .) && [[ $version == ?*$'\n.' ]] &&
+        version=${version%??} && [[ $version != *$'\n'* ]] ||
+        fail "the compiler's version is not one line in the output of $RUSTC --version"
+    record="paths compared: $earlier ${platform##* } $version"
     # The stage names its build's target to cargo itself, the compiler's host, so cargo lays the
     # program under that triple's directory whatever target the caller's variable or
     # configuration file names. The triple is one word, a directory's name below.
     host=$("$RUSTC" -vV 2>/dev/null | sed -n 's/^host: //p') &&
         [[ $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
         fail "the compiler names no host in the output of $RUSTC -vV"
+    # The record ends with the compiler's host and a digest of the settings that cargo reads for
+    # the build's units from the caller's environment: the compiler's flags under each of their
+    # four names, its wrappers, the host's linker, whether the build is incremental, and each
+    # variable of the profile that cargo build takes, dev; an unset one apart from an empty one.
+    # Cargo's configuration files and the variables that a dependency's build script reads, as
+    # CC and CFLAGS, are no part of it. The host's name becomes its variables' under the C
+    # locale, since another locale's capitals of its letters can be other letters.
+    of_host=CARGO_TARGET_$(LC_ALL=C tr 'a-z.-' 'A-Z__' <<<"$host")
+    settings=$(for name in RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS \
+        "${of_host}_RUSTFLAGS" "${of_host}_LINKER" {,CARGO_BUILD_}RUSTC{,_WORKSPACE}_WRAPPER \
+        CARGO{,_BUILD}_INCREMENTAL "${!CARGO_PROFILE_DEV_@}"; do
+        [ -z "${!name+set}" ] || printf '%s=%s\0' "$name" "${!name}"
+    done | LC_ALL=C sort -z | sha256sum) || fail "the build's settings gave no digest"
+    record+=" $host settings ${settings%% *}"
     mkdir -p -- "$CACHE"
     # Each entry of the stage is its own plain directory or file and no link; on any other the
     # command ends with a line that names it, ahead of an open that could wait.
@@ -704,19 +792,29 @@ if [ -n "$earlier" ]; then
     own "$replay/mark" -f
     own "$replay/id" -f
     own "$replay/target" -d directory
+    own "$replay/target/replay-walk.lock" -f
     own "$replay/target/debug" -d directory
     own "$replay/target/$host" -d directory
     own "$replay/target/$host/debug" -d directory
-    [ "$(cat -- "$replay/mark" 2>/dev/null)" = "$mark" ] ||
+    cmp -s -- "$replay/mark" - <<<"$mark" ||
         fail "$replay stands without the mark of the earlier build's directory; it is left as it" \
             "stands"
     program=$replay/target/$host/debug/factory-runtime
     # The stage's own copy of the program, which a later run keeps; cargo's output is a cache alone.
     kept=$replay/factory-runtime
-    recorded=$(head -c "$((${#record} + 2))" -- "$replay/id" 2>/dev/null; echo .)
+    # names tells whether the stage's copy ends at 0 on the call for its version and prints the
+    # earlier commit behind a + there, where the commit's source names it. The copy runs as a job
+    # of the command's, tied to its shell, so that an interrupt stops one that does not return.
+    # The stage asks it behind a build; a kept copy is held to the bytes that the stage asked.
+    names() {
+        local said
+        [ -n "$named" ] || return 0
+        run "${tied[@]}" "$kept" --version >"$scratch/earlier-version" {lock}>&- &&
+            said=$(<"$scratch/earlier-version") && [[ $said == *"+$earlier" ]]
+    }
     built_at=$(now)
-    if [ "$recorded" = "$record"$'\n.' ] && [ -f "$kept" ] && [ ! -L "$kept" ] &&
-        [ -x "$kept" ]; then
+    if [ -f "$kept" ] && [ ! -L "$kept" ] && [ -x "$kept" ] &&
+        cmp -s -- "$replay/id" - <<<"$record"$'\n'"$(sha256sum 2>/dev/null <"$kept")"; then
         step "the earlier build of $earlier is kept"
     else
         # The list of mounts is read for the whole of $replay ahead of any removal, so a file
@@ -739,25 +837,65 @@ if [ -n "$earlier" ]; then
         # predate the target's artifacts.
         tree=$scratch/earlier-tree
         mkdir -- "$tree"
-        run "${tied[@]}" git archive --format=tar --output="$tree.tar" "$earlier" {lock}>&-
+        # No attributes file of the system's or of the caller's configuration filters the archive,
+        # no setting of the caller's converts a line's end in it, the clone's own holds no byte, and
+        # the commit's attributes files, which git still reads, leave no path out unseen: a path of both
+        # the commit and the laid tree stands twice in the sorted list, by its whole name, with ?
+        # for a line feed in it. What the commit's files rewrite in a file is not compared. No program
+        # of the compare holds the lock's descriptor.
+        GIT_ATTR_NOSYSTEM=1 run "${tied[@]}" git -c core.attributesFile=/dev/null \
+            -c core.autocrlf=false -c core.eol=lf archive --format=tar --output="$tree.tar" \
+            "$earlier" {lock}>&-
         run "${tied[@]}" tar -xmf "$tree.tar" -C "$tree" {lock}>&-
         rm -f -- "$tree.tar"
+        differs=$(exec {lock}>&- && { git ls-tree -r -z --name-only "$earlier" &&
+            find "$tree" ! -type d -printf '%P\0'; } | LC_ALL=C sort -z | LC_ALL=C uniq -z -u |
+            tr '\n\0' '?\n') || fail "the paths of $earlier and of its tree were not compared"
+        [ -z "$differs" ] ||
+            fail "the earlier tree is not the commit's at the path ${differs%%$'\n'*}"
         # The variable names the build's commit to it; the head's builds keep the caller's value.
         FACTORY_RUNTIME_COMMIT=$earlier \
             CARGO_BUILD_BUILD_DIR=$replay/target run "${tied[@]}" cargo build --locked --manifest-path \
             "$tree/Cargo.toml" --target-dir "$replay/target" --target "$host" \
             --bin factory-runtime {lock}>&- &&
-            [ -f "$program" ] ||
+            [ -f "$program" ] && [ ! -L "$program" ] && [ -x "$program" ] ||
             fail "the earlier build of $earlier failed: its program factory-runtime was not built"
-        # The shell copies the program under a temporary name, renames it, and then writes the id.
+        # The shell copies the program, a plain file that can be started and no link, which the
+        # copy would follow, under a temporary name, renames it, and then writes the id.
         partial=$(made "$kept.XXXXXX")
         cp --preserve=mode -- "$program" "$partial"
         mv -T -- "$partial" "$kept"
         partial=
-        printf '%s\n' "$record" >"$replay/id"
+        names || fail "the earlier build of $earlier failed: its program does not print that commit" \
+            "as its version and end at 0"
+        sum=$(sha256sum <"$kept") || fail "the earlier build's copy $kept gave no digest"
+        printf '%s\n' "$record" "$sum" >"$replay/id"
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
     cp -- "$kept" "$scratch/earlier-factory-runtime"
+    # The walks belong to the whole check, so a command given calls none.
+    if [ $# -eq 0 ]; then
+        # The script lays both trees in the scratch directory and builds in the earlier build's own
+        # target directory, whose next build cleans the package first. The variables name the
+        # stage's settings to its cargo, and no walk's file of the caller's.
+        step "the walks of $earlier and of HEAD, each replayed under the other"
+        walked=0
+        WALK_HOLD=$hold WALK_SOURCE='' WALK_SCRATCH=$scratch/walk WALK_TARGET=$replay/target \
+            CARGO_BUILD_TARGET=$host run "${tied[@]}" bash tests/replay_walk/two_builds.sh \
+            "$earlier" HEAD 2>"$scratch/walk.log" {lock}>&- || walked=$?
+        cause=$(tail -n 1 -- "$scratch/walk.log")
+        case $walked in
+        0) ;;
+        1) fail "the walks of the two builds were refused, as the lines above say" ;;
+        3) step "the walk of two builds did not run: $cause" ;;
+        *)
+            # The script can have found that this clone lays another tree than the commit's, so the
+            # next run builds the earlier program anew.
+            rm -f -- "$replay/id"
+            fail_log 1 "$scratch/walk.log" "the walk of two builds failed: $cause"
+            ;;
+        esac
+    fi
     exec {lock}>&-
 fi
 
@@ -836,6 +974,16 @@ server_ended() {
     server_pid=
     fail_log $((server_status ? server_status : 1)) "$scratch/server.log" "the server ended"
 }
+# http_held ends the command at once where the HTTP port answered and the server, which runs,
+# holds no listener on it, as server_listens holds the frontend's port: the registration of step
+# 10 would reach another process there. It is asked behind the wait, and behind the
+# registration's answer, so that no line is printed where the port changed hands in between.
+http_held() {
+    server_listens "$STACK_FRONTEND_HTTP_PORT" && return
+    running "$server_pid" "$server_pid_start" || server_ended
+    fail_log 1 "$scratch/server.log" \
+        "the port $STACK_FRONTEND_HTTP_PORT answers, and the server holds no listener on it"
+}
 # A probe that succeeds behind the deadline ends as a frontend that did not serve.
 deadline=$(($(now_hundredths) + FRONTEND_WAIT_SECONDS * 100))
 until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
@@ -845,6 +993,7 @@ until server_listens "$STACK_FRONTEND_PORT" && frontend_serves &&
         fail_log 1 "$scratch/server.log" "the frontend did not serve in ${FRONTEND_WAIT_SECONDS}s"
     sleep 0.5
 done
+http_held
 
 # 10. With the word `stack`: the namespace of the README's example, registered by one call on the
 # frontend's HTTP port, since no command of the runtime registers one; then the line for another
@@ -862,6 +1011,7 @@ if [ -n "$serve" ]; then
     answered=$(<"$scratch/registered")
     [[ $answered == 2[0-9][0-9] ]] || fail_log 1 "$scratch/server.log" \
         "the namespace $SERVE_NAMESPACE was not registered: the frontend answered $answered"
+    http_held
     step "the stack serves until an interrupt, which stops and removes it; in another shell:"
     echo "export TEMPORAL_ADDRESS=127.0.0.1:$STACK_FRONTEND_PORT TEMPORAL_NAMESPACE=$SERVE_NAMESPACE"
     server_ended

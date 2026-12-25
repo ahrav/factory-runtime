@@ -1462,6 +1462,22 @@ fn an_entry_that_is_no_plain_file_is_refused_by_name_ahead_of_its_open() {
     );
 }
 
+/// Group 2: a set whose `files` is a link to a directory that holds every copy whole, which was
+/// moved out of the set, is refused with `files` named. Rejects a check that holds each copy and
+/// not the directory that holds them, which takes the copies from outside the set.
+#[test]
+fn a_set_whose_files_directory_is_a_link_is_refused_with_it_named() {
+    let outside = TempDir::new();
+    let moved = outside.path().join("moved");
+    refused_at_once(
+        |dir| {
+            fs::rename(dir.join("files"), &moved).expect("move the copies out");
+            std::os::unix::fs::symlink(&moved, dir.join("files")).expect("a link");
+        },
+        "{dir}/files: expected a directory that is no link",
+    );
+}
+
 /// Group 2: a `record.json` longer than the manifest states is refused with both counts ahead of
 /// its read. It is a sparse file of a tebibyte, which a read of it whole would ask memory for:
 /// rejects a check that reads a file whole ahead of comparing its length.
@@ -1481,6 +1497,45 @@ fn a_record_longer_than_the_manifest_states_is_refused_by_its_length_ahead_of_it
             .expect("grow the record");
     };
     refused_at_once(grow, &line);
+}
+
+/// Group 2: the scan of the duty's trees opens an instruction with no wait and reads a bounded
+/// one. By hand: a named pipe with no writer at a holder's instruction, and a file of 262,145
+/// bytes there, each end `next --trees` at status 1 with the file named and nothing on the output,
+/// inside the ten seconds that `next` is run for; one of 262,144 bytes that states version 2 is
+/// told, and a link to it is refused. Rejects a scan that opens by path and waits for a writer, one
+/// that reads a file of any length whole, and one that follows a link.
+#[test]
+fn an_instruction_of_the_trees_that_is_a_pipe_or_too_long_is_refused_at_once() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let ada = work.path().join("assignments/ada/form-1.md");
+    let dir = checkpoint(&text, &[(ada.to_str().unwrap(), ADA_MD.1, ADA_MD.2)]);
+    let kai = work.path().join("assignments/kai/form-1.md");
+    fs::create_dir(kai.parent().unwrap()).expect("lay a directory");
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    let line = |problem: &str| format!("{}: {problem}", kai.display());
+
+    let made = Command::new("mkfifo").arg(&kai).status();
+    assert!(made.expect("run mkfifo").success(), "a named pipe");
+    refused(&next(dir.path(), &trees), &line("expected a plain file"));
+
+    fs::remove_file(&kai).expect("remove the pipe");
+    let long = format!("- authority: 2\n{}", "a".repeat(262_130));
+    fs::write(&kai, &long).expect("lay a long file");
+    let problem = "expected at most 262144 bytes, found more";
+    refused(&next(dir.path(), &trees), &line(problem));
+
+    fs::write(&kai, &long[..262_144]).expect("lay the longest file");
+    let told = next(dir.path(), &trees);
+    let printed = String::from_utf8_lossy(&told.stdout);
+    let states = line("it states authority version 2, for the holder kai");
+    assert!(printed.contains(&states), "{told:?}");
+
+    fs::rename(&kai, work.path().join("kept.md")).expect("move the file");
+    std::os::unix::fs::symlink(work.path().join("kept.md"), &kai).expect("a link");
+    let problem = "Too many levels of symbolic links (os error 40)";
+    refused(&next(dir.path(), &trees), &line(problem));
 }
 
 /// Group 2: a refusal is one line whatever the set and its directory's name hold. A manifest
@@ -1524,15 +1579,33 @@ fn a_refusal_is_one_line_with_each_control_character_escaped() {
         "/updates/runs/form-1/apply/\\u{1b}[2J\\nevidence.md: the record names it, and no entry of \
          the manifest gives it",
     );
-    // A directory that holds no manifest, under a name with an escape and a line feed.
+    // A directory that holds no manifest, under a name with an escape and a line feed: the line
+    // names the directory that the caller gave and says that it is no checkpoint, and so do the
+    // lines for a name at which nothing stands and for a file. Rejects a line that names
+    // `manifest.json` inside each with the system's words, a path the caller did not give.
     let parent = TempDir::new();
     let dir = parent.path().join("\u{1b}[2J\nset");
     fs::create_dir(&dir).expect("lay the directory");
+    let wrote = "`export` writes a set at the directory that its --to names";
     let line = format!(
-        "{}/\\u{{1b}}[2J\\nset/manifest.json: No such file or directory (os error 2)",
+        "{}/\\u{{1b}}[2J\\nset: it holds no manifest.json, so it is no checkpoint; {wrote}",
         parent.path().display()
     );
     refused(&next(&dir, &[]), &line);
+    let file = parent.path().join("request.json");
+    fs::write(&file, "{}\n").expect("lay a file");
+    for absent in [parent.path().join("chekpoint"), file.join("set")] {
+        let line = format!(
+            "{}: no directory stands there, so it is no checkpoint; {wrote}",
+            absent.display()
+        );
+        refused(&next(&absent, &[]), &line);
+    }
+    let line = format!(
+        "{}: it is no directory, so it is no checkpoint; {wrote}",
+        file.display()
+    );
+    refused(&next(&file, &[]), &line);
 }
 
 /// Group 1: the read-outs of a pending reply and of a spent one differ by the one item `reply`
@@ -5380,7 +5453,7 @@ async fn two_read_outs_that_differ_by_a_field_are_refused_with_the_place_named()
 /// answer's record, whose result, `runs` and `holds` do not stand yet: the result's path, a place
 /// in each of the three trees, and one through a link that resolves into a tree. So is a
 /// destination that cannot be compared with the result, whose directory is spelled through a
-/// directory that does not stand yet, and so is a staging path the duty needs, or one in another
+/// directory that does not stand yet, and so is a staging path that is the result, or one in another
 /// directory than the destination's. A destination outside exports as before. Rejects an export
 /// with no such check, one that leaves a tree out or compares the paths as text, one that takes a
 /// comparison that failed for a path outside, and a check behind the staging.
@@ -5420,23 +5493,23 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     let text = lay(&work, &awaiting(), &[ADA_MD]);
     let before = contents(work.path());
     let beside = "expected the staging directory under another name beside the destination";
+    let named = edited(&text, "result.json", ".set.export-4-5-6");
     for (staging, problem) in [
-        ("result.json", result),
-        ("runs", tree),
+        (".set.export-4-5-6", result),
         ("assignments/ada/staged", beside),
         ("set", beside),
         // No name of its own: joined to its directory it is an entry that stands.
         ("..", beside),
     ] {
         let staging = work.path().join(staging);
-        let reads = scripted(vec![text.clone(), text.clone()]);
+        let reads = scripted(vec![named.clone(), named.clone()]);
         let reached = |point| panic!("the export reached {point:?}");
         let refusal = checkpoint::export(&work.path().join("set"), &staging, reads, reached).await;
         assert_eq!(refusal, Err(format!("{}: {problem}", staging.display())));
         assert_eq!(contents(work.path()), before);
     }
     // The destination's directory under another spelling is the same directory.
-    let staging = work.path().join("assignments/../.set.export");
+    let staging = work.path().join("assignments/../.set.export-1-2-3");
     let reads = scripted(vec![text.clone(), text]);
     let ended = checkpoint::export(&work.path().join("set"), &staging, reads, |_| false).await;
     assert_eq!(ended, Ok(()));
@@ -5455,9 +5528,10 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     let reads = scripted(vec![text.clone(), text]);
     let refusal = checkpoint::export(&to, &staging, reads, |_| false).await;
     let line = format!(
-        "{}: not compared with the paths the runtime writes for request form-1: No such file or \
-         directory (os error 2); no set was written",
-        to.display()
+        "{}: not compared with the paths the runtime writes for request form-1: {}: No such file \
+         or directory (os error 2); no set was written",
+        to.display(),
+        work.path().join("later/..").display()
     );
     assert_eq!(refusal, Err(line));
     assert_eq!(contents(work.path()), []);
@@ -5473,10 +5547,118 @@ async fn an_export_to_a_path_the_duty_needs_is_refused_ahead_of_any_staging() {
     assert!(checkpoint::check(&to).is_ok());
 }
 
+/// Group 4: an export handed a staging name of another form than `checkpoint::staging` gives is
+/// refused by that name ahead of its first read, with nothing made: a plain name, a name of the
+/// duty's own, one with no number, one of two numbers and one with a letter among them. The first
+/// is a directory that stands with a file in it, and both stand behind the refusal. Rejects a
+/// function that stages at whatever name it is told, and removes that directory where it fails: a
+/// second export could be let into it, since no rule knows it for a staging directory.
+#[tokio::test]
+async fn an_export_at_a_staging_name_of_another_form_is_refused_with_nothing_made() {
+    let work = TempDir::new();
+    lay(&work, &awaiting(), &[ADA_MD]);
+    fs::create_dir(work.path().join("staged")).expect("lay a directory");
+    fs::write(work.path().join("staged/kept.md"), "kept\n").expect("lay its file");
+    let before = contents(work.path());
+    for name in [
+        "staged",
+        "runs",
+        ".set.export",
+        ".set.export-1-2",
+        ".set.export-1-2-x",
+    ] {
+        let staging = work.path().join(name);
+        let unread = async || -> Result<String, String> { panic!("the export read the record") };
+        let ended = checkpoint::export(&work.path().join("set"), &staging, unread, |_| false).await;
+        let problem = "expected a staging name of the form \
+             `.<name>.export-<pid>-<nanoseconds>-<n>`, since a failed export removes it";
+        assert_eq!(ended, Err(format!("{}: {problem}", staging.display())));
+        assert_eq!(contents(work.path()), before);
+    }
+}
+
+/// Group 4: a destination inside another export's staging directory, spelled whole, through a link
+/// or in another letter case, which a directory can fold, is refused ahead of the first read with
+/// that directory's name as spelled in the line, and nothing is
+/// written there. A name that only begins so takes a set. Rejects an export that takes any
+/// destination whose parent stands: the other export's cleanup removes such a set with its own.
+#[tokio::test]
+async fn an_export_into_a_staging_directory_is_refused_ahead_of_any_read() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let [staged, other] = [".x.export-1-2-3", ".x.export-1-2"].map(|name| work.path().join(name));
+    fs::create_dir_all(staged.join("files")).expect("lay a staging directory");
+    fs::create_dir_all(work.path().join(".x.EXPORT-1-2-3")).expect("lay another case");
+    fs::create_dir(&other).expect("lay a directory");
+    std::os::unix::fs::symlink(&staged, work.path().join("link")).expect("link it");
+    let before = contents(work.path());
+    for (to, name) in [
+        (".x.export-1-2-3/set", ".x.export-1-2-3"),
+        ("link/files/set", ".x.export-1-2-3"),
+        (".x.EXPORT-1-2-3/set", ".x.EXPORT-1-2-3"),
+    ] {
+        let to = work.path().join(to);
+        let staging = checkpoint::staging(&to).expect("a name");
+        let unread = async || -> Result<String, String> { panic!("the export read the record") };
+        let refusal = checkpoint::export(&to, &staging, unread, |_| false).await;
+        let line = "an export's staging directory, which that export renames or removes; choose \
+             another directory";
+        let line = format!("{}: it lies in {name}, {line}", to.display());
+        assert_eq!(refusal, Err(line));
+        assert_eq!(contents(work.path()), before);
+    }
+    let to = other.join("set");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let reads = scripted(vec![text.clone(), text]);
+    let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
+    assert_eq!(ended, Ok(()));
+}
+
+/// Group 4: while a first export is inside its second read, with its copies staged, a second export
+/// whose destination lies in the first one's staging directory is refused, and what the first one
+/// staged stands as it was. The same caller's set beside that directory then stands whole behind the
+/// first one's failure, which removes its own staging directory alone. Rejects an export that takes
+/// any destination whose parent stands: its set ends `Ok` and goes with the first one's cleanup.
+#[tokio::test]
+async fn a_second_export_into_the_first_ones_staging_directory_is_refused_and_loses_no_set() {
+    let work = TempDir::new();
+    let text = lay(&work, &awaiting(), &[ADA_MD]);
+    let to = work.path().join("first");
+    let staging = checkpoint::staging(&to).expect("a name");
+    let second = |to: PathBuf| {
+        let reads = scripted(vec![text.clone(), text.clone()]);
+        let staging = checkpoint::staging(&to).expect("a name");
+        async move { checkpoint::export(&to, &staging, reads, |_| false).await }
+    };
+    let mut reads = 0;
+    let read = async || {
+        reads += 1;
+        if reads == 1 {
+            return Ok(text.clone());
+        }
+        let staged = contents(&staging);
+        let inside = staging.join("second");
+        let line = format!(
+            "{}: it lies in {}, an export's staging directory, which that export renames or \
+             removes; choose another directory",
+            inside.display(),
+            staging.file_name().unwrap().display()
+        );
+        assert_eq!(second(inside).await, Err(line));
+        assert_eq!(contents(&staging), staged);
+        assert_eq!(second(work.path().join("second")).await, Ok(()));
+        Err("the second read failed".to_owned())
+    };
+    let ended = checkpoint::export(&to, &staging, read, |_| false).await;
+    assert_eq!(ended, Err("the second read failed".to_owned()));
+    checkpoint::check(&work.path().join("second")).expect("the second export's set stands");
+    assert!(!staging.exists() && !to.exists());
+}
+
 /// Tells this test binary, run again as a child, the directory of the case below.
 const BOUND: &str = "FACTORY_RUNTIME_TEST_BOUND";
 /// A destination and a staging path that follow the working directory, though both are absolute.
-const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export"];
+const BY_CWD: [&str; 2] = ["/proc/self/cwd/set", "/proc/self/cwd/.set.export-1-2-3"];
 
 /// `None` once a child process that ran the case `name` alone has passed; in that child, a directory
 /// that holds the awaited answer's files, which it enters, and the read-out laid there.
@@ -5500,11 +5682,11 @@ fn child_of(name: &str) -> Option<(PathBuf, String)> {
     None
 }
 
-/// Lays `other` in `work` with a directory `.set.export` that holds a file; its path and contents.
+/// Lays `other` in `work` with a directory `.set.export-1-2-3` that holds a file; its path and contents.
 fn other_in(work: &Path) -> (PathBuf, Contents) {
     let other = work.join("other");
-    fs::create_dir_all(other.join(".set.export")).expect("lay the other directory");
-    fs::write(other.join(".set.export/kept.md"), "Another's.\n").expect("lay a file");
+    fs::create_dir_all(other.join(".set.export-1-2-3")).expect("lay the other directory");
+    fs::write(other.join(".set.export-1-2-3/kept.md"), "Another's.\n").expect("lay a file");
     (other.clone(), contents(&other))
 }
 
@@ -5535,7 +5717,7 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
         }
     };
     let twice = || scripted(vec![text.clone(), text.clone()]);
-    let (to, staging) = (Path::new("set"), Path::new(".set.export"));
+    let (to, staging) = (Path::new("set"), Path::new(".set.export-1-2-3"));
 
     enter(&work);
     let ended = checkpoint::export(to, staging, twice(), entering(checkpoint::Point::Renaming));
@@ -5549,7 +5731,7 @@ async fn an_export_keeps_to_its_paths_as_bound_at_its_entry() {
     let ended = checkpoint::export(to, staging, once, entering(checkpoint::Point::Copied));
     assert_eq!(ended.await, Err("no read-out is left".to_owned()));
     assert_eq!(contents(&other), before);
-    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+    assert!(!work.join("set").exists() && !work.join(".set.export-1-2-3").exists());
 
     // The first read enters `other`: the paths were bound ahead of it.
     enter(&work);
@@ -5603,7 +5785,7 @@ async fn a_failed_export_removes_what_it_staged_and_no_other() {
     let ended = checkpoint::export(to, staging, read, |_| false).await;
     assert_eq!(ended, Err("the read failed".to_owned()));
     assert_eq!(contents(&other), before);
-    assert!(!work.join("set").exists() && !work.join(".set.export").exists());
+    assert!(!work.join("set").exists() && !work.join(".set.export-1-2-3").exists());
 }
 
 /// Group 4, in a process of its own: with the same paths, a callback that enters `other` just ahead
@@ -5640,7 +5822,7 @@ async fn an_export_keeps_to_the_directory_a_link_gave_at_its_entry() {
         let change = || fs::remove_file(&link).and_then(|()| symlink(&other, &link));
         at == checkpoint::Point::Renaming && change().is_err()
     };
-    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let (to, staging) = (link.join("set"), link.join(".set.export-1-2-3"));
     let reads = scripted(vec![text.clone(), text]);
     let ended = checkpoint::export(&to, &staging, reads, changing).await;
     assert_eq!(ended, Ok(()));
@@ -5677,7 +5859,7 @@ async fn an_export_asks_its_entry_s_directory_for_the_modes() {
         }
         Ok::<_, String>(text.clone())
     };
-    let (to, staging) = (link.join("set"), link.join(".set.export"));
+    let (to, staging) = (link.join("set"), link.join(".set.export-1-2-3"));
     let ended = checkpoint::export(&to, &staging, reads, |_| false).await;
     fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(ended, Ok(()));
