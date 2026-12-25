@@ -111,7 +111,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 
 | What can go wrong | What limits it | What stays open |
 |---|---|---|
-| A bad release passes its checks | It runs at one host first. It goes on to a few, and then to all, behind ordinary jobs that used it without a fault. A fault stops it, and the host goes back | The jobs of the first host, a fault that shows only behind the last stage, and the first release of a kit in a channel without a signed head, which reaches every host at once |
+| A bad release passes its checks | It runs at one host first. It goes on to a few, and then to all, behind ordinary jobs that used it without a fault. A fault that the store sees stops it, and the host goes back to the release before it | The jobs of the first host, a fault that the store does not see or that shows only behind the last stage, a kit's first release, which has none before it, and the first release of a kit in a channel without a signed head, which reaches every host at once |
 | A writer of the channel changes a release | Each host verifies a signature with the key in its own store | He can hold hosts on the release that they have |
 | A writer of the channel shows an old release | The signed head ends 72 hours behind its signing, and no host goes below the greatest serial that it saw | A host that has seen no later head, for those 72 hours |
 | The publisher's key is due for a change | The old key and the new one sign the change, and each host then refuses the old one | A host that has not followed yet |
@@ -172,8 +172,10 @@ the present key signed.
     without a head is one of them.
   - The reason is open to every reader of the channel. Write no secret in it.
 - **Under a signed head a release reaches one host first.** The publisher names that host and the later stages. The
-  release moves on where ordinary jobs at each host of its stage used it without a fault, and it stops at the
-  first fault.
+  release moves on where ordinary jobs at each host of its stage used it without a fault that the store saw, and
+  it stops at the first one. The store reads how the job of a unit ended. Where a campaign's own program starts the
+  kit, it counts the start alone, and a crash passes for a use. The join's `used` program is what tells it of such
+  a fault.
 - **It moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each other
   one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
   put none in the channel. The publisher reads at most 200 reports of 256 KiB each. More of them hold every

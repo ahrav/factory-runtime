@@ -5,8 +5,9 @@ names each kit's release that stands, the release on trial with its stages, and
 each freeze. `ship` starts a release at one host.
 `advance` moves it on where every host of its stages so far has used it as many
 times as the publisher asked, or has kept its files for the time that he named.
-`advance` stops it at the first fault, and the hosts that ran it go back to the
-release before it.
+`advance` stops it at the first fault that a host reports, and the hosts that ran
+it go back to the release before it. A kit's first release has none before it and
+stays until the next one or a `leave`.
 
 The head has a serial and ends 72 hours behind its signing. `advance` signs it
 anew each hour. A host keeps the greatest serial that it has seen and takes
