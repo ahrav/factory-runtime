@@ -163,7 +163,8 @@ behind it starts a timer first. v0.1.0 stands ahead of it: v0.1.0 leaves the tri
 or read to the engine, so its own updates hold no such attempt, and one that a later build ran
 does not cross to it. Each task of such an update fails on the other build's worker, which prints
 nothing, and while that worker serves it a later build's `request` that waits for it ends at
-status 3 behind its whole wait, `record` gives no record, as above, and `export` ends at status 1.
+status 3 behind its whole wait, `record` gives no record, as above, and `export` ends as `record`
+does, but at status 1 by a build ahead of the change of issue 153's unit (c).
 One course holds: the update ends, its workflow closed, under the build that started it, whose
 workers stay on the queue alone until then; one of them beside the other build's assures nothing,
 since a task goes to whichever polls first. Where the update crossed already, each worker of the
