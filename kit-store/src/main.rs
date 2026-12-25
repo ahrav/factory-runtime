@@ -241,8 +241,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["setup", channel, joins @ ..] => {
             let mut channel: Channel = files::read(Path::new(channel))?;
             let top = given(top)?;
+            // A store that stands keeps its name where the call gives none, since the stages of a release hold it.
+            let standing = top.config().ok().map(|config| config.host);
             let config = Config {
-                host: name.unwrap_or_else(hostname),
+                host: name.or(standing).unwrap_or_else(hostname),
                 least: channel.least.take().unwrap_or(0),
                 channel,
                 keep_hours: 7 * 24,
