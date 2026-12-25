@@ -1183,8 +1183,8 @@ fn lay(
 }
 
 /// The turn of the writes under a name's directory `owner`: its lock, held until the handle goes.
-fn turn(owner: &Path) -> Result<fs::File, FormatError> {
-    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| dir));
+fn turn(owner: &Path) -> Result<hold::Turn, FormatError> {
+    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| hold::Turn(dir)));
     turn.map_err(|e| FormatError::io(owner, e))
 }
 
@@ -3581,6 +3581,61 @@ mod tests {
         assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
+    /// A second handle of the open file that this process holds open at the directory `dir`, a
+    /// turn's, as a child that another thread starts holds one until it runs its own program.
+    fn second_handle(dir: &Path) -> std::os::fd::OwnedFd {
+        use std::os::fd::BorrowedFd;
+        let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let turn = handles
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == dir))
+            .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
+            .next()
+            .expect("the turn's handle");
+        // SAFETY: the turn that a caller asks for ends on this thread, behind this call.
+        let turn = unsafe { BorrowedFd::borrow_raw(turn) };
+        turn.try_clone_to_owned().unwrap()
+    }
+
+    /// A laying ends its turn while a second handle of the turn's open file lives, as a child
+    /// that another thread starts holds one until it runs its own program: behind a laying that
+    /// links, one that replaces a lower version and one that is refused, the next taker's lock
+    /// succeeds at once, and it is refused while a laying syncs its staged file. Rejects a turn
+    /// that ends by its descriptor's close alone, whose lock stands for as long as the second
+    /// handle lives, and one that ends ahead of the publication.
+    #[test]
+    fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let fixture = order::Fixture::new("second-handle");
+        let dir = &fixture.0;
+        let path = dir.join("update-7.md");
+        let text = |n| format!("# Assignment\n\n- authority: {n}\n");
+        let own = |bytes: &[u8]| {
+            let version = [1, 2].into_iter().find(|n| bytes == text(*n).as_bytes());
+            version.map(Own::Instruction)
+        };
+        let ends = [1, 2, 1].map(|version| {
+            let second = std::cell::OnceCell::new();
+            let held = std::rc::Rc::new(std::cell::OnceCell::new());
+            let (at_sync, probed) = (held.clone(), dir.clone());
+            recorder::at_next_call(move || {
+                let refused = fs::File::open(probed).unwrap().try_lock().is_err();
+                at_sync.set(refused).unwrap();
+            });
+            // The mode is asked for under the turn, so the laying's own handle is open here.
+            let mode = || {
+                second.set(second_handle(dir)).unwrap();
+                0o600
+            };
+            let laid = super::lay(&path, &text(version), version, &own, &mode).is_ok();
+            let probe = fs::File::open(dir).unwrap();
+            let next = probe.try_lock().map_err(|e| e.to_string());
+            probe.unlock().unwrap();
+            assert!(second.get().is_some(), "no second handle was made");
+            (laid, held.get().copied(), next)
+        });
+        let written = (true, Some(true), Ok(()));
+        assert_eq!(ends, [written.clone(), written, (false, None, Ok(()))]);
+    }
+
     /// A notice takes its turn among the layings of the former holder's name: while another holds
     /// the lock of that holder's directory, the instruction of version 1 stays at its path, and
     /// once the lock is released the notice of version 2 takes its place. Rejects a notice with no
@@ -3608,6 +3663,30 @@ mod tests {
         assert_eq!(early, first, "the notice did not wait for its turn");
         given.unwrap();
         assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
+    }
+
+    /// A notice ends its turn while a second handle of the turn's open file lives, as a laying
+    /// does: behind the notice the next taker's lock succeeds at once, and it is refused while the
+    /// notice syncs its staged file. Rejects a turn that ends by its descriptor's close alone, and
+    /// one that ends ahead of the replacement.
+    #[test]
+    fn a_notice_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let dir = hold_dir("notice-second-handle");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let owner = request.instruction("ada").parent().unwrap().to_path_buf();
+        let held = std::rc::Rc::new(std::cell::OnceCell::new());
+        let (at_sync, probed) = (held.clone(), owner.clone());
+        recorder::at_next_call(move || {
+            let refused = fs::File::open(&probed).unwrap().try_lock().is_err();
+            at_sync.set((refused, second_handle(&probed))).unwrap();
+        });
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
+        let next = fs::File::open(&owner).unwrap().try_lock();
+        let next = next.map_err(|e| e.to_string());
+        fs::remove_dir_all(&dir).unwrap();
+        let (refused, _second) = held.get().expect("the notice synced no staged file");
+        assert_eq!((*refused, next), (true, Ok(())));
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,

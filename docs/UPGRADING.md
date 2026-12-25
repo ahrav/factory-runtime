@@ -331,6 +331,12 @@ in a name of more than 200 bytes, which an earlier build's read-out gives with i
 version it named, reads out under this build with neither, refused for that length or, where it
 was read behind the duty's close, as the duty is closed. No case runs that across two builds.
 
+`record --out` of a build of `main` that holds this rule, behind the tag `v0.2.1` and in no
+release, refuses, at status 1, a name that finds a published result of more than one link by a
+spelling that the directory joins to the result's and lowercasing does not, where that of `v0.2.1`,
+of `v0.2.0` and of the builds ahead of them replaced that result, and `export`, which writes over no
+entry under any of these builds, holds its `--to` to the same comparison; no history changes.
+
 ## What the replay's stage shows for a pair
 
 `./check.sh` builds a second build beside the head and carries updates across the two
@@ -476,8 +482,8 @@ other way round in a rollback. The adapter's profile names the release and the b
 round of the adapter over an open update takes the profile of the release whose adapter it runs.
 
 Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
-`v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a laying
-left behind cancelled (issue 260).
+`v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
+entry told under another spelling (issue 186); a laying left behind cancelled (issue 260).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
