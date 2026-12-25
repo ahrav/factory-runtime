@@ -208,7 +208,7 @@ holds each entry to the others, and refuses a text by the field where one does n
   none behind the request's deadline but with the duty's end, under the close's version or on an
   install of the version a resume raised, whose end that deadline waits for
   (`resume::the_request_deadlines_close_waits_for_the_end_of_the_install_behind_the_resume`). A
-  stage that runs keeps an entry open, or waits for its next attempt behind a failed one, with
+  stage that runs keeps an entry open, or waits for its next attempt, with
   that attempt's timer in `open`
   (`a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments`): the application
   an application or a read, the

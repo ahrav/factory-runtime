@@ -1376,8 +1376,7 @@ but `open` the order of its table in part 11:
 - `successor`: whom the duty's deadline hands the duty to.
 - `target_revision`: the target's revision as the latest read of the verifier that stated one read it.
 - `open`: what the update waits for: its timers with their due moments, `request` and `duty` for the
-  two deadlines, and `attempt`, which is no deadline but the wait for the next attempt on the target
-  behind a failed one; the resolution of the address; the laying of an instruction with its file,
+  two deadlines, and `attempt`, which is no deadline but the wait for the next attempt on the target; the resolution of the address; the laying of an instruction with its file,
   and its `reason` once the engine ended
   its tries ahead of their bound; the answer with the holder's name; the install, the
   application or the verification with its stage's directory `runs/<id>/<stage>`; and the reply with
@@ -1509,9 +1508,9 @@ application, a
 later version's install that fences it ("A safe pause" in [docs/MIGRATION.md](docs/MIGRATION.md)).
 The application that a resume entered is such an attempt, also where that resume's own installs
 are spent.
-An update that waits for its next attempt behind
-a failed install, application or read is at none, and the refusal names that wait and its due
-moment, 1 or 2 seconds behind that failure. It takes the record by the query that `record`
+An update that waits for its next install, application or read is at none, and the refusal names
+that wait and its due moment, 1 or 2 seconds behind a failure, or 4 and on behind a third read that
+stated no finding. It takes the record by the query that `record`
 uses, twice, so an export needs a running worker of the namespace, also for an ended update. Where
 no worker answers either read of the record within its call timeout of 15 seconds, it ends at
 status 3 with `record`'s line, which says that a running worker returns the record, and leaves
@@ -1555,7 +1554,7 @@ moment. It refuses a set with a file missing or
 changed with that file named, one whose `files` is a link or no directory,
 and a record outside a safe pause with the open item and the way on
 named, a closing duty, an open duty's action of unknown end that no read behind
-it settled and the wait for a next attempt behind a failed one among them. It
+it settled and the wait for a next attempt among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
 line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
 authority version above the set's, and refuses an instruction there that is a link, no plain file or
