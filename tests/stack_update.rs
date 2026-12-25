@@ -1275,7 +1275,8 @@ sh \"$(dirname \"$0\")/apply.sh\" \"$@\" || exit
 chmod a-r dashboard/dashboard.md
 ";
 
-/// The change is applied and no read of the verifier may see it, so the update fails at
+/// The change is applied and no read of the verifier may see it up to the request's deadline of 12
+/// seconds, so the update fails at
 /// `verification` with `effect` `unread` over a change that stands (issue #195). The line behind
 /// that end and the line of a second `request` of the file are written by hand: each asks for a
 /// read of the target and names no new `id` as a step, and the target, read again, shows the
@@ -1286,10 +1287,10 @@ chmod a-r dashboard/dashboard.md
 async fn the_lines_behind_an_unread_verification_name_no_new_id() {
     use std::os::unix::fs::PermissionsExt;
     let id = "unread-verification";
-    let case = Case::new(Some(&request(id, 20, 120)), Some(UNREADABLE_BEHIND_APPLIER)).await;
+    let case = Case::new(Some(&request(id, 10, 12)), Some(UNREADABLE_BEHIND_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
-    let until = started + deadline;
+    let until = started + deadline + Duration::from_secs(15);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
     assert!(case.answer(id, "ada", until).await.success());
@@ -2618,4 +2619,77 @@ async fn the_readmes_script_completes_and_ends_where_either_of_its_processes_end
     let (fifth, _) = run(&scripts[3], "tmp-5", SCRIPT_END, Once::Nothing).await;
     let above_0 = fifth.code().is_some_and(|code| code > 0);
     assert!(above_0, "the run whose worker ended first: {fifth}");
+}
+
+/// A made applier: the shipped one, behind which the dashboard loses its read bits while the file
+/// `no-read` stands beside the request, as where the verifier's party may not read the target for a
+/// while.
+const UNREADABLE_WHILE_MARKED: &str = "#!/bin/sh
+sh \"$(dirname \"$0\")/apply.sh\" \"$@\" || exit
+[ ! -e no-read ] || chmod a-r dashboard/dashboard.md
+";
+
+/// An outage of the verifier that outlasts its first three reads and ends inside the request's
+/// deadline (issue 220): from the owner's answer on the shipped verifier may not read the target
+/// that the shipped applier changed, and the operator gives the read back once four reads have
+/// ended. The fifth finds the change, and the update ends `completed` with the request's line once
+/// in the target, one application and one request id from the request to the result. The fourth read
+/// opens 4 seconds behind the third one's end and the fifth 8 behind the fourth's, and no sooner.
+/// Rejects reads that end by their count, whose reader sends a further request that changes the
+/// target a second time, and a wait that does not grow.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_verifiers_outage_inside_the_deadline_leaves_the_change_once_on_one_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let id = "unread-once";
+    let applier = Some(UNREADABLE_WHILE_MARKED);
+    let mut case = Case::without_worker(Some(&request(id, 20, 120)), applier).await;
+    case.dir.write("no-read", "");
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let ended = |out: &serde_json::Value, count: usize| {
+        let actions = out["actions"].as_array().into_iter().flatten();
+        let reads = actions.filter(|a| a["kind"] == "verify" && a["outcome"] != "open");
+        reads.count() == count
+    };
+    record::read_out(&case, id, |out| ended(out, 4), until).await;
+    // The operator's repair: the verifier's party reads the target again.
+    let dashboard = case.path("dashboard/dashboard.md");
+    fs::set_permissions(&dashboard, fs::Permissions::from_mode(0o644)).expect("give the read back");
+    let status = request.wait(until).await;
+
+    assert!(status.success(), "request ended with {status}");
+    let outcome = format!(
+        "request {id}: ended: completed; read the result {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(case.out("request"), outcome);
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    let text = fs::read_to_string(case.path("result.json")).expect("read the result");
+    assert!(text.contains("\"version\": 0,"), "{text}");
+    let closed = record::read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let actions = closed["actions"].as_array().expect("the actions");
+    let kinds: Vec<_> = actions.iter().map(|a| a["kind"].as_str()).collect();
+    let reads = [Some("verify"); 5];
+    assert_eq!(kinds, [&[Some("apply")], &reads[..]].concat(), "{closed}");
+    let moment = |at: usize, field: &str| {
+        let text = actions[at][field].as_str().expect("a moment");
+        factory_runtime::update::parse_rfc3339(text).expect("a moment of the form")
+    };
+    for (read, seconds) in [(4, 4), (5, 8)] {
+        let waited = moment(read, "started_at").duration_since(moment(read - 1, "ended_at"));
+        let waited = waited.expect("a read behind the one before");
+        let wait = Duration::from_secs(seconds);
+        assert!(
+            (wait..wait * 3 / 2).contains(&waited),
+            "read {read} opened {waited:?} behind the end ahead of it: {closed}"
+        );
+    }
 }

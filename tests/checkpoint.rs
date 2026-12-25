@@ -3534,8 +3534,8 @@ fn a_read_and_an_application_behind_a_failed_one_stand_at_their_due_moments() {
 /// Group 1, issue 135's wait of an application whose due moment has passed when the read that
 /// finds the change absent ends, on histories built by the driver's steps. The owner's application
 /// fails at 3 s, so the next one is due at 4 s. The read that finds the change absent ends at 7 s
-/// behind a read with no finding of 5 s; at 10 s as the third read, the last that an application
-/// takes, behind two with no finding of 5 s and 7 s; at 7 s behind a read of unknown end at 5 s;
+/// behind a read with no finding of 5 s; at 10 s as the third read, behind two with no finding of
+/// 5 s and 7 s; at 7 s behind a read of unknown end at 5 s;
 /// and at 7 s with the owner's second answer refused at 5 s, while that one read ran. In each the
 /// task that reads that end opens the application, behind entries of later moments than 4 s, and
 /// the text reads in as itself. Rejects a read-in that holds the application to the first task
@@ -3595,6 +3595,135 @@ fn an_application_due_ahead_of_the_end_of_its_absent_read_opens_at_that_end() {
         }
     }
     assert!(refused.is_empty(), "refused: {refused:?}");
+}
+
+/// Group 1, the read past the third (issue 220), on histories built by the driver's steps. Behind
+/// the owner's application of 3 s the reads fail with no finding at 4 s, 5 s and 7 s, so the fourth
+/// is due at 11 s. The wait and the fourth read, opened at that moment, read in as themselves, and
+/// the wait is no safe pause. Refused at `actions`: that read stated at 10 s, and one more read
+/// behind a third that stated the change absent. A record with a fourth read comes to a safe pause
+/// by each of three ways, and reads in there: a transfer over the wait for a fifth read, whose read
+/// under version 2 finds the change absent behind the laying; a fourth read of absent in the
+/// verification, whose failed update's reply ended; and the laying under version 2 that ends behind
+/// the fourth read there. An update that a build ahead of the rule closed `unread` at its third
+/// read's end, ahead of its deadline, reads in as it closed, with nothing open. Rejects a read-in
+/// that counts three reads at most, one that takes a fourth read at any moment, and one that opens
+/// such a closed update again.
+#[test]
+fn a_read_past_the_third_stands_at_its_due_moment_and_reads_in_at_each_safe_pause() {
+    let second = |s: u64| moment("2026-01-01T00:00:00.000Z") + std::time::Duration::from_secs(s);
+    let task = |r, (event, s): &(Event, u64)| record::task(r, vec![event.clone()], second(*s));
+    let reads_in = |text: &str| {
+        let read = Record::read_in(text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(read.read_out(), text);
+        read
+    };
+    let refused_at_actions = |text: &str| {
+        let refusal = Record::read_in(text).expect_err(text);
+        assert_eq!(refusal.field(), Some("actions"), "{refusal}\n{text}");
+    };
+    let failed = |number, s| {
+        let ended = Read::Failed(None);
+        (Event::Verified { number, ended }, s)
+    };
+    let absent = |number, s| {
+        let ended = Read::Failed(Some(Reading {
+            evidence: VERIFIED_MD.0.into(),
+            revision: None,
+            found: Some("absent".to_owned()),
+        }));
+        (Event::Verified { number, ended }, s)
+    };
+    let timer = |s| (Event::Due(record::Deadline::Attempt), s);
+    let applied = |ended| {
+        let answered = Event::answer_of(br#"{"name": "ada"}"#);
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let ended = (Event::Applied { number: 1, ended }, 3);
+        [(answered, 2), ended].iter().fold(start, task)
+    };
+    let three = [failed(2, 4), timer(5), failed(3, 5), timer(7), failed(4, 7)];
+    let passed = || applied(Acted::Completed(APPLIED_MD.0.into()));
+    let waiting = three.iter().fold(passed(), task);
+    let wait = "timer attempt 2026-01-01T00:00:11.000Z, the wait for its next verify";
+    let refusal = format!("the record keeps open: {wait}");
+    assert_eq!(record::safe_pause(&waiting), Err(refusal));
+    reads_in(&waiting.read_out());
+    let fourth = task(waiting, &timer(11));
+    let text = fourth.read_out();
+    reads_in(&text);
+    let started = |s: &str| format!("\"started_at\": \"2026-01-01T00:00:{s}.000Z\"");
+    refused_at_actions(&edited(&text, &started("11"), &started("10")));
+    let ended = "\"ended_at\": \"2026-01-01T00:00:07.000Z\",\n      \"outcome\": \"failed\"";
+    let evidence = VERIFIED_MD.0;
+    let stated =
+        format!("{ended},\n      \"evidence\": \"{evidence}\",\n      \"found\": \"absent\"");
+    refused_at_actions(&edited(&text, ended, &stated));
+
+    let laid = |s| {
+        let (name, ended) = ("kai".to_owned(), Laying::Laid);
+        let version = 2;
+        (
+            Event::Laid {
+                name,
+                version,
+                ended,
+            },
+            s,
+        )
+    };
+    let moved = |s| {
+        let (to, expect) = ("kai".to_owned(), 1);
+        (Event::Transfer { to, expect }, s)
+    };
+    let returned = |number, s| {
+        let ended = Acted::Completed(INSTALLED_MD.0.into());
+        (Event::Installed { number, ended }, s)
+    };
+    let uncertain = || applied(Acted::Failed(None));
+    let by_transfer = vec![
+        timer(11),
+        failed(5, 11),
+        moved(12),
+        returned(6, 13),
+        laid(14),
+        absent(7, 15),
+    ];
+    let by_laying = vec![
+        moved(3),
+        returned(3, 4),
+        failed(4, 5),
+        timer(6),
+        failed(5, 6),
+        timer(8),
+        failed(6, 8),
+        timer(12),
+        absent(7, 13),
+        laid(14),
+    ];
+    let replied = (Event::Replied { ok: true }, 12);
+    let by_absent = vec![timer(11), absent(5, 11), replied.clone()];
+    let behind = |start| three.iter().fold(start, task);
+    for (way, start, events) in [
+        ("transfer", behind(uncertain()), by_transfer),
+        ("absent", behind(passed()), by_absent),
+        ("laying", uncertain(), by_laying),
+    ] {
+        let (last, ahead) = events.split_last().expect("an event");
+        let ahead = ahead.iter().fold(start, task);
+        assert!(record::safe_pause(&ahead).is_err(), "{way}: a pause ahead");
+        let paused = task(ahead, last);
+        assert_eq!(record::safe_pause(&paused), Ok(()), "{way}");
+        reads_in(&paused.read_out());
+    }
+
+    let earlier =
+        |r, (event, s): &(Event, u64)| record::task_by(r, vec![event.clone()], second(*s), false);
+    let closed = three.iter().chain(&[replied]).fold(passed(), earlier);
+    let read = reads_in(&closed.read_out());
+    let unread = Err((Stage::Verification, Some(Stated::Unread)));
+    assert_eq!((read.result(), read.replied()), (Some(&unread), Some(true)));
+    assert_eq!(record::open(&read), []);
+    assert_eq!(record::safe_pause(&read), Ok(()));
 }
 
 /// Group 1, the break that issue 135's wait makes in the read-in: a checkpoint written ahead of

@@ -11,8 +11,9 @@
 //! in the other order read apart.
 //!
 //! The timer of a next install or a next read serves no such deadline: it starts in the task that
-//! read the failed end before it, for one of the runtime's waits, [`WAITS`], counted from that
-//! task's start. The engine names a timer by a number alone, so its start-to-fire time tells it: a
+//! read the failed end before it, for one of the runtime's waits, counted from that
+//! task's start: [`WAITS`], or, behind a third read with no finding and each later one, 4 seconds and
+//! twice as long at each further place. The engine names a timer by a number alone, so its start-to-fire time tells it: a
 //! timer of exactly such a wait reads as an attempt's, by that wait, wherever its deadline falls.
 //! So a deadline's timer that a task starts exactly such a wait ahead of its deadline reads as an
 //! attempt's too. Any other timer whose deadline is no whole number of seconds from the first event
@@ -109,8 +110,8 @@ fn duration(seconds: i64, nanos: i32) -> Duration {
 
 /// The list of `rows`, a whole history from its first event. A timer whose completed task and that
 /// task's start are not each the one row of its id, ahead of the timer, or whose start-to-fire time
-/// is no wait of [`WAITS`] and whose deadline is no whole number of seconds, each to the nanosecond,
-/// fails the reading with the timer named.
+/// is none of a next attempt's ([`waits`]) and whose deadline is no whole number of seconds, each to
+/// the nanosecond, fails the reading with the timer named.
 pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
     let first = rows.first().map_or(Duration::ZERO, |row| row.time);
     rows.iter()
@@ -123,6 +124,13 @@ pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
             })
         })
         .collect()
+}
+
+/// Whether `fire` is a wait for a next attempt: one of [`WAITS`], or 4, 8, 16 seconds and on.
+fn waits(fire: Duration) -> bool {
+    let seconds = fire.as_secs();
+    let doubled = seconds >= 4 && seconds.is_power_of_two();
+    WAITS.contains(&fire) || doubled && fire.subsec_nanos() == 0
 }
 
 /// The entry of the started timer `timer`: a next attempt's wait where its start-to-fire time is
@@ -141,7 +149,7 @@ fn started(rows: &[Row], timer: &Row, first: Duration) -> Result<Entry, String> 
                 timer.name, timer.id
             )
         })?;
-    if WAITS.contains(&timer.fire) {
+    if waits(timer.fire) {
         return Ok(Entry::Attempt(timer.fire.as_secs()));
     }
     let sum = timer.fire + task.time - first;
@@ -150,7 +158,7 @@ fn started(rows: &[Row], timer: &Row, first: Duration) -> Result<Entry, String> 
     }
     Err(format!(
         "the timer {} of event {} serves a deadline of {sum:?}, no whole number of seconds, and \
-         waits {:?}, none of an attempt's {WAITS:?}",
+         waits {:?}, none of an attempt's {WAITS:?} and 4 seconds or its doubles",
         timer.name, timer.id, timer.fire
     ))
 }
@@ -295,21 +303,21 @@ mod rules {
     }
 
     /// A task that starts 3 seconds behind the first event, on that event's fraction of a second.
-    /// Rejects a list that reads a timer whose deadline is a whole second as a deadline's, of 4 or
-    /// 5 seconds here, whatever its wait.
+    /// Rejects a list that reads a timer whose deadline is a whole second as a deadline's, of 4 to
+    /// 67 seconds here, whatever its wait.
     #[test]
     fn a_timer_of_a_wait_on_a_whole_deadline_reads_as_an_attempts() {
-        for wait in [1, 2] {
+        for wait in [1, 2, 4, 8, 64] {
             let read = read(&failed(3_000, wait * 1_000));
             assert_eq!(read.last(), Some(&Entry::Attempt(wait)));
         }
     }
 
     /// Rejects a list that takes every timer off a whole deadline for an attempt's, which reads
-    /// both, and one that takes each of whole seconds there for one, which reads that of 4.
+    /// both, and one that takes each of whole seconds there for one, which reads that of 6.
     #[test]
     fn a_timer_of_no_wait_off_a_whole_deadline_is_refused() {
-        for fire in [1_500, 4_000] {
+        for fire in [1_500, 6_000] {
             let refused = list(&failed(3_250, fire)).expect_err("a timer of no wait reads");
             assert!(refused.contains("the timer 3 of event 11"), "{refused}");
         }
@@ -320,7 +328,7 @@ mod rules {
     #[test]
     fn a_timer_one_nanosecond_off_a_wait_is_refused() {
         let nanosecond = Duration::from_nanos(1);
-        for wait in [1, 2].map(Duration::from_secs) {
+        for wait in [1, 2, 4].map(Duration::from_secs) {
             for off in [wait - nanosecond, wait + nanosecond] {
                 let mut rows = failed(3_250, 0);
                 rows[10].fire = off;

@@ -138,17 +138,19 @@ server holds the namespace already, since no command creates one. The two option
 and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
-the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second, the first one interval behind the hand-over of the attempt's work, or at
-once where more has passed, and a heartbeat timeout, counted from the last
+the applier under an authority version, and no count ends the verifier's while they state no
+finding, each run one attempt with a heartbeat each second, the first one interval behind the
+hand-over of the attempt's work, or at once where more has passed, and a heartbeat timeout,
+counted from the last
 heartbeat that the engine recorded or, with none recorded, from the attempt's start,
 of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
 and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
-later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
-so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+later, and 2 seconds behind the second such failure; behind the third read that states no finding
+the next starts 4 seconds later, and twice as long behind each further one, up to the request's
+deadline, so an update over a target that shows a change late completes on a later read.
 Behind an application that failed or whose end the update did
 not see, the verifier reads the target once any install that is due has run and ahead of any further
 application, which runs only behind a read that found the change absent, and not at all behind an
@@ -174,6 +176,8 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
+A request of a new id is a new change to the applier, which applies it again where it stands:
+behind applied and unread read the target first.
 answer: status 0 and its line say that the server took the answer, and not that the answer
 counts; the line names the server and the namespace that took it. Once a worker's task has read
 the answer, factory-runtime record --request <id> --out - shows it under answers, counted or

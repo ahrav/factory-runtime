@@ -237,8 +237,8 @@ async fn a_runs_tree_closed_for_a_moment_at_the_handoff_is_ridden_out() {
 /// it: inside the 3 seconds that the waits between reads cover.
 const LATE: &str = "1";
 
-/// A lateness past the reads: the third read starts about 3 seconds behind the first.
-const PAST_THE_READS: &str = "5";
+/// A lateness past the request's deadline of 12 seconds.
+const PAST_THE_DEADLINE: &str = "14";
 
 /// A made applier for the late target: under the target's lock it compares the version as the
 /// example's applier does, looks in the dashboard for a line of the request, leaving the target
@@ -347,6 +347,7 @@ struct OverLate {
 /// given, and waits until the target has shown every line it took.
 async fn over_a_late_target(
     name: &str,
+    (duty, deadline): (u64, u64),
     late: &str,
     fails_once: bool,
     verifier: Option<&str>,
@@ -354,7 +355,7 @@ async fn over_a_late_target(
     let id = format!("late-{name}-{}", std::process::id());
     let id = id.as_str();
     let applier = queueing_applier(fails_once);
-    let case = Case::new(Some(&request(id, 20, 30)), Some(&applier)).await;
+    let case = Case::new(Some(&request(id, duty, deadline)), Some(&applier)).await;
     if let Some(verifier) = verifier {
         fs::write(case.path("verify.sh"), verifier).expect("write the verifier");
     }
@@ -404,25 +405,41 @@ async fn over_a_late_target(
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_change_the_target_shows_a_second_late_completes_on_a_later_read() {
-    let late = over_a_late_target("later-read", LATE, false, Some(LAGGING_SIDE_VERIFIER)).await;
+    let late = over_a_late_target(
+        "later-read",
+        (20, 30),
+        LATE,
+        false,
+        Some(LAGGING_SIDE_VERIFIER),
+    )
+    .await;
     assert_eq!(late.lines, 1, "the line stands other than once");
     assert_eq!(late.result["outcome"], "completed", "{}", late.result);
     assert!(late.reads.len() > 1, "no later read: {:?}", late.reads);
     assert!(late.status.success(), "request ended with {}", late.status);
 }
 
-/// The same target and verifier, with a lateness of 5 seconds, past the three reads: none finds
-/// the line or states the change absent, and the update fails at `verification` with `effect`
+/// The same target and verifier, with a lateness of 14 seconds, past the request's deadline of
+/// 12: the reads go on, 1, 3 and 7 seconds behind the first one's end, none finds
+/// the line or states the change absent, and the update fails at that deadline, ahead of a fifth
+/// read's due moment, at `verification` with `effect`
 /// `unread`, which says nothing of the target; the target holds the line once a moment later.
 /// Rejects a read with no finding taken as one that states the change absent, a result that
-/// says `absent` of a target that holds the change.
+/// says `absent` of a target that holds the change, and reads that end by their count.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_change_the_target_shows_past_the_reads_fails_unread_and_stands_once() {
-    let late = over_a_late_target("past", PAST_THE_READS, false, Some(LAGGING_SIDE_VERIFIER)).await;
+    let late = over_a_late_target(
+        "past",
+        (10, 12),
+        PAST_THE_DEADLINE,
+        false,
+        Some(LAGGING_SIDE_VERIFIER),
+    )
+    .await;
     let result = &late.result;
     assert_eq!(late.lines, 1, "the line stands other than once");
-    assert_eq!(late.reads.len(), 3, "the reads: {:?}", late.reads);
+    assert_eq!(late.reads.len(), 4, "the reads: {:?}", late.reads);
     assert_eq!(result["outcome"], "failed", "{result}");
     assert_eq!(result["failed_stage"], "verification", "{result}");
     assert_eq!(result["effect"], "unread", "{result}");
@@ -442,7 +459,14 @@ async fn a_change_the_target_shows_past_the_reads_fails_unread_and_stands_once()
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_change_handed_over_by_a_failed_application_stands_once_on_one_application() {
-    let late = over_a_late_target("one-application", LATE, true, Some(LAGGING_SIDE_VERIFIER)).await;
+    let late = over_a_late_target(
+        "one-application",
+        (20, 30),
+        LATE,
+        true,
+        Some(LAGGING_SIDE_VERIFIER),
+    )
+    .await;
     assert_eq!(
         late.lines, 1,
         "the target holds the line {} times: {}",
@@ -465,7 +489,7 @@ async fn a_change_handed_over_by_a_failed_application_stands_once_on_one_applica
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_verifier_that_states_absent_on_a_lagging_side_lets_a_second_application_start() {
-    let late = over_a_late_target("absent-stated", LATE, true, None).await;
+    let late = over_a_late_target("absent-stated", (20, 30), LATE, true, None).await;
     assert_eq!(
         late.applications.len(),
         2,

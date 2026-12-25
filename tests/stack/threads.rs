@@ -94,7 +94,8 @@ fn outcomes(out: &Value, kind: &str, version: u64) -> Vec<String> {
 /// at once, with nothing started. The fault is lifted as soon as the history holds that
 /// failure, and the update goes on as it does behind any failed application: it reads the
 /// target, a read that no thread started either states nothing, one that finds the change
-/// absent lets a further application start, and reads that are spent fail the update at
+/// absent lets a further application start, and reads that state nothing up to the request's
+/// deadline fail the update at
 /// `application` with the target unread. Whichever of these ends the update, the record's first
 /// application reads `failed`, each start of the applier is one application that the record
 /// reads `completed`, and the target holds the request's line where one completed and no line
@@ -151,7 +152,8 @@ async fn an_application_that_no_thread_started_starts_no_applier_behind_its_fail
 }
 
 /// The same fault held for longer: the application fails with nothing started, each read behind
-/// it as well, and the update comes to its reply, which this build tries with no count while
+/// it as well, and at the request's deadline of 30 seconds the update comes to its reply, which
+/// this build tries with no count while
 /// the fault holds. The fault is lifted once the reply is the one action the record keeps open,
 /// the reply writes the result, which reads `failed` at `application`, and a second request of
 /// another id starts on the same worker. Its instruction stands; the first update ended with
@@ -162,10 +164,10 @@ async fn an_application_that_no_thread_started_starts_no_applier_behind_its_fail
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_ended_updates_application_does_not_start_with_the_next_updates_first_activity() {
     let id = "no-thread-ended";
-    let case = Case::new(Some(&request(id, 60, 90)), Some(NOTING_APPLIER)).await;
+    let case = Case::new(Some(&request(id, 25, 30)), Some(NOTING_APPLIER)).await;
     let (_, deadline) = case.deadlines();
     let (mut first_request, started, _) = case.request();
-    let until = started + deadline;
+    let until = started + deadline + Duration::from_secs(20);
 
     case.instruction(id, "ada", until).await;
     tokio::time::sleep(IDLE).await;

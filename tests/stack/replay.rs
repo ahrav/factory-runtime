@@ -817,3 +817,207 @@ async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
         );
     }
 }
+
+/// The script in front of the example's verifier that its first word names: its first three runs in
+/// the case's directory end at status 1 with no evidence, so that they state no finding, and each
+/// later run is the example's.
+const UNSEEN: &str = "#!/bin/sh\n\
+    for run in 1 2 3; do\n    mkdir \"unseen-$run\" 2>/dev/null && exit 1\ndone\n\
+    exec sh \"$@\"\n";
+
+const WORKER_UNSEEN: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh apply.sh",
+    "--verify",
+    "sh unseen.sh verify.sh",
+];
+
+/// How a run of the schedule over three reads with no finding ended: with the read behind them, or
+/// at the third one's end, with the closed update's record equal under both workers.
+enum Past {
+    Read(Ran),
+    Ended,
+}
+
+/// Whether a workflow task completed behind the third failed activity, the third read.
+fn read_thrice(events: &[HistoryEvent]) -> bool {
+    let kind = |at: usize| events[at].event_type();
+    let mut failed = (0..events.len()).filter(|&at| kind(at) == EventType::ActivityTaskFailed);
+    let completed = |at: usize| kind(at) == EventType::WorkflowTaskCompleted;
+    failed
+        .nth(2)
+        .is_some_and(|third| (third..events.len()).any(completed))
+}
+
+/// One run of the schedule for the update `id`, over a verifier whose first three runs state no
+/// finding. Under `first` the owner's answer counts and the change is applied. Where the task that
+/// took the third read's end started the timer of a fourth, `first` is stopped inside those 4
+/// seconds, and `second` replays that task and carries the update to its result. Where that task
+/// ended the update, `first` writes its result, and `second` is handed the closed update alone, whose
+/// record each of the two reads out.
+async fn run_past_the_third_read(id: &'static str, first: &Path, second: &Path) -> Past {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped.replace("\"dashboard-update-1\"", &format!("\"{id}\""));
+    assert_ne!(text, shipped, "the shipped request has another id");
+    let case = Case::without_worker(Some(&text), None).await;
+    case.dir.write("unseen.sh", UNSEEN);
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let (_, deadline) = case.deadlines();
+
+    let first_worker = start(first, "worker-1", &WORKER_UNSEEN);
+    let first_id = first_worker.child.id().to_string();
+    let until = Instant::now() + deadline;
+    let mut request = start(first, "request", &["request", file]);
+    case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
+        .await;
+    answer(&case, first, id, OWNER, until).await;
+    let what = "a completed task behind the third read's end";
+    let stopped = watch(&case, id, what, until, read_thrice).await;
+    let last = list::rows(&stopped).pop().expect("an event");
+    if last.kind == EventType::TimerStarted {
+        // The drop kills the worker by SIGKILL and reaps it.
+        drop(first_worker);
+        assert_eq!(
+            last.fire,
+            Duration::from_secs(4),
+            "{id}: the fourth read's wait"
+        );
+        reset(&case, id).await;
+        let second_worker = start(second, "worker-2", &WORKER_UNSEEN);
+        let ids = [first_id, second_worker.child.id().to_string()];
+        let ran = ended(&case, id, request, stopped.len(), ids, OWNER, until).await;
+        let fourth = attempts(&ran.list).pop();
+        let rows = &ran.rows;
+        assert_eq!(
+            fourth,
+            Some(("Activities::verify", 1)),
+            "{id}: the part behind the third failed read; the rows:\n{rows:#?}"
+        );
+        return Past::Read(ran);
+    }
+    let status = request.wait(until).await;
+    assert_eq!(status.code(), Some(1), "{id}: request ended with {status}");
+    let read_out = async |program: &Path, name: &str| {
+        let out = format!("{name}.json");
+        let args = ["record", "--request", id, "--out", &out];
+        let status = start(program, name, &args).wait(until).await;
+        assert!(status.success(), "{id}: {name} ended with {status}");
+        fs::read_to_string(case.path(&out)).expect("read the record")
+    };
+    let own = read_out(first, "record-1").await;
+    drop(first_worker);
+    reset(&case, id).await;
+    let _second_worker = start(second, "worker-2", &WORKER_UNSEEN);
+    let other = read_out(second, "record-2").await;
+    assert_eq!(
+        own, other,
+        "{id}: the closed update's record under each worker"
+    );
+    assert_eq!(
+        own.matches("\"kind\": \"verify\"").count(),
+        3,
+        "{id}: {own}"
+    );
+    Past::Ended
+}
+
+/// How the case below ends over its runs, each its id and how it ended, or none where a step of it
+/// failed, in the order of [`pairs`]. Where the head alone read a fourth time and the earlier build
+/// ended its own update and the one it handed to the head at the third read, it passes over the
+/// crossing back and returns true. Else it fails where a run made no fourth read, and holds the runs
+/// equal as [`equal`] does.
+fn settled_past_the_third(ended: Vec<(&'static str, Option<Past>)>) -> bool {
+    if let [(_, Some(Past::Read(_))), (_, Some(Past::Ended)), (_, Some(Past::Ended)), _] =
+        &ended[..]
+    {
+        return true;
+    }
+    let (mut ran, mut failed) = (Vec::new(), Vec::new());
+    for (id, past) in ended {
+        match past {
+            Some(Past::Read(run)) => ran.push(run),
+            Some(Past::Ended) => failed.push(format!("{id}, which ended at its third read")),
+            None => failed.push(id.to_owned()),
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "the runs with no fourth read and a completed result behind it: {failed:?}"
+    );
+    equal(&ran);
+    false
+}
+
+/// That end over runs written by hand. Rejects a pass-over where the head's own run ended at its
+/// third read, or where the head did not read out the update that the earlier build closed, one for
+/// two builds that both read on, and a case that leaves the crossing back out there.
+#[test]
+fn the_case_past_the_third_read_ends_by_its_four_runs() {
+    let ids = ["head-alone", "earlier-alone", "forward", "back"];
+    let ends = |runs: [Option<bool>; 4]| {
+        let ran = |id| Ran {
+            id,
+            result: String::new(),
+            rows: Vec::new(),
+            list: Vec::new(),
+        };
+        let past = |(id, run): (_, Option<bool>)| {
+            let past = run.map(|on| if on { Past::Read(ran(id)) } else { Past::Ended });
+            (id, past)
+        };
+        let ended: Vec<_> = ids.into_iter().zip(runs).map(past).collect();
+        std::panic::catch_unwind(|| settled_past_the_third(ended))
+            .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    };
+    let (on, ended) = (Some(true), Some(false));
+    assert_eq!(ends([on, ended, ended, None]), Ok(true));
+    assert_eq!(ends([on; 4]), Ok(false));
+    for (runs, fails) in [
+        ([ended, ended, ended, None], "head-alone, which ended"),
+        ([on, ended, None, None], "\"forward\", \"back\""),
+        ([on, on, on, None], "[\"back\"]"),
+    ] {
+        let failed = ends(runs).expect_err(fails);
+        assert!(failed.contains(fails), "{failed}");
+    }
+}
+
+/// V1 and V2 over a history that holds the marker of the read past the third (issue 220). The head
+/// alone: its second worker replays the task that took the third read's end, with that marker, and
+/// the fourth read, 4 seconds behind, completes the update. Where the earlier build ends an update
+/// at its third read, the head's worker reads that closed update out byte for byte as the earlier
+/// one did, and the case says in one line that it passes over the crossing back; else each run is
+/// carried to a completed result by the other build's worker, with equal results and lists. Rejects a
+/// marker whose name is another at the replay than at the live task, and a rule taken with no
+/// marker, under which the head fails the closed history that the earlier build wrote.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_past_its_third_read_ends_under_the_build_that_reads_on() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let ids = [
+        "unseen-head-alone",
+        "unseen-earlier-alone",
+        "unseen-earlier-to-head",
+        "unseen-head-to-earlier",
+    ];
+    let pairs = pairs(ids, head, earlier.as_deref());
+    // Each run ends by itself, so a crossing that fails names itself beside the other's end.
+    let runs = pairs.iter().map(|(id, first, second)| {
+        AssertUnwindSafe(run_past_the_third_read(id, first, second)).catch_unwind()
+    });
+    let ended = futures::future::join_all(runs).await;
+    let ended = (pairs.iter().zip(ended)).map(|((id, ..), ended)| (*id, ended.ok()));
+    if settled_past_the_third(ended.collect()) {
+        println!(
+            "passed over: the crossing from the head to the earlier build, since the earlier build \
+             ends an update at its third read with no finding, a break of replay that the row of \
+             issue 220, unit a, of docs/REPLAY-BREAKS.md declares"
+        );
+    }
+}

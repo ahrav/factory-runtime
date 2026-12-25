@@ -438,7 +438,8 @@ printf '\\n- found: present\\n' >>\"$2\"
 ";
 
 /// A target whose applier marks no line (issue 133), behind an application that failed. Where
-/// the change landed in a form that the verifier does not know, three reads state no finding, no
+/// the change landed in a form that the verifier does not know, four reads state no finding up to
+/// the request's deadline of 12 seconds, no
 /// second application starts on their word, and the update fails at `application` with `effect`
 /// `unread` and no evidence. Where it landed as the verifier knows it, or an equal line stood
 /// ahead of the request, the first read finds it once and completes the update on that one
@@ -449,12 +450,14 @@ printf '\\n- found: present\\n' >>\"$2\"
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn reads_with_no_finding_over_a_target_that_marks_no_line_start_no_second_application() {
     let (known, other) = (format!("- {CHANGE}"), format!("* {CHANGE}"));
-    for (id, stood, lands, found) in [
-        ("unmarked-unread", "", other.as_str(), false),
-        ("unmarked-present", "", known.as_str(), true),
-        ("unmarked-stood", known.as_str(), "", true),
+    for (id, seconds, stood, lands, found) in [
+        ("unmarked-unread", (10, 12), "", other.as_str(), false),
+        ("unmarked-present", (20, 60), "", known.as_str(), true),
+        ("unmarked-stood", (20, 60), known.as_str(), "", true),
     ] {
-        let case = Case::new(Some(&request(id, 20, 60)), Some(&unmarked_applier(lands))).await;
+        let (duty, deadline) = seconds;
+        let made = unmarked_applier(lands);
+        let case = Case::new(Some(&request(id, duty, deadline)), Some(&made)).await;
         case.dir.write("verify.sh", UNMARKED_VERIFIER);
         let line = |text: &str| {
             if text.is_empty() {
@@ -467,7 +470,7 @@ async fn reads_with_no_finding_over_a_target_that_marks_no_line_start_no_second_
         case.dir.write("dashboard/dashboard.md", &laid);
         let (_, deadline) = case.deadlines();
         let (mut request, started, _) = case.request();
-        let until = started + deadline;
+        let until = started + deadline + Duration::from_secs(15);
         case.wait_for(&format!("assignments/ada/{id}.md"), until)
             .await;
         assert!(case.answer(id, "ada", until).await.success());
@@ -485,7 +488,7 @@ async fn reads_with_no_finding_over_a_target_that_marks_no_line_start_no_second_
             )
         } else {
             let failed = Outcome::Failed(Stage::Application);
-            let reads = vec![entry("verify", "failed", ""); 3];
+            let reads = vec![entry("verify", "failed", ""); 4];
             (reads, "", failed, Some(Effect::Unread), None)
         };
         let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;

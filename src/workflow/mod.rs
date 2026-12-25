@@ -50,7 +50,9 @@
 //! Install, apply and verify are actions on the target, and each runs as one engine attempt under
 //! the start-to-close bound and a heartbeat timeout, with no retry of the engine's: the record
 //! counts the attempts and opens each one as an entry of its own, which the driver starts by its
-//! number. The close's install and read each run inside the close's bound from their schedule, so
+//! number. A read that states no finding has no count: the wait for the next one behind the third,
+//! and behind each later one, is taken under a patch of the task's own name ([`step`]). The
+//! close's install and read each run inside the close's bound from their schedule, so
 //! one that never starts ends there too. Inside its attempt, a making of the attempt's directory
 //! or files that a system error refuses, where time can cure it, or a start refused for want of a
 //! resource, is made again a second apart while the attempt's allowance stands, the time the
@@ -511,9 +513,7 @@ impl TargetUpdate {
             // handlers judged.
             let at = now(ctx)?;
             events.extend(cancel.is_cancelled().then_some(Event::Cancelled));
-            update(ctx, |record| {
-                record::task(record, std::mem::take(&mut events), at)
-            });
+            step(ctx, &std::mem::take(&mut events), at);
             if let Some(error) = unreplied {
                 return Err(error);
             }
@@ -546,7 +546,8 @@ impl TargetUpdate {
     pub fn answer(&mut self, ctx: &mut SyncWorkflowContext<Self>, input: RawValue) {
         let data = json_data(&input);
         if let Some(at) = ctx.workflow_time() {
-            // Judges the record itself, moved as `update` moves it; a refusal stays as it stood.
+            // The state holds a placeholder only while the transition function runs, which no input
+            // makes panic; a refusal stays as it stood.
             let judged = |record| {
                 let event = Event::answer_of(&data.unwrap_or_default());
                 record::transition(record, &event, at)
@@ -637,16 +638,25 @@ fn now(ctx: &WorkflowContext<TargetUpdate>) -> WorkflowResult<SystemTime> {
         .ok_or_else(|| ApplicationFailure::new("the engine gave the task no time").into())
 }
 
-/// Changes the record itself by `change`, which the transition function makes: the state holds a
-/// placeholder only while `change` runs, and a refusal stays as it stood. Where `change` panics,
-/// the SDK fails the task and drops the worker's copy of the run, placeholder and all; a query
-/// that drove that replay can still be answered from the same copy ahead of its eviction, and
-/// would get the placeholder's empty refusal and no replayed answer. What keeps the placeholder
-/// from every reader is that no input makes the transition function panic.
-fn update(ctx: &WorkflowContext<TargetUpdate>, change: impl FnOnce(Record) -> Record) {
-    ctx.state_mut(|s| {
-        s.record = std::mem::replace(&mut s.record, Err(String::new())).map(change);
+/// Takes the record through one task, its `events` at its time `at`; a refusal stays as it stood.
+/// The record's step is taken by both answers to whether a read goes on past the third
+/// ([`record::task_by`]), and only where the two records differ does the history decide, by a patch
+/// of the task's own name, the history's length at the task: a history written ahead of that rule
+/// holds no such patch and replays by the rule that wrote it.
+fn step(ctx: &WorkflowContext<TargetUpdate>, events: &[Event], at: SystemTime) {
+    let by =
+        |record: &Record, goes_on| record::task_by(record.clone(), events.to_vec(), at, goes_on);
+    let both = ctx.state(|s| {
+        let record = s.record.as_ref().ok()?;
+        Some((by(record, true), by(record, false)))
     });
+    let Some((on, ended)) = both else { return };
+    let patch = || format!("reads-go-on-{}", ctx.history_length());
+    let next = match on == ended || ctx.patched(&patch()) {
+        true => on,
+        false => ended,
+    };
+    ctx.state_mut(|s| s.record = Ok(next));
 }
 
 /// Tells the allocation of the namespace the duty's summary, where the request says that the duty
