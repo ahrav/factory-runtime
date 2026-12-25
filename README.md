@@ -1003,7 +1003,9 @@ it
 shows the version `--expect` names, the command says so, sends the transfer again under one
 further id for that `--expect` and name, and ends with the second outcome. Where it shows a later
 version, the command asks once for the outcome that stands under the further id, which starts no
-transfer, and prints it behind `replayed`; where none stands, it prints the first refusal. So a
+transfer, and prints it behind `replayed`; where that look brings no outcome, a failed call or its
+15 seconds among them, it prints the first refusal, and that line does not say that the further
+call was not taken. So a
 transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
 value is one of the 2,000 transfers while a refusal at the door is none. Behind a refusal of the
 further id what remains is the record and a move at the version that stands, or the way round: a
