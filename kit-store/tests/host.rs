@@ -2523,6 +2523,80 @@ fn a_test_that_cannot_start_refuses_a_lay_and_a_long_wait_is_a_fault() {
     );
 }
 
+/// The lay has waited for two days. Rejects a fault for a wait that the driver chose, and silence on every other one.
+#[test]
+fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.test("ready", "echo busy; exit 1");
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    whole.host.pass();
+    let ready = whole.host.dir.join("store/checks/whole/camp/ready");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let minute = |minutes: i64| ago(minutes)[..16].to_owned() + "Z";
+    let second = |minutes: i64| ago(minutes)[..19].to_owned() + "Z";
+    let says = |waited: i64, said: &str, fault: bool| {
+        script(
+            &ready,
+            &format!("printf 'busy\\n%s\\n\\n \\n' '{said}'; exit 1"),
+        );
+        change(&record, |held| {
+            held["refusal"]["since"] = ago(waited).into()
+        });
+        let status = whole.host.pass();
+        assert_eq!(
+            status.contains("in whole/camp: release 2 has waited"),
+            fault,
+            "{said}: {status}"
+        );
+        assert!(
+            status.contains("wait for a moment that cuts nothing") && status.contains(said),
+            "{said}: {status}"
+        );
+        let why = json_at(&record)["refusal"]["why"].clone();
+        assert!(why.as_str().unwrap().contains(said), "{said}: {why}");
+        assert_eq!(whole.read("LEAD.md"), "read this\n");
+    };
+    let days = 48 * 60;
+    says(days, "keeps its tools until the run ends", false);
+    for at in [minute(-60), minute(23 * 60), second(23 * 60), ago(23 * 60)] {
+        says(days, &format!("later {at} the gate run ends"), false);
+    }
+    says(
+        days,
+        &format!("later {} the gate run ends", minute(25 * 60)),
+        true,
+    );
+    // The lay has not waited for a day.
+    says(
+        60,
+        &format!("later {} an earlier wait", minute(days)),
+        false,
+    );
+    for other in [
+        "later 2026-13-26T08:00Z no such month",
+        "later tomorrow the gate run ends",
+        "later",
+        &format!("later {}", minute(23 * 60)),
+        "keeps",
+        "it keeps its tools",
+    ] {
+        says(days, other, true);
+    }
+    // The word has to be the last one that is said.
+    script(&ready, "echo keeps its tools; echo busy; exit 1");
+    let said = whole.host.pass();
+    assert!(said.contains("release 2 has waited"), "{said}");
+    script(&ready, "exit 0");
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && !said.contains("fault"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_copy_of_one_campaign_is_an_ordinary_release_for_another() {
     let whole = Whole::new();
