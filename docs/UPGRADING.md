@@ -562,7 +562,7 @@ From the present build to the next one:
    from v0.1.0 held beside them: the next build's worker ran against the pinned server, the same
    archive in both trees, on a cluster that 17.12 had made and that stayed, and two duties
    completed under it, one on each of two installations; and one open duty was carried from that
-   cluster to a fresh installation on 19.0 by the four steps of "The rule" in
+   cluster to a fresh installation on 19.0 by steps 1 to 4 of "The rule" in
    [docs/MIGRATION.md](MIGRATION.md), an export and a resume. No record of this tree was made on
    17, and no run brought a cluster from 17 to 19 in place. Steps 2 and 3 ended every update, so an
    empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves
