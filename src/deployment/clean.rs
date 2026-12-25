@@ -261,6 +261,18 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
             copies.push((Path::new("registry").join(&kit), digest));
         }
     }
+    looked(root, &needed, copies, keep, done)
+}
+
+// The look at each listed copy, and the removals. A name can be gone since its listing.
+fn looked(
+    root: &Path,
+    needed: &BTreeSet<String>,
+    copies: Vec<(PathBuf, String)>,
+    keep: Keep,
+    mut done: Cleaned,
+) -> io::Result<Cleaned> {
+    let trash = root.join(TRASH);
     let mut due = Vec::new();
     for (place, digest) in copies {
         let shown = place.join(&digest).to_string_lossy().into_owned();
@@ -357,4 +369,37 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
         done.removed.push(shown);
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_that_is_gone_behind_its_listing_ends_no_cleanup() {
+        let root = staging(&std::env::temp_dir().canonicalize().unwrap().join("clean")).unwrap();
+        let releases = root.join("releases");
+        // Two unfinished copies of an install, each more than a day old.
+        let copies = [(); 2].map(|()| staging(&releases.join("5".repeat(64))).unwrap());
+        for copy in &copies {
+            fs::create_dir_all(copy).unwrap();
+            let old = SystemTime::now() - 2 * DEBRIS_AGE;
+            fs::File::open(copy).unwrap().set_modified(old).unwrap();
+        }
+        let listed = names(&releases).unwrap();
+        assert_eq!(listed.len(), 2);
+        // The install of the first ends behind the listing: its name is gone ahead of the look.
+        fs::remove_dir(&copies[0]).unwrap();
+        let listed = listed.into_iter().map(|name| ("releases".into(), name));
+        let keep = Keep {
+            after: Duration::ZERO,
+            newest: 0,
+            most: 0,
+        };
+        let (none, done) = (BTreeSet::new(), Cleaned::default());
+        let done = looked(&root, &none, listed.collect(), keep, done).unwrap();
+        assert_eq!(done.removed.len(), 1);
+        assert!(!copies[1].exists());
+        fs::remove_dir_all(root).unwrap();
+    }
 }
