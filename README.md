@@ -137,8 +137,9 @@ its wait: a worker that is to outlive its terminal is started in a session of it
 starts it, where no hangup of the terminal reaches it. The stop goes to the worker's process
 alone, and whoever sends it waits longer than 60 seconds, the most that a script's limit (below)
 can be, before it kills, with time for the worker's syncs, behind
-each script and ahead of an install's (a run of the applier's command that stores an authority
-version at the target and changes nothing else) and an application's as well, and for its
+each script and ahead of an install's (a run of the applier's command on an instruction with no
+change, which asks the applier to store the authority version that the instruction states and to
+change nothing else) and an application's as well, and for its
 report, which have no bound of their own. That
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
 of the script's, and hold the dispatch, an application's take of its hold (the file under `holds/`
