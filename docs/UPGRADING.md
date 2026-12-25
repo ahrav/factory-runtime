@@ -74,7 +74,8 @@ its assignment does, and one that it moved over such an open stage and whose ins
 ended at the crossing can still cross. Where the update does not replay, each workflow
 task of it fails on the worker that took it, which prints nothing of it, and the update
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
-0, since the server takes the answer; a later build's `request` of the update's file ends at
+3, since no task judges the answer, and by a build ahead of issue 333 at status 0, which there says
+that the server took it; a later build's `request` of the update's file ends at
 status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
 status 1 and says neither; `record` gives no record: at status 1 with the engine's line on a
 history that does not replay, or, once a task of the update has failed on that worker, with the
@@ -549,6 +550,16 @@ From the present build to the next one:
    or not, so there the factory reads the version in the record. `answer`, `record` and the start
    of a `request` cross both ways, where both builds read the request and the worker replays the
    update.
+
+   **A declared change of `answer`'s statuses** (issue 333). By a build ahead of it, v0.1.0 among them,
+   status 0 of `answer` says that the server took the answer, and `record` tells whether it counted.
+   By this build `answer` ends at 0 only where the answer counted, at 1 where the record refused it,
+   with the reason, and at 3 where no verdict was read, as with no worker, behind a wait of up to 30
+   seconds in all. A caller that reads 0 as the server's taking, sends an answer ahead of the worker
+   or bounds the command's time below that is changed with the move; one that sends the same command
+   again behind a 3 sends a second answer. The signal's payload is the same, so `answer` of either
+   build reaches a worker of the other, and the later one's reads its verdict from the record that
+   the earlier one's worker gives.
 
    A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
    whose entries of `instructions` state an `outcome` and one whose entries state none, `record`

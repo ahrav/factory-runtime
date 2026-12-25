@@ -242,9 +242,11 @@ that path, and that `record` shows what the update did to the target, which can 
 The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
-shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
-at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
-`--authority 2`. While it waits for the line `- authority: 1` of `ada`'s instruction, since the
+shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+`--authority 2`: behind that deadline an answer in `ada`'s name counts for nothing, and `answer`
+ends at status 1 with the reason. `answer` ends at status 0 only where the answer counted, so the
+script, which runs under `set -e`, stops where it did not. While it waits for the line
+`- authority: 1` of `ada`'s instruction, since the
 file of a holder that the duty left can be a notice with no such line, and while it waits for the
 reply, the script
 ends where
@@ -268,7 +270,7 @@ the target holds in its `effect` alone, which a failed application or verificati
 below. A line at status 1 of `request`, `answer`, `transfer` or `record` that names the request
 opens with one of six words, `stale`, `early`, `same`, `ended`, `unknown` and `invalid`, by which a
 script tells what comes next, and ends with that next step; part 6 of
-[the contract](docs/contract/v0.md) states the words and the two lines that take none. `request`
+[the contract](docs/contract/v0.md) states the words and the three lines that take none. `request`
 ends at status 3, no outcome of its run, where the update ended with no result of its
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where its wait saw no end of the update, and where the wait got no word of
@@ -872,7 +874,8 @@ It ends at status 1 with the reason in one line where the update refused it, wit
 was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
 request's form, the duty's moves are spent (below), or a resume took the duty up and no install behind that resume has returned, also
 while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
-ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
+ended by its reply, ended with no reply and no result, as a resumed duty with no install returned
+does, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
 another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
@@ -965,10 +968,13 @@ changes nothing but what the record keeps of the refused answers, the entry that
 among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself: `answer` at
-status 0 says that the server took the answer, and `record` shows under `answers` that it
-counted, or why it was refused while that entry is among the last 3 refused of its group
-("The record"), unless the read-out left the entry out under its cap. `answer` refuses
+delivered answer or transfer, or a laid instruction, completes nothing by itself. `answer` waits up
+to 15 seconds for the workflow task that judges the answer and up to 15 more for the record, and ends
+by the verdict: at status 0 where the answer counted; at status 1 where it was refused, with the
+reason and the next step, the reason while that entry is among the last 3 refused of its group
+("The record"); and at status 3 where no verdict was read, as with no worker, where `record` shows it
+under `answers` once a worker runs, unless the read-out left the entry out under its cap. The same
+command again sends a second answer. `answer` refuses
 a name of more than 200 bytes, the bound of a holder's name, one outside a holder's form of ASCII
 letters, digits, `-` and `_`, and the version 0, each ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no

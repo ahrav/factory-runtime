@@ -221,7 +221,8 @@ directory of its own: each build alone, and the two crossings, in which the firs
 1. A worker starts, and `request` starts an update of the shipped example.
 2. Once the owner's instruction stands and the history shows that the workflow completed the
    task that took the end of the instruction's laying, the first build's `answer` sends one answer
-   in a third name. The record keeps it out, so it changes no state, and it stands in the history.
+   in a third name. The record keeps it out, so it changes no state, and it stands in the history:
+   the command ends at status 1, or, of a build ahead of issue 333, at 0.
 3. Once the history ends in a workflow task completed behind that answer, the worker is killed
    by SIGKILL and the update's sticky task queue is reset through the client, so the server hands
    the next task to the workflow's own queue with the whole history.
@@ -457,7 +458,8 @@ number:
 1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
    with the owner `ada` and the successor `lin`.
 2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
-3. The applier changes the target and kills the worker: the worker ends with no status 0, the
+3. The applier changes the target and, once step 2's `answer` has ended, kills the worker: the worker
+   ends with no status 0, the
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
    expecting version 1, is sent with no worker running.

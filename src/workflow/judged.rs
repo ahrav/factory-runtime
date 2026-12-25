@@ -1,0 +1,313 @@
+//! The workflow task that judged an answer, by the answer's signal in the update's history.
+
+use std::time::SystemTime;
+
+use futures::StreamExt;
+use temporalio_client::errors::WorkflowInteractionError;
+use temporalio_client::{Client, WorkflowFetchHistoryOptions};
+use temporalio_common::protos::temporal::api::history::v1::history_event::Attributes;
+use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
+use temporalio_common::SignalDefinition;
+
+use super::{json_of, TargetUpdate};
+use crate::update::record::{Event, Sent};
+
+/// Reads the history of the update `id` until it holds the answer sent under the signal request
+/// `request` and a completed workflow task behind it, and returns that answer in that task. It
+/// waits for further events with no bound of its own, and returns none where the update closed with
+/// no such task. It reads the run that stands.
+pub async fn judged(
+    client: &Client,
+    id: &str,
+    request: &str,
+) -> Result<Option<Sent>, WorkflowInteractionError> {
+    let options = WorkflowFetchHistoryOptions::builder()
+        .wait_new_event(true)
+        .build();
+    let handle = client.get_workflow_handle::<TargetUpdate>(id);
+    let mut read = handle.fetch_history(options);
+    let (mut events, mut sent) = (Vec::new(), false);
+    while let Some(event) = read.next().await {
+        let event = event?;
+        sent |= signal(&event).is_some_and(|(of, _)| of == request);
+        events.push(event);
+        if let Some(judged) = sent.then(|| judged_in(&events, request)).flatten() {
+            return Ok(Some(judged));
+        }
+    }
+    Ok(None)
+}
+
+/// The request id of the answer's signal that `event` is, and the answer as its handler reads it.
+fn signal(event: &HistoryEvent) -> Option<(&str, Event)> {
+    let Some(Attributes::WorkflowExecutionSignaledEventAttributes(signal)) = &event.attributes
+    else {
+        return None;
+    };
+    if signal.signal_name != TargetUpdate::answer.name() {
+        return None;
+    }
+    let data = match signal.input.as_ref()?.payloads.as_slice() {
+        [payload] => json_of(payload),
+        _ => None,
+    };
+    let answer = Event::answer_of(data.unwrap_or_default());
+    Some((&signal.request_id, answer))
+}
+
+/// The answer sent under the signal request `request` in the task that judged it, where `events`, a
+/// history, holds both. A task reads the signals ahead of its start, so that task is the first
+/// completed one that started behind the signal: a signal behind a task's start is the next one's,
+/// and a task that failed or timed out judged nothing.
+fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
+    let answers = || {
+        let answer = |event: &'_ HistoryEvent| Some((event.event_id, signal(event)?.1));
+        events.iter().filter_map(answer)
+    };
+    let sent = |event: &&HistoryEvent| signal(event).is_some_and(|(of, _)| of == request);
+    let sent = events.iter().find(sent)?;
+    let own = signal(sent)?.1;
+    let Event::Answer {
+        name: Ok(name),
+        authority,
+    } = &own
+    else {
+        return None;
+    };
+    let sent = sent.event_id;
+    let starts = || {
+        events.iter().filter_map(|event| match &event.attributes {
+            Some(Attributes::WorkflowTaskCompletedEventAttributes(task)) => {
+                Some(task.started_event_id)
+            }
+            _ => None,
+        })
+    };
+    let start = starts().find(|start| *start > sent)?;
+    let earlier = starts().filter(|start| *start < sent).max().unwrap_or(0);
+    let started = events.iter().rfind(|event| event.event_id == start)?;
+    let same: Vec<i64> = answers()
+        .filter(|(n, answer)| (earlier..start).contains(n) && *answer == own)
+        .map(|(n, _)| n)
+        .collect();
+    Some(Sent {
+        name: name.clone(),
+        version: *authority,
+        at: SystemTime::try_from(started.event_time?).ok()?,
+        of: same.len(),
+        ahead: same.iter().filter(|n| **n < sent).count(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::record::{self, verdict_of, Record, Verdict};
+    use crate::update::{Request, RequestFile};
+    use crate::workflow::json_payload;
+    use std::time::{Duration, UNIX_EPOCH};
+    use temporalio_common::protos::temporal::api::common::v1::Payloads;
+    use temporalio_common::protos::temporal::api::history::v1::{
+        WorkflowExecutionSignaledEventAttributes, WorkflowTaskCompletedEventAttributes,
+        WorkflowTaskFailedEventAttributes, WorkflowTaskScheduledEventAttributes,
+        WorkflowTaskStartedEventAttributes,
+    };
+
+    /// An event of a made history: a task scheduled, started, completed or failed, each end by the
+    /// number of its start, and an answer's signal by its request id and its JSON text.
+    enum Made {
+        Scheduled,
+        Started,
+        Completed(i64),
+        Failed(i64),
+        Answer(&'static str, &'static str),
+    }
+    use Made::*;
+
+    /// The moment of the event `number` of a made history: the number in seconds behind
+    /// 2026-12-21T10:00:00, and 123,456,789 nanoseconds, which an entry states as 123 milliseconds.
+    fn at(number: i64) -> SystemTime {
+        let since = 1_797_847_200 + u64::try_from(number).unwrap();
+        UNIX_EPOCH + Duration::new(since, 123_456_789)
+    }
+
+    /// The history of `made`, numbered from 1.
+    fn history(made: &[Made]) -> Vec<HistoryEvent> {
+        let event = |(n, made): (i64, &Made)| {
+            let attributes = match made {
+                Scheduled => Attributes::WorkflowTaskScheduledEventAttributes(
+                    WorkflowTaskScheduledEventAttributes::default(),
+                ),
+                Started => Attributes::WorkflowTaskStartedEventAttributes(
+                    WorkflowTaskStartedEventAttributes::default(),
+                ),
+                Completed(started_event_id) => Attributes::WorkflowTaskCompletedEventAttributes(
+                    WorkflowTaskCompletedEventAttributes {
+                        started_event_id: *started_event_id,
+                        ..Default::default()
+                    },
+                ),
+                Failed(started_event_id) => Attributes::WorkflowTaskFailedEventAttributes(
+                    WorkflowTaskFailedEventAttributes {
+                        started_event_id: *started_event_id,
+                        ..Default::default()
+                    },
+                ),
+                Answer(request, text) => Attributes::WorkflowExecutionSignaledEventAttributes(
+                    WorkflowExecutionSignaledEventAttributes {
+                        signal_name: "answer".to_owned(),
+                        request_id: (*request).to_owned(),
+                        input: Some(Payloads {
+                            payloads: vec![json_payload(text.as_bytes().to_vec())],
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            };
+            HistoryEvent {
+                event_id: n,
+                event_time: Some(at(n).into()),
+                attributes: Some(attributes),
+                ..Default::default()
+            }
+        };
+        (1..).zip(made).map(event).collect()
+    }
+
+    const ADA: &str = r#"{"name":"ada"}"#;
+
+    /// An answer is found in the first completed task that started behind its signal, at that
+    /// task's start: behind a completed task; behind a task's start, which the next task judges;
+    /// and behind a task that failed, which judged nothing. Ahead of that task's end none is found.
+    /// Rejects a command that reads the record as soon as the signal stands, the end of a task that
+    /// started ahead of the signal taken for its judgement, and the time of another event.
+    #[test]
+    fn an_answer_is_judged_by_the_first_completed_task_that_started_behind_its_signal() {
+        let judged = |at| {
+            Some(Sent {
+                name: "ada".to_owned(),
+                version: None,
+                at,
+                of: 1,
+                ahead: 0,
+            })
+        };
+        let behind = [
+            Scheduled,
+            Started,
+            Completed(2),
+            Answer("own", ADA),
+            Scheduled,
+            Started,
+            Completed(6),
+        ];
+        let events = history(&behind);
+        assert_eq!(judged_in(&events, "own"), judged(at(6)));
+        assert_eq!(judged_in(&events[..6], "own"), None);
+        assert_eq!(judged_in(&events, "other"), None);
+
+        let started = [
+            Scheduled,
+            Started,
+            Answer("own", ADA),
+            Completed(2),
+            Scheduled,
+            Started,
+            Completed(6),
+        ];
+        let events = history(&started);
+        assert_eq!(judged_in(&events[..4], "own"), None);
+        assert_eq!(judged_in(&events, "own"), judged(at(6)));
+
+        let failed = [
+            Scheduled,
+            Answer("own", ADA),
+            Started,
+            Failed(3),
+            Scheduled,
+            Started,
+            Completed(6),
+        ];
+        let events = history(&failed);
+        assert_eq!(judged_in(&events[..5], "own"), None);
+        assert_eq!(judged_in(&events, "own"), judged(at(6)));
+    }
+
+    /// The record of an update of ada's and lin's, whose task at the event `number` read `answers`,
+    /// by the record's own steps, read out.
+    fn read_out(number: i64, answers: &[&str]) -> (Record, String) {
+        let text = r#"{"version": 0, "id": "u-1", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "owner": "ada", "successor": "lin",
+            "duty_deadline_seconds": 60, "deadline_seconds": 120, "result": "result.json"}"#;
+        let file = RequestFile::new("/r/request.json".into(), text.into());
+        let record = Record::accept(Request::parse(file).unwrap(), at(0)).unwrap();
+        let answers = answers.iter().map(|text| Event::answer_of(text.as_bytes()));
+        let record = record::task(record, answers.collect(), at(number));
+        let text = record.read_out();
+        (record, text)
+    }
+
+    /// Answers of equal bytes in one task are told apart by their place: the first counted, and
+    /// each later one was refused for the first, beside another name's answer ahead of them and an
+    /// equal one in the task before. The record keeps the last three refused, so the second of five
+    /// is told as pushed out. Rejects a command that takes another answer's entry for its own.
+    #[test]
+    fn equal_answers_in_one_task_have_each_its_own_verdict() {
+        const LIN: &str = r#"{"name":"lin"}"#;
+        let events = history(&[
+            Scheduled,
+            Answer("earlier", ADA),
+            Started,
+            Completed(3),
+            Answer("lin", LIN),
+            Answer("first", ADA),
+            Scheduled,
+            Answer("second", ADA),
+            Answer("third", ADA),
+            Answer("fourth", ADA),
+            Answer("fifth", ADA),
+            Started,
+            Completed(12),
+        ]);
+        let (_, text) = read_out(12, &[LIN, ADA, ADA, ADA, ADA, ADA]);
+        let told = |request| {
+            let judged = judged_in(&events, request).unwrap();
+            assert_eq!(judged.at, at(12), "{request}");
+            verdict_of(&text, &judged).unwrap()
+        };
+        let refused = |reason: &str| Verdict::Refused(reason.to_owned());
+        assert_eq!(told("lin"), refused("the duty is ada's"));
+        assert_eq!(told("first"), Verdict::Counted);
+        let dropped = Verdict::Dropped(vec![(Some("ada".to_owned()), 4)]);
+        assert_eq!(told("second"), dropped);
+        for later in ["third", "fourth", "fifth"] {
+            assert_eq!(told(later), refused("an answer counted already"), "{later}");
+        }
+    }
+
+    /// A read that reaches the worker behind the task can show a later answer of the same words at
+    /// the task's time, judged behind that task's ends (issue 122). The own entry stays the first.
+    /// Rejects an answer that was refused read as counted by that later one's entry.
+    #[test]
+    fn a_later_equal_answer_shown_at_the_tasks_time_is_not_the_own_one() {
+        let (record, _) = read_out(2, &[]);
+        let mut moved = record;
+        moved.transfer("kai", 1, at(3)).unwrap();
+        let answer = || Event::answer_of(br#"{"name":"kai"}"#);
+        let ended = record::Acted::Completed("/r/evidence.md".into());
+        let installed = Event::Installed { number: 1, ended };
+        let read = record::task(moved, vec![answer(), installed], at(6));
+        let read = record::task(read, vec![answer()], at(6));
+        let judged = Sent {
+            name: "kai".to_owned(),
+            version: None,
+            at: at(6),
+            of: 1,
+            ahead: 0,
+        };
+        let moves = "the duty moves to version 2, whose install has not returned";
+        let own = Verdict::Refused(moves.to_owned());
+        assert_eq!(verdict_of(&read.read_out(), &judged).unwrap(), own);
+        assert!(read.read_out().contains("\"counted\""));
+    }
+}

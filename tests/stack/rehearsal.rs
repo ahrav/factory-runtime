@@ -24,7 +24,9 @@ use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
 /// which compares the stated version with the stored one and stores an admitted one, and ends at
 /// that applier's status where it is above 0. Behind status 0 an instruction that holds a change
 /// appends the request's line with no look at the target; behind its first append, which it marks
-/// by the file `appended`, it keeps the instruction as `late.md` and kills the worker that started
+/// by the file `appended`, it keeps the instruction as `late.md`, waits for the file `answered`,
+/// which the case writes once the owner's `answer` has read its verdict from that worker, and kills
+/// the worker that started
 /// it, by [`OWN_WORKER`]. So a second admitted application shows as a second line.
 const APPLIER: &str = r#"set -eu
 here=$(dirname "$0")
@@ -38,6 +40,7 @@ change=$(field change "$1")
 printf -- '- %s (request %s)\n' "$change" "$(field request "$1")" >>"$(field target "$1")/dashboard.md"
 [ ! -e "$here/appended" ] || exit 0
 cp -- "$1" "$here/late.md"
+until [ -e "$here/answered" ]; do sleep 0.01; done
 own_worker
 : >"$here/appended"
 kill -KILL "$worker"
@@ -133,6 +136,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
         status.success(),
         "{id}, step 2: the answer ended with {status}"
     );
+    case.dir.write("answered", "");
 
     // 3. The applier changes the target and kills its worker.
     case.signalled("appended", until).await;
@@ -386,7 +390,7 @@ async fn closed(id: &str, earlier: &Path, head: &Path) {
     let mut request = start(earlier, "request", &["request", "request.json"]);
     let laid = format!("assignments/ada/{id}.md");
     case.wait_for(&laid, until).await;
-    answer(&case, earlier, id, "ada", until).await;
+    answer(&case, earlier, id, "ada", &[0], until).await;
     request.wait(until).await;
     let first = recorded(&case, earlier, id, "earlier.json", until).await;
     let failed = first.contains("\"failed_stage\": \"application\"");

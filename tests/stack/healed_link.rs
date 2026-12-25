@@ -88,7 +88,13 @@ async fn try_for_the_loss(case: &mut Case, id: &str) {
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(10);
     for asked in &asked {
-        let answered = factory_runtime::workflow::answer(&case.client, asked, "bea".into(), None);
+        let answered = factory_runtime::workflow::answer(
+            &case.client,
+            asked,
+            "bea".into(),
+            None,
+            factory_runtime::workflow::token(),
+        );
         answered.await.expect("answer in the owner's name");
         while attempt(case, asked, apply).await != Some((1, false)) {
             assert!(Instant::now() < until, "no application of {asked} waits");

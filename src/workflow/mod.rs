@@ -92,6 +92,7 @@
 mod activities;
 mod allocation;
 mod deployment;
+mod judged;
 mod room;
 
 pub use activities::Activities;
@@ -100,12 +101,14 @@ pub use allocation::{
     ALLOCATION_QUEUE,
 };
 pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
+pub use judged::judged;
 pub use room::{door, moves, room};
 
 use std::error::Error;
 use std::future::{poll_fn, Future};
 use std::path::PathBuf;
 use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
@@ -283,13 +286,16 @@ fn json_of(payload: &Payload) -> Option<&[u8]> {
 }
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
-/// the update of the request `id`. It is the one answer: the binary's `answer` and the workload's
-/// scripted owner both call it.
+/// the update of the request `id`, under the signal request `request`, which is one for each
+/// answer: the server drops, unseen, a later answer to the update under an id that it took. It is
+/// the one answer: the binary's `answer` and the workload's scripted owner both call it. It does
+/// not wait for the task that judges the answer, which [`judged`] finds by that request.
 pub async fn answer(
     client: &Client,
     id: &str,
     name: String,
     authority: Option<u64>,
+    request: String,
 ) -> Result<(), WorkflowInteractionError> {
     let mut input = serde_json::json!({ "name": name });
     if let Some(n) = authority {
@@ -300,9 +306,20 @@ pub async fn answer(
         .signal(
             TargetUpdate::answer,
             json(&input),
-            WorkflowSignalOptions::default(),
+            WorkflowSignalOptions::builder().request_id(request).build(),
         )
         .await
+}
+
+/// A token of one call: the process's id, the moment in nanoseconds and the count of the process's
+/// tokens, which no other call of the host shares.
+pub fn token() -> String {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let made = MADE.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{}-{made}", std::process::id(), since.as_nanos())
 }
 
 /// `value` as one JSON payload, the form in which the commands send a signal.

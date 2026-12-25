@@ -2906,6 +2906,82 @@ pub fn request_of(text: &str) -> Result<Request, super::FormatError> {
     Request::parse(carried.request)
 }
 
+/// One answer in the workflow task that judged it, as the update's history tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The name it answered in and the version it named, where it named one.
+    pub name: String,
+    pub version: Option<u64>,
+    /// The task's time, which the entry of each answer that the task read states.
+    pub at: SystemTime,
+    /// How many answers of that name and version the task read, and how many of them ahead of it.
+    pub of: usize,
+    pub ahead: usize,
+}
+
+/// What a read-out tells of one answer, by [`verdict_of`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Counted,
+    /// Refused, for the reason that its entry states.
+    Refused(String),
+    /// Refused, and later refusals of its group dropped its entry: each count that the read-out
+    /// states, by its group's name, or none for the group of all others.
+    Dropped(Vec<(Option<String>, u64)>),
+    /// The read-out left entries of `answers` out under its cap, and holds none of this answer.
+    LeftOut,
+    /// No entry stands at the task's time, and none was dropped or left out that can be this one.
+    Elsewhere,
+}
+
+/// The verdict of the answer `judged` by the read-out `text`, whose other fields are passed over.
+/// An entry names no signal, so the answer's own is the one at its place among those of its name
+/// and version at its task's time, to the millisecond. A task's first such answer alone can count:
+/// a refused one changes nothing that a second of the same words would meet otherwise. The record
+/// drops and the cap leaves out the earliest entries, a counted one by the cap alone, so where
+/// fewer refused ones stand than the task read, those of the last answers do.
+pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
+    #[derive(Deserialize)]
+    struct Lists {
+        #[serde(default)]
+        left_out: BTreeMap<String, u64>,
+        #[serde(default)]
+        answers: Vec<Answer>,
+        #[serde(default)]
+        refused: Counts,
+    }
+    let read: Lists = serde_json::from_str(text).map_err(FormatError::Json)?;
+    let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
+    let at = rfc3339(judged.at);
+    let same = read.answers.iter().filter(same);
+    let (own, others): (Vec<_>, Vec<_>) = same.partition(|a| rfc3339(a.at.0) == at);
+    let counts = |a: &&Answer| a.verdict == "counted";
+    let counted = own.first().is_some_and(counts);
+    if counted && judged.ahead == 0 {
+        return Ok(Verdict::Counted);
+    }
+    let first = usize::from(counted);
+    let dropped = judged.of.saturating_sub(own.len());
+    let place = judged.ahead.checked_sub(dropped).filter(|n| *n >= first);
+    let entry = place.and_then(|n| own.get(n));
+    if let Some(reason) = entry.and_then(|a| a.reason.clone()) {
+        return Ok(Verdict::Refused(reason));
+    }
+    if read.left_out.contains_key("answers") {
+        return Ok(Verdict::LeftOut);
+    }
+    let held = read.refused.held.into_iter();
+    let held = held.map(|row| (Some(row.name), row.count));
+    let others_count = read.refused.others.map(|count| (None, count));
+    let stated: Vec<_> = held.chain(others_count).collect();
+    // A counted entry is never dropped, so one behind the task can be this answer's own.
+    let later = |a: &&Answer| counts(a) && a.at.0 > judged.at;
+    if stated.is_empty() || others.iter().any(later) {
+        return Ok(Verdict::Elsewhere);
+    }
+    Ok(Verdict::Dropped(stated))
+}
+
 /// Returns the installation outcome for the resume that raised `version`.
 pub fn raised(text: &str, version: u64) -> Option<Result<SystemTime, String>> {
     let read = Record::read_in(text).ok()?;

@@ -5079,7 +5079,7 @@ async fn another_update(namespace: &str) -> String {
     let started = workflow::start(&client, request).await;
     started.expect("the other update starts");
     stands(other.join("assignments").join(&name).join("other.md")).await;
-    let answered = workflow::answer(&client, "other", name, None).await;
+    let answered = workflow::answer(&client, "other", name, None, workflow::token()).await;
     answered.expect("the other update's answer goes");
     let pid = fs::read_to_string(stands(other.join("pid")).await);
     pid.expect("the applier's id").trim().to_owned()
