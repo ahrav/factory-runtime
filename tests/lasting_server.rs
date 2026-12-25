@@ -6,6 +6,7 @@ mod common;
 
 use common::TempDir;
 use std::fs;
+use std::io::Write;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ fn ended(out: &Output) -> (Option<i32>, String) {
 /// Lays under `$0` a copy of the script from `$1` in a tree whose `check.sh` pins a small archive,
 /// and stand-ins for a PATH: a curl that copies that archive and counts its calls, or with
 /// `$REFUSED` ends as a refused connection ends; the programs of PostgreSQL that `init` runs; and a
-/// `pg_dumpall` that says `$SAID` and ends at status 1.
+/// `pg_dumpall` that says `$SAID` and ends at status 1, or with none writes what it reads.
 const LAY: &str = r#"set -e
 root=$0
 mkdir -p "$root/tree/stack" "$root/bin" "$root/pack"
@@ -54,7 +55,7 @@ lay() { printf '#!/bin/sh\n%s\n' "$2" >"$root/$1" && chmod +x "$root/$1"; }
 for nothing in pack/temporal-server pack/temporal-sql-tool bin/pg_ctl; do lay "$nothing" :; done
 lay bin/postgres 'echo "postgres (PostgreSQL) 19.0"'
 lay bin/initdb 'mkdir -p "$2"'
-lay bin/pg_dumpall 'echo "$SAID" >&2; exit 1'
+lay bin/pg_dumpall '[ -n "$SAID" ] || exec cat; echo "$SAID" >&2; exit 1'
 lay bin/curl "[ -z \"\$REFUSED\" ] || exit 7; echo >>'$root/fetches'
 until [ \"\$1\" = --output ]; do shift || exit 2; done; cp '$root/archive' \"\$2\""
 tar -czf "$root/archive" -C "$root/pack" temporal-server temporal-sql-tool
@@ -329,6 +330,43 @@ fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory(
         assert_eq!(left, 1, "no part of a dump stays");
         assert_eq!(fs::read_to_string(&file).unwrap(), "the last dump");
     }
+}
+
+/// Rejects a script that stages a dump at a name that can be told ahead, as the base's one line
+/// `staged=$1.staged.$$`: its redirect writes through a link that another party laid at that name,
+/// or its own file stands there, and its rename takes the entry away.
+#[test]
+fn a_dump_leaves_a_link_at_a_name_that_can_be_told_ahead_and_its_target_as_they_were_laid() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    let dir = root.join("server");
+    let init = copy(&root, "init", &dir, &[], &[]);
+    assert!(init.status.success(), "{}", ended(&init).1);
+    fs::create_dir(root.join("dumps")).unwrap();
+    let (file, target) = (root.join("dumps/dump.gz"), root.join("another"));
+    fs::write(&target, "another party's file").unwrap();
+    // The stand-in for `pg_dumpall` waits for its rows on the script's standard input, so the
+    // script's shell lives while the case reads its process id and lays the link.
+    let path = std::env::var("PATH").expect("a PATH of text");
+    let mut dump = Command::new(root.join("tree/stack/keep.sh"));
+    dump.arg("dump").arg(&dir).arg(&file);
+    dump.env("PATH", format!("{}:{path}", root.join("bin").display()));
+    dump.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut dump = dump.stderr(Stdio::piped()).spawn().expect("keep.sh starts");
+    let told = PathBuf::from(format!("{}.staged.{}", file.display(), dump.id()));
+    let laid = std::os::unix::fs::symlink(&target, &told).is_ok();
+    let rows = b"the rows of both databases\n";
+    dump.stdin.take().unwrap().write_all(rows).unwrap();
+    let out = dump.wait_with_output().expect("keep.sh ends");
+    assert_eq!(ended(&out), (Some(0), String::new()));
+    let held = String::from_utf8_lossy(&fs::read(&target).unwrap()).into_owned();
+    let stays = (laid, fs::read_link(&told).ok(), held.as_str());
+    let as_laid = (true, Some(target), "another party's file");
+    assert_eq!(stays, as_laid, "the link at {told:?} and its target");
+    let whole = Command::new("gzip").arg("-dc").arg(&file).output().unwrap();
+    assert_eq!(whole.stdout, rows, "the dump is whole at its name");
+    let left = fs::read_dir(root.join("dumps")).unwrap().count();
+    assert_eq!(left, 2, "the dump and the link, and no part of a dump");
 }
 
 /// Rejects a script that reads a count with a leading zero as octal, as the base's, which takes

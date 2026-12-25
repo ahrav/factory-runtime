@@ -209,7 +209,8 @@ namespace:1 | namespace:2)
 dump:1)
     settings
     # The staged name ends at the file's own, so a reader finds a whole dump or the one before it.
-    staged=$1.staged.$$
+    # mktemp makes it beside the file: no one can tell its name ahead, and it opens no entry that stands.
+    staged=$(mktemp -- "$1.staged.XXXXXX")
     trap 'rm -f -- "$staged"' EXIT
     # pg_dumpall's words are read and then printed, and gzip's go straight to the standard error.
     status=0
