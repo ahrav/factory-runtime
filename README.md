@@ -1142,6 +1142,8 @@ request's does, it ends at status 1 behind that question with the line `request 
 record came: <the refusal>; the same command again is refused alike`; where a later build started the
 update's workflow run from a carried record, it ends at status 3 with the line that part 6 of
 [docs/contract/v0.md](docs/contract/v0.md) gives; in each case it writes nothing.
+Where the record that came is of another request than `--request`, it ends at status 1 with the word
+`invalid` and both ids named, and writes nothing.
 Behind the query, whatever it gave, it asks the engine once, within
 a bound of 15 seconds of its own, how the update stands, so that a word of an open update holds
 for the record that came, and the command waits up to 30 seconds in all: where the engine ended it with no reply, terminated, cancelled, timed out
@@ -1214,6 +1216,8 @@ written; choose a separate output file` and creates nothing.
 Ahead of any connection `record` and `allocation` refuse with that line an `--out` whose final
 name ends in `.<digits>-<digits>.tmp`, in any ASCII case, the form under which either stages its
 file beside `--out`; one that a command that died left there is the operator's to remove.
+Both refuse as well, ahead of any connection, an `--out` in the staging directory of an export, told
+by its name as for `export`, since that export removes the directory where it fails.
 The staging name is cut where it would pass the 255 bytes of a file name. `allocation` refuses a
 name that begins with `.result-staging-` as well, with that line and ahead of any connection.
 Where `--out` ends in the result's name, or in one equal
@@ -1402,7 +1406,8 @@ names and the manifest in a new directory beside `--to`, which one rename puts i
 ends at status 0 with one line that names `--to`. Outside a safe pause,
 where `--to` stands or the directory above it does not, where `--to` is the request's result or
 lies in `assignments`, `runs` or `holds` beside it, told as for `record`,
-where a file the record names does not
+where `--to` lies in the staging directory of another export, told by its name, where the record
+that came is of another request than `--request`, where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
 it ends at status 1 with one line and leaves nothing new at `--to`. It ends at status 3, also where no
@@ -1432,12 +1437,14 @@ whose installs are spent, where no entry of unknown end owes anything, it names 
 version and the failed installs, and
 what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
-changed with that file named, and a record outside a safe pause with the open item and the way on
+changed with that file named, one whose `files` is a link or no directory,
+and a record outside a safe pause with the open item and the way on
 named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
 line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
-authority version above the set's. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
+authority version above the set's, and refuses an instruction there that is a link, no plain file or
+longer than 262,144 bytes, with that file named. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
 ## The resume of a checkpoint
@@ -1462,8 +1469,8 @@ the checkpoint is then behind, or where it saw the record closed with no result,
 deadline closes it once no install is open and none has returned, and with
 one line for each instruction beside the result that states a version above the set's, which a
 raise behind the export leaves there, and an earlier duty of the id or an earlier resume can as
-well; and at status 3 where 15 seconds for the start and the query, counted behind the connection,
-bring no outcome, which `record` settles once a worker
+well, or with one line for the first of them that `next --trees` refuses; and at status 3 where 15
+seconds for the start and the query, counted behind the connection, bring no outcome, which `record` settles once a worker
 answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead of a migration, what
 the new version fences and what a result says.
 

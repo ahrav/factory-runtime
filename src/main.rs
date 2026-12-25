@@ -2310,6 +2310,7 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// reply lays once, it ends at status 1 ahead of any staging, and ahead of any connection where
 /// `out` ends with `/` or `/.` or otherwise names no file.
 /// So it does where `Request::in_trees` places `out` in the runtime's trees, or cannot tell.
+/// So it does where the record is of another request, with the word `invalid` and both ids named.
 async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     let name = if out.as_os_str() == "-" {
@@ -2351,10 +2352,7 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
             return Ok(finish(no_record(id, &target.namespace, unread, &standing)));
         }
     };
-    let request = factory_runtime::update::record::request_of(&text).map_err(|e| {
-        let stands = format!("its record carries no request that reads: {e}");
-        End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
-    })?;
+    let request = checked(id, &text)?;
     let place = match name {
         None => {
             let mut stdout = io::stdout().lock();
@@ -2416,6 +2414,31 @@ async fn in_turn<Q: Future, S: Future>(
 ) -> (Q::Output, S::Output) {
     let answer = query.await;
     (answer, standing().await)
+}
+
+/// The request of the record `text` that came for the request `id`, checked to be that of `id`, or
+/// the line of `record`'s refusal, with nothing written: where the text carries none that reads,
+/// and where it carries one of another id, by [`of_id`].
+fn checked(id: &str, text: &str) -> Result<Request, String> {
+    let request = factory_runtime::update::record::request_of(text).map_err(|e| {
+        let stands = format!("its record carries no request that reads: {e}");
+        End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
+    })?;
+    of_id(id, &request).map_err(|other| {
+        let stands =
+            format!("the record that came is that of request {other}, and no record was written");
+        End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
+    })?;
+    Ok(request)
+}
+
+/// Whether the `request` of a record that came for the request `id` is of that id; else the id it
+/// is of, for the line of the command that asked.
+fn of_id<'r>(id: &str, request: &'r Request) -> Result<(), &'r str> {
+    if request.id() == id {
+        return Ok(());
+    }
+    Err(request.id())
 }
 
 /// Says `line`, where there is one, behind `factory-runtime: ` on standard error, and ends at
@@ -2665,15 +2688,29 @@ fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
     }
 }
 
+/// The read-out `text` that a worker returned for the request `id`, refused where the request it
+/// carries is of another id by [`of_id`]. A text that carries none that reads is the export's to
+/// refuse.
+fn asked(id: &str, text: String) -> Result<String, String> {
+    match factory_runtime::update::record::request_of(&text) {
+        Ok(request) => of_id(id, &request).map(|()| text).map_err(|other| {
+            format!(
+                "the record that came for request {id} is that of request {other}; no set was written"
+            )
+        }),
+        Err(_) => Ok(text),
+    }
+}
+
 /// Writes the checkpoint of the request `id` at `to` by [`checkpoint::export`], which takes the
-/// record twice, by [`came`] of [`record_query`], on one connection, made at the first read, so
-/// that a `to` that stands is refused ahead of any call of the server. It ends at status 0 with one
-/// line that names the namespace of the two reads and, last, `to`, and above it with one line, where
-/// nothing new stands at `to` unless the line says that the set stands there: at 3 where a read
-/// brought no record, by [`unexported`], and else at 1. Every path of the export is derived from
-/// `to` resolved once, first. Behind a read that brought no record it takes the update's workflow
-/// run for one from a carried record by the refusal's words, or else by the engine's word inside a
-/// further `RECORD_TIMEOUT`.
+/// record twice, by [`came`] of [`record_query`] and then [`asked`], on one connection, made at the
+/// first read, so that a `to` that stands is refused ahead of any call of the server. It ends at
+/// status 0 with one line that names the namespace of the two reads and, last, `to`, and above it
+/// with one line, where nothing new stands at `to` unless the line says that the set stands there:
+/// at 3 where a read brought no record, by [`unexported`], and else at 1. Every path of the export
+/// is derived from `to` resolved once, first. Behind a read that brought no record it takes the
+/// update's workflow run for one from a carried record by the refusal's words, or else by the
+/// engine's word inside a further `RECORD_TIMEOUT`.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let resolved = checkpoint::resolved(to)?;
     let staging = checkpoint::staging(&resolved)?;
@@ -2684,7 +2721,7 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
         }
         let (target, client) = connected.as_ref().expect("a connection");
         let unread = match came(record_query(client, id).await) {
-            Ok(text) => return Ok(text),
+            Ok(text) => return asked(id, text),
             Err(unread) => unread,
         };
         let by = tokio::time::Instant::now() + RECORD_TIMEOUT;
@@ -2775,8 +2812,10 @@ const RESERVED: &str = "a name the runtime reserves for its staging files; no re
 
 /// The last name of `out`, refused where it ends in `.<digits>-<digits>.tmp` in any ASCII case, the
 /// form under which [`publish`] stages a file, so that no command writes over another's.
+/// An `out` in an export's staging directory is refused by [`checkpoint::outside_staging`].
 fn out_name(out: &Path) -> Result<&OsStr, String> {
     let name = out.file_name().ok_or("the --out path names no file")?;
+    checkpoint::outside_staging(out)?;
     let text = name.to_string_lossy().to_ascii_lowercase();
     let stem = text
         .strip_suffix(".tmp")
@@ -6015,7 +6054,7 @@ mod tests {
             let result = record.request().result();
             replace(&out.join("r"), OsStr::new("r"), result, &text).unwrap();
             let read = async || Ok::<_, String>(text.clone());
-            let (to, staging) = (out.join("set"), out.join(".set"));
+            let (to, staging) = (out.join("set"), out.join(".set.export-1-2-3"));
             let export = checkpoint::export(&to, &staging, read, |_| false);
             futures::executor::block_on(export).unwrap();
             let mode = |entry| fs::metadata(out.join(entry)).unwrap().mode() & 0o777;
@@ -6026,6 +6065,62 @@ mod tests {
             assert_eq!(["set", "set/files"].map(mode), [dirs; 2]);
             fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// The export's read of request `a` that brings the record of request `b`, at a safe pause and
+    /// with its file in place, is refused with both ids and stages nothing; asked for `b`, the same
+    /// record is exported. Rejects a read that hands on any record that reads in, whose set stands
+    /// under a line that names `a`.
+    #[test]
+    fn an_export_refuses_the_record_of_another_request() {
+        use factory_runtime::update::record::{transition, Event, Laying, Record};
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-other-{}", std::process::id()));
+        let text = r#"{"version": 0, "id": "b", "scope": "s", "responsibility": "b", "target": "t",
+            "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "r.json"}"#;
+        fs::create_dir_all(dir.join("assignments/ada")).unwrap();
+        fs::write(dir.join("request.json"), text).unwrap();
+        fs::write(dir.join("assignments/ada/b.md"), "").unwrap();
+        let laid = Event::Laid {
+            name: "ada".to_owned(),
+            version: 1,
+            ended: Laying::Laid,
+        };
+        let request = Request::read(&dir.join("request.json")).unwrap();
+        let record = Record::accept(request, UNIX_EPOCH).unwrap();
+        let text = transition(record, &laid, UNIX_EPOCH).read_out();
+        let (to, staging) = (dir.join("set"), dir.join(".set.export-1-2-3"));
+        let [refused, exported] = ["a", "b"].map(|id| {
+            let read = async || asked(id, text.clone());
+            let export = checkpoint::export(&to, &staging, read, |_| false);
+            let ended = futures::executor::block_on(export);
+            (ended, fs::read_dir(&dir).unwrap().count())
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        let line = "the record that came for request a is that of request b; no set was written";
+        assert_eq!(refused, (Err(line.to_owned()), 2));
+        assert_eq!(exported, (Ok(()), 3));
+    }
+
+    /// The read-out that came for request `a` and carries request `b` is refused by `record`'s look
+    /// at it, which stands ahead of each write to `--out` or standard output, as `invalid` with both
+    /// ids; asked for `b`, the same text gives its request. Rejects a read that hands on any record
+    /// that carries a request, and a file judged by the paths of `b` at status 0.
+    #[test]
+    fn a_record_refuses_the_record_of_another_request() {
+        let text = r#"{"version": 0, "id": "b", "scope": "s", "responsibility": "b", "target": "t",
+            "change": "c", "owner": "ada", "successor": "lin", "duty_deadline_seconds": 5,
+            "deadline_seconds": 30, "result": "r.json"}"#;
+        let request = serde_json::json!({ "path": "/updates/b.json", "text": text });
+        let read_out = serde_json::json!({ "request": request }).to_string();
+        let [refused, handed] =
+            ["a", "b"].map(|id| checked(id, &read_out).map(|request| request.id().to_owned()));
+        let line =
+            "request a: invalid: the record that came is that of request b, and no record was \
+                    written; the same command again is refused alike";
+        assert_eq!(refused, Err(line.to_owned()));
+        assert_eq!(handed, Ok("b".to_owned()));
     }
 
     /// A writer that refuses its writes, or its flush alone, as a pipe whose reader has closed.
