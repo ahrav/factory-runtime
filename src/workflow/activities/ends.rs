@@ -208,13 +208,14 @@ fn a_run_the_runner_lost_ends_unknown() {
     let lost = || RunError::Lost(std::io::Error::from_raw_os_error(10));
     let reason = "the runner lost its command behind the start";
     for stage in [INSTALL, APPLY] {
-        let applied = applier_end(stage, Err(lost())).expect_err("a lost application");
+        let applied =
+            applier_end(stage, Err(lost()), &mut Head::Failed).expect_err("a lost application");
         assert_eq!(
             acted(Err(reported_by(applied))),
             Acted::Unknown(reason.to_owned())
         );
     }
-    let read_by = stage_end(Err(lost()), reading).expect_err("a lost read");
+    let read_by = stage_end(Err(lost()), reading, &mut Head::Failed).expect_err("a lost read");
     assert_eq!(
         read(Err(reported_by(read_by))),
         Read::Unknown(reason.to_owned())
@@ -273,7 +274,7 @@ fn a_report_that_does_not_decode_ends_unknown_and_no_report_stays_a_failure() {
 /// verifier's pass (status 0) and behind its failure (status 1) alike: the evidence passed the
 /// runner's check and its syncs, and is gone once the stage reads it. The message names its path.
 /// Where it stands, the failure's details decode as the reading. A failed run's message ends with
-/// its own failure, the status and the log, whether or not its evidence reads.
+/// its own failure, the status and the log, and behind them the evidence where that reads.
 /// Rejects a pass over evidence
 /// that the worker did not read, which completes the update behind a completed application,
 /// details of another form, over which an `absent` allows no further application, and a failed
@@ -298,7 +299,10 @@ fn a_read_whose_evidence_cannot_be_read_ends_failed_with_no_items() {
         assert_eq!(names, !stands, "{status}: {}", why(&failed));
         let log = evidence.with_file_name("output.log");
         let own = "the process ended with exit status: 1; its output stands in";
-        let own = format!("{own} {}", log.display());
+        let mut own = format!("{own} {}", log.display());
+        if stands {
+            own += &format!(" and its evidence in {}", evidence.display());
+        }
         let keeps = why(&failed).ends_with(&own);
         assert_eq!(keeps, status == 1, "{status}: {}", why(&failed));
         let stated = stands.then(|| Reading {
@@ -346,6 +350,9 @@ mod calls {
     pub const KILL: u32 = 129;
     pub const CLONE: u32 = 220;
     pub const UNLINK: u32 = 35;
+    pub const MKDIR: u32 = 34;
+    pub const GETDENTS64: u32 = 61;
+    pub const WRITE: u32 = 64;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 277;
 }
@@ -357,6 +364,9 @@ mod calls {
     pub const KILL: u32 = 62;
     pub const CLONE: u32 = 56;
     pub const UNLINK: u32 = 87;
+    pub const MKDIR: u32 = 83;
+    pub const GETDENTS64: u32 = 217;
+    pub const WRITE: u32 = 1;
     pub const CLONE3: u32 = 435;
     pub const SECCOMP: i64 = 317;
 }
@@ -438,6 +448,12 @@ fn refusing<T: Send>(refused: &[(u32, u32)], threads: bool, work: impl FnOnce() 
     })
 }
 
+/// Runs `work` on a host that refuses the runner's signal to a command's group (`kill` with
+/// EPERM), as [`refusing`] does, for a case of another file.
+pub(super) fn unsignalled<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    refusing(&[(calls::KILL, EPERM)], false, work)
+}
+
 /// The kernel's answer to a call that the filter hands to a supervisor (`SECCOMP_RET_USER_NOTIF`),
 /// the call that sets that filter and returns the supervisor's descriptor, and the two requests
 /// of that descriptor: the next call held, and the answer to it.
@@ -483,10 +499,14 @@ extern "C" {
 /// for the first `taken` calls and refuses each later one with EPERM. The filter also holds for
 /// each thread and process that `work` starts.
 ///
-/// The case ends inside `bound`, and no wait of it is longer. A reply that the kernel does not
-/// take ends the supervisor, whose close of its descriptor lets every held call go on, and fails
-/// the case with the reply's error; a panic of `work` ends the supervisor ahead of its hand-on;
-/// a `work` that has not returned by `bound` fails the case and is left to its thread.
+/// A signal, that of another test's child among them, can interrupt a held call. The kernel then
+/// refuses the reply to it with ENOENT and, where the caller lives on, makes the call again: the
+/// supervisor answers the next held call with no second wait.
+///
+/// The case ends inside `bound`, and no wait of it is longer. Any other reply that the kernel does
+/// not take ends the supervisor, whose close of its descriptor lets every held call go on, and
+/// fails the case with the reply's error; a panic of `work` ends the supervisor ahead of its
+/// hand-on; a `work` that has not returned by `bound` fails the case and is left to its thread.
 fn refusing_after<T: Send + 'static>(
     call: u32,
     delay: Duration,
@@ -521,6 +541,7 @@ fn refusing_after<T: Send + 'static>(
         let _closed = watched;
         let Ok(fd) = listener.recv() else { return };
         let mut answered = 0;
+        let mut wait = delay;
         while !supervised.load(SeqCst) {
             let mut polled = Polled {
                 fd,
@@ -536,7 +557,7 @@ fn refusing_after<T: Send + 'static>(
             if unsafe { ioctl(fd, RECEIVE, &mut held as *mut Held) } != 0 {
                 continue;
             }
-            std::thread::sleep(delay);
+            std::thread::sleep(std::mem::replace(&mut wait, delay));
             let refused = answered >= taken;
             let answer = Answer {
                 id: held.id,
@@ -546,7 +567,13 @@ fn refusing_after<T: Send + 'static>(
             };
             // SAFETY: the kernel reads `answer`, of the size the request names.
             if unsafe { ioctl(fd, ANSWER, &answer as *const Answer) } != 0 {
-                let _ = unanswered.send(End::Unanswered(std::io::Error::last_os_error()));
+                let error = std::io::Error::last_os_error();
+                // ENOENT: a signal interrupted the call, which can come again as a new held one.
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    wait = Duration::ZERO;
+                    continue;
+                }
+                let _ = unanswered.send(End::Unanswered(error));
                 break;
             }
             answered += 1;
@@ -786,13 +813,112 @@ fn a_start_refused_for_want_of_a_resource_whose_log_stays_is_made_again() {
     let first = first.expect("a first making");
     assert!(first.starts_with("Err(Unavailable("), "{first}");
     assert_eq!(makings, 2, "the makings inside the attempt");
-    let ended = acted(applier_end(APPLY, ran).map_err(reported_by));
+    let ended = acted(applier_end(APPLY, ran, &mut Head::Failed).map_err(reported_by));
     assert_eq!(ended, Acted::Completed(dir.join("attempt-2/evidence.md")));
     let log = log.expect("the log that could not go");
     let line = format!("the runner did not start {}: ", dir.join("log-1").display());
     let (own, log) = log.split_once('\n').expect("the runner's first line");
     assert!(own.starts_with("the runner: "), "{own}");
     assert!(log.starts_with(&line) && log.lines().count() == 1, "{log}");
+}
+
+/// A making of an attempt's files that the system refuses names the path that the step met and
+/// keeps the error's kind (issue 296), each message by hand: over a stage's directory that does
+/// not stand, two levels below the first that does not, that first one, by a refused creation and
+/// by a plain file at its name, whose kind is another; where the creation gets partway, a first
+/// directory made and the name of the next too long for the file system, that next one, with the
+/// kind of a making that is not made again; over one that stands, that directory where
+/// the read for the attempts' numbers is refused, the attempt's directory where its creation is,
+/// the instruction where its write is, and the log where either of the runner's two lines is. The
+/// kernel refuses the call here (`mkdir`, `getdents64`, `write`). Over a directory whose highest
+/// attempt holds the last number, 18,446,744,073,709,551,615, the runner's own refusal names that
+/// directory. The creations of the two files
+/// are `an_entry_the_runner_did_not_make_stands_behind_its_refused_making` (`tests/processes.rs`).
+/// Rejects the system's words alone, the stage's directory named where one above it could not be
+/// made, a directory named that the creation made, an error rebuilt with another kind, and the
+/// runner's refusal with no path.
+#[test]
+fn a_refused_making_names_its_path_and_keeps_the_errors_kind() {
+    use std::io::ErrorKind::{InvalidFilename, NotADirectory, Other, PermissionDenied};
+    let (dir, _) = request_in_a_directory("making");
+    let (stands, file) = (dir.join("stands"), dir.join("file"));
+    let partway = format!("partway/{}", "d".repeat(300));
+    fs::create_dir(&stands).unwrap();
+    fs::write(&file, "").unwrap();
+    fs::create_dir_all(dir.join("full/attempt-18446744073709551615")).unwrap();
+    let make = |stage: &Path| {
+        let (limit, modes) = (ACTIVITY_TIMEOUT, (0o600, 0o700));
+        run_numbered(&["true"], "# Stage\n", stage, limit, modes, true, &mut None)
+    };
+    let refused = |call, stage: &Path| refusing(&[(call, EACCES)], false, || make(stage));
+    let later = |call, taken| {
+        let (stage, bound) = (stands.clone(), Duration::from_secs(30));
+        refusing_after(call, Duration::ZERO, taken, bound, move || make(&stage))
+    };
+    let (denied, unpermitted) = (
+        "Permission denied (os error 13)",
+        "Operation not permitted (os error 1)",
+    );
+    let rows = [
+        (
+            refused(calls::MKDIR, &dir.join("missing/runs/apply")),
+            ("missing", denied, PermissionDenied),
+        ),
+        (
+            make(&file.join("runs/apply")),
+            ("file", "Not a directory (os error 20)", NotADirectory),
+        ),
+        (
+            make(&dir.join(&partway).join("apply")),
+            (
+                partway.as_str(),
+                "File name too long (os error 36)",
+                InvalidFilename,
+            ),
+        ),
+        (
+            refused(calls::GETDENTS64, &stands),
+            ("stands", denied, PermissionDenied),
+        ),
+        (
+            later(calls::MKDIR, 1),
+            ("stands/attempt-1", unpermitted, PermissionDenied),
+        ),
+        (
+            later(calls::WRITE, 0),
+            (
+                "stands/attempt-1/instruction.md",
+                unpermitted,
+                PermissionDenied,
+            ),
+        ),
+        (
+            later(calls::WRITE, 1),
+            ("stands/attempt-1/output.log", unpermitted, PermissionDenied),
+        ),
+        (
+            later(calls::WRITE, 2),
+            ("stands/attempt-1/output.log", unpermitted, PermissionDenied),
+        ),
+        (
+            make(&dir.join("full")),
+            (
+                "full",
+                "no attempt number stands past the highest in the directory",
+                Other,
+            ),
+        ),
+    ];
+    fs::remove_dir_all(&dir).unwrap();
+    for (made, (path, words, kind)) in rows {
+        let error = made.expect_err(path);
+        let told = format!("the run failed: {}: {words}", dir.join(path).display());
+        assert_eq!(error.to_string(), told);
+        assert!(
+            matches!(&error, RunError::Io(e) if e.kind() == kind),
+            "{error:?}"
+        );
+    }
 }
 
 /// Decision 2 of issue #126, at the leader's end: where the runner's signal to the group behind

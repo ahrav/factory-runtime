@@ -23,9 +23,9 @@ use crate::update::record::{unnameable, Acted, Ended, Reading};
 use crate::update::standing;
 use crate::update::{
     applier_instruction, assignment_instruction, deepest_standing, install_instruction,
-    moved_notice, own_file, publish_once, replace, run_numbered, sync, sync_directory, sync_upward,
-    verifier_instruction, Durable, FormatError, Holders, Holding, Own, Request, RequestFile,
-    RunError, Terms, UpdateResult, APPLY, INSTALL, VERIFY,
+    moved_notice, named, own_file, publish_once, replace, run_numbered, sync, sync_directory,
+    sync_upward, verifier_instruction, Durable, Failure, FormatError, Holders, Holding, Own,
+    Request, RequestFile, RunError, Terms, UpdateResult, APPLY, INSTALL, VERIFY,
 };
 
 /// The applier's status for a refusal at the target (the parent's D4).
@@ -100,11 +100,14 @@ pub(super) mod tokio {
 }
 
 /// The activities, with the two commands the worker runs them on and the holders file it read
-/// at its start, the default where it was given none.
+/// at its start, behind the path it was given, where it was given one.
 pub struct Activities {
     apply: Vec<String>,
     verify: Vec<String>,
-    holders: Holders,
+    holders: Option<(PathBuf, Holders)>,
+    /// Each install, application and read holds a clone from its begin to its end, by which
+    /// [`Activities::begun`] counts them.
+    begun: Arc<()>,
 }
 
 /// The input of [`Activities::assign`]: the request's file, the name of the duty's holder with
@@ -136,14 +139,49 @@ pub struct Reply {
 
 impl Activities {
     /// The worker takes `apply` and `verify` as command argument vectors, and the holders file
-    /// it read.
-    pub fn new(apply: Vec<String>, verify: Vec<String>, holders: Holders) -> Self {
+    /// it read, behind the path it was given.
+    pub fn new(
+        apply: Vec<String>,
+        verify: Vec<String>,
+        holders: Option<(PathBuf, Holders)>,
+    ) -> Self {
         Activities {
             apply,
             verify,
             holders,
+            begun: Arc::default(),
         }
     }
+
+    /// How many installs, applications and reads have begun and not ended, at each call of what
+    /// this returns.
+    pub fn begun(&self) -> impl Fn() -> usize {
+        let begun = Arc::downgrade(&self.begun);
+        move || begun.strong_count().saturating_sub(1)
+    }
+}
+
+/// The holding of the address of `scope` and `responsibility` by the worker's holders file, or the
+/// reason of the resolution that found none: whether the worker was given a file, and which.
+fn holding(
+    holders: Option<&(PathBuf, Holders)>,
+    scope: &str,
+    responsibility: &str,
+) -> Result<Holding, String> {
+    let Some((file, holders)) = holders else {
+        return Err(format!(
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope {scope}, responsibility {responsibility}"
+        ));
+    };
+    let found = holders.holding(scope, responsibility).cloned();
+    found.ok_or_else(|| {
+        format!(
+            "the holders file {} names no holder of scope {scope} and responsibility \
+             {responsibility}",
+            file.display()
+        )
+    })
 }
 
 #[activities]
@@ -161,12 +199,7 @@ impl Activities {
         own_write(&ctx, "resolve", || {
             let request = Request::parse(file).map_err(classified)?;
             let (scope, responsibility) = (request.scope(), request.responsibility());
-            let found = self.holders.holding(scope, responsibility).cloned();
-            found.ok_or_else(|| {
-                let missing = format!(
-                    "the worker's holders file names no holder of scope {scope} and \
-                     responsibility {responsibility}"
-                );
+            holding(self.holders.as_ref(), scope, responsibility).map_err(|missing| {
                 ActivityError::application(ApplicationFailure::non_retryable(missing))
             })
         })
@@ -191,6 +224,7 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, INSTALL, input.file)?;
         let instruction = install_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
@@ -215,13 +249,15 @@ impl Activities {
         ctx: ActivityContext,
         input: Act,
     ) -> Result<PathBuf, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, APPLY, input.file)?;
         let instruction = applier_instruction(&request, input.version);
         let gone = || ctx.is_cancelled();
         let bound = deadline(&ctx).map(|until| Bound { until, gone: &gone });
         heartbeating(&ctx, || {
             let taken = taken(&request, bound);
-            let left = told(request.id(), APPLY, Attempt::Directory(None), taken)?;
+            let number = Attempt::Directory(None, Head::Failed);
+            let left = told(request.id(), APPLY, number, taken)?;
             run_applier(&self.apply, &request, APPLY, bound, &instruction, left)
         })
     }
@@ -234,6 +270,7 @@ impl Activities {
         ctx: ActivityContext,
         file: RequestFile,
     ) -> Result<Reading, ActivityError> {
+        let _begun = Arc::clone(&self.begun);
         let request = admitted(&ctx, VERIFY, file)?;
         let instruction = verifier_instruction(&request);
         let gone = || ctx.is_cancelled();
@@ -252,16 +289,16 @@ impl Activities {
         })
     }
 
-    /// Retries with the same `Reply` write the same result to the same path, by [`replying`], with a
-    /// heartbeat from ahead of its look-ups, as [`written`] has it of a laying.
+    /// Retries with the same `Reply` write the same result to the same path, by [`replying`], with its
+    /// heartbeats counted from ahead of its look-ups, as [`written`] has it of a laying.
     #[activity]
     pub fn reply(ctx: ActivityContext, reply: Reply) -> Result<(), ActivityError> {
         own_write(&ctx, "reply", || heartbeating(&ctx, || replying(reply)))
     }
 }
 
-/// Admits `file` and runs `write`, a laying's steps, on its request, with a heartbeat from ahead of
-/// the look-ups of its paths, which a slow file system can hold past the timeout.
+/// Admits `file` and runs `write`, a laying's steps, on its request, with its heartbeats counted
+/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
 fn written(
     ctx: &ActivityContext,
     file: RequestFile,
@@ -276,8 +313,25 @@ enum Attempt {
     /// more says so.
     Engine(u64),
     /// An action on the target, one engine attempt: the number of its attempt's directory, of the
-    /// making that started its command or else of the last whose directory stands, or none.
-    Directory(Option<u64>),
+    /// making that started its command or else of the last whose directory stands, or none; and
+    /// what the line's head says of its end.
+    Directory(Option<u64>, Head),
+}
+
+/// What the head of an action's line says of its end, as the record takes that end.
+#[derive(Clone, Copy)]
+enum Head {
+    /// Every end that is neither of the two below.
+    Failed,
+    /// The target refused an install or an application, with evidence.
+    Refused,
+    /// A read that did not pass states the change absent in its evidence.
+    Absent,
+}
+
+/// The clause that says a refusal at the target, `subject` being what the target refused.
+pub fn refused_at_target(subject: &str) -> String {
+    format!("{subject} was refused at the target")
 }
 
 /// Hands on `ended`, how the attempt of the activity `kind` for the request `id` ended, and has
@@ -303,10 +357,15 @@ fn failed_line(id: &str, kind: &str, attempt: Attempt, error: &ActivityError) ->
     };
     let (number, end) = match attempt {
         Attempt::Engine(n) if refused => (format!(" at attempt {n}, tried no more"), ""),
-        Attempt::Engine(n) | Attempt::Directory(Some(n)) => (format!(" at attempt {n}"), ""),
-        Attempt::Directory(None) => (String::new(), "; the attempt left no directory"),
+        Attempt::Engine(n) | Attempt::Directory(Some(n), _) => (format!(" at attempt {n}"), ""),
+        Attempt::Directory(None, _) => (String::new(), "; the attempt left no directory"),
     };
-    format!("request {id}: {kind} failed{number}: {why}{end}")
+    let head = match attempt {
+        Attempt::Directory(_, Head::Refused) => refused_at_target(&format!("{kind}{number}")),
+        Attempt::Directory(_, Head::Absent) => format!("{kind}{number} found the change absent"),
+        _ => format!("{kind} failed{number}"),
+    };
+    format!("request {id}: {head}: {why}{end}")
 }
 
 /// The id of the request whose update the attempt serves: the workflow's id.
@@ -335,7 +394,8 @@ fn admitted(
     file: RequestFile,
 ) -> Result<Request, ActivityError> {
     let request = admit(file).map_err(ActivityError::from);
-    told(served(ctx), kind, Attempt::Directory(None), request)
+    let number = Attempt::Directory(None, Head::Failed);
+    told(served(ctx), kind, number, request)
 }
 
 /// The laying's steps for `name` at `version`: a name that no holder has, by [`unnameable`], which
@@ -502,18 +562,26 @@ fn held_by(request: &Request) -> ActivityError {
 }
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
-/// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs or its write is under way and ends it where the worker
-/// stops or dies.
+/// every [`HEARTBEAT_INTERVAL`] until `work` returns, the first one an interval behind the
+/// hand-over of the attempt's work to its thread, which [`deadline`] counts from as well (off an
+/// activity's thread, behind this call), or at once where more has passed, behind a thread that
+/// started late or an admission that took long, at its own
+/// start: the engine counts a heartbeat timeout from the attempt's start until it records a
+/// heartbeat, so a heartbeat at the start would tell it nothing that the start has not told it,
+/// at the price of one more write of the update's state to the engine's database. The engine so
+/// sees the attempt alive while its process runs or its write is under way and ends it where the
+/// worker stops or dies, and work that ends inside an interval of its hand-over sends none.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
     let ctx = ctx.clone();
+    let handed = tokio::task::handed().unwrap_or_else(Instant::now);
     std::thread::scope(|scope| {
-        scope.spawn(move || loop {
-            let _ = runtime.block_on(ctx.record_heartbeat(()));
-            if stop.recv_timeout(HEARTBEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
-                return;
+        scope.spawn(move || {
+            let mut wait = HEARTBEAT_INTERVAL.saturating_sub(handed.elapsed());
+            while stop.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = runtime.block_on(ctx.record_heartbeat(()));
+                wait = HEARTBEAT_INTERVAL;
             }
         });
         let out = work();
@@ -704,9 +772,9 @@ fn sync_evidence(evidence: &Path, stood: &Path) -> Result<(), FormatError> {
 ///
 /// The engine keeps a failure's message in the update's history, which every client of the
 /// namespace can read. So the message of a run that failed holds the run's end, as
-/// [`crate::update::Failure`] displays it, and the path of the attempt's `output.log`, and no
-/// line of the command's output.
-fn run_stage<T: Serialize + Send + Sync + 'static>(
+/// [`crate::update::Failure`] displays it, the path of the attempt's `output.log` and that of the
+/// evidence that `read` took, and no line of the command's output.
+fn run_stage<T: Finding + Serialize + Send + Sync + 'static>(
     command: &[String],
     request: &Request,
     stage: &str,
@@ -715,7 +783,7 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
     limit: Duration,
     read: impl Fn(PathBuf) -> Result<T, FormatError>,
 ) -> Result<T, ActivityError> {
-    let mut stands = None;
+    let (mut stands, mut head) = (None, Head::Failed);
     let ended = staged(
         command,
         request,
@@ -725,27 +793,56 @@ fn run_stage<T: Serialize + Send + Sync + 'static>(
         limit,
         &mut stands,
     )
-    .and_then(|staged| stage_end(staged, read));
-    told(request.id(), stage, Attempt::Directory(stands), ended)
+    .and_then(|staged| stage_end(staged, read, &mut head));
+    told(request.id(), stage, Attempt::Directory(stands, head), ended)
+}
+
+/// What a stage makes of its evidence, asked for the head of its attempt's line.
+trait Finding {
+    /// Whether the evidence of a run that did not pass states the change absent.
+    fn absent(&self) -> bool;
+}
+
+impl Finding for Reading {
+    fn absent(&self) -> bool {
+        self.states_absent()
+    }
+}
+
+/// The message of the run that failed as `failure`: its end, where its output stands and, with
+/// `evidence`, where the evidence stands that the stage read or synced.
+fn run_message(failure: &Failure, evidence: bool) -> String {
+    let mut message = format!("{failure}; its output stands in {}", failure.log.display());
+    if evidence {
+        message += &format!(" and its evidence in {}", failure.evidence.display());
+    }
+    message
 }
 
 /// How a stage's run, `staged`, ends its activity: what `read` makes of the evidence of a run
 /// that passed, or a failure that carries it where a failed run wrote some. Evidence that `read`
 /// fails over is named by neither: the run that passed ends in that error, a failure that the
-/// record reads as a failed attempt, and the failed run's message has the error ahead of it.
-fn stage_end<T: Serialize + Send + Sync + 'static>(
+/// record reads as a failed attempt, and the failed run's message has the error ahead of it. It
+/// leaves in `head` what the attempt's line says of a failed run whose evidence states `absent`.
+fn stage_end<T: Finding + Serialize + Send + Sync + 'static>(
     staged: Result<PathBuf, RunError>,
     read: impl Fn(PathBuf) -> Result<T, FormatError>,
+    head: &mut Head,
 ) -> Result<T, ActivityError> {
     match staged {
         Ok(evidence) => Ok(read(evidence)?),
         Err(RunError::Failed(failure)) => {
-            let mut message = format!("{failure}; its output stands in {}", failure.log.display());
             let written = failure.evidence_written.then(|| failure.evidence.clone());
-            let details = written.map(read).transpose().unwrap_or_else(|error| {
-                message = format!("{error}; the run: {message}");
-                None
-            });
+            let (message, details) = match written.map(read).transpose() {
+                Ok(details) => (run_message(&failure, details.is_some()), details),
+                Err(error) => {
+                    let run = run_message(&failure, false);
+                    (format!("{error}; the run: {run}"), None)
+                }
+            };
+            if details.as_ref().is_some_and(T::absent) {
+                *head = Head::Absent;
+            }
             Err(ActivityError::application(
                 ApplicationFailure::builder(message)
                     .maybe_details(details)
@@ -790,7 +887,7 @@ fn run_applier(
     instruction: &str,
     limit: Duration,
 ) -> Result<PathBuf, ActivityError> {
-    let mut stands = None;
+    let (mut stands, mut head) = (None, Head::Failed);
     let ended = staged(
         command,
         request,
@@ -800,12 +897,17 @@ fn run_applier(
         limit,
         &mut stands,
     )
-    .and_then(|staged| applier_end(stage, staged));
-    told(request.id(), stage, Attempt::Directory(stands), ended)
+    .and_then(|staged| applier_end(stage, staged, &mut head));
+    told(request.id(), stage, Attempt::Directory(stands, head), ended)
 }
 
-/// How the applier's run, `staged`, ends its activity, as [`run_applier`] states.
-fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf, ActivityError> {
+/// How the applier's run, `staged`, ends its activity, as [`run_applier`] states. It leaves in
+/// `head` what the attempt's line says of a refusal at the target.
+fn applier_end(
+    stage: &str,
+    staged: Result<PathBuf, RunError>,
+    head: &mut Head,
+) -> Result<PathBuf, ActivityError> {
     let (message, ended) = match staged {
         Ok(evidence) => return Ok(evidence),
         Err(RunError::Failed(failure)) => {
@@ -819,8 +921,7 @@ fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf
                 }
                 evidence => Acted::Failed(evidence),
             };
-            let message = format!("{failure}; its output stands in {}", failure.log.display());
-            (message, ended)
+            (run_message(&failure, failure.evidence_written), ended)
         }
         Err(ended @ (RunError::Stopped { .. } | RunError::Overran { .. } | RunError::Lost(_))) => {
             return Err(of_unknown_end(ended))
@@ -828,6 +929,9 @@ fn applier_end(stage: &str, staged: Result<PathBuf, RunError>) -> Result<PathBuf
         Err(error) => return Err(error.into()),
     };
     let refused = matches!(ended, Acted::Refused(_));
+    if refused {
+        *head = Head::Refused;
+    }
     Err(ActivityError::application(
         ApplicationFailure::builder(message)
             .details(ended)
@@ -900,7 +1004,6 @@ fn staged(
             Ok(Ok(evidence))
         }
         Err(RunError::Failed(failure)) => {
-            let message = format!("{failure}; its output stands in {}", failure.log.display());
             if failure.evidence_written {
                 if let Err(error) = sync_evidence(&failure.evidence, &stood) {
                     let refused =
@@ -908,7 +1011,7 @@ fn staged(
                     let unstopped = stage == APPLY && failure.unkilled.is_some();
                     let unknown = unstopped.then(|| Acted::Unknown(UNSTOPPED.into()));
                     // The message keeps the run's own failure behind the sync's.
-                    let message = format!("{error}; the run: {message}");
+                    let message = format!("{error}; the run: {}", run_message(&failure, false));
                     let failed = ApplicationFailure::builder(message)
                         .maybe_details(refused.then_some(Acted::Refused(None)).or(unknown))
                         .non_retryable(refused);
@@ -1142,11 +1245,6 @@ fn stage_directory(
     Ok(Ok(dir))
 }
 
-/// The system's `error` of a look at `path`, of its kind, with the path ahead of its words.
-fn named(path: &Path, error: std::io::Error) -> std::io::Error {
-    std::io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-}
-
 /// The activity reports a non-retryable failure if `holds` beside the result is a link.
 fn holds_directory(request: &Request) -> Result<(), ActivityError> {
     let hold = request.hold();
@@ -1183,8 +1281,8 @@ fn lay(
 }
 
 /// The turn of the writes under a name's directory `owner`: its lock, held until the handle goes.
-fn turn(owner: &Path) -> Result<fs::File, FormatError> {
-    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| dir));
+fn turn(owner: &Path) -> Result<hold::Turn, FormatError> {
+    let turn = fs::File::open(owner).and_then(|dir| dir.lock().map(|()| hold::Turn(dir)));
     turn.map_err(|e| FormatError::io(owner, e))
 }
 
@@ -1380,6 +1478,13 @@ mod tests {
             let bytes = BufReader::new(given.as_bytes().chain(FailsOnce(false)));
             let error = items(bytes).expect_err(given);
             assert_eq!(error.to_string(), "the device failed", "{given}");
+        }
+    }
+
+    /// The cases that keep the evidence's path alone read no finding in it.
+    impl Finding for PathBuf {
+        fn absent(&self) -> bool {
+            false
         }
     }
 
@@ -1847,9 +1952,9 @@ mod tests {
     }
 
     /// The message of a failed run, which the engine keeps in the update's history, holds the
-    /// run's end and the path of the attempt's `output.log`, and no line of the command's output,
-    /// which stands in that log; behind an evidence sync that failed it holds the same, with the
-    /// sync's error and its path first. Each whole message is written by hand (issue #81).
+    /// run's end, the path of the attempt's `output.log` and that of evidence that was synced, and
+    /// no line of the command's output, which stands in that log; behind an evidence sync that
+    /// failed it holds the end and the log, with the sync's error and its path first. Each whole message is written by hand (issue #81).
     /// An action's stage and a verification word theirs in a function each, so each is held.
     /// Rejects a message that carries the runner's display with its last lines at any of these places,
     /// and one that names no log.
@@ -1880,6 +1985,7 @@ mod tests {
                 }
             });
             let attempts = [1, 2, 3].map(|n| request.runs().join(format!("{stage}/attempt-{n}")));
+            let kept = attempts[2].join("evidence.md");
             let logs = attempts.clone().map(|attempt| attempt.join("output.log"));
             let printed = logs.clone().map(|log| fs::read_to_string(log).unwrap());
             let [first, second, third] =
@@ -1890,7 +1996,7 @@ mod tests {
             let expected = [
                 format!("{end} and wrote no evidence{first}"),
                 format!("{}: {sync}; the run: {end}{second}", evidence.display()),
-                format!("{end}{third}"),
+                format!("{end}{third} and its evidence in {}", kept.display()),
             ];
             assert_eq!(messages, expected);
             // The runner's own first lines stand ahead of the output, two of an application's and
@@ -1900,6 +2006,30 @@ mod tests {
             assert_eq!(outputs.collect::<Vec<_>>(), [Some("a-line\n"); 3]);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The reason of a resolution that found no holder says whether the worker was given a holders
+    /// file, and which, each text by hand from the contract's part 6; an address that the file
+    /// names gives its holding. Rejects one text for both, under which a worker started without
+    /// its file reads as one whose file lacks the address.
+    #[test]
+    fn a_failed_resolution_says_whether_the_worker_had_a_holders_file() {
+        let text = r#"{"version": 0, "holders": [{"scope": "reports", "responsibility": "board",
+            "owner": "noor", "successor": "rue"}]}"#;
+        let read = Holders::parse(text.as_bytes()).unwrap();
+        let given = (PathBuf::from("conf/holders.json"), read);
+        let missing = |given, responsibility| holding(given, "reports", responsibility);
+        assert_eq!(
+            missing(None, "board").unwrap_err(),
+            "this worker was started with no holders file (--holders) and resolves no address: \
+             scope reports, responsibility board"
+        );
+        assert_eq!(
+            missing(Some(&given), "monthly-board").unwrap_err(),
+            "the holders file conf/holders.json names no holder of scope reports and \
+             responsibility monthly-board"
+        );
+        assert_eq!(missing(Some(&given), "board").unwrap().owner, "noor");
     }
 
     /// The worker's line for a failed attempt, each written by hand (issue #156). A laying's
@@ -1916,7 +2046,10 @@ mod tests {
         let long = of(std::io::Error::from_raw_os_error(36));
         let refused = || ActivityError::application(ApplicationFailure::non_retryable("no"));
         let engine = |error| failed_line("update-7", "lay", Attempt::Engine(3), &error);
-        let action = |n| failed_line("update-7", APPLY, Attempt::Directory(n), &refused());
+        let action = |n| {
+            let number = Attempt::Directory(n, Head::Failed);
+            failed_line("update-7", APPLY, number, &refused())
+        };
         assert_eq!(
             engine(denied),
             "request update-7: lay failed at attempt 3: /r/assignments/ada: Permission denied (os \
@@ -1937,11 +2070,137 @@ mod tests {
         );
     }
 
+    /// The worker's line of an action as the worker prints it, by what the action's command left:
+    /// a child runs each stage in turn with the worker's lines open, and its standard error is
+    /// held whole to the lines written here by hand from the contract's part 6 (issue 296). A read
+    /// at status 1 whose evidence states `absent` found the change absent; one that states
+    /// `present` there, which the record takes as inconclusive, and one with no evidence failed.
+    /// An install and an application at status 3 with evidence were refused at the target; one
+    /// with none, one whose evidence, a link, cannot be synced and one at status 1 whose evidence
+    /// states `absent` failed. A program that does not stand is named with its log, a limit of 100
+    /// milliseconds stands to one decimal place, and a making refused by a file at the stage's
+    /// name names that path. Four more ends read `failed`: a read whose evidence states `absent`
+    /// and is gone
+    /// when the stage reads it, a read whose evidence states no finding, an application at status 4
+    /// with evidence, and one at status 1 with evidence whose group took no signal, which the record
+    /// holds `unknown`. Rejects a finding or a refusal told as a failure, a head that says
+    /// either where no evidence reads or is synced or where the record takes none, a finding for
+    /// evidence that states nothing, a refusal at a status above 3 or for an unknown end, evidence
+    /// that is not named, the system's words alone, and the duration's own form.
+    #[test]
+    fn an_actions_line_tells_a_finding_and_a_refusal_from_a_failure() {
+        let absent = r#"echo '- found: absent' >"$1"; exit "#;
+        let present = r#"echo '- found: present' >"$1"; exit "#;
+        let unstated = r#"echo '- revision: r1' >"$1"; exit "#;
+        let linked = r#"ln -s "$0" "$1"; exit "#;
+        if let Some(dir) = child::root() {
+            lines::open().expect("the thread of the lines");
+            let request = request_in(&dir, "result.json");
+            let shell = |script: &str, status: u8| {
+                let script = format!("{script}{status}");
+                vec!["sh".to_owned(), "-c".to_owned(), script]
+            };
+            let limit = ACTIVITY_TIMEOUT;
+            // The evidence that passed the runner's check and its syncs is gone at the read.
+            let gone = |evidence: PathBuf| {
+                fs::remove_file(&evidence).unwrap();
+                reading(evidence)
+            };
+            type Read = fn(PathBuf) -> Result<Reading, FormatError>;
+            let reads: [(Vec<String>, Read); 5] = [
+                (shell(absent, 1), reading),
+                (shell(present, 1), reading),
+                (shell("exit ", 1), reading),
+                (shell(absent, 1), gone),
+                (shell(unstated, 1), reading),
+            ];
+            for (command, read) in reads {
+                let ended = run_stage(&command, &request, VERIFY, None, "", limit, read);
+                assert!(ended.is_err(), "{ended:?}");
+            }
+            let act = |stage, command: Vec<String>, limit| {
+                let ended = run_applier(&command, &request, stage, None, "# Act\n", limit);
+                assert!(ended.is_err(), "{ended:?}");
+            };
+            act(INSTALL, shell(absent, 3), limit);
+            act(APPLY, shell(absent, 3), limit);
+            act(APPLY, shell("exit ", 3), limit);
+            act(APPLY, shell(linked, 3), limit);
+            act(APPLY, shell(absent, 1), limit);
+            act(APPLY, vec!["/no/such/program".to_owned()], limit);
+            act(
+                APPLY,
+                shell("sleep 5; exit ", 0),
+                Duration::from_millis(100),
+            );
+            act(APPLY, shell(absent, 4), limit);
+            ends::unsignalled(|| act(APPLY, shell(absent, 1), limit));
+            fs::remove_dir_all(request.runs().join(INSTALL)).unwrap();
+            fs::write(request.runs().join(INSTALL), "no directory\n").unwrap();
+            act(INSTALL, shell(absent, 0), limit);
+            lines::written(Duration::from_secs(10));
+            return;
+        }
+        let dir = hold_dir("told");
+        let name = "an_actions_line_tells_a_finding_and_a_refusal_from_a_failure";
+        let ran = child::run(module_path!(), name, "022", &dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(child::ran_once(&ran), "{ran:?}");
+        let runs = format!("{}/runs/update-7", dir.display());
+        let expected = format!(
+            "\
+factory-runtime: request update-7: verify at attempt 1 found the change absent: the process ended \
+with exit status: 1; its output stands in {runs}/verify/attempt-1/output.log and its evidence in \
+{runs}/verify/attempt-1/evidence.md
+factory-runtime: request update-7: verify failed at attempt 2: the process ended with exit \
+status: 1; its output stands in {runs}/verify/attempt-2/output.log and its evidence in \
+{runs}/verify/attempt-2/evidence.md
+factory-runtime: request update-7: verify failed at attempt 3: the process ended with exit \
+status: 1 and wrote no evidence; its output stands in {runs}/verify/attempt-3/output.log
+factory-runtime: request update-7: verify failed at attempt 4: {runs}/verify/attempt-4/evidence.md: \
+No such file or directory (os error 2); the run: the process ended with exit status: 1; its output \
+stands in {runs}/verify/attempt-4/output.log
+factory-runtime: request update-7: verify failed at attempt 5: the process ended with exit \
+status: 1; its output stands in {runs}/verify/attempt-5/output.log and its evidence in \
+{runs}/verify/attempt-5/evidence.md
+factory-runtime: request update-7: install at attempt 1 was refused at the target: the process \
+ended with exit status: 3; its output stands in {runs}/install/attempt-1/output.log and its \
+evidence in {runs}/install/attempt-1/evidence.md
+factory-runtime: request update-7: apply at attempt 1 was refused at the target: the process ended \
+with exit status: 3; its output stands in {runs}/apply/attempt-1/output.log and its evidence in \
+{runs}/apply/attempt-1/evidence.md
+factory-runtime: request update-7: apply failed at attempt 2: the process ended with exit \
+status: 3 and wrote no evidence; its output stands in {runs}/apply/attempt-2/output.log
+factory-runtime: request update-7: apply failed at attempt 3: {runs}/apply/attempt-3/evidence.md: \
+expected a regular file: the syncs reach no name behind a link; the run: the process ended with \
+exit status: 3; its output stands in {runs}/apply/attempt-3/output.log
+factory-runtime: request update-7: apply failed at attempt 4: the process ended with exit \
+status: 1; its output stands in {runs}/apply/attempt-4/output.log and its evidence in \
+{runs}/apply/attempt-4/evidence.md
+factory-runtime: request update-7: apply failed at attempt 5: the program /no/such/program cannot \
+start: No such file or directory (os error 2); its output stands in \
+{runs}/apply/attempt-5/output.log
+factory-runtime: request update-7: apply failed at attempt 6: the process ran past its limit of \
+0.1 seconds and was stopped
+factory-runtime: request update-7: apply failed at attempt 7: the process ended with exit \
+status: 4; its output stands in {runs}/apply/attempt-7/output.log and its evidence in \
+{runs}/apply/attempt-7/evidence.md
+factory-runtime: request update-7: apply failed at attempt 8: the process ended with exit \
+status: 1, and its group took no signal: Operation not permitted (os error 1); its output stands \
+in {runs}/apply/attempt-8/output.log and its evidence in {runs}/apply/attempt-8/evidence.md
+factory-runtime: request update-7: install failed: the run failed: {runs}/install: File exists (os \
+error 17); the attempt left no directory
+"
+        );
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), expected);
+    }
+
     /// The number that an action's line takes: of the directory that its command started in, one
-    /// past an earlier attempt's 4, also where the program cannot start; none where the stage's
+    /// past an earlier attempt's 4, also where the program cannot start, which is made once though
+    /// the attempt's bound stands 10 seconds on; none where the stage's
     /// directory cannot be made; and behind a making whose directory the runner took back, that of
-    /// an earlier making whose directory stands. Rejects a count of the attempts, and a number
-    /// whose directory is gone.
+    /// an earlier making whose directory stands. Rejects a count of the attempts, a number
+    /// whose directory is gone, and a start that cannot be made, made again inside its attempt.
     #[test]
     fn an_action_is_numbered_by_the_directory_that_stands() {
         let base = std::path::absolute(std::env::temp_dir()).unwrap();
@@ -1950,15 +2209,15 @@ mod tests {
         let request = request_in(&dir, "result.json");
         fs::create_dir_all(request.runs().join("apply/attempt-4")).unwrap();
         fs::write(request.runs().join(INSTALL), "no directory\n").unwrap();
-        let numbered = |command: Vec<String>, stage| {
+        let numbered = |command: Vec<String>, stage, bound| {
             let mut stands = None;
             let limit = ACTIVITY_TIMEOUT;
-            let _ = staged(&command, &request, stage, None, "", limit, &mut stands);
+            let _ = staged(&command, &request, stage, bound, "", limit, &mut stands);
             stands
         };
-        let failed = numbered(noted(&dir, 1), APPLY);
-        let unstartable = numbered(vec!["/no/such/program".into()], APPLY);
-        let unmade = numbered(noted(&dir, 0), INSTALL);
+        let failed = numbered(noted(&dir, 1), APPLY, None);
+        let unstartable = numbered(vec!["/no/such/program".into()], APPLY, held(10_000));
+        let unmade = numbered(noted(&dir, 0), INSTALL, None);
         // A stage whose attempt's directory fits the longest path and whose instruction does not.
         let mut long = dir.clone();
         let spare = 4095 - "/attempt-1/".len();
@@ -3581,6 +3840,61 @@ mod tests {
         assert_eq!(stands.unwrap(), "# Assignment\n");
     }
 
+    /// A second handle of the open file that this process holds open at the directory `dir`, a
+    /// turn's, as a child that another thread starts holds one until it runs its own program.
+    fn second_handle(dir: &Path) -> std::os::fd::OwnedFd {
+        use std::os::fd::BorrowedFd;
+        let handles = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let turn = handles
+            .filter(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == dir))
+            .map(|fd| fd.file_name().to_str().unwrap().parse().unwrap())
+            .next()
+            .expect("the turn's handle");
+        // SAFETY: the turn that a caller asks for ends on this thread, behind this call.
+        let turn = unsafe { BorrowedFd::borrow_raw(turn) };
+        turn.try_clone_to_owned().unwrap()
+    }
+
+    /// A laying ends its turn while a second handle of the turn's open file lives, as a child
+    /// that another thread starts holds one until it runs its own program: behind a laying that
+    /// links, one that replaces a lower version and one that is refused, the next taker's lock
+    /// succeeds at once, and it is refused while a laying syncs its staged file. Rejects a turn
+    /// that ends by its descriptor's close alone, whose lock stands for as long as the second
+    /// handle lives, and one that ends ahead of the publication.
+    #[test]
+    fn a_laying_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let fixture = order::Fixture::new("second-handle");
+        let dir = &fixture.0;
+        let path = dir.join("update-7.md");
+        let text = |n| format!("# Assignment\n\n- authority: {n}\n");
+        let own = |bytes: &[u8]| {
+            let version = [1, 2].into_iter().find(|n| bytes == text(*n).as_bytes());
+            version.map(Own::Instruction)
+        };
+        let ends = [1, 2, 1].map(|version| {
+            let second = std::cell::OnceCell::new();
+            let held = std::rc::Rc::new(std::cell::OnceCell::new());
+            let (at_sync, probed) = (held.clone(), dir.clone());
+            recorder::at_next_call(move || {
+                let refused = fs::File::open(probed).unwrap().try_lock().is_err();
+                at_sync.set(refused).unwrap();
+            });
+            // The mode is asked for under the turn, so the laying's own handle is open here.
+            let mode = || {
+                second.set(second_handle(dir)).unwrap();
+                0o600
+            };
+            let laid = super::lay(&path, &text(version), version, &own, &mode).is_ok();
+            let probe = fs::File::open(dir).unwrap();
+            let next = probe.try_lock().map_err(|e| e.to_string());
+            probe.unlock().unwrap();
+            assert!(second.get().is_some(), "no second handle was made");
+            (laid, held.get().copied(), next)
+        });
+        let written = (true, Some(true), Ok(()));
+        assert_eq!(ends, [written.clone(), written, (false, None, Ok(()))]);
+    }
+
     /// A notice takes its turn among the layings of the former holder's name: while another holds
     /// the lock of that holder's directory, the instruction of version 1 stays at its path, and
     /// once the lock is released the notice of version 2 takes its place. Rejects a notice with no
@@ -3608,6 +3922,30 @@ mod tests {
         assert_eq!(early, first, "the notice did not wait for its turn");
         given.unwrap();
         assert!(notice.contains("\n- moved to version: 2\n"), "{notice}");
+    }
+
+    /// A notice ends its turn while a second handle of the turn's open file lives, as a laying
+    /// does: behind the notice the next taker's lock succeeds at once, and it is refused while the
+    /// notice syncs its staged file. Rejects a turn that ends by its descriptor's close alone, and
+    /// one that ends ahead of the replacement.
+    #[test]
+    fn a_notice_ends_its_turn_where_a_second_handle_of_it_lives() {
+        let dir = hold_dir("notice-second-handle");
+        let request = request_in(&dir, "result.json");
+        assigned(&request, "ada", 1).unwrap();
+        let owner = request.instruction("ada").parent().unwrap().to_path_buf();
+        let held = std::rc::Rc::new(std::cell::OnceCell::new());
+        let (at_sync, probed) = (held.clone(), owner.clone());
+        recorder::at_next_call(move || {
+            let refused = fs::File::open(&probed).unwrap().try_lock().is_err();
+            at_sync.set((refused, second_handle(&probed))).unwrap();
+        });
+        give_notice(&request, "ada", 2, &terms(None)).unwrap();
+        let next = fs::File::open(&owner).unwrap().try_lock();
+        let next = next.map_err(|e| e.to_string());
+        fs::remove_dir_all(&dir).unwrap();
+        let (refused, _second) = held.get().expect("the notice synced no staged file");
+        assert_eq!((*refused, next), (true, Ok(())));
     }
 
     /// A regular file standing at the name that cannot be read is reported by the read's error,

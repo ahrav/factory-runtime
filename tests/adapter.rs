@@ -13,7 +13,7 @@ use factory_runtime::update::Request;
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::{symlink, MetadataExt};
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -667,6 +667,77 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
     });
 }
 
+/// Part 4 of the adapter's document: words that are not those of one of its four commands end at
+/// status 2. By hand: the usage's one line on the standard error names the four as the part does,
+/// and nothing is done: the binary is not asked and no work directory is made. Rejects an adapter
+/// that takes a command with a word too many or too few, one that ends at 0 behind a word that is
+/// no command, and one that reads the profile and asks the binary ahead of its usage.
+#[test]
+fn words_of_no_command_end_at_2_with_the_usage_and_nothing_done() {
+    under_each_shell(|shop| {
+        for words in [
+            &[][..],
+            &["answer", "profile.json", ID],
+            &["version", "profile.json"],
+            &["start", "profile.json", "10"],
+            &["start", "profile.json", "10", ID, ID],
+            &["deliver", "profile.json"],
+            &["deliver", "profile.json", ID, ID],
+            &["bring", "profile.json"],
+            &["bring", "profile.json", ID, ID],
+        ] {
+            let (status, output, errors) = shop.run(words);
+            assert_eq!((status, output.as_str()), (2, ""), "{words:?}: {errors}");
+            assert_eq!(errors.matches('\n').count(), 1, "{words:?}: {errors}");
+            for part in [
+                "usage: sh adapter/workshop.sh ",
+                "start <profile> <responsibility> <id>",
+                "deliver <profile> <id>",
+                "bring <profile> <id>",
+                "version",
+            ] {
+                assert!(errors.contains(part), "{words:?}: {part}: {errors}");
+            }
+            assert!(!shop.path("asked").exists() && !shop.path("work").exists());
+        }
+    });
+}
+
+/// Parts 3 and 4 of the adapter's document: `deliver` and `bring` refuse an id with no request by
+/// the line that names the request's path, and make nothing for it; and they refuse an id that is
+/// no name of 1 to 200 ASCII letters, digits, `-` and `_`. For each such id a result stands where
+/// it would lead under the work directory. Rejects an adapter that makes the id's directory ahead
+/// of its refusal, one that takes any id, and one that looks for the result ahead of the name.
+#[test]
+fn deliver_and_bring_refuse_an_id_with_no_request_and_one_that_is_no_name() {
+    under_each_shell(|shop| {
+        let each = |id: &str, line: &str| {
+            for command in ["deliver", "bring"] {
+                let end = shop.run(&[command, "profile.json", id]);
+                let line = format!("workshop.sh: {line}\n");
+                assert_eq!(end, (3, String::new(), line), "{command}");
+            }
+        };
+        let file = shop.path("work/report-7/request.json");
+        each(
+            ID,
+            &format!("no request of {ID} stands at {}", file.display()),
+        );
+        assert!(!shop.path("work").exists());
+        fs::create_dir(shop.path("work")).expect("make the work directory");
+        let long = "a".repeat(201);
+        for id in ["../x", "", &long] {
+            let run = format!("work/{id}/run");
+            fs::create_dir_all(shop.path(&run)).expect("make a directory");
+            shop.write(&format!("{run}/result.json"), "{}\n");
+            each(
+                id,
+                &format!("the id {id} is no name of 1 to 200 ASCII letters, digits, - and _"),
+            );
+        }
+    });
+}
+
 /// A table and a holders' file that are replaced while `start` runs, here by the first run of
 /// `awk`, give a request of the edition that stood at the start. Rejects a read for each cell.
 #[test]
@@ -754,6 +825,53 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
             fs::metadata(shop.path(copy)).expect("the copy").ino(),
             stood
         );
+    });
+}
+
+/// Part 4 of the adapter's document, status 3 of `deliver` and `bring`: a holder's place that is a
+/// link, and one that is missing, is passed over, the other holder is still served in the same
+/// run, and once the place is back the next run serves the first. The runtime lays no two
+/// instructions of one version; two make both holders' deliveries due in one run. Rejects an
+/// adapter that opens a linked place, one whose run ends at a place it passes over or at a missing
+/// one alone, one that ends at 0 behind it, and one that counts it as served.
+#[test]
+fn a_linked_or_missing_place_is_passed_over_and_the_other_holder_is_served() {
+    under_each_shell(|shop| {
+        shop.started();
+        let place = shop.path("places/ada");
+        for (n, linked) in [(1, true), (2, false)] {
+            for name in ["ada", "lin"] {
+                shop.lay(name, n);
+                let line = LINE.replace("ada", name).replace("1\n", &format!("{n}\n"));
+                shop.write(&format!("places/{name}/report-7.{n}.answer"), &line);
+            }
+            for command in ["deliver", "bring"] {
+                let run = || shop.run(&[command, "profile.json", ID]);
+                let served = |name: &str| match command {
+                    "deliver" => {
+                        let copy = shop.path(&format!("places/{name}/report-7.{n}.md"));
+                        format!("workshop.sh: delivered {}\n", copy.display())
+                    }
+                    _ => format!(
+                        "workshop.sh: brought the answer of {name} to the request report-7 under \
+                         authority {n}\n"
+                    ),
+                };
+                fs::rename(&place, shop.path("spot")).expect("the place moves");
+                if linked {
+                    symlink("../spot", &place).expect("lay a link");
+                }
+                let (status, output, errors) = run();
+                assert_eq!(output, served("lin"), "{errors}");
+                let words = ["places/ada is a link or no directory that opens"];
+                refused(&(status, String::new(), errors), 3, &words);
+                if linked {
+                    fs::remove_file(&place).expect("the link goes");
+                }
+                fs::rename(shop.path("spot"), &place).expect("the place is back");
+                assert_eq!(run(), (0, served("ada"), String::new()));
+            }
+        }
     });
 }
 
@@ -1151,7 +1269,8 @@ fn a_laid_file_that_is_replaced_behind_its_read_counts_by_that_read() {
 
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
-/// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
+/// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line,
+/// that takes another id's or strips the four blanks (part 6 of the adapter's document), and
 /// one that takes the delivered instruction for an answer. The line for a file that does not hold
 /// the answer line ends with the line that is wanted, held whole for the line with no line feed
 /// and for other words. Rejects an adapter whose line names no line that is wanted, and one whose
@@ -1179,13 +1298,16 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
         let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
         let named = LINE.replace("ada", "lin");
         let stale = LINE.replace("--authority 1", "--authority 2");
-        let entries: [(&str, &str, &str); 7] = [
+        let (indented, other) = (format!("    {LINE}"), LINE.replace(ID, "report-8"));
+        let entries: [(&str, &str, &str); 9] = [
             ("ln -s ../../outside \"$0\"", "", "link"),
             ("mkfifo \"$0\"", "", "no regular file"),
             ("mkdir \"$0\"", "", "no regular file"),
             ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
             ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
             ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &indented, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &other, "the answer line"),
             ("cp report-7.1.md \"$0\"", "", "report-7.1.answer"),
         ];
         for (lay, text, cause) in entries {
@@ -1277,6 +1399,152 @@ fn an_answer_behind_the_notice_of_a_former_holder_is_brought_as_one_that_counts_
         assert_eq!(shop.calls(), line.replacen("factory-runtime ", "", 1));
         assert_eq!(shop.receipts("brought"), ["ada.1", "lin.3"]);
         refused(&shop.deliver(), 3, &["kai/report-7.md states no one"]);
+    });
+}
+
+/// The line on the standard error that names `path`, with the cause that part 4 of the adapter's
+/// document gives, for a run of `deliver` that carries nothing.
+fn unread(path: &Path, cause: &str) -> String {
+    let path = path.display();
+    format!("workshop.sh: {path} {cause}; nothing of report-7 is delivered\n")
+}
+
+/// Holds that nothing was delivered, and that once the successor's instruction of version 2 is laid
+/// as the runtime lays it, the next `deliver` prints the line of its delivery alone. Rejects an
+/// adapter that makes a copy or a receipt ahead of its refusal, and one that carries the lower
+/// version along with the highest.
+fn delivers_the_highest_once_it_reads(shop: &Shop) {
+    assert!(shop.names("places/ada").is_empty() && shop.names("places/lin").is_empty());
+    assert!(shop.receipts("delivered").is_empty());
+    shop.lay("lin", 2);
+    let copy = shop.path("places/lin/report-7.2.md");
+    let line = format!("workshop.sh: delivered {}\n", copy.display());
+    assert_eq!(shop.deliver(), (0, line, String::new()));
+}
+
+/// Part 4 of the adapter's document, status 3 of `deliver`: with the owner's instruction laid and
+/// not carried yet, an entry at an instruction's name that is a link or no regular file, whoever's
+/// name it is, refuses the id by the line that names it; nothing is delivered. Rejects the adapter
+/// with the refusal's line taken out, which carries the owner's instruction at status 0, follows a
+/// link to a file that reads and ends with another line at a file that does not; one that holds the
+/// owner's and the successor's names alone; one that takes a link to a file that reads for a laid
+/// file; and, for a user whom a mode binds, one that copies through a link ahead of its refusal.
+#[test]
+fn an_entry_that_is_no_plain_file_at_an_instructions_name_refuses_the_delivery() {
+    under_each_shell(|shop| {
+        for (name, lay) in [
+            ("lin", "mkdir report-7.md"),
+            ("lin", "ln -s absent report-7.md"),
+            ("lin", "ln -s report-7.md report-7.md"),
+            ("lin", ": >shut; chmod 0 shut; ln -s shut report-7.md"),
+            ("lin", "ln -s ../ada/report-7.md report-7.md"),
+            ("lin", "mkfifo report-7.md"),
+            ("kai", "mkdir report-7.md"),
+        ] {
+            let shop = &Shop::new(shop.shell);
+            shop.started();
+            let dir = shop.path(&format!("work/report-7/run/assignments/{name}"));
+            fs::create_dir(&dir).expect("make the assignment's directory");
+            let mut sh = Command::new("sh");
+            sh.args(["-c", lay]).current_dir(&dir);
+            assert!(sh.status().expect("sh runs").success(), "{lay}");
+            let line = unread(&dir.join("report-7.md"), "is a link or no regular file");
+            assert_eq!(shop.deliver(), (3, String::new(), line), "{name}: {lay}");
+            fs::remove_dir_all(&dir).expect("the entry goes");
+            delivers_the_highest_once_it_reads(shop);
+        }
+    });
+}
+
+/// Part 4 of the adapter's document, status 3 of `deliver`: with the owner's instruction of version
+/// 1 and the successor's of version 2 laid, `run`, the successor's and a third holder's directory
+/// with no search bit, and the directory of the instructions with no read bit and with no search
+/// bit, each refuse the id by the line that names the directory; nothing is delivered. `bring` sends
+/// an answer over each. A directory whose name is no holder's refuses nothing. Rejects the adapter
+/// with the line of `run` and the holders' directories taken out, which carries a lower version or
+/// nothing at status 0; the one with the line of the instructions' directory taken out, which
+/// carries both instructions with no read bit, and nothing with no search bit; one that asks for one
+/// of these two rights alone, or holds the two holders alone; one that refuses at any name; and one
+/// whose `bring` refuses. A mode denies nothing to the superuser: there the case ends as passed,
+/// with one line that says so.
+#[test]
+fn a_directory_of_instructions_that_cannot_be_read_refuses_the_delivery() {
+    // The mode denies its owner the listing, or this user reads past every mode.
+    let probe = TempDir::new();
+    let bits = |dir: &Path, mode| {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("set the mode");
+    };
+    bits(probe.path(), 0o000);
+    let listed = fs::read_dir(probe.path()).is_ok();
+    bits(probe.path(), 0o700);
+    if listed {
+        println!("not run: this user lists a directory of mode 0, so no mode denies it a read");
+        return;
+    }
+    under_each_shell(|shop| {
+        for (dir, mode, cause) in [
+            ("run", 0o600, "cannot be searched"),
+            ("run/assignments/lin", 0o600, "cannot be searched"),
+            ("run/assignments/kai", 0o600, "cannot be searched"),
+            ("run/assignments", 0o300, "cannot be listed or searched"),
+            ("run/assignments", 0o600, "cannot be listed or searched"),
+        ] {
+            let shop = &Shop::new(shop.shell);
+            shop.started();
+            shop.lay("lin", 2);
+            shop.lay("kai", 1);
+            let dir = shop.path("work/report-7").join(dir);
+            bits(&dir, mode);
+            let end = shop.deliver();
+            bits(&dir, 0o700);
+            assert_eq!(end, (3, String::new(), unread(&dir, cause)), "{mode:o}");
+            let other = shop.path("work/report-7/run/assignments/lost+found");
+            fs::create_dir(&other).expect("make a directory");
+            bits(&other, 0o600);
+            delivers_the_highest_once_it_reads(shop);
+            let line = LINE.replace("ada", "lin").replace("1\n", "2\n");
+            shop.write("places/lin/report-7.2.answer", &line);
+            bits(&dir, mode);
+            let end = shop.bring();
+            bits(&dir, 0o700);
+            assert_eq!((end.0, end.2.as_str()), (0, ""), "{mode:o}");
+            assert_eq!(shop.receipts("brought"), ["lin.2"]);
+        }
+    });
+}
+
+/// Part 4 of the adapter's document, status 0 of `deliver`: with no directory of instructions yet,
+/// and with an empty one, none is due and no line is printed. Rejects an adapter that refuses a
+/// directory that does not stand, one that makes it, and one that refuses where its listing gives
+/// no name.
+#[test]
+fn a_tree_of_instructions_that_does_not_stand_yet_ends_a_delivery_at_0() {
+    under_each_shell(|shop| {
+        assert_eq!(shop.start().0, 0);
+        assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+        assert!(!shop.path("work/report-7/run").exists());
+        fs::create_dir_all(shop.path("work/report-7/run/assignments")).expect("make it");
+        assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+    });
+}
+
+/// Part 4 of the adapter's document: `bring` sends an answer whatever stands at an instruction's
+/// name, here a directory at the successor's, which `deliver` refuses, and counts the versions
+/// behind it. Rejects an adapter whose `bring` refuses the id as its `deliver` does, and one whose
+/// count ends at the entry.
+#[test]
+fn an_answer_is_brought_beside_an_entry_that_refuses_the_delivery() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        let entry = shop.path("work/report-7/run/assignments/lin/report-7.md");
+        fs::create_dir_all(&entry).expect("make a directory");
+        shop.lay("zed", 2);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let line = "workshop.sh: brought the answer of ada to the request report-7 under \
+                    authority 1; it counts for nothing, since authority 2 is laid for the \
+                    request\n";
+        assert_eq!(shop.bring(), (0, line.to_owned(), String::new()));
     });
 }
 
@@ -1439,6 +1707,31 @@ fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
         assert_eq!(shop.calls(), CALL.repeat(4));
         let at = shop.read("where");
         assert!(!Path::new(&at).starts_with(shop.path("places")), "{at}");
+    });
+}
+
+/// Part 4 of the adapter's document: a call of `answer` that fails ends the run of `bring` at 1 at
+/// once, and its other answers wait for the next run. By hand: with an answer of each holder due,
+/// the run makes one call and leaves no receipt, and the next run brings both. Rejects an adapter
+/// that goes on to the next answer and ends at 1 behind it, one that writes a receipt of the
+/// failed call, and one that drops the answers that waited.
+#[test]
+fn a_failed_answer_ends_the_run_ahead_of_the_next_answer() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.lay("lin", 2);
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let line = "factory-runtime answer --request report-7 --as lin --authority 2\n";
+        shop.write("places/lin/report-7.2.answer", line);
+        shop.stand_in("exit 7");
+        refused(&shop.bring(), 1, &["answer ended at status 7"]);
+        assert_eq!(shop.calls().matches('\n').count(), 1);
+        assert!(shop.receipts("brought").is_empty());
+        shop.stand_in("");
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.receipts("brought"), ["ada.1", "lin.2"]);
     });
 }
 

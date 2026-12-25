@@ -7,13 +7,10 @@
 //! returns at 10.75 s and its read ends at 11 s.
 
 use super::*;
-use factory_runtime::update::{applier_instruction, assignment_instruction, install_instruction};
-use factory_runtime::workflow::{door, room, Input};
-use temporalio_common::data_converters::{
-    GenericPayloadConverter, PayloadConverter, SerializationContext, SerializationContextData,
-    WorkflowSerializationContext,
+use factory_runtime::update::{
+    applier_instruction, assignment_instruction, install_instruction, RequestFile,
 };
-use temporalio_common::protos::temporal::api::common::v1::Payload;
+use factory_runtime::workflow::{door, record_input, request_input, room, Input};
 
 const LEFT: &str = "the installation that the duty left may have run it";
 
@@ -1610,7 +1607,7 @@ fn the_read_in_holds_what_a_resume_writes() {
 }
 
 /// Runs `resume` on `dir` with both connection variables unset.
-fn resume(dir: &Path) -> Output {
+pub(super) fn resume(dir: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_factory-runtime"))
         .args(["resume", "--from"])
         .arg(dir)
@@ -1622,7 +1619,7 @@ fn resume(dir: &Path) -> Output {
 
 /// The checkpoint of `text` with `copies`, its request and files in the directory `updates` of
 /// `place` in the place of `/updates`.
-fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
+pub(super) fn placed(place: &TempDir, text: &str, copies: &[(&str, &str, &str)]) -> TempDir {
     let moved = |text: &str| text.replace("/updates/", &format!("{}/", place.path().display()));
     let copies: Vec<_> = copies.iter().map(|(p, c, t)| (moved(p), *c, *t)).collect();
     let copies: Vec<_> = copies
@@ -1760,9 +1757,14 @@ fn a_resume_refuses_by_the_callers_files_ahead_of_any_connection() {
 
 /// Lays `text` at `file` of `place`, last written at 150 s, behind the acceptance.
 pub(super) fn lay_at(place: &TempDir, file: &str, text: &str) {
+    lay_bytes_at(place, file, text.as_bytes());
+}
+
+/// Lays `bytes` at `file` of `place` as [`lay_at`] lays a text, also where they are no text.
+pub(super) fn lay_bytes_at(place: &TempDir, file: &str, bytes: &[u8]) {
     let path = place.path().join(file);
     fs::create_dir_all(path.parent().expect("a directory")).expect("lay the directories");
-    fs::write(&path, text).expect("write the file");
+    fs::write(&path, bytes).expect("write the file");
     let file = fs::File::options().write(true).open(&path);
     let written = file.and_then(|file| file.set_modified(moment(&t("150"))));
     written.expect("set the file's time");
@@ -1856,8 +1858,16 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
         "{said}"
     );
     let copies = [ADA_MD, LIN_MD, INSTALLED_MD];
-    // Files at version 2 show nothing against a set that stands at 2 itself.
+    // Files at version 2 show nothing against a set that stands at 2 itself. Its holder is `lin`,
+    // whose file the laying behind a resume judges: there it is the instruction as it was laid.
+    let lin = "assignments/lin/form-1.md";
+    lay_at(
+        &place,
+        lin,
+        &assignment_instruction(&request, "lin", 2, &terms),
+    );
     connects(&placed(&place, &handed(), &copies));
+    lay_at(&place, lin, "an instruction of no version\n");
     let text = closed_in_the_assignment(None);
     lay_at(
         &place,
@@ -1907,13 +1917,15 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let files = [(ada, 1), (kai, 2), (first, 1), (second, 2), (applied, 2)];
     assert_eq!(told, files.map(stated).concat() + "1\n");
 
-    for file in [kai, applied] {
-        fs::remove_file(place.path().join(file)).expect("move the file away");
-    }
+    // A holder's file is moved away alone, and an attempt's with its directory, which refuses as
+    // well where it stands with no instruction.
+    fs::remove_file(place.path().join(kai)).expect("move the file away");
+    let attempt = |file: &str| place.path().join(file).parent().map(Path::to_owned);
+    fs::remove_dir_all(attempt(applied).expect("a directory")).expect("move the attempt away");
     refused(&resume(dir.path()), &line(second, "2"));
-    fs::remove_file(place.path().join(second)).expect("move the file away");
+    fs::remove_dir_all(attempt(second).expect("a directory")).expect("move the attempt away");
     connects(&dir);
-    fs::create_dir(place.path().join(second)).expect("lay a directory");
+    fs::create_dir_all(place.path().join(second)).expect("lay a directory");
     let unread = format!(
         "{}/{second}: Is a directory (os error 21)",
         place.path().display()
@@ -1921,35 +1933,47 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     refused(&resume(dir.path()), &unread);
 }
 
-/// The update's input by the engine's own converter: the request's object and the object with
-/// the one field `record` each decode to their start and encode back to the same bytes, and
-/// a sequence, an object with a field of another name beside the record or beside the request's
-/// two, and a field held twice are each refused, the last three by the field's name. Rejects the
+/// The update's input by the bytes of its start: the request's object and the object with the one
+/// field `record` each stand, byte for byte as written here, as the start's one payload under the
+/// one metadata entry of a JSON text, and read back to their start. Any object with the member
+/// `carried`, whatever its value and beside whatever other members, a record's and a request's
+/// among them, reads as a carried record. A sequence, an object with a field of another name
+/// beside the record or beside the request's two, and a field held twice are each refused, the
+/// last three by the field's name. Rejects the
 /// derived reader of an untagged pair of types, which takes a sequence of one string for a record
-/// and the last of two values, since the converter drops the first ahead of a typed read.
+/// and the last of two values, since the converter drops the first ahead of a typed read; a start
+/// that writes the file through another encoder; and a reader that looks for `carried` behind
+/// `record`, or takes each unknown object for a carried record.
 #[test]
 fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
-    let data = SerializationContextData::Workflow(WorkflowSerializationContext::new());
-    let converter = PayloadConverter::default();
-    let context = SerializationContext::new(&data, &converter);
-    let read = |json: &str| -> Result<Input, String> {
-        let payload = Payload {
-            metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
-            data: json.as_bytes().to_vec(),
-            ..Default::default()
-        };
-        let read = converter.from_payload(&context, payload);
-        read.map_err(|refused| refused.to_string())
-    };
+    let read = |json: &str| Input::read(json.as_bytes()).map_err(|refused| refused.to_string());
     let request = r#"{"path":"/updates/request.json","text":"{}"}"#;
-    let file = serde_json::from_str(request).expect("the carried form decodes");
-    for (json, input) in [
-        (request, Input::Request(file)),
-        (r#"{"record":"a text"}"#, Input::Record("a text".to_owned())),
+    let file: RequestFile = serde_json::from_str(request).expect("the carried form decodes");
+    let record = r#"{"record":"a text"}"#;
+    for (json, start, input) in [
+        (request, request_input(&file), Input::Request(file)),
+        (
+            record,
+            record_input("a text"),
+            Input::Record("a text".to_owned()),
+        ),
     ] {
-        let written = converter.to_payload(&context, &input).expect("encodes");
+        let [written] = &start.payloads[..] else {
+            panic!("{} payloads", start.payloads.len());
+        };
         assert_eq!(String::from_utf8_lossy(&written.data), json);
+        let entry = ("encoding".to_owned(), b"json/plain".to_vec());
+        assert_eq!(written.metadata, [entry].into());
         assert_eq!(read(json), Ok(input));
+    }
+    for json in [
+        r#"{"carried":{"version":7}}"#,
+        r#"{"carried":null}"#,
+        r#"{"version":1,"carried":[],"entries":[]}"#,
+        r#"{"carried":"a","record":"b"}"#,
+        r#"{"path":"/a","text":"b","carried":0}"#,
+    ] {
+        assert_eq!(read(json), Ok(Input::Carried), "{json}");
     }
     let named = [
         (
@@ -1961,6 +1985,7 @@ fn an_update_starts_from_one_of_two_objects_and_nothing_else() {
             "field `path`: unknown field",
         ),
         (r#"{"record":"a","record":"b"}"#, "field `record`: repeated"),
+        (r#"{"carried":1,"carried":2}"#, "field `carried`: repeated"),
         (
             r#"{"path":"/a","text":"b","text":"c"}"#,
             "field `text`: repeated",
@@ -2011,4 +2036,45 @@ fn a_tree_that_other_requests_share_hides_no_file_of_the_duty() {
         lines.join("\n")
     );
     printed(&next(dir.path(), &at), &lines);
+}
+
+/// A file at this duty's path that names another request is no sign of this duty: on a directory
+/// that folds case, `Form-1` lays its instructions at the paths of `form-1`. A holder's and an
+/// install's file there that name `Form-1` and state version 2 leave the set at version 1 open to
+/// `resume`, and `next --trees` prints the set's lines alone. The same two files are named by both
+/// commands where they name `form-1`, and where their item holds no id. Rejects a scan that takes
+/// any file at the path for the duty's, one that compares the ids with no regard to case, and one
+/// that passes over a file whose item does not read.
+#[test]
+fn a_file_of_the_trees_that_names_another_request_is_no_sign_of_the_duty() {
+    let place = TempDir::new();
+    let dir = placed(&place, &awaiting(), &[ADA_MD]);
+    let kai = "assignments/kai/form-1.md";
+    let install = "runs/form-1/install/attempt-1/instruction.md";
+    let trees = ["--at", "2026-01-01T00:00:10.000Z", "--trees"];
+    let alone = "request: form-1\nnext: answer ada version 1\nrevision: none read\n\
+        open: timer request 2026-01-01T00:02:00.000Z\n\
+        open: timer duty 2026-01-01T00:00:20.000Z\nopen: answer ada\n";
+
+    for file in [kai, install] {
+        lay_at(&place, file, "- request: Form-1\n- authority: 2\n");
+    }
+    printed(&next(dir.path(), &trees), alone);
+    let output = resume(dir.path());
+    let said = String::from_utf8_lossy(&output.stderr);
+    let connects = "factory-runtime: TEMPORAL_ADDRESS";
+    assert!(said.starts_with(connects), "{said}");
+
+    let lines = [
+        above(&place, kai, "2, for the holder kai"),
+        above(&place, install, "2"),
+    ];
+    for item in ["- request: form-1", "- request: form 2"] {
+        for file in [kai, install] {
+            lay_at(&place, file, &format!("{item}\n- authority: 2\n"));
+        }
+        refused(&resume(dir.path()), &lines.join("\nfactory-runtime: "));
+        let told = format!("{alone}{}\n", lines.join("\n"));
+        printed(&next(dir.path(), &trees), &told);
+    }
 }

@@ -6,6 +6,8 @@ use super::result::{holds_result, names_a_file, STAGING};
 use crate::checkpoint::lent;
 use rustix::fs::{FsWord, PROC_SUPER_MAGIC};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -101,7 +103,8 @@ impl Request {
             return Err(FormatError::io(path, source));
         }
         let (path, text) = read_text(path)?;
-        Request::parse(RequestFile { path, text })
+        let file = RequestFile { path, text };
+        Request::parse(file.clone()).map_err(|e| misnamed(e, &file.text))
     }
 
     /// The one reader of a request. It refuses a path of `file` that is not absolute or holds a
@@ -423,30 +426,43 @@ impl Request {
     /// Whether `path` names the result's entry: its parent directory, as a writer of `path`
     /// reaches it, is the result's by device and inode, and its final name is the result's by
     /// `Request::one_name` under the directory's rule, or finds, no link followed, the standing
-    /// result of one link. Where the names are one without regard to case a failed lookup, a
-    /// parent that is no directory, or a directory whose rule cannot be read is the error, which
-    /// names that directory, but for a result's directory plainly absent; under any name a lookup
-    /// that fails otherwise than by [`none_at`] is.
+    /// result. A result of more than one link, as one whose staging name stayed, has another entry
+    /// at `path` only where the directory's listing holds the result's final name and `path`'s,
+    /// each byte for byte; a name that it does not hold found the file by the directory's folding.
+    /// A listing that fails is the error. Where the names are one without regard to case a failed
+    /// lookup, a parent that is no directory, or a directory whose rule cannot be read is the
+    /// error, but for a result's directory plainly absent; under any name a lookup that fails
+    /// otherwise than by [`none_at`] is. The errors of the two directories' lookups and of the
+    /// listing name their directory, as does that of a rule that is not told; where the directory
+    /// cannot be opened for its rule, the error is the system's as it comes and names none. Not
+    /// told: a pending result under a name that `Request::one_name` does not tell.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
-        self.is_result_by(path, folds)
+        self.is_result_by(path, |at| fs::symlink_metadata(at), folds)
     }
 
-    /// [`Request::is_result`], with each directory's rule read by `folds`.
+    /// [`Request::is_result`], with the entries at `path` and at the result looked up, no link
+    /// followed, by `entry`, and each directory's rule read by `folds`. The directory is listed
+    /// only where both lookups find one file and the result's counts more than one link.
     fn is_result_by(
         &self,
         path: &Path,
+        entry: impl Fn(&Path) -> io::Result<fs::Metadata>,
         folds: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<bool> {
-        // Two directories are looked up here, so the error says whose lookup failed.
-        let id = |dir: &Path| {
-            identity(dir).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", dir.display())))
-        };
-        let at = |path: &Path| fs::symlink_metadata(path).map(|f| (f.dev(), f.ino(), f.nlink()));
+        // Two directories are looked up here and one is listed, so the error says which failed.
+        let of =
+            |dir: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", dir.display()));
+        let id = |dir: &Path| identity(dir).map_err(|e| of(dir, e));
+        let at = |path: &Path| entry(path).map(|f| ((f.dev(), f.ino()), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
         let same = path.file_name() == self.result.file_name();
         let near = Self::one_name(path, &self.result, true);
-        let alone = matches!((at(path), at(&self.result)), (Ok(a), Ok(b)) if a == b && a.2 == 1);
+        // The result's count alone: its writer can remove the staging name between the lookups.
+        let links = match (at(path), at(&self.result)) {
+            (Ok((a, _)), Ok((b, links))) if a == b => links,
+            _ => 0,
+        };
         let shared = id(dir).and_then(|out| match id(self.beside()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
@@ -455,7 +471,12 @@ impl Request {
             Err(e) if !near && none_at(&e) => false,
             shared => shared?,
         };
-        Ok(shared && (same || alone || near && Self::one_name(path, &self.result, folds(dir)?)))
+        if !shared {
+            return Ok(false);
+        }
+        let listed = || lists_both(dir, path, &self.result).map_err(|e| of(dir, e));
+        let found = links == 1 || !same && links > 1 && !listed()?;
+        Ok(same || found || near && Self::one_name(path, &self.result, folds(dir)?))
     }
 
     /// Whether the final names of `a` and `b`, two entries of one directory, are one name: equal
@@ -508,10 +529,8 @@ impl Request {
     /// cannot tell a place of it or the result's directory, as where the links of either do not end,
     /// or where its directory, outside the trees, does not resolve.
     pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
-        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
-        let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
-        let at = dir.join(out.file_name().unwrap_or_default());
-        let (places, beside) = (places(&at)?, resolved(self.beside())?);
+        let (dir, places) = Self::placed(out)?;
+        let beside = resolved(self.beside())?;
         let held = places
             .iter()
             .any(|at| Self::tree_of(at, &beside, folds).is_some());
@@ -519,6 +538,27 @@ impl Request {
             return Ok(true);
         }
         dir.canonicalize().map(|_| false)
+    }
+
+    /// The directory of `out` made absolute, and the two [`places`] of `out` in it.
+    fn placed(out: &Path) -> io::Result<(PathBuf, [PathBuf; 2])> {
+        let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
+        let places = places(&dir.join(out.file_name().unwrap_or_default()))?;
+        Ok((dir, places))
+    }
+
+    /// Whether the path of `out` alone tells that [`Request::in_trees`] gives, for every request,
+    /// no answer but an error: the lookup of its directory finds nothing, and no name of either
+    /// place of `out` is a tree's in any ASCII letter case, so no request's trees hold it now.
+    pub fn stands_nowhere(out: &Path) -> bool {
+        let trees = [ASSIGNMENTS, RUNS, HOLDS];
+        let tree = |name: &OsStr| trees.iter().any(|tree| name.eq_ignore_ascii_case(tree));
+        Self::placed(out).is_ok_and(|(dir, places)| {
+            let found = dir.canonicalize();
+            let named = places.iter().flatten().any(tree);
+            !named && found.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        })
     }
 
     /// `runs/<id>` beside the result file groups attempts by stage.
@@ -728,6 +768,18 @@ fn absent(dir: &Path) -> bool {
     false
 }
 
+/// Whether the listing of `dir` holds the final names of `a` and of `b`, each byte for byte.
+fn lists_both(dir: &Path, a: &Path, b: &Path) -> io::Result<bool> {
+    let names = fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name()));
+    let names = names.collect::<io::Result<Vec<_>>>()?;
+    let listed = |path: &Path| {
+        names
+            .iter()
+            .any(|name| Some(name.as_os_str()) == path.file_name())
+    };
+    Ok(listed(a) && listed(b))
+}
+
 /// `folds` returns `Err` if opening `dir`, `FS_IOC_GETFLAGS`, or `fstatfs` fails, or if
 /// [`folding`] returns `None`.
 fn folds(dir: &Path) -> io::Result<bool> {
@@ -756,6 +808,36 @@ fn folding(flags: u32, held_by: FsWord) -> Option<bool> {
 fn too_long(found: impl std::fmt::Display) -> FormatError {
     let problem = format!("expected at most {MAX_TEXT_BYTES} bytes, found {found}");
     refuse("text", problem)
+}
+
+/// The names of a request's fields: each name that [`Request::parse`] takes.
+const FIELDS: &str = "version id scope responsibility target change owner successor \
+                      duty_deadline_seconds deadline_seconds result tell";
+
+/// Behind the refusal `e` of a missing field, the first field of `text`, in the file's order,
+/// that is none of a request's, and how many more there are: a misspelled name leaves its field
+/// missing. Any other refusal, and one over a text with no such field, stays as it is.
+fn misnamed(e: FormatError, text: &str) -> FormatError {
+    // Each value borrows its text from `text`, so the values' addresses give the file's order.
+    let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).unwrap_or_default();
+    let known = |name: &str| FIELDS.split(' ').any(|field| field == name);
+    let mut others: Vec<_> = fields.iter().filter(|(name, _)| !known(name)).collect();
+    others.sort_by_key(|(_, value)| value.get().as_ptr());
+    match (e, others.first()) {
+        (FormatError::Field { field, problem }, Some((name, _)))
+            if problem.starts_with("missing") =>
+        {
+            let name = excerpt(name);
+            let held = format!("the file holds `{name}`, a field that a request does not have");
+            let more = others.len() - 1;
+            let more = (more > 0).then(|| format!(", and {more} more such"));
+            refuse(
+                &field,
+                format!("{problem}; {held}{}", more.unwrap_or_default()),
+            )
+        }
+        (e, _) => e,
+    }
 }
 
 /// The file at `path` as a reader of the runtime takes it: its path made absolute against the
@@ -1045,7 +1127,8 @@ mod tests {
         .unwrap();
         let told = |name: &str| {
             let unread = |_: &Path| Err(Error::from(ErrorKind::Unsupported));
-            let told = request.is_result_by(&base.join(name), unread);
+            let told =
+                request.is_result_by(&base.join(name), |at| fs::symlink_metadata(at), unread);
             told.map_err(|e| e.kind())
         };
         let case = told("Factory-Runtime-Pending.json");
@@ -1085,6 +1168,76 @@ mod tests {
         }
         if told == 0 {
             eprintln!("no directory here tells its folding rule: that half passed over");
+        }
+    }
+
+    /// A result of two links in a directory that joins two normal forms of one letter, which
+    /// `str::to_lowercase` does not: each path that finds the result's file is its entry, unless
+    /// the directory lists the result's name and the path's, each byte for byte. No directory of a
+    /// test host joins the two, so the case hands in a lookup that finds the stored one under
+    /// either; the listing is the directory's own. By hand, a row each: the name the result is
+    /// stored under, its second link, the path asked, and whether that is the result's entry. The
+    /// request spells the composed letter. Rejects the count of one link kept, under which
+    /// `record --out` replaces a result whose staging name stayed (row 1), device and inode alone
+    /// (rows 2 and 3), and the result's entry taken as the one the request spells (rows 4 and 5).
+    /// Where the directory gives no listing the answer is its error, which rejects a failed
+    /// listing taken for another entry; that part is skipped for a user who reads every directory.
+    #[test]
+    fn a_path_that_finds_a_result_of_two_links_is_its_entry_unless_both_names_are_listed() {
+        let (composed, apart) = ("r\u{e9}sult.json", "re\u{301}sult.json");
+        let staging = ".result-staging-4Kx2";
+        let rows = [
+            (composed, staging, apart, true),
+            (composed, staging, staging, false),
+            (composed, "copy.json", "copy.json", false),
+            (apart, staging, apart, true),
+            (apart, staging, staging, true),
+            (apart, staging, composed, true),
+        ];
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let base = base.join(format!("factory-runtime-two-links-{}", std::process::id()));
+        let asked = |dir: &Path, stored: &str, name: &str| {
+            let request = Request::parse(RequestFile {
+                path: dir.join("request.json").to_str().unwrap().into(),
+                text: format!(
+                    r#"{{"version": 0, "id": "update-7", "scope": "reports",
+                    "responsibility": "board", "target": "board", "change": "Add a row",
+                    "duty_deadline_seconds": 5, "deadline_seconds": 30,
+                    "result": "{composed}"}}"#
+                ),
+            })
+            .unwrap();
+            let joined = |at: &Path| {
+                let one = [composed, apart].iter().any(|name| at.ends_with(name));
+                fs::symlink_metadata(if one { dir.join(stored) } else { at.into() })
+            };
+            let unread = |_: &Path| Err(Error::from(ErrorKind::Unsupported));
+            let told = request.is_result_by(&dir.join(name), joined, unread);
+            told.map_err(|e| (e.kind(), e.to_string()))
+        };
+        let mut told = Vec::new();
+        for (n, (stored, second, name, _)) in (1..).zip(rows) {
+            let dir = base.join(format!("row-{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(stored), "{}\n").unwrap();
+            fs::hard_link(dir.join(stored), dir.join(second)).unwrap();
+            told.push(asked(&dir, stored, name));
+        }
+        let dir = base.join("row-1");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+        let unlisted = fs::read_dir(&dir).is_err();
+        let failed = asked(&dir, composed, apart);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+        for (n, (told, row)) in (1..).zip(told.into_iter().zip(rows)) {
+            assert_eq!(told, Ok(row.3), "row {n}: {row:?}");
+        }
+        if unlisted {
+            let (kind, text) = failed.unwrap_err();
+            assert_eq!(kind, ErrorKind::PermissionDenied);
+            assert!(text.starts_with(dir.to_str().unwrap()), "{text}");
+        } else {
+            eprintln!("this user reads every directory: the failed listing is passed over");
         }
     }
 
@@ -1177,8 +1330,11 @@ mod tests {
         let of_the_parent = format!("/proc/{parent}/root{}", request.display());
         fs::create_dir(dir.join("sub")).unwrap();
         symlink("sub/../", dir.join("back")).unwrap();
-        // The kernel follows at most 40 links in one path.
-        let chain = dir.join("back/".repeat(30)).join("stdin");
+        // The kernel follows at most 40 links in one lookup, and counts on where it begins that
+        // lookup again, as it can where any file system of the host is mounted or unmounted
+        // meanwhile: three counts of these 12 stay below 40.
+        let back = "back/".repeat(12) + "stdin";
+        let chain = dir.join(&back);
         for (path, given) in [
             (Path::new("/dev/stdin"), (0o600, 0o700)),
             (Path::new("/dev/fd/0"), (0o600, 0o700)),
@@ -1203,6 +1359,15 @@ mod tests {
         let dir = dir.canonicalize().unwrap();
         assert!(passes_proc(&dir.join("plain"), &refused));
         assert!(!passes_proc(&dir.join("stdin"), &refused));
+        // By hand: the walk asks once for each of the 12 links. One that repeats the earlier links
+        // at each link asks 2^12 - 1 times.
+        let asked = std::cell::Cell::new(0);
+        let counted = |dir: &Path| {
+            asked.set(asked.get() + 1);
+            Ok(rustix::fs::statfs(dir)?.f_type)
+        };
+        assert!(!passes_proc(&dir.join(&back), &counted));
+        assert_eq!(asked.get(), 12);
         assert!(of_a_process(&dir.join("gone")), "a failed `read_link`");
         // The file holds a request's text from here on, as each maker of its entries asks.
         let text = r#"{"version": 0, "id": "update-7", "scope": "reports",

@@ -380,22 +380,65 @@ fn no_other_head_is_merged() {
     }
 }
 
-/// A job that is added and that `checks` does not wait for fails here.
-#[test]
-fn the_job_checks_waits_for_every_other_job() {
+/// Each job of the checks with its text.
+fn jobs() -> Vec<(String, String)> {
     let path = common::tree().join(".github/workflows/checks.yml");
     let text = fs::read_to_string(path).expect("the workflow");
-    let (_, jobs) = text.split_once("\njobs:\n").expect("its jobs");
-    let name = |line: &str| {
-        let name = line.strip_prefix("  ")?.strip_suffix(':')?;
-        (!name.starts_with([' ', '#'])).then(|| name.to_owned())
-    };
-    let mut names: Vec<_> = jobs.lines().filter_map(name).collect();
-    assert_eq!(names.pop().as_deref(), Some("checks"), "the last job");
-    assert!(names.len() > 1, "{names:?}");
-    let needs = format!(
-        "    needs:\n      - {}\n    runs-on",
-        names.join("\n      - ")
-    );
-    assert!(jobs.contains(&needs), "{needs}");
+    let (_, text) = text.split_once("\njobs:\n").expect("its jobs");
+    let mut jobs: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        let name = line.strip_prefix("  ").and_then(|l| l.strip_suffix(':'));
+        match name.filter(|name| !name.starts_with([' ', '#'])) {
+            Some(name) => jobs.push((name.to_owned(), String::new())),
+            None => {
+                // A comment can stand ahead of the first job.
+                if let Some((_, text)) = jobs.last_mut() {
+                    text.extend([line, "\n"]);
+                }
+            }
+        }
+    }
+    jobs
+}
+
+/// A pull request's head gets the job `checks` alone, so nothing can fail beside it and `checks` read
+/// green. It runs each of the README's checks whatever the change, starts always, and passes over no step's
+/// failure.
+#[test]
+fn the_job_checks_is_the_whole_run_of_a_pull_request() {
+    let jobs = jobs();
+    let (name, checks) = &jobs[0];
+    assert_eq!(name, "checks", "the first job");
+    for (name, job) in &jobs[1..] {
+        let beside = "    if: ${{ github.event_name != 'pull_request' }}\n";
+        assert!(job.starts_with(beside), "{name} runs beside checks");
+        assert!(job.contains("\n    steps: *steps\n"), "{name}: {job}");
+    }
+    let (head, steps) = checks.split_once("    steps: &steps\n").expect("steps");
+    for word in ["if:", "needs:", "continue-on-error"] {
+        assert!(!head.contains(word), "checks holds {word}");
+    }
+    for word in ["continue-on-error", "|| true"] {
+        assert!(!steps.contains(word), "a step holds {word}");
+    }
+    // Only a push to `main` has a step of its own: it saves the cache.
+    for line in steps.lines().filter(|line| line.contains(" if:")) {
+        assert!(line.contains("github.event_name == 'push'"), "{line}");
+    }
+    let steps = steps.replace("\\\n", " ");
+    let words = steps.split_whitespace().collect::<Vec<_>>().join(" ");
+    for check in [
+        "cargo fmt --all --check",
+        "cargo clippy --workspace --all-targets --all-features --locked",
+        "--no-fail-fast --lib --bins --examples \"${rest[@]/#/--test=}\"",
+        "sort -u | grep -vxE 'transitions|.*_walk|host')",
+        "cargo test --workspace --all-features --locked --doc",
+        "cargo test --workspace --all-features --locked --test host",
+        "--target-dir target/walks --test transitions --test '*_walk'",
+        "run: ./check.sh cases",
+        ".github/crate-age.sh \"$BASE\"",
+        ".github/advisories.sh",
+    ] {
+        assert!(words.contains(check), "checks runs {check}");
+    }
 }

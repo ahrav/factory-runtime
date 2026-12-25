@@ -170,6 +170,13 @@ pub struct Reading {
     pub found: Option<String>,
 }
 
+impl Reading {
+    /// Whether the evidence states the change absent, the one finding that a failed read gives.
+    pub(crate) fn states_absent(&self) -> bool {
+        self.found.as_deref() == Some("absent")
+    }
+}
+
 impl Read {
     /// What the read states of the change: `present` where it passed and its evidence says so,
     /// `absent` where it failed and its evidence says so, and nothing where it is inconclusive:
@@ -177,7 +184,7 @@ impl Read {
     fn states(&self) -> Option<&'static str> {
         match self {
             Read::Passed(read) if read.found.as_deref() == Some("present") => Some("present"),
-            Read::Failed(Some(read)) if read.found.as_deref() == Some("absent") => Some("absent"),
+            Read::Failed(Some(read)) if read.states_absent() => Some("absent"),
             _ => None,
         }
     }
@@ -526,7 +533,7 @@ struct Instruction {
 pub const REASON_BYTES: usize = 1024;
 
 /// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
-fn cut(reason: &str) -> String {
+pub(super) fn cut(reason: &str) -> String {
     let mut end = reason.len().min(REASON_BYTES);
     while !reason.is_char_boundary(end) {
         end -= 1;
@@ -761,8 +768,8 @@ pub struct Record {
     ends: Vec<(Stage, SystemTime)>,
     /// The end of each laying and the failed resolution, in the order of those ends: a laying
     /// that laid its file or ended with none, and a resolution that found no holder. A laying
-    /// whose end reaches the record behind the task that stopped naming it is left to run as an
-    /// action the record no longer names, and stands in no entry.
+    /// whose end reaches the record behind the task that stopped naming it, which the workflow
+    /// cancels, stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer that counted and the last [`KEPT`] refused ones of each group, in the order of
     /// their reading.
@@ -2340,20 +2347,10 @@ impl Record {
         }
     }
 
-    /// Whether a refused answer in `name` at `at` is of its name's own group: a version that names
-    /// it stands at an earlier millisecond, or is the first of the request's pair, which stands
-    /// ahead of every task. The rule reads milliseconds, the form's own, so the read-in, which has
-    /// no finer moment and no order of two tasks in one, gives every answer the group that the step
-    /// gave it, and no version taken later changes it.
+    /// Whether a refused answer in `name` at `at` is of its name's own group, by [`grouped`].
     fn own(&self, name: Option<&str>, at: Moment) -> bool {
-        let millis = |Moment(at): Moment| {
-            let since = at.duration_since(SystemTime::UNIX_EPOCH);
-            since.map_or(0, |since| since.as_millis())
-        };
         let paired = self.request.pair().is_some();
-        let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
-        let names = |v: &Version| v.holder.as_deref() == name;
-        name.is_some() && self.versions.iter().any(|v| names(v) && ahead(v))
+        grouped(&self.versions, paired, name, at)
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
@@ -2839,6 +2836,22 @@ pub fn overlong(name: &str) -> Option<String> {
         .then(|| format!("a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"))
 }
 
+/// Whether a refused answer in `name` at `at` is of its name's own group, over the `versions` of a
+/// record whose request names a pair where `paired`: a version that names it stands at an earlier
+/// millisecond, or is the first of the request's pair, which stands ahead of every task. The rule
+/// reads milliseconds, the form's own, so a reader of the read-out, which has no finer moment and no
+/// order of two tasks in one, gives every answer the group that the step gave it, and no version
+/// taken later changes it.
+fn grouped(versions: &[Version], paired: bool, name: Option<&str>, at: Moment) -> bool {
+    let millis = |Moment(at): Moment| {
+        let since = at.duration_since(SystemTime::UNIX_EPOCH);
+        since.map_or(0, |since| since.as_millis())
+    };
+    let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
+    let names = |v: &Version| v.holder.as_deref() == name;
+    name.is_some() && versions.iter().any(|v| names(v) && ahead(v))
+}
+
 /// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
 /// one, was taken at or behind it. Two stand at the moment of a step that took the second.
 fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version> {
@@ -2912,6 +2925,145 @@ pub fn request_of(text: &str) -> Result<Request, super::FormatError> {
     }
     let carried: Carried = serde_json::from_str(text).map_err(super::FormatError::Json)?;
     Request::parse(carried.request)
+}
+
+/// One answer in the workflow task that judged it, as the update's history tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    /// The name it answered in and the version it named, where it named one.
+    pub name: String,
+    pub version: Option<u64>,
+    /// The task's time, which the entry of each answer that the task read states.
+    pub at: SystemTime,
+    /// The time of the last completed task ahead of that one that read an answer in that name and
+    /// version, where one did. Where a read-out writes the two times as one moment, it does not tell
+    /// the two tasks' entries apart.
+    pub before: Option<SystemTime>,
+    /// How many answers the task read, how many of them in that name and version, and how many of
+    /// those ahead of it.
+    pub read: usize,
+    pub of: usize,
+    pub ahead: usize,
+}
+
+/// The version that stands in a read-out, the last of its `versions`: its holder, nobody under the
+/// close's, what the record took it by and when.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LastVersion {
+    pub holder: Option<String>,
+    pub cause: &'static str,
+    pub at: SystemTime,
+}
+
+/// What a read-out tells of one answer, by [`verdict_of`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Counted,
+    /// Refused, for the reason that its entry states, with the version that stands where the answer's
+    /// name holds an earlier one of the read-out. The reason says what the judging task found, and the
+    /// version can be later than that task.
+    Refused(String, Option<LastVersion>),
+    /// Refused, and later refusals of its group dropped its entry: each count that the read-out
+    /// states, by its group's name, or none for the group of all others.
+    Dropped(Vec<(Option<String>, u64)>),
+    /// An earlier task of the same moment read an equal answer, so that no entry of that moment is told
+    /// as this answer's.
+    Shared,
+    /// The read-out left entries of `answers` out under its cap, and this answer's can be among them.
+    LeftOut,
+    /// No entry stands at the task's time, and none was dropped or left out that can be this one.
+    Elsewhere,
+    /// More entries stand at the task's time than answers that it read, and enough refused ones, of
+    /// this answer's group where the read-out tells it, to have dropped this one's.
+    Crowded,
+}
+
+/// The verdict of the answer `judged` by the read-out `text`, whose `version` is held to this
+/// build's ahead of every other member. Beside the lists of answers it reads the versions and the
+/// request alone, neither of which refuses the verdict by a fault. An entry names no signal, so the
+/// answer's own is the one at its place among those of its name and version at its task's time, to
+/// the millisecond. Where a completed task ahead of that one started in the same millisecond and read
+/// an answer of that name and version, the two tasks' entries share that moment and nothing in the
+/// read-out tells them apart, so no verdict is read, ahead of every look at the entries. The answer of
+/// the earlier of two such tasks keeps its verdict while its entry stands, since that entry is the
+/// first of the moment. A task's first such answer alone can count: a refused one changes nothing that
+/// a second of the same words would meet otherwise. The record drops and the cap leaves out the
+/// earliest entries, a counted one by the cap alone, so where fewer refused ones stand than the task
+/// read, those of the last answers do. A read can show answers that came behind the task at its time,
+/// judged behind its ends (issue 122): the own entry stays ahead of theirs, but for one that [`KEPT`]
+/// or more refusals of its own group dropped. The group is told by [`grouped`]; where the read-out
+/// does not tell it, as where its cap left versions out, every refused entry at that time counts.
+/// Where the cap left answers out and none older than the task's time stands, the own entry can be
+/// among those left out, and no entry that stands is taken for it. Where an older one stands, the
+/// answers left out change nothing of the verdict.
+pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
+    let mut fields = Fields::parse(text.as_bytes())?;
+    let written = rfc3339(judged.at);
+    let at_its_moment = |at: SystemTime| rfc3339(at) == written;
+    if judged.before.is_some_and(at_its_moment) {
+        return Ok(Verdict::Shared);
+    }
+    let left_out: BTreeMap<String, u64> = fields.take("left_out")?.unwrap_or_default();
+    let answers: Vec<Answer> = listed(&mut fields, "answers")?;
+    let refusals: Counts = fields.take("refused")?.unwrap_or_default();
+    let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
+    let shown = || answers.iter().filter(|a| at_its_moment(a.at.0));
+    // The oldest are left out first, so an older entry that stands shows those of this time whole.
+    let older = |a: &Answer| a.at.0 < judged.at && !at_its_moment(a.at.0);
+    if left_out.contains_key("answers") && !answers.iter().any(older) {
+        return Ok(Verdict::LeftOut);
+    }
+    // Neither member's fault refuses the verdict: where the groups are not told, each reads as none.
+    let versions: Option<Vec<Version>> = listed(&mut fields, "versions").ok();
+    let whole = versions.as_ref();
+    let whole = whole.filter(|_| !left_out.contains_key("versions"));
+    let request = request_of(text).ok();
+    let told = whole.zip(request.map(|request| request.pair().is_some()));
+    let group = |name: Option<&str>| {
+        let (versions, paired) = told.as_ref()?;
+        let held = grouped(versions, *paired, name, Moment(judged.at));
+        name.filter(|_| held).map(str::to_owned)
+    };
+    let own = group(Some(&judged.name));
+    let refused = |a: &&Answer| a.verdict == "refused" && group(a.name.as_deref()) == own;
+    if shown().count() > judged.read && shown().filter(refused).count() as u64 >= KEPT {
+        return Ok(Verdict::Crowded);
+    }
+    let same = answers.iter().filter(same);
+    let (own, others): (Vec<_>, Vec<_>) = same.partition(|a| at_its_moment(a.at.0));
+    let counts = |a: &&Answer| a.verdict == "counted";
+    let counted = own.first().is_some_and(counts);
+    if counted && judged.ahead == 0 {
+        return Ok(Verdict::Counted);
+    }
+    let first = usize::from(counted);
+    let dropped = judged.of.saturating_sub(own.len());
+    let place = judged.ahead.checked_sub(dropped).filter(|n| *n >= first);
+    let entry = place.and_then(|n| own.get(n));
+    if let Some(reason) = entry.and_then(|a| a.reason.clone()) {
+        let stands = versions.as_deref().and_then(<[Version]>::split_last);
+        let holds = |v: &Version| v.holder.as_ref() == Some(&judged.name);
+        let former = |(_, earlier): &(_, &[Version])| earlier.iter().any(holds);
+        let stands = stands.filter(former).map(|(version, _)| LastVersion {
+            holder: version.holder.clone(),
+            cause: version.cause,
+            at: version.at.0,
+        });
+        return Ok(Verdict::Refused(reason, stands));
+    }
+    let held = refusals.held.into_iter();
+    let held = held.map(|row| (Some(row.name), row.count));
+    let others_count = refusals.others.map(|count| (None, count));
+    let stated: Vec<_> = held.chain(others_count).collect();
+    // A counted entry is never dropped, so one behind the task can be this answer's own. A count of
+    // another name's group tells nothing of this answer, whose group is its name's or the others'.
+    let later = |a: &&Answer| counts(a) && a.at.0 > judged.at;
+    let own_group =
+        |(name, _): &(Option<String>, u64)| name.as_ref().is_none_or(|name| *name == judged.name);
+    if !stated.iter().any(own_group) || others.iter().any(later) {
+        return Ok(Verdict::Elsewhere);
+    }
+    Ok(Verdict::Dropped(stated))
 }
 
 /// Returns the installation outcome for the resume that raised `version`.

@@ -256,11 +256,10 @@ fn the_latency_ends_at_the_reply_and_the_completion_counts_at_the_results_appear
     assert_eq!(line["figures"]["verified_per_second"], 0.5);
 }
 
-/// The line's function returns the fault, which names the update, and no line.
-fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
-    let dir = TempDir::new();
-    let good = update(&dir, "u-1", Some(Outcome::Completed), 1);
-    let bad = update(&dir, "u-2", outcome, held);
+/// The line's function returns the fault, which names the update, laid in `dir`, and no line.
+fn faulted(dir: &TempDir, outcome: Option<Outcome>, held: usize) -> Fault {
+    let good = update(dir, "u-1", Some(Outcome::Completed), 1);
+    let bad = update(dir, "u-2", outcome, held);
     let mut updates = vec![good, bad];
     let now = SystemTime::now();
     for update in &mut updates {
@@ -277,24 +276,40 @@ fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
 
 #[test]
 fn a_missing_result_is_a_fault_and_no_figure() {
-    assert_eq!(faulted(None, 0).0, "update u-2: no result");
+    let dir = TempDir::new();
+    assert_eq!(faulted(&dir, None, 0).0, "update u-2: no result");
 }
 
+/// The fault names the line that is due, whole, and the file that was read. This case and those
+/// below that hold its words reject a refusal that names the target's directory or the result in
+/// the place of that file, and one that prints the line without its update's id.
 #[test]
 fn a_missing_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted(Some(Outcome::Completed), 0);
+    let dir = TempDir::new();
+    let fault = faulted(&dir, Some(Outcome::Completed), 0);
     assert_eq!(
         fault.0,
-        "update u-2: completed with its line 0 times in its target, where once is due"
+        format!(
+            "update u-2: completed with the line `- Show the count of builds that passed this week \
+             (request u-2)` 0 times in {}/u-2/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
 #[test]
 fn a_doubled_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted(Some(Outcome::Completed), 2);
+    let dir = TempDir::new();
+    let fault = faulted(&dir, Some(Outcome::Completed), 2);
     assert_eq!(
         fault.0,
-        "update u-2: completed with its line 2 times in its target, where once is due"
+        format!(
+            "update u-2: completed with the line `- Show the count of builds that passed this week \
+             (request u-2)` 2 times in {}/u-2/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
@@ -339,7 +354,12 @@ fn a_line_that_holds_the_updates_line_as_a_part_is_not_its_line() {
     let fault = record::oracle(&[completed]).expect_err("no line of its own");
     assert_eq!(
         fault.0,
-        "update u-1: completed with its line 0 times in its target, where once is due"
+        format!(
+            "update u-1: completed with the line `- Show the count of builds that passed this week \
+             (request u-1)` 0 times in {}/u-1/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
@@ -393,9 +413,10 @@ fn pipe(path: &Path) {
 
 /// The oracle reads an update's own files: a target that is a link to a file outside its
 /// directory, a result that is such a link, and a target that is a pipe with no writer are each a
-/// fault that names the update, where the files that the links lead to would pass. The oracle runs
-/// on a thread with a bound, since a read of the pipe does not return. Rejects an oracle that
-/// reads what a link leads to, and one that opens the entry ahead of asking its type.
+/// fault that names the update, and a target's names the file, where the files that the links lead
+/// to would pass. The oracle runs on a thread with a bound, since a read of the pipe does not
+/// return. Rejects an oracle that reads what a link leads to, and one that opens the entry ahead of
+/// asking its type.
 #[test]
 fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     let (dir, outside) = (TempDir::new(), TempDir::new());
@@ -410,12 +431,18 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     linked(&updates[1].result, "result.json");
     fs::remove_file(&updates[2].target).expect("remove the target");
     pipe(&updates[2].target);
-    for (update, what) in updates.into_iter().zip(["target", "result", "target"]) {
+    let at = dir.path().display();
+    let due = [
+        format!("target does not read at {at}/u-1/dashboard/dashboard.md"),
+        "result does not read".to_owned(),
+        format!("target does not read at {at}/u-3/dashboard/dashboard.md"),
+    ];
+    for (update, what) in updates.into_iter().zip(due) {
         let (id, (told, read)) = (update.id.clone(), std::sync::mpsc::channel());
         std::thread::spawn(move || told.send(record::oracle(&[update])));
         let read = read.recv_timeout(Duration::from_secs(5));
         let read = read.unwrap_or_else(|_| panic!("the oracle of {id} does not return"));
-        let fault = format!("update {id}: its {what} does not read: it is no regular file");
+        let fault = format!("update {id}: its {what}: it is no regular file");
         assert_eq!(read, Err(Fault(fault)));
     }
 }
@@ -455,6 +482,9 @@ fn a_directory_of_an_updates_files_that_a_link_replaced_is_a_fault() {
         assert_eq!(whole["counts"]["completed"], 1, "{whole}");
         replace(name, "moved");
         let fault = format!("update {id}: its {what} {}", moved(name, "moved"));
+        let file = at("u-1/dashboard/dashboard.md");
+        let read = format!("its target does not read at {}:", file.display());
+        let fault = fault.replace("its target does not read:", &read);
         assert_eq!(line(&run), Err(Fault(fault)));
         fs::rename(at("moved"), at(&format!("{id}-was"))).expect("the name is free again");
     }
@@ -471,6 +501,137 @@ fn a_directory_of_an_updates_files_that_a_link_replaced_is_a_fault() {
     let through = at("named/run");
     let work = drive::Workdir::new(through.to_str().expect("UTF-8")).expect("a work directory");
     assert_eq!(work.0, at("real/run"));
+}
+
+/// Ahead of the fault of an update the run prints the end of each `output.log` of that update's
+/// attempts, laid here as the worker lays them, with the text for `u-1` written by hand. Rejects a
+/// build that prints a file's first lines, one that prints every update's files, one that prints
+/// each path whole, as the system holds it, and one that hands an escape character through; and, by
+/// `u-3`, whose last 4,096 bytes start inside its first line, one that has no bound of bytes. The
+/// file of `u-5` is one line of 5,000 letters, of which the last 4,095 and the line feed are due: it
+/// rejects a build that cuts at a line's start alone, which prints `its last 0 of 1 lines` and
+/// nothing of the file. An update with no directory of attempts, and a fault that names no update,
+/// give no text.
+#[test]
+fn a_fault_of_an_update_shows_the_end_of_each_output_log_of_its_attempts() {
+    let dir = TempDir::new();
+    let long = |letter: &str| letter.repeat(1_999) + "\n";
+    let lines: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+    for (path, text) in [
+        (
+            "u-1/runs/u-1/apply/attempt-1/output.log",
+            "the first line\napply.sh: no dashboard at dashboard/status.md\n",
+        ),
+        ("u-1/runs/u-1/verify/attempt-1/output.log", &lines),
+        ("u-1/runs/u-1/verify/attempt-2/output.log", ""),
+        (
+            "u-1/runs/u-1/verify/attempt-3/output.log",
+            "a \u{1b}[2J and a\ttab\n",
+        ),
+        ("u-2/runs/u-2/apply/attempt-1/output.log", "of u-2\n"),
+        ("u-1/runs/u-1/apply/attempt-1/other.log", "of other.log\n"),
+        (
+            "u-3/runs/u-3/apply/attempt-1/output.log",
+            &["a", "b", "c"].map(long).concat(),
+        ),
+        (
+            "u-5/runs/u-5/apply/attempt-1/output.log",
+            &("a".repeat(905) + &"b".repeat(4_095) + "\n"),
+        ),
+    ] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("make the attempt");
+        dir.write(path, text);
+    }
+    let shown = |fault: &str| drive::outputs(dir.path(), &Fault(fault.into()));
+    let expected = "\
+workload: update u-1: u-1/runs/u-1/apply/attempt-1/output.log, its last 2 of 2 lines:
+    the first line
+    apply.sh: no dashboard at dashboard/status.md
+workload: update u-1: u-1/runs/u-1/verify/attempt-1/output.log, its last 20 of 25 lines:
+    line 6
+    line 7
+    line 8
+    line 9
+    line 10
+    line 11
+    line 12
+    line 13
+    line 14
+    line 15
+    line 16
+    line 17
+    line 18
+    line 19
+    line 20
+    line 21
+    line 22
+    line 23
+    line 24
+    line 25
+workload: update u-1: u-1/runs/u-1/verify/attempt-2/output.log, its last 0 of 0 lines:
+workload: update u-1: u-1/runs/u-1/verify/attempt-3/output.log, its last 1 of 1 lines:
+    a \\u{1b}[2J and a\ttab
+";
+    assert_eq!(shown("update u-1: it did not complete"), expected);
+    let bounded = shown("update u-3: no result");
+    let (head, kept) = bounded.split_once('\n').expect("a head line");
+    assert_eq!(
+        head,
+        "workload: update u-3: u-3/runs/u-3/apply/attempt-1/output.log, its last 2 of 3 lines:"
+    );
+    assert_eq!(kept, format!("    {}    {}", long("b"), long("c")));
+    let cut = shown("update u-5: no result");
+    let (head, kept) = cut.split_once('\n').expect("a head line");
+    assert_eq!(
+        head,
+        "workload: update u-5: u-5/runs/u-5/apply/attempt-1/output.log, the last 4096 bytes of its last \
+         line, of 1 lines:"
+    );
+    assert_eq!(kept, format!("    {}\n", "b".repeat(4_095)));
+    assert_eq!(shown("update u-4: it did not start: refused"), "");
+    assert_eq!(shown("the worker ended, exit status: 1"), "");
+}
+
+/// The logs of an update's attempts are read in the directory that the run named for them. Where a
+/// link took the place of the update's directory, of `runs` or of `runs/<id>`, each leading to a
+/// directory outside the run with an `output.log` of its own, one line written by hand names both
+/// places and no line of that file is printed; with no link the file's end is. Rejects a build that
+/// asks the names at `runs/<id>` and below alone, which prints the outside file's line for the
+/// first two.
+#[test]
+fn the_logs_of_an_update_whose_directory_a_link_replaced_are_not_read() {
+    let (dir, outside) = (TempDir::new(), TempDir::new());
+    let (run, other) = (dir.path().display(), outside.path().display());
+    for (id, replaced) in [
+        ("u-1", Some("u-1")),
+        ("u-2", Some("u-2/runs")),
+        ("u-3", Some("u-3/runs/u-3")),
+        ("u-4", None),
+    ] {
+        for (at, text) in [(&dir, "of the run\n"), (&outside, "of a file outside\n")] {
+            let attempt = format!("{id}/runs/{id}/apply/attempt-1");
+            fs::create_dir_all(at.path().join(&attempt)).expect("make the attempt");
+            at.write(&format!("{attempt}/output.log"), text);
+        }
+        let due = match replaced {
+            Some(name) => {
+                let link = dir.path().join(name);
+                fs::remove_dir_all(&link).expect("the directory goes");
+                std::os::unix::fs::symlink(outside.path().join(name), link).expect("a link");
+                format!(
+                    "workload: update {id}: {id}/runs/{id} was not read: its directory \
+                     {run}/{id}/runs/{id} resolves to {other}/{id}/runs/{id}\n"
+                )
+            }
+            None => format!(
+                "workload: update {id}: {id}/runs/{id}/apply/attempt-1/output.log, its last 1 of 1 \
+                 lines:\n    of the run\n"
+            ),
+        };
+        let fault = Fault(format!("update {id}: it did not complete"));
+        assert_eq!(drive::outputs(dir.path(), &fault), due);
+    }
 }
 
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open, each
@@ -3425,6 +3586,14 @@ fn reported(head: &Path, args: &[&str]) -> Result<String, String> {
     program::reported(head, &[None, None], &options)
 }
 
+/// The digest of the tree's own example, read from a copy made as a run makes it.
+fn trees_digest() -> String {
+    let copy = TempDir::new();
+    let copy = copy.path().join("example");
+    drive::copy_for_run(&common::example(""), &copy).expect("a run's copy");
+    drive::example_digest(&copy).expect("a digest")
+}
+
 /// The words of the report's row of the figure `name`.
 fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
     let row = report.lines().find(|line| line.starts_with(name));
@@ -3432,9 +3601,12 @@ fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// A report gives each count and figure with its least, median and greatest over its runs, of
-/// 30, 10 and 20 ms the row `10 / 20 / 30`, states its runs' digest of the example, and hands each
-/// run its scenario and the caller's values. Of the tree it names a commit and of the host its architecture, cores and memory:
-/// rejects a report that holds a path, as the tree's or a program's, or a host's name.
+/// 30, 10 and 20 ms the row `10 / 20 / 30`, states its runs' digest of the example, here a
+/// caller's, beside the tree's own, and hands each run its scenario and the caller's values. Of the
+/// tree it names a commit and its example's place in it, and of the host its architecture, cores and
+/// memory: rejects a report that holds another path, as the tree's or a program's, or a host's name,
+/// one that says "the tree's" of a caller's directory, and one that names the caller's digest as the
+/// tree's.
 #[test]
 fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     let dir = TempDir::new();
@@ -3457,7 +3629,11 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     );
     let p95 = ["latency_p95_ms", "10", "/", "20", "/", "30"];
     assert_eq!(row(&report, "latency_p95_ms"), p95);
-    let stated = format!("The example's digest is {EXAMPLE}.");
+    let tree = trees_digest();
+    let stated = format!(
+        "The example's digest is {EXAMPLE}, a directory of the caller's; the tree's \
+         examples/dashboard-update reads {tree}."
+    );
     assert_eq!(report.lines().nth(2), Some(stated.as_str()));
     let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
     let call = "head run --scenario load --rate 2 --seconds 7 --example copy\n";
@@ -3486,7 +3662,7 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     assert_eq!(host, shape);
     let path = report
         .split_whitespace()
-        .find(|word| *word != "/" && word.contains('/'));
+        .find(|word| !["/", "examples/dashboard-update"].contains(word) && word.contains('/'));
     assert_eq!(path, None, "the report holds a path");
 }
 
@@ -3840,11 +4016,17 @@ fn starts(dir: &TempDir) -> Vec<String> {
 /// run behind it, also where that line's figure is out of its form; with `--examples-differ` it
 /// judges the arms, its head says that they ran two examples with both digests, and no arm is
 /// handed the word, which stands ahead of the command's other words and takes none of them as a
-/// value. Over one digest its head states that digest, and the word changes nothing. One
-/// arm whose runs state two digests ends the command at the second, with the word as without it, in
-/// a comparison as in a report of one arm. Rejects a comparison that drops the digests, one that
-/// reads the figures first, one that starts every run ahead of the look, a word that is handed to
-/// an arm's `run`, one that takes a value, and a word that waives an arm's own two digests.
+/// value. Over one digest its head states that digest, and the word changes nothing. One arm whose
+/// runs state two digests ends the command at the second, with the word as without it, in a
+/// comparison as in a report of one arm. With `--example` the head states the tree's digest beside a
+/// caller's one or two, and both refusals say that the directory changed and name the two runs by
+/// their numbers in the command, by hand runs 1 and 2 across the arms, 2 and 3 of the base, 1 and 4
+/// of the head and 1 and 2 of a report's one arm. Rejects a comparison that drops the digests, one
+/// that reads the figures first, one that starts every run ahead of the look, a word that is handed
+/// to an arm's `run`, one that takes a value, a word that waives an arm's own two digests, a head
+/// that says nothing of the tree's example where a caller's arms differ, a refusal that offers the
+/// word over a directory that changed, one that says so where no `--example` was given, and one that
+/// names the arms and not the runs.
 #[test]
 fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
     const OTHER: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
@@ -3866,8 +4048,20 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
         (reported(&head, &args), starts(&dir))
     };
     let word = &["--examples-differ"][..];
+    let example = &["--example", "copy"][..];
+    let tree = trees_digest();
     let start = |arm: &str| format!("{arm} run --scenario load");
     let turns = ["head", "base", "base", "head"].map(start);
+    let handed = turns
+        .each_ref()
+        .map(|start| format!("{start} --example copy"));
+    let changed = |earlier: u32, later: u32| {
+        format!(
+            "the example's directory copy changed under the command: run {earlier} read {EXAMPLE}, \
+             run {later} read {OTHER}; no figure is printed; leave the directory as it is while the \
+             command runs"
+        )
+    };
     for latency in [100, -100] {
         let refused = compared([EXAMPLE; 5], [OTHER; 5], latency, &[]);
         let why = format!(
@@ -3875,21 +4069,36 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
              --examples-differ compares them"
         );
         assert_eq!(refused, (Err(why), turns[..2].to_vec()));
+        let refused = compared([EXAMPLE; 5], [OTHER; 5], latency, example);
+        assert_eq!(refused, (Err(changed(1, 2)), handed[..2].to_vec()));
     }
     let (told, ran) = compared([EXAMPLE; 5], [OTHER; 5], 100, word);
     let told = told.expect("a comparison of two examples");
-    let stated =
-        format!("the arms ran two examples: the head's digest is {EXAMPLE}, the base's {OTHER}.");
-    assert!(told.contains(&stated), "{told}");
+    let stated = |tree: &str| {
+        format!(
+            "\nBy --examples-differ, the arms ran two examples: the head's digest is {EXAMPLE}, the \
+             base's {OTHER}.{tree}\n"
+        )
+    };
+    assert!(told.contains(&stated("")), "{told}");
     assert_eq!(row(&told, "latency_p95_ms").last(), Some(&"slower"));
     assert_eq!(ran.len(), 10);
     for ran in ran {
         assert!(turns.contains(&ran), "an arm was started by {ran}");
     }
+    let both = &[example, word].concat()[..];
+    let (told, _) = compared([EXAMPLE; 5], [OTHER; 5], 100, both);
+    let told = told.expect("a comparison of two examples with --example");
+    let read = format!(" The tree's examples/dashboard-update reads {tree}.");
+    assert!(told.contains(&stated(&read)), "{told}");
     let (one, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, &[]);
     let (with, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, word);
     assert_eq!(with, one, "the word over one digest");
-    let stated = format!("\nThe example's digest is {EXAMPLE} in both arms.\n");
+    let (one, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, example);
+    let stated = format!(
+        "\nThe example's digest is {EXAMPLE} in both arms, a directory of the caller's; the tree's \
+         examples/dashboard-update reads {tree}.\n"
+    );
     let one = one.expect("a comparison of one example");
     assert!(one.contains(&stated), "{one}");
     let two = |arm: &str| {
@@ -3905,12 +4114,100 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
         let refused = compared(turned, [EXAMPLE; 5], 100, more);
         assert_eq!(refused, (Err(two("head")), turns.to_vec()));
     }
+    for more in [example, both] {
+        let refused = compared([EXAMPLE; 5], turned, 100, more);
+        assert_eq!(refused, (Err(changed(2, 3)), handed[..3].to_vec()));
+        let refused = compared(turned, [EXAMPLE; 5], 100, more);
+        assert_eq!(refused, (Err(changed(1, 4)), handed.to_vec()));
+    }
     let dir = TempDir::new();
     let mut other = run_line(1.0, json!({})).expect("a line");
     other["example"] = json!(OTHER);
     let head = arm(&dir, "head", &[run_line(1.0, json!({})), Some(other)]);
     assert_eq!(reported(&head, &[]), Err(two("head")));
     assert_eq!(starts(&dir), [start("head"), start("head")]);
+    fs::remove_file(dir.path().join("calls")).expect("the calls");
+    assert_eq!(reported(&head, example), Err(changed(1, 2)));
+}
+
+/// The third line of a report on the tree's own example says that the digest is the tree's, in a
+/// report of one arm and in a comparison: with `--example` where the runs state the digest of the
+/// tree's example, and with none whatever digest they state, here a made one, since they copied that
+/// directory. Rejects a line that says "a directory of the caller's" wherever `--example` was given,
+/// and one that asks the digests where it was not.
+#[test]
+fn a_report_on_the_trees_example_says_so() {
+    let tree = &trees_digest()[..];
+    for (digest, example) in [(tree, &["--example", "copy"][..]), (EXAMPLE, &[])] {
+        let mut line = run_line(1.0, json!({})).expect("a line");
+        line["example"] = json!(digest);
+        let dir = TempDir::new();
+        let lines = vec![Some(line); 2];
+        let (head, base) = (arm(&dir, "head", &lines), arm(&dir, "base", &lines));
+        let base = base.to_str().expect("a path");
+        let compared = &["--base", "0abc", "--base-run", base][..];
+        for (arms, of) in [(&[][..], ""), (compared, " in both arms")] {
+            let report = reported(&head, &[&["--runs", "1"], arms, example].concat());
+            let stated = format!(
+                "The example's digest is {digest}{of}, the tree's examples/dashboard-update."
+            );
+            assert_eq!(report.expect("a report").lines().nth(2), Some(&stated[..]));
+        }
+    }
+}
+
+/// A comparison judges the worker's CPU time for each completion, whole and as its commands' part,
+/// only where each arm ran the shipped example, and the worker's own part always. By hand: the
+/// medians differ by 10, 8 and 2 ms, each more than a tenth of the base's, 4, 2.8 and 1.2, so a
+/// judged row reads `faster`. A caller's example, of one digest in both arms or of two under
+/// `--examples-differ`, leaves the first two `not judged`, also where the head's digest alone is the
+/// shipped one's. A caller's copy of the shipped example, whose digest is read here from a copy made
+/// as a run makes it, and the two trees' own examples, equal or not, leave all three judged. Rejects
+/// a comparison that judges the two rows over a caller's example, one that takes the word from a
+/// copy of the shipped example, one that takes it from the worker's own part as well, and one that
+/// reads the head's digest alone.
+#[test]
+fn a_comparison_judges_the_commands_cpu_time_over_the_shipped_example_alone() {
+    const CALLERS: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
+    let shipped = &trees_digest();
+    let compared = |head: &str, base: &str, more: &[&str]| {
+        let dir = TempDir::new();
+        let lines = |example: &str, [all, commands, own]: [u32; 3]| {
+            let mut line = run_line(
+                1.0,
+                json!({"worker_cpu_per_completion_ms": all,
+                       "worker_commands_cpu_per_completion_ms": commands,
+                       "worker_own_cpu_per_completion_ms": own}),
+            );
+            line.as_mut().expect("a line")["example"] = json!(example);
+            vec![line; 5]
+        };
+        let head = arm(&dir, "head", &lines(head, [30, 20, 10]));
+        let base = arm(&dir, "base", &lines(base, [40, 28, 12]));
+        let base = base.to_str().expect("a path");
+        let args = [more, &["--base", "0abc", "--base-run", base]].concat();
+        let report = reported(&head, &args).expect("a comparison");
+        ["worker_cpu_per", "worker_commands", "worker_own"].map(|name| row(&report, name).join(" "))
+    };
+    let judged = [
+        "worker_cpu_per_completion_ms 30 / 30 / 30 40 / 40 / 40 faster",
+        "worker_commands_cpu_per_completion_ms 20 / 20 / 20 28 / 28 / 28 faster",
+        "worker_own_cpu_per_completion_ms 10 / 10 / 10 12 / 12 / 12 faster",
+    ];
+    let callers = [
+        "worker_cpu_per_completion_ms 30 / 30 / 30 40 / 40 / 40 not judged",
+        "worker_commands_cpu_per_completion_ms 20 / 20 / 20 28 / 28 / 28 not judged",
+        "worker_own_cpu_per_completion_ms 10 / 10 / 10 12 / 12 / 12 faster",
+    ];
+    let example = &["--example", "copy"][..];
+    let word = &["--examples-differ"][..];
+    let both = &[example, word].concat()[..];
+    assert_eq!(compared(CALLERS, CALLERS, example), callers, "a caller's");
+    assert_eq!(compared(shipped, shipped, example), judged, "a copy");
+    assert_eq!(compared(CALLERS, EXAMPLE, both), callers, "two callers'");
+    assert_eq!(compared(shipped, CALLERS, both), callers, "one shipped");
+    assert_eq!(compared(shipped, shipped, &[]), judged, "one tree's");
+    assert_eq!(compared(shipped, CALLERS, word), judged, "two trees'");
 }
 
 /// A base arm's line under an earlier identifier, which has neither the example's digest nor the
@@ -4091,10 +4388,15 @@ struct Bench {
 }
 
 /// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
-/// its digit, finds the workload in it, and archives the directory `source` beside the script.
+/// its digit, finds the workload in it, archives the directory `source` beside the script, lists
+/// its files as the commit's paths, names a file that does not stand as the clone's attributes
+/// file, and reads past each setting that the script gives it.
 const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
     printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+    \"rev-parse --git-path\") echo \"$STAND_IN/attributes\" ;;\n\
     \"cat-file -e\") exit 0 ;;\n\
+    \"-c core.\"*) shift 2; exec \"$0\" \"$@\" ;;\n\
+    \"ls-tree -r\") cd \"$STAND_IN/source\" && find . ! -type d -printf '%P\\0' ;;\n\
     \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
 
 impl Bench {
@@ -4140,13 +4442,14 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
         (output.status.code(), errors, calls)
     }
 
-    /// The command that runs the script with `args`, as [`Bench::run`] does.
+    /// The command that runs the script with `args`, as [`Bench::run`] does: by its path from the
+    /// directory's top, a relative word, for which a shell's cd reads a CDPATH.
     fn command(&self, args: &[&str]) -> std::process::Command {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("timeout");
         bench.args(["30", "bash"]);
-        bench.arg(at.join("tree/bench.sh")).args(args);
+        bench.arg("tree/bench.sh").args(args);
         bench.env("TMPDIR", at.join("scratch"));
         bench.current_dir(at).env("STAND_IN", at);
         bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
@@ -4183,6 +4486,29 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "the stack was started: {calls}"
     );
     assert!(!at.join("cache/bench").exists(), "a tree was laid");
+}
+
+/// `./bench.sh` works in the directory that holds it, whatever CDPATH the caller's environment
+/// holds: called as `tree/bench.sh` with a CDPATH that names a directory in which another `tree`
+/// stands, it hands the workload to the `check.sh` beside itself. By hand: that stand-in writes
+/// its own name ahead of its words, and the other tree's writes `another directory's check.sh`.
+/// Rejects a script whose cd into its directory reads the caller's CDPATH: it enters the other
+/// tree and starts the `check.sh` that stands there.
+#[test]
+fn bench_sh_works_in_the_directory_that_holds_it_whatever_cdpath_the_caller_holds() {
+    let bench = Bench::new("");
+    let at = &bench.at;
+    fs::create_dir_all(at.join("elsewhere/tree")).expect("another directory named tree");
+    let other = "#!/bin/sh\necho \"another directory's check.sh $*\" >>\"$STAND_IN/calls\"\n";
+    stand_in(&at.join("elsewhere/tree"), "check.sh", other);
+    let elsewhere = at.join("elsewhere");
+    let set = [("CDPATH", elsewhere.as_path())];
+    let handed = "check.sh cargo bench --locked --bench workload -- --runs 1\n";
+    let (status, errors, calls) = bench.run_with(&["--runs", "1"], &set);
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(0), "", handed)
+    );
 }
 
 /// `./bench.sh --against` keeps under `bench/` of the cache directory the trees of 3 base arms,
@@ -4732,16 +5058,21 @@ fn bench_sh_ended_while_it_lays_a_tree_leaves_no_part_of_it() {
 
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
 /// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
-/// is asked for the commit with its replacement refs off, `tar` for its comparison in the C
+/// is asked for the commit with its replacement refs off and with no repository or work tree of
+/// the caller's variables named to it, `tar` for its comparison in the C
 /// locale, where the caller's environment names none, and a build directory of cargo's there
 /// takes no part of the build, which stands in the tree and goes with it. Rejects a script that
 /// hands `tar` the caller's options, under which the tree and the archive's names lack the file
-/// alike, one that archives a commit's replacement under the commit's name, one that reads
+/// alike, one that archives a commit's replacement under the commit's name, one that resolves the
+/// revision in the repository that the caller's `GIT_DIR` names, whose commit of that name would
+/// be laid and built as the base arm, one that reads
 /// `tar`'s words in the caller's locale, and one that pins the target directory alone.
 #[test]
 fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     let off = "\"archive \"*) [ \"$GIT_NO_REPLACE_OBJECTS\" = 1 ] || exit 3; tar";
-    let bench = Bench::new(&ARCHIVING.replace("\"archive \"*) tar", off));
+    let own = "\"rev-parse --verify\") [ -z \"${GIT_DIR+set}${GIT_WORK_TREE+set}\" ] || exit 3; ";
+    let git = ARCHIVING.replace("\"archive \"*) tar", off);
+    let bench = Bench::new(&git.replace("\"rev-parse --verify\") ", own));
     let at = &bench.at;
     let asked = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*)\n\
                  case ${LC_ALL:-} in C | POSIX) ;; *) exit 3 ;; esac ;;\nesac\n\
@@ -4752,10 +5083,13 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
         fs::write(at.join("source").join(file), "").expect("a file of the tree");
     }
     let elsewhere = at.join("elsewhere");
+    let other = at.join("other");
     let set = [
         ("TAR_OPTIONS", Path::new("--exclude=build.rs")),
         ("CARGO_BUILD_BUILD_DIR", elsewhere.as_path()),
         ("LC_ALL", Path::new("")),
+        ("GIT_DIR", other.as_path()),
+        ("GIT_WORK_TREE", other.as_path()),
     ];
     let (status, errors, _) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
     assert_eq!((status, errors.as_str()), (Some(0), ""));
@@ -4763,6 +5097,141 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     assert!(tree.join("build.rs").exists(), "the tree lacks a file");
     assert!(tree.join("target/units").exists(), "the build's units");
     assert!(!elsewhere.exists(), "the build left the tree");
+}
+
+/// `./bench.sh --against` lays its commit's whole tree, whatever the caller's git configuration and
+/// its `GIT_DIR` ask for, and lays no tree that lacks a path of its commit. The script's directory
+/// is a repository of the host's git, in the stand-in's place. Its first commit, the base, holds
+/// `benches/workload`, `build.rs`, a file whose name is `build.rs`, a line feed and `build.rs`,
+/// and one under `benches` whose name begins with a line feed,
+/// of one line each, and its head holds one path more. The caller's configuration, the file
+/// `.gitconfig` of its home, names an attributes file of the one line `build.rs export-ignore`
+/// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository of two commits,
+/// each with a workload. By hand: the tree under the base's id holds `build.rs` with its line
+/// feed, and `check.sh` is handed that id. Then, with an empty cache, the clone's own attributes
+/// file names the path of two lines. By hand: the script ends at 1 on the line that names that
+/// file, ahead of the archive, hands nothing on and lays no tree. Then that file is a commit's
+/// own `.gitattributes`, with a head behind it, and leaves the path out. By hand: the script
+/// ends at 1 by that path, its line
+/// feed written `?`, builds nothing, hands nothing on and leaves no tree under that commit's id.
+/// Rejects a script whose `git archive` reads the caller's attributes file or converts line ends,
+/// one that archives under the clone's own attributes file,
+/// one that reads the revision in the caller's repository or lists another commit's paths, and
+/// one that lays a tree which lacks a path, also where it reads the paths by lines, in which each
+/// line of the path left out is another path's name.
+#[test]
+fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
+    let bench = Bench::new("");
+    let (at, tree, other) = (&bench.at, bench.at.join("tree"), bench.at.join("other"));
+    fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
+    for name in ["tree/benches", "other/benches"] {
+        fs::create_dir_all(at.join(name)).expect("a directory of a commit");
+        fs::write(at.join(name).join("workload"), "a line\n").expect("a workload");
+    }
+    for name in ["build.rs", "build.rs\nbuild.rs", "benches/\nfed"] {
+        fs::write(tree.join(name), "a line\n").expect("a file of a commit");
+    }
+    fs::write(at.join("attributes"), "build.rs export-ignore\n").expect("the attributes file");
+    let git = |dir: &Path, words: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        // No variable of a git around the run, as around a hook, names another repository.
+        let git = git.current_dir(dir).env_clear().env("HOME", at);
+        let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
+        let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
+        let output = git.args(words).output().expect("git runs");
+        assert!(output.status.success(), "git {words:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    for dir in [&other, &tree] {
+        git(dir, &["init", "--quiet"]);
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "--quiet", "-m", "a base"]);
+        fs::write(dir.join("later"), "").expect("a path of the head alone");
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "--quiet", "-m", "a head"]);
+    }
+    let text = |name: &str| at.join(name).to_str().expect("a path of text").to_owned();
+    let (file, named, xdg) = (text(".gitconfig"), text("attributes"), at.join("xdg"));
+    let set_to = |key: &str, value: &str| git(&tree, &["config", "--file", &file, key, value]);
+    set_to("core.attributesFile", &named);
+    set_to("core.autocrlf", "true");
+    let (commit, theirs) = (git(&tree, &["rev-parse", "HEAD^1"]), other.join(".git"));
+    // The caller's home and configuration directory, for a git of any age, and its global file.
+    let set = [
+        ("HOME", at.as_path()),
+        ("XDG_CONFIG_HOME", xdg.as_path()),
+        ("GIT_CONFIG_GLOBAL", Path::new(&file)),
+        ("GIT_DIR", theirs.as_path()),
+    ];
+    let against = || bench.run_with(&["--against", "HEAD^1", "--runs", "1"], &set);
+    let (status, errors, calls) = against();
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let laid = at.join("cache/bench").join(&commit);
+    let held = fs::read_to_string(laid.join("build.rs")).ok();
+    assert_eq!(held.as_deref(), Some("a line\n"), "the tree's file");
+    assert!(calls.contains(&format!(" --base {commit} ")), "{calls}");
+    fs::remove_dir_all(at.join("cache")).expect("the cache goes");
+    fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
+    let own = "\"build.rs\\nbuild.rs\" export-ignore\n";
+    fs::write(tree.join(".git/info/attributes"), own).expect("the clone's attributes file");
+    let (status, errors, calls) = against();
+    let named = "bench.sh: the clone's attributes file .git/info/attributes holds lines that git \
+                 archive obeys, or is no plain file; no tree is laid under it\n";
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(1), named, "")
+    );
+    assert!(!laid.exists(), "a tree stands under the commit's name");
+    fs::rename(
+        tree.join(".git/info/attributes"),
+        tree.join(".gitattributes"),
+    )
+    .expect("moved");
+    for message in ["its own attributes", "a head"] {
+        git(&tree, &["add", "--all"]);
+        git(
+            &tree,
+            &["commit", "--quiet", "--allow-empty", "-m", message],
+        );
+    }
+    let commit = git(&tree, &["rev-parse", "HEAD^1"]);
+    let (status, errors, calls) = against();
+    let path = "is not the commit's at the path build.rs?build.rs";
+    let refusal = format!("bench.sh: the tree of {commit} {path}\n");
+    assert_eq!((status, errors, calls.as_str()), (Some(1), refusal, ""));
+    let laid = at.join("cache/bench").join(&commit);
+    assert!(!laid.exists(), "a tree stands under the commit's name");
+}
+
+/// `./bench.sh --against` refuses a clone whose attributes file is a symbolic link, whatever it
+/// leads to: to no file, where git reads what comes to stand at its target, and to an empty plain
+/// file. By hand: each ends at 1 on the line of a file that is no plain file, asks git for no
+/// archive and lays no tree. Rejects a script that asks of the link's target whether it stands
+/// and whether it holds a byte.
+#[test]
+fn bench_sh_refuses_a_clone_whose_attributes_file_is_a_link() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    std::os::unix::fs::symlink("empty", at.join("attributes")).expect("a link to no file");
+    let refusal = format!(
+        "bench.sh: the clone's attributes file {}/attributes holds lines that git archive obeys, \
+         or is no plain file; no tree is laid under it\n",
+        at.display()
+    );
+    for target in ["no file", "an empty plain file"] {
+        let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+        assert_eq!(
+            (status, errors.as_str()),
+            (Some(1), refusal.as_str()),
+            "{target}"
+        );
+        let laid = calls.contains(" archive ") || at.join("cache/bench").exists();
+        assert!(!laid, "a link to {target}: {calls}");
+        fs::write(at.join("empty"), "").expect("the link's target");
+    }
 }
 
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
@@ -4801,6 +5270,31 @@ fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name(
     assert!(calls.contains("\ncargo bench"), "no build: {calls}");
     assert_eq!(names("cache/bench"), [commit.as_str()]);
     assert!(names("scratch").is_empty(), "the comparison left a file");
+}
+
+/// `./bench.sh --against` holds what stands at the commit's name behind a failed move to the
+/// commit's paths, as it holds its own part ahead of the move: a stand-in of `mv` leaves there the
+/// marked tree less its `build.rs`, takes that path out of the archive, as a commit's own
+/// attributes leave one out of an archive, and fails. By hand: the command ends at 1 on the line
+/// of that path and builds nothing. Rejects a script that takes the tree of another run by its
+/// comparison with the archive alone, which lacks the path as the tree does.
+#[test]
+fn bench_sh_takes_no_tree_at_the_name_that_lacks_a_path_of_its_commit() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for file in ["Cargo.toml", "build.rs"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let beside = "#!/bin/sh\nPATH=${PATH#*:}\ncase $4 in */.gone.*) exec mv \"$@\" ;; esac\n\
+                  cp -a -- \"$3\" \"$4\" && rm -- \"$4/build.rs\" &&\n\
+                  tar --delete -f \"$TMPDIR\"/tmp.* ./build.rs\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", beside);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let path = "is not the commit's at the path build.rs";
+    let refusal = format!("bench.sh: the tree of {commit} {path}\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(!calls.contains("cargo"), "the tree was built: {calls}");
 }
 
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
@@ -4986,9 +5480,11 @@ fn the_definitions_name_each_row_of_a_report() {
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
 /// constant the program takes its default from, behind the colon; and the definitions' sentences
 /// state the shipped request's two deadlines, the lead of `load`'s readings, the most that the
-/// idle window's readings start late, how often the watch reads the clocks and the owner looks, and
-/// the workload's identifier a second time. Rejects a constant or a shipped deadline changed alone,
-/// and an identifier changed in one of its two places.
+/// idle window's readings start late, how often the watch reads the clocks and the owner looks,
+/// the workload's identifier a second time, the name and the content of the file that the harness
+/// lays as an update's target, and the two commands that the worker starts the example's scripts
+/// by. Rejects a constant, a shipped deadline or a command changed alone, and an identifier changed
+/// in one of its two places.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
     let path = common::tree().join("docs/PERFORMANCE.md");
@@ -4997,6 +5493,14 @@ fn the_definitions_state_the_programs_defaults() {
     let (duty, deadline) = (shipped.duty_deadline_seconds(), shipped.deadline_seconds());
     let (lead, look) = (drive::LEAD.as_millis(), drive::CLOCK_LOOK.as_millis());
     let poll = drive::POLL.as_millis();
+    let worker = drive::worker_command(Path::new("worker"), Path::new("work"), "a-run");
+    let args: Vec<&str> = worker.get_args().filter_map(|arg| arg.to_str()).collect();
+    let ["worker", "--apply", apply, "--verify", verify] = args[..] else {
+        panic!("the worker's words are {args:?}");
+    };
+    // The definitions write the laid file's one line without the line feed that ends it.
+    let (file, laid) = (drive::TARGET_FILE, drive::TARGET_TEXT.strip_suffix('\n'));
+    let laid = laid.expect("a line feed ends the laid file");
     let words = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         format!("(the shipped request's {duty} and {deadline} seconds)"),
@@ -5005,6 +5509,8 @@ fn the_definitions_state_the_programs_defaults() {
         format!("against the monotonic clock every {look} ms"),
         format!("with no wait for its next look each {poll} ms"),
         format!("The workload's identifier is `{}`.", rules::WORKLOAD),
+        format!("with one file, `{file}`, whose content is the one line `{laid}`;"),
+        format!("starts the example's applier and verifier as `{apply}` and `{verify}`:"),
     ] {
         assert!(words.contains(&sentence), "no sentence states {sentence}");
     }
@@ -5581,12 +6087,15 @@ fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
 
 /// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
 /// on every host. Rejects a reading that takes every list as naming none, one that takes a sibling
-/// whose name starts with the directory's as below it, and one that compares the path unescaped.
+/// whose name starts with the directory's as below it, one that compares the path unescaped, one
+/// that takes a list with no line, or with a line whose mount point is missing or empty, as naming
+/// none, under which the drop removes a directory whose mounts it did not read, and one that looks
+/// below the root for a name of two slashes.
 #[test]
 fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
     for (dir, list, named) in common::mount_lists("/run/work") {
         let read = drive::names_a_mount(Path::new(&dir), &list);
-        assert_eq!(read, named, "{dir} in\n{list}");
+        assert_eq!(read.ok(), named, "{dir} in\n{list:?}");
     }
 }
 
@@ -5777,7 +6286,7 @@ async fn another_update(namespace: &str) -> String {
     let started = workflow::start(&client, request).await;
     started.expect("the other update starts");
     stands(other.join("assignments").join(&name).join("other.md")).await;
-    let answered = workflow::answer(&client, "other", name, None).await;
+    let answered = workflow::answer(&client, "other", name, None, workflow::token()).await;
     answered.expect("the other update's answer goes");
     let pid = fs::read_to_string(stands(other.join("pid")).await);
     pid.expect("the applier's id").trim().to_owned()

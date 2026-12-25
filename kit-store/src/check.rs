@@ -177,6 +177,9 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         let tree = dir.join(format!("tree-{n}"));
         files::directory(&tree.join("bin"))?;
         script(&tree.join("bin/tool"), text)?;
+        // The path gives this test's tree a distinct digest.
+        let mark = dir.to_string_lossy();
+        files::write(&tree.join("mark"), mark.as_bytes(), 0o644)?;
         let wanted = Shipment {
             kit: "tool",
             contract: "v1",

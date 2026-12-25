@@ -32,10 +32,11 @@ pub const GREATEST: u64 = 1 << 62;
 /// The time ahead of a head's end at which the fleet warns.
 const SOON: Duration = Duration::from_secs(12 * 3600);
 
-/// A field that this build does not know can narrow what a host may take, so it refuses such a head. A later field
-/// is left out where it says nothing, and an earlier build then reads the head as before.
+/// `FORM` is the greatest head form for which this build reads all kit rows.
+pub const FORM: u64 = 1;
+
+/// When `needs` exceeds `FORM`, `parsed` retains only kit rows keyed by `SELF` and sets `unknown` to `Some("needs")`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Head {
     pub serial: u64,
     pub at: String,
@@ -44,6 +45,47 @@ pub struct Head {
     pub kits: BTreeMap<String, Row>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<Frozen>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub needs: u64,
+    #[serde(skip)]
+    unknown: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+fn parsed(mut value: Value) -> Res<Head> {
+    let needs = value.get("needs").and_then(Value::as_u64).unwrap_or(0);
+    let kits = value.get_mut("kits").and_then(Value::as_object_mut);
+    if let Some(kits) = kits.filter(|_| needs > FORM) {
+        kits.retain(|kit, _| kit == SELF);
+    }
+    let mut head: Head = serde_json::from_value(value.clone()).at("the channel's head")?;
+    head.unknown = match needs > FORM {
+        true => Some("needs".into()),
+        false => lost(&value, &serde_json::to_value(&head).at("head")?),
+    };
+    Ok(head)
+}
+
+/// `lost` follows matching object keys recursively and returns the name of the first non-null field missing from `read`.
+fn lost(given: &Value, read: &Value) -> Option<String> {
+    let mut fields = given.as_object()?.iter();
+    fields.find_map(|(name, value)| match read.get(name) {
+        Some(read) => lost(value, read),
+        None => (!value.is_null()).then(|| name.clone()),
+    })
+}
+
+fn known(head: Option<Head>) -> Res<Option<Head>> {
+    match head.as_ref().and_then(|head| head.unknown.as_ref()) {
+        Some(field) => Err(format!(
+            "a later build of this program signed the channel's head, and this one does not know its field `{field}`. \
+             Use the later one"
+        )),
+        None => Ok(head),
+    }
 }
 
 impl Head {
@@ -70,7 +112,6 @@ impl Head {
 
 /// The kits of which no host takes anything that it does not run already.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Frozen {
     pub kits: BTreeSet<String>,
     pub at: String,
@@ -93,7 +134,6 @@ impl Frozen {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Named {
     pub generation: u64,
     pub digest: String,
@@ -109,7 +149,6 @@ impl Named {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Row {
     /// The last release that passed its last stage. A new kit has none.
     pub stands: Option<Named>,
@@ -121,7 +160,6 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Staged {
     pub release: Named,
     /// The hosts of every stage so far.
@@ -135,13 +173,36 @@ pub struct Staged {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Back {
     /// The release that stands, under a number above the stopped one.
     pub generation: u64,
     pub of: u64,
     pub at: String,
     pub why: String,
+}
+
+/// The releases that the last stop keeps back: each one above `above`, up to `of`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Stopped {
+    above: u64,
+    of: u64,
+    at: String,
+    why: String,
+}
+
+impl Stopped {
+    pub fn covers(&self, release: u64) -> bool {
+        self.above < release && release <= self.of
+    }
+
+    fn sentence(&self, has: u64) -> String {
+        let Stopped { of, at, why, .. } = self;
+        let earlier = match self.covers(has) && has < *of {
+            true => format!("Release {has} gave way to release {of}. "),
+            false => String::new(),
+        };
+        format!("{earlier}Release {of} was stopped at {at}: {why}")
+    }
 }
 
 /// What a host takes now. BACK is the stopped release that it leaves.
@@ -215,16 +276,20 @@ impl Row {
         })
     }
 
+    pub fn stopped(&self) -> Option<Stopped> {
+        self.back.as_ref().map(|back| Stopped {
+            above: self.stands_at(),
+            of: back.of,
+            at: back.at.clone(),
+            why: back.why.clone(),
+        })
+    }
+
     /// Why a host with release HAS has another one than the head names for every host.
     pub fn sentence(&self, has: u64) -> Option<String> {
-        let back = self.back.as_ref()?;
-        let known = (back.of..=back.generation).contains(&has);
-        known.then(|| {
-            format!(
-                "Release {} was stopped at {}: {}",
-                back.of, back.at, back.why
-            )
-        })
+        let (back, stopped) = (self.back.as_ref()?, self.stopped()?);
+        let known = stopped.covers(has) || (back.of..=back.generation).contains(&has);
+        known.then(|| stopped.sentence(has))
     }
 }
 
@@ -234,20 +299,38 @@ pub struct Force {
     pub head: Res<Option<Head>>,
     /// The freeze of the last valid head. It holds where no head reads now, so nobody lifts it by removing one.
     pub frozen: Option<Frozen>,
+    /// The form that the last valid head needs.
+    needs: u64,
 }
 
 impl Force {
     pub fn of(top: &Top, config: &Config) -> Force {
-        let mut verified = None;
-        let head = of(top, config, &mut verified);
+        let (mut verified, mut needs) = (None, None);
+        let head = of(top, config, &mut verified, &mut needs);
         Force {
             head,
             frozen: verified.or_else(|| frozen(top)),
+            needs: needs.unwrap_or_else(|| needed(top)),
         }
+    }
+
+    /// Whether the last valid head is for a later build, which alone reads its row of KIT.
+    pub fn hides(&self, kit: &str) -> bool {
+        self.needs > FORM && kit != SELF
+    }
+
+    /// Whether this host takes and lays nothing new of KIT.
+    pub fn holds(&self, kit: &str) -> bool {
+        self.hides(kit) || (self.frozen.as_ref()).is_some_and(|frozen| frozen.covers(kit))
     }
 }
 
-fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<Head>> {
+fn of(
+    top: &Top,
+    config: &Config,
+    verified: &mut Option<Frozen>,
+    needs: &mut Option<u64>,
+) -> Res<Option<Head>> {
     let least = seen(top, config)?;
     let Some((head, _)) = read(&config.channel, &top.scratch())? else {
         return match least {
@@ -269,8 +352,13 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
             head.serial, head.expires
         ));
     }
-    // `verified` holds the freeze for this pass even if a save below fails.
+    // `verified` and `needs` hold for this pass even if a save below fails.
     verified.clone_from(&head.frozen);
+    *needs = Some(head.needs);
+    let last = (head.needs > FORM).then_some(head.needs);
+    if last.is_some() && files::optional(&needs_at(top)) != Ok(last) {
+        files::save(&needs_at(top), &head.needs)?;
+    }
     let held = head.frozen.clone().map(|frozen| Held {
         serial: head.serial,
         frozen,
@@ -284,6 +372,9 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
     if held.is_none() {
         files::remove(&frozen_at(top))?;
     }
+    if last.is_none() {
+        files::remove(&needs_at(top))?;
+    }
     Ok(Some(head))
 }
 
@@ -292,6 +383,15 @@ fn of(top: &Top, config: &Config, verified: &mut Option<Frozen>) -> Res<Option<H
 struct Held {
     serial: u64,
     frozen: Frozen,
+}
+
+fn needs_at(top: &Top) -> PathBuf {
+    top.at("joins").join("needs")
+}
+
+// A file that does not read counts as the word of a later build.
+fn needed(top: &Top) -> u64 {
+    files::optional(&needs_at(top)).map_or(u64::MAX, Option::unwrap_or_default)
 }
 
 fn frozen_at(top: &Top) -> PathBuf {
@@ -334,12 +434,12 @@ pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
 /// The outer result reports retrieval errors. When the inner result is `Err`, `over` still uses the accompanying version
 /// for `When::Still`.
 fn shown(channel: &Channel, scratch: &Path) -> Res<Option<(Res<Head>, String)>> {
-    let seen = channel.seen::<Head>(HEAD, "the channel's head", scratch)?;
+    let seen = channel.seen::<Value>(HEAD, "the channel's head", scratch)?;
     let of_this = |head: Head| match head.source == channel.source {
         true => Ok(head),
         false => Err(format!("the channel's head was signed for {}", head.source)),
     };
-    Ok(seen.map(|(head, version)| (head.and_then(of_this), version)))
+    Ok(seen.map(|(head, version)| (head.and_then(parsed).and_then(of_this), version)))
 }
 
 fn over(shown: &Option<(Res<Head>, String)>) -> When {
@@ -363,11 +463,12 @@ fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
 /// The last head that the publisher signed for CHANNEL.
 fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
     let [own, shared] = copies_at(channel, key)?;
-    let head: Option<Head> = files::optional(&own)?;
+    let read = |file| files::optional::<Value>(file)?.map(parsed).transpose();
+    let head: Option<Head> = read(&own)?;
     if let Some(head) = head.as_ref().filter(|head| head.source != channel.source) {
         return Err(format!("{}: it is of {}", own.display(), head.source));
     }
-    let shared = match files::optional::<Head>(&shared) {
+    let shared = match read(&shared) {
         Err(why) if head.is_none() => return Err(why),
         shared => shared.ok().flatten(),
     };
@@ -389,7 +490,7 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
         shown => shown.and_then(|(head, _)| head.ok()),
     };
     let head = own.into_iter().chain(shown).max_by_key(|head| head.serial);
-    Ok((head, when))
+    Ok((known(head)?, when))
 }
 
 /// The head that goes over from the first of KEYS to the second, with the greatest serial that anyone has seen. LEAST is
@@ -434,7 +535,8 @@ pub fn handed(
             newest(&[by_new, shown.filter(|_| changed)]).or(by_old)
         }
     };
-    Ok((head.map(|head| Head { serial, ..head }), over))
+    let head = known(head)?.map(|head| Head { serial, ..head });
+    Ok((head, over))
 }
 
 /// A call can save the publisher's copy of `head` and end before the channel shows it.
@@ -928,7 +1030,7 @@ fn freeze_one(
     // updated head with `head.serial` incremented.
     let (head, over) = match shown(channel, scratch) {
         Ok(_) => current(channel, key, scratch).map(|(head, over)| (head, Ok(over)))?,
-        Err(why) => match saved(channel, key)? {
+        Err(why) => match saved(channel, key).and_then(known)? {
             None => return Err(why),
             head => (head, Err(why)),
         },
@@ -1086,6 +1188,9 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             line += &format!(". LATE: `advance` has not run for {} hours", hours(old));
         }
         said.push(line);
+        if let Err(why) = known(Some(head.clone())) {
+            said.push(format!("  {why}"));
+        }
         if let Some(frozen) = &head.frozen {
             let sentence = frozen.sentence().replacen("frozen", "FROZEN", 1);
             said.push(format!("  {sentence}"));

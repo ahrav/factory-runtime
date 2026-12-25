@@ -178,7 +178,7 @@ const COUNTS: [&str; 4] = ["started", "completed", "failed", "timed_out"];
 
 /// Every count and figure a run's line can hold, in the report's order, each with the side a
 /// comparison judges the worse; the counts and the groups' CPU time over the arrivals are
-/// printed and judged by none.
+/// printed and judged by none, and those of [`HELD_TO_SHIPPED`] by none over a caller's example.
 pub fn names() -> Vec<(String, Option<Worse>)> {
     let counts = COUNTS.into_iter().chain(["open_at_kill"]);
     let mut names: Vec<(String, Option<Worse>)> =
@@ -360,6 +360,14 @@ pub fn judge_runs(head: &[Option<f64>], base: &[Option<f64>], worse: Worse) -> R
         _ => Reading::Inconclusive,
     }
 }
+
+/// The figures that a comparison judges only where each arm ran the shipped example. The kernel puts
+/// the time of a child whose parent ignores the signal of its end into no record, so both read low
+/// over a caller's applier or verifier that starts its programs so; the shipped scripts start none so.
+pub const HELD_TO_SHIPPED: [&str; 2] = [
+    "worker_cpu_per_completion_ms",
+    "worker_commands_cpu_per_completion_ms",
+];
 
 /// The figures that read `inconclusive` where [`open_differs`]: a latest result among more
 /// updates open at the kill comes later by a recovery no slower.
