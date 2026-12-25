@@ -94,7 +94,7 @@ mod allocation;
 mod deployment;
 mod room;
 
-pub use activities::Activities;
+pub use activities::{refused_at_target, Activities};
 pub use allocation::{
     read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
     ALLOCATION_QUEUE,

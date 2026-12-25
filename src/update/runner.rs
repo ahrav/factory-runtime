@@ -19,8 +19,8 @@ use rustix::fs::{statx, AtFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 
-use super::durable::{sync, sync_upward, Durable, Walked};
-use super::format::shown;
+use super::durable::{deepest_standing, sync, sync_upward, Durable, Walked};
+use super::format::{named, shown};
 use super::usable;
 use crate::lines::working_directory;
 
@@ -54,7 +54,9 @@ pub enum RunError {
     /// instruction, creating the output file, or a sync that `run_numbered` makes ahead of
     /// the start; and as `PermissionDenied` where a handed mode
     /// lacks an owner bit the runner needs, behind the check of the command's words and the
-    /// making of `dir`'s absolute path, ahead of the first directory, file and process.
+    /// making of `dir`'s absolute path, ahead of the first directory, file and process. The
+    /// error names the path that the step met: the directory of a creation, the first that could
+    /// not be made where that one lies above `dir`, or the file of a creation or a write.
     /// Each comes ahead of the start, so no command
     /// started, and the runner removed the files it had made and the attempt's directory where it
     /// had made one and nothing else stands in it: an entry that stood at the instruction's or the
@@ -68,8 +70,9 @@ pub enum RunError {
     /// own first lines.
     Unavailable(io::Error),
     /// The command cannot start: it holds no word, or its start failed for another reason, as
-    /// a program that does not stand or may not be run. Where the attempt's output log stands, it
-    /// holds, behind the runner's own first lines, one line with the program and the reason.
+    /// a program that does not stand or may not be run. The error of such a start names the program
+    /// and the attempt's output log, by [`unstartable`]. Where that log stands, it holds, behind the
+    /// runner's own first lines, one line with the program and the reason.
     Unstartable(io::Error),
     /// The command started and the runner lost it: its look at the command's end failed, the
     /// limit's timer did not start, the host refused its signal at the limit or at the output's
@@ -143,7 +146,7 @@ impl fmt::Display for RunError {
                     "the process did not start for want of a resource: {error}"
                 )
             }
-            RunError::Unstartable(error) => write!(f, "the process cannot start: {error}"),
+            RunError::Unstartable(error) => write!(f, "{error}"),
             RunError::Lost(error) => write!(f, "the runner lost the started process: {error}"),
             RunError::Failed(failure) => {
                 write!(f, "{failure}")?;
@@ -155,7 +158,8 @@ impl fmt::Display for RunError {
             RunError::Stopped { limit } => {
                 write!(
                     f,
-                    "the process ran past its limit of {limit:?} and was stopped"
+                    "the process ran past its limit of {:.1} seconds and was stopped",
+                    limit.as_secs_f64()
                 )
             }
             RunError::Overran { bound } => {
@@ -171,6 +175,13 @@ impl fmt::Display for RunError {
 /// `Display` prints the inner error, so `source` gives none: a reporter that walks the chain
 /// prints each message once.
 impl std::error::Error for RunError {}
+
+/// The clause that says a start of `program` failed with `error`, `log` being its attempt's
+/// output log.
+pub fn unstartable(program: &OsStr, log: &Path, error: &io::Error) -> String {
+    let (program, log) = (Path::new(program).display(), log.display());
+    format!("the program {program} cannot start: {error}; its output stands in {log}")
+}
 
 /// Runs `command`, a list of words with no shell, on `instruction`. The runner creates `dir`
 /// where it is missing and, under it, the attempt directory `attempt-<n>`, with `n` one past
@@ -288,14 +299,14 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
     let (program, words) = command.split_first().ok_or_else(|| {
         RunError::Unstartable(io::Error::new(
             ErrorKind::InvalidInput,
-            "the command holds no word",
+            "the process cannot start: the command holds no word",
         ))
     })?;
-    let dir = std::path::absolute(dir).map_err(RunError::Io)?;
+    let dir = std::path::absolute(dir).map_err(|error| RunError::Io(named(dir, error)))?;
     let checked = usable(&dir, dirs, 0o700).and_then(|()| usable(&dir, files, 0o400));
     checked.map_err(|e| RunError::Io(io::Error::new(ErrorKind::PermissionDenied, e)))?;
     let made = DirBuilder::new().mode(dirs).recursive(true).create(&dir);
-    made.map_err(RunError::Io)?;
+    made.map_err(|error| RunError::Io(unmade_directory(&dir, error)))?;
     let (n, attempt) = create_attempt(&dir, dirs).map_err(RunError::Io)?;
     let stood = stands.replace(n);
     let instruction_path = attempt.join(INSTRUCTION);
@@ -314,14 +325,18 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
         unmade(made);
         RunError::Io(error)
     };
+    let (at_instruction, at_output) = (
+        |error| named(&instruction_path, error),
+        |error| named(&output_path, error),
+    );
     let mut new = File::options();
     new.write(true).create_new(true).mode(files);
     let mut written = new
         .open(&instruction_path)
-        .map_err(|error| refused(&[], error))?;
+        .map_err(|error| refused(&[], at_instruction(error)))?;
     written
         .write_all(instruction.as_bytes())
-        .map_err(|error| refused(&[INSTRUCTION], error))?;
+        .map_err(|error| refused(&[INSTRUCTION], at_instruction(error)))?;
     if synced {
         let content = Durable::File {
             path: &instruction_path,
@@ -336,18 +351,18 @@ pub(crate) fn run_numbered<S: AsRef<OsStr>>(
         .create_new(true)
         .mode(files)
         .open(&output_path)
-        .map_err(|error| refused(&[INSTRUCTION], error))?;
+        .map_err(|error| refused(&[INSTRUCTION], at_output(error)))?;
     let mut own = own_line();
     output
         .write_all(own.as_bytes())
-        .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
+        .map_err(|error| refused(&[INSTRUCTION, OUTPUT], at_output(error)))?;
     if synced {
         let walked = sync_upward(&attempt)
             .map_err(|error| refused(&[INSTRUCTION, OUTPUT], io::Error::other(error)))?;
         let line = walk_line(&walked);
         output
             .write_all(line.as_bytes())
-            .map_err(|error| refused(&[INSTRUCTION, OUTPUT], error))?;
+            .map_err(|error| refused(&[INSTRUCTION, OUTPUT], at_output(error)))?;
         own += &line;
     }
     let spawned = output.try_clone().and_then(|stdout| {
@@ -436,12 +451,13 @@ fn unstarted(output: File, path: &Path, program: &OsStr, error: io::Error) -> Ru
     if wants && fs::remove_file(path).is_ok() {
         return RunError::Unavailable(error);
     }
-    let named = Path::new(program).display();
-    let _ = writeln!(&output, "the runner did not start {named}: {error}");
+    let shown = Path::new(program).display();
+    let _ = writeln!(&output, "the runner did not start {shown}: {error}");
     if wants {
         return RunError::Unavailable(error);
     }
-    RunError::Unstartable(error)
+    let told = unstartable(program, path, &error);
+    RunError::Unstartable(io::Error::new(error.kind(), told))
 }
 
 /// Why the timer of a run stopped its command.
@@ -549,18 +565,28 @@ fn unmake(attempt: &Path, made: &[&str]) -> bool {
     fs::remove_dir(attempt).is_ok()
 }
 
-/// Makes the next attempt's directory in `dir`, and returns its number with its path.
+/// The error of a refused creation of `dir` and the directories above it, with the path of the one
+/// that could not be made: the first on the way to `dir` that stands as no directory.
+fn unmade_directory(dir: &Path, error: io::Error) -> io::Error {
+    let stood = deepest_standing(dir);
+    let unmade = dir.ancestors().take_while(|at| *at != stood).last();
+    named(unmade.unwrap_or(dir), error)
+}
+
+/// Makes the next attempt's directory in `dir`, and returns its number with its path. An error
+/// names the directory that it met.
 fn create_attempt(dir: &Path, mode: u32) -> io::Result<(u64, PathBuf)> {
-    let mut n = highest_attempt(dir)?;
+    let mut n = highest_attempt(dir).map_err(|error| named(dir, error))?;
     loop {
         n = n.checked_add(1).ok_or_else(|| {
-            io::Error::other("no attempt number stands past the highest in the directory")
+            let full = "no attempt number stands past the highest in the directory";
+            named(dir, io::Error::other(full))
         })?;
         let attempt = dir.join(format!("{ATTEMPT}{n}"));
         match DirBuilder::new().mode(mode).create(&attempt) {
             Ok(()) => return Ok((n, attempt)),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(named(&attempt, error)),
         }
     }
 }

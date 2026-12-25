@@ -435,8 +435,9 @@ What an applier or a verifier prints stays in `output.log` in its attempt's dire
 `runs/<id>/apply/attempt-<n>` or `runs/<id>/verify/attempt-<n>` beside the result, behind the runner's
 own lines, two of an applier's and one of a verifier's. Where a
 command does not end at status 0 or writes no evidence, its stage's failure in the engine's history
-and the worker's line on its standard error hold the command's end and that file's path, and no
-line of the output ("Operating a worker").
+and the worker's line on its standard error hold the command's end, that file's path and, where the
+command wrote evidence that reads, the evidence file's, and no line of the output ("Operating a
+worker").
 The log has a bound: while a script runs, the worker reads the log's length every 100
 milliseconds, and above 16,777,216 bytes, both working values, it sends SIGKILL to the script's
 group as at its limit. A script can write past the bound until the next look. The look asks the
@@ -1518,6 +1519,17 @@ the new version fences and what a result says.
    `output.log` holds what the script printed behind one line with the worker's process id and
    working directory and, for `install` and `apply`, one that says up to which directory the
    worker synced ahead of the script ("What a killed process and a loss of power leave").
+   A refusal at the target is written as such, `apply at attempt <n> was refused at the target: <why>`,
+   and a read that did not pass and states the change absent as `verify at attempt <n> found the
+   change absent: <why>`. `<why>` names the `output.log`, the evidence file where the script wrote one
+   that reads, a program that cannot start, and a path that the system refused.
+   The line's number is not the `number` of the action in `record`, which counts installs,
+   applications and reads in one row. An action's `evidence` there, where it has one, is a file in
+   its attempt's directory; where it has none, the line's number names the directory.
+   A version's install that did not pass fails the update at the stage then open, `assignment` ahead
+   of any application, at the request's deadline, unless a further version comes first; a duty that
+   `resume` started ends with no result where no install of its version returned ("The resume
+   of a checkpoint").
    `record` shows each action's outcome and the reason of each refused answer that
    it lists, the last 3 of each group ("The record"). Part 6
    of the contract names the attempts that write no line and the lines that are lost: read `record`
