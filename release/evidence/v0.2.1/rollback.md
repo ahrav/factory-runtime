@@ -47,8 +47,9 @@ name, the request's line once in the target, and no failed and no timed-out work
 workflow task was completed by the worker of its side of the stop.
 
 `docs/REPLAY-BREAKS.md` declares no break between the two releases. The two builds differ in `src/`:
-in the polls of the worker of the activities (pull request 320), in the kit commands (pull request
-354) and in one unit case (pull request 367).
+in the polls of the worker of the activities (pull request 320), in the
+reconciler of `src/deployment/mod.rs`, which takes a limit that `kit-store` alone sets (pull request
+354), and in one unit case (pull request 367).
 
 ## Run it again
 

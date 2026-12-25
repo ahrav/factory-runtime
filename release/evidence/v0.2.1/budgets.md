@@ -21,8 +21,8 @@ One run each of the workload's scenarios `load` and `idle`, by the definitions o
 
 ## Commands
 
-Each command ran once, in this order, each run of `./bench.sh` behind `timeout 40m`, inside which
-it ended:
+Each form of `./bench.sh` ran once, in this order, behind `timeout 40m`, inside which it ended, with
+its own clone and checkout ahead of it:
 
 | Command | Status | Counts |
 |---|---|---|
