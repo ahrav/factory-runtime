@@ -157,7 +157,11 @@ async fn left(case: &Case, id: &str) -> (UpdateResult, Value) {
 /// application stopped at its limit: `failed` at `application`, closed under a second version
 /// of cause `close`, with one application, which ended `unknown`; and with `effect` `absent` and
 /// the evidence of the record's last action, a read that found the change absent, or `unread`
-/// with no evidence where that last action, the close's install or its read, ended `unknown`.
+/// with no evidence where that last action, the close's install or its read, found nothing,
+/// left no evidence and ended `unknown`, as one that the engine ended at its 5 seconds, or
+/// `failed`, as one that began behind them and so started no command. Rejects an `unread`
+/// behind a step that found the change absent or present or left evidence, behind any other
+/// end of a step, and one whose result names evidence.
 fn closed((result, record): &(UpdateResult, Value)) -> bool {
     let actions = entries(record);
     let applications = actions.iter().filter(|action| action[0] == "apply");
@@ -171,7 +175,12 @@ fn closed((result, record): &(UpdateResult, Value)) -> bool {
             let named = result.evidence.is_some() && result.evidence == evidence.map(PathBuf::from);
             named && read[..] == ["verify", "failed", "absent"]
         }
-        (Some(Effect::Unread), Some(open)) => open[1] == "unknown" && result.evidence.is_none(),
+        (Some(Effect::Unread), Some(open)) => {
+            let step = matches!(open[0].as_str(), "install" | "verify");
+            let ended = matches!(open[1].as_str(), "unknown" | "failed");
+            let bare = open[2].is_empty() && evidence.is_none() && result.evidence.is_none();
+            step && ended && bare
+        }
         _ => false,
     };
     let failed = result.outcome == Outcome::Failed(Stage::Application);
