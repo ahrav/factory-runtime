@@ -766,7 +766,8 @@ fn of_unknown_end(ended: RunError) -> ActivityError {
 }
 
 /// `run_applier` runs the applier's `command` for the stage as [`run_stage`] does, with the same
-/// syncs of its evidence and the same `floor`, and returns its evidence where it passed. A failure's details are the
+/// syncs of its evidence and the same `floor`, and returns its evidence where it passed. A failure's
+/// details are the
 /// run's [`Acted`]: a refusal at the target, status 3 with evidence, another failure with the
 /// evidence it wrote, or a run of unknown end: one the runner stopped at its limit or at its
 /// output's bound or lost behind its start, or, but for that refusal, an application whose signal
