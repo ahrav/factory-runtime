@@ -35,12 +35,20 @@
 //! The cases of `stack/joined_tasks.rs` end each wait 15 seconds behind their request's deadline.
 //! The cases of `stack/killed_writes.rs` hold a write for 4 seconds, and bound the update's end by
 //! 10 or 15 seconds from a worker's kill.
-//! The made delays of `stack/failed_room.rs` are the constants it names, its fourth case's 80
-//! seconds among them, and one second in its first case; its cases bound a wait for a laying or an
-//! application by up to 40 seconds, a failed worker's end by 30 and an update's end by up to 60.
-//! Those of `stack/healed_link.rs` are the same 80 seconds and the 12 behind them that it names; its
-//! case bounds each update's end by 120 seconds from its second worker's start, in each of its up to
-//! three tries.
+//! The made delays of `stack/failed_room.rs` are the constants it names, the 5 seconds for which
+//! its fourth case watches its worker and the 13 behind which that case stops it among them, and
+//! one second in its first case; its cases bound a
+//! wait for a laying or an application by up to 40 seconds, a failed worker's end by 30, as the
+//! end at status 0 of its fourth case's worker, that case's wait for an instruction by 20, its
+//! wait for its relay's count of the refused polls by 120, an update's end by up to 60, and the
+//! end of its fifth case's worker, whose polls are refused then, by 80.
+//! Those of `stack/healed_link.rs` are the same 5 and 13 seconds and the 8 seconds for which its
+//! second case holds an applier; each of its cases bounds its wait for its relay's count by the
+//! same 120 seconds; its first case bounds its waits ahead of the refusal by 40 seconds, for
+//! a waiting application by 10, and its updates' end by 70 from the moment the server takes the
+//! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
+//! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
+//! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -110,6 +118,8 @@ mod record;
 mod refusal;
 #[path = "stack/refused_writes.rs"]
 mod refused_writes;
+#[path = "stack/resumed_answer.rs"]
+mod resumed_answer;
 #[path = "stack/signals.rs"]
 mod signals;
 #[path = "stack/stopped_holder.rs"]
@@ -139,6 +149,8 @@ mod rehearsal;
 mod schedules;
 
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -146,6 +158,7 @@ use std::time::{Duration, Instant, SystemTime};
 use common::{example, recorded, signal_started, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{Effect, Outcome, Request, RequestFile, Stage, UpdateResult};
 use factory_runtime::workflow::{Activities, Input, TargetUpdate, TASK_QUEUE};
+use rustix::fs::OFlags;
 use rustix::process::{
     kill_process, kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions,
 };
@@ -578,18 +591,85 @@ impl Case {
 }
 
 impl Drop for Case {
-    /// Prints the processes' logs where the case fails, ahead of the worker's end.
+    /// Prints the end of each of the processes' logs where the case fails, ahead of the worker's
+    /// end.
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            return;
-        }
-        let entries = fs::read_dir(self.dir.path()).into_iter().flatten();
-        let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
-        for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
-            let log = fs::read_to_string(&path).unwrap_or_default();
-            eprintln!("--- {}\n{log}", path.file_name().unwrap().display());
+        if std::thread::panicking() {
+            print_logs(self.dir.path(), |log| eprintln!("{log}"));
         }
     }
+}
+
+/// Hands `print` the end of each log of `dir` under its name. A panic of `print`, as `eprintln!`
+/// gives where standard error takes no write, ends with that log: one that left the drop of a
+/// failed case would abort the process.
+fn print_logs(dir: &Path, print: fn(&str)) {
+    let entries = fs::read_dir(dir).into_iter().flatten();
+    let paths = entries.filter_map(|entry| Some(entry.ok()?.path()));
+    for path in paths.filter(|path| path.extension() == Some("log".as_ref())) {
+        if let Some(log) = log_end(&path) {
+            let log = String::from_utf8_lossy(&log);
+            let log = format!("--- {}\n{log}", path.file_name().unwrap().display());
+            let _ = std::panic::catch_unwind(|| print(&log));
+        }
+    }
+}
+
+/// Rejects a failed case whose print of a log that fails ends the process or leaves the next log
+/// out.
+#[test]
+fn a_print_that_fails_leaves_the_failed_case_its_next_log() {
+    static PRINTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let dir = TempDir::new();
+    dir.write("one.log", "1");
+    dir.write("two.log", "2");
+    print_logs(dir.path(), |log| {
+        PRINTED.lock().expect("the list").push(log.to_owned());
+        std::panic::resume_unwind(Box::new("no write"));
+    });
+    let mut printed = PRINTED.lock().expect("the list").clone();
+    printed.sort();
+    assert_eq!(printed, ["--- one.log\n1", "--- two.log\n2"]);
+}
+
+/// The last 64 KiB of the log at `path`, or none where a read of it fails or no regular file stands
+/// there, which the opened file tells with no wait for a pipe's writer.
+fn log_end(path: &Path) -> Option<Vec<u8>> {
+    const END: u64 = 64 * 1024;
+    let look = OFlags::NONBLOCK | OFlags::NOFOLLOW;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(look.bits() as i32)
+        .open(path);
+    let mut file = file.ok()?;
+    let log = file.metadata().ok().filter(|log| log.is_file())?;
+    file.seek(SeekFrom::Start(log.len().saturating_sub(END)))
+        .ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    Some(end)
+}
+
+/// Rejects a failed case that reads a log whole, under which a build's own large log exhausts the
+/// memory and hides the failure, one that follows a link or stops at a directory, and one that waits
+/// for the writer of a pipe ahead of the worker's end.
+#[test]
+fn a_failed_case_reads_the_end_of_a_log_that_is_a_file() {
+    let dir = TempDir::new();
+    let end = "b".repeat(65_535) + "c";
+    let long = dir.write("long.log", &format!("a{end}"));
+    let short = dir.write("short.log", "one line\n");
+    assert!(log_end(&long).is_some_and(|read| read == end.as_bytes()));
+    assert_eq!(log_end(&short).as_deref(), Some(&b"one line\n"[..]));
+    let [pipe, directory, link] = ["x.log", "y.log", "z.log"].map(|name| dir.path().join(name));
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("run mkfifo").success());
+    fs::create_dir(&directory).expect("create a directory");
+    std::os::unix::fs::symlink(&short, &link).expect("create a link");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send([pipe, directory, link].map(|path| log_end(&path))));
+    let read = receiver.recv_timeout(Duration::from_secs(10));
+    assert_eq!(read.expect("a look inside 10 seconds"), [None, None, None]);
 }
 
 /// The line the change adds to the target for the request `id`.

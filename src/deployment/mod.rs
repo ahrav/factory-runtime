@@ -966,11 +966,24 @@ fn exercise(
 /// One serialized pass. Publications use a different lock so the current
 /// activation can finish while newer generations arrive.
 pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<Observation> {
+    reconcile_within(root, verify, key, "", |_| true)
+}
+
+/// `reconcile_within` exercises and activates a release only if `may(release.generation)` returns true. The count of
+/// failed attempts begins anew behind `since`, the time at which the caller last changed what a release has to pass.
+pub fn reconcile_within(
+    root: &Path,
+    verify: &Path,
+    key: &Subscription,
+    since: &str,
+    may: impl Fn(u64) -> bool,
+) -> io::Result<Observation> {
     validate_worker(root, verify)?;
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
     let path = dir.join("selection.json");
     let mut local = selection(&dir)?;
+    local.failure = local.failure.filter(|f| f.at.as_str() >= since);
     let target = reconcile_target(root, &dir, key, &local)?;
     let mut resumed = local.active != local.exercised;
     let mut release = if resumed {
@@ -991,12 +1004,14 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         "selection and target do not agree",
     )?;
     let policy = policy(&dir)?;
+    let interrupted = local.failure.as_ref().is_some_and(|f| {
+        f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
+    });
     let spent = resumed
         && release.generation < target.release.generation
         && target.incompatible != Some(target.release.generation)
-        && local.failure.as_ref().is_some_and(|f| {
-            f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
-        });
+        && may(target.release.generation)
+        && (interrupted || !may(release.generation));
     let forbidden = resumed && !release.compatible(key, &policy)?;
     if forbidden || spent {
         // Policy changed while the exercise was interrupted, or the exercise has ended its caller
@@ -1016,9 +1031,12 @@ pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<O
         }
         release.validate(key, &policy)?;
     }
+    let settled = local.exercised.as_ref() == Some(&release);
+    if !settled && !may(release.generation) {
+        return report(key, &policy, &target, &local);
+    }
 
     let cache = root.join("releases");
-    let settled = local.exercised.as_ref() == Some(&release);
     // An idle pass comes every scan for each subscription. Each pin hashes the tree
     // ahead of a job, so the idle pass looks only for its presence.
     if settled && cache.join(&release.digest).is_dir() {

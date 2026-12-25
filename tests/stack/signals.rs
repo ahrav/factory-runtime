@@ -199,7 +199,7 @@ fn reported_laying(events: &[HistoryEvent]) -> Option<i32> {
 /// Whether the case's namespace reports `worker_poll_complete_on_shutdown`: the server's
 /// dynamic configuration key `frontend.enableCancelWorkerPollsOnShutdown`, under which the
 /// server ends a stopped worker's polls itself and the worker does not end them at its signal.
-async fn completes_polls(case: &Case) -> bool {
+pub(super) async fn completes_polls(case: &Case) -> bool {
     let request = DescribeNamespaceRequest {
         namespace: case.namespace.clone(),
         ..Default::default()
