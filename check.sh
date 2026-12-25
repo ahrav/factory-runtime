@@ -489,7 +489,7 @@ done
 # readlink serve the readiness probe of step 9 and the cleanup, and the probe asks find for a link
 # by its target, printed once.
 step "the prerequisites"
-for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find cmp head readlink env; do
+for program in initdb pg_ctl postgres git curl tar gzip sha256sum jq sync find cmp diff head readlink env; do
     command -v "$program" >/dev/null || missing "$program"
 done
 [ -n "$(find "/proc/$$/fd" -lname '*' -print -quit 2>/dev/null)" ] ||
@@ -637,9 +637,14 @@ rm -f -- "$copy"
 # in a repository whose top level is the tree, one line says that the two-build runs did not run.
 # For a command given the stage builds the commit that the variable names and no other: with none
 # named, and with the word `stack`, it is passed over with nothing said.
+# Behind the build, where no command is given, the stage has the script of two builds replay the
+# walks of that commit and of HEAD
+# under each other and hold the kinds that the kept line declares, tests/replay_walk/kept; behind a
+# commit named by the variable, other than the default's, a changed line is reported and not held.
 # Replacement refs are off, so that each git call reads the commit the stage names.
 export GIT_NO_REPLACE_OBJECTS=1
 earlier=
+hold=default
 if [ -n "$serve" ] || { [ $# -gt 0 ] && [ -z "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; }; then
     :
 elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
@@ -653,6 +658,16 @@ elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
         [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
     by="the commit that FACTORY_RUNTIME_REPLAY_BASE names"
+    # The default's commit, as the last branch finds it with the variable unset, a merge base that
+    # git fails to compute among it: a guess would name the base `hand` and hold no declaration.
+    default=
+    ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
+        default=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+        { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
+        fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
+    [ -n "$default" ] && [ "$default" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||
+        default=$(git rev-parse --verify -q 'HEAD^1^{commit}') || default=
+    [ "$earlier" = "$default" ] || hold=hand
 elif ! command -v git >/dev/null; then
     step "the two-build runs did not run: git is not on the PATH"
 elif ! top=$(git rev-parse --show-toplevel 2>/dev/null) || [ ! "$top" -ef "$repo" ]; then
@@ -773,6 +788,7 @@ if [ -n "$earlier" ]; then
     own "$replay/mark" -f
     own "$replay/id" -f
     own "$replay/target" -d directory
+    own "$replay/target/replay-walk.lock" -f
     own "$replay/target/debug" -d directory
     own "$replay/target/$host" -d directory
     own "$replay/target/$host/debug" -d directory
@@ -853,6 +869,29 @@ if [ -n "$earlier" ]; then
         step "the earlier build of $earlier took $(($(now) - built_at))s"
     fi
     cp -- "$kept" "$scratch/earlier-factory-runtime"
+    # The walks belong to the whole check, so a command given calls none.
+    if [ $# -eq 0 ]; then
+        # The script lays both trees in the scratch directory and builds in the earlier build's own
+        # target directory, whose next build cleans the package first. The variables name the
+        # stage's settings to its cargo, and no walk's file of the caller's.
+        step "the walks of $earlier and of HEAD, each replayed under the other"
+        walked=0
+        WALK_HOLD=$hold WALK_SOURCE='' WALK_SCRATCH=$scratch/walk WALK_TARGET=$replay/target \
+            CARGO_BUILD_TARGET=$host run "${tied[@]}" bash tests/replay_walk/two_builds.sh \
+            "$earlier" HEAD 2>"$scratch/walk.log" {lock}>&- || walked=$?
+        cause=$(tail -n 1 -- "$scratch/walk.log")
+        case $walked in
+        0) ;;
+        1) fail "the walks of the two builds were refused, as the lines above say" ;;
+        3) step "the walk of two builds did not run: $cause" ;;
+        *)
+            # The script can have found that this clone lays another tree than the commit's, so the
+            # next run builds the earlier program anew.
+            rm -f -- "$replay/id"
+            fail_log 1 "$scratch/walk.log" "the walk of two builds failed: $cause"
+            ;;
+        esac
+    fi
     exec {lock}>&-
 fi
 

@@ -1876,7 +1876,8 @@ One command runs the checks and the tests on a local stack, from the top directo
     ./check.sh
 
 It runs the three plain checks, holds the tree's pins to [docs/VERSIONS.md](docs/VERSIONS.md),
-builds the head's base commit beside the head, starts the pinned Temporal server on a
+builds the head's base commit beside the head, replays the walks of the two builds under each
+other, starts the pinned Temporal server on a
 PostgreSQL cluster of its own, runs every test marked `#[ignore]` on them, among them the case
 that carries an update across the two builds both ways and the two schedules of the two
 transitions ([docs/VERIFICATION.md](docs/VERIFICATION.md), "Replay across two builds" and "The
@@ -2077,6 +2078,7 @@ The prerequisites of `./check.sh`:
   - `find` (findutils; the command finds the server's listener by it, and the example's applier a
     stopped run's stage files);
   - `cmp` (diffutils; the example's applier and verifier find a NUL byte in the dashboard by it);
+  - `diff` (diffutils; the script of two builds shows by it where two records' read-outs differ);
   - `env` (GNU coreutils 8.28 or later, the first release whose `env -C` runs a program in
     another directory; the plain tests use it);
   - the other programs of GNU coreutils that the command and the example call;
