@@ -573,20 +573,27 @@ async fn many(open: &str) -> (Case, Instant) {
     (case, until)
 }
 
-/// What the README holds from `begins`, which it holds once, up to the next backquote or blank
-/// line: a command between backquotes, which stands on one line, or a block of lines, each less
-/// the indentation of the block's first line.
-fn cut(begins: &str) -> String {
+/// The README's lines around `holds`, which it holds once, between the nearest backquote or
+/// blank line on each side: a command between backquotes, or a block of lines, each less the
+/// indentation of the block's first line.
+fn cut(holds: &str) -> String {
     let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
-    let [ahead, behind] = readme.split(begins).collect::<Vec<_>>()[..] else {
-        panic!("the README holds not once: {begins}");
+    let [ahead, behind] = readme.split(holds).collect::<Vec<_>>()[..] else {
+        panic!("the README holds not once: {holds}");
     };
+    let begin = ahead.rfind('`').max(ahead.rfind("\n\n").map(|at| at + 1));
     let ends = [behind.find('`'), behind.find("\n\n")]
         .into_iter()
         .flatten();
-    let lines = &behind[..ends.min().expect("an end of the lines")];
-    let indent = ahead.rsplit('\n').next().expect("the line's begin");
-    format!("{begins}{lines}").replace(&format!("\n{indent}"), "\n")
+    let end = ends.min().expect("an end of the lines");
+    let lines = format!(
+        "{}{holds}{}",
+        &ahead[begin.map_or(0, |at| at + 1)..],
+        &behind[..end]
+    );
+    let lines = lines.strip_prefix("sh\n").unwrap_or(&lines);
+    let indent = &lines[..lines.len() - lines.trim_start().len()];
+    lines.trim_start().replace(&format!("\n{indent}"), "\n")
 }
 
 /// Runs `lines` as an operator pastes them: by `sh` in the case's directory, where the results
@@ -634,10 +641,10 @@ fn pasted(case: &Case, lines: &str, id: &str) -> String {
 async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_sum_to_one() {
     let open = "notices-listed";
     let (case, _) = many(open).await;
-    let listed = pasted(&case, &cut("grep -lx '# Assignment moved on'"), "");
+    let listed = pasted(&case, &cut("assignments/*/*.md"), "");
     let notices = ["failed", open, "passed"].map(|id| format!("assignments/ada/{id}.md\n"));
     assert_eq!(listed, notices.concat());
-    let sum = cut("cat <files> | grep -c").replace("<files>", "*.log");
+    let sum = cut("<files>").replace("<files>", "*.log");
     assert_eq!(pasted(&case, &sum, ""), "1\n");
 }
 
@@ -654,7 +661,7 @@ async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_
 async fn the_lines_of_item_10_print_the_handoff_and_each_answer_against_the_due_moment() {
     let (case, until) = many("due-moment").await;
     let [due, handed, _, took] = passed(&case, "passed", "passed.json", "passed", until).await;
-    let printed = pasted(&case, &cut("ms() {"), "passed");
+    let printed = pasted(&case, &cut("answer of $name taken"), "passed");
     let behind = |moment: u128| moment as i128 - due as i128;
     let lines: Vec<&str> = printed.lines().collect();
     let read = [
@@ -703,7 +710,7 @@ async fn the_lines_behind_updates_print_who_is_asked_for_each_open_update() {
     let accepted = case.accepted(open, until).await;
     let due = |seconds| rfc3339(accepted + Duration::from_secs(seconds));
     let timers = format!("request {}, duty {}", due(28_800), due(14_400));
-    let lines = cut("factory-runtime updates | jq -r 'select(.id) |");
+    let lines = cut("select(.kind == \"answer\")");
     let printed = pasted(&case, &lines, "");
     assert_eq!(printed, format!("{open}\theld\tkai\t2\tkai\t{timers}\n"));
 }
@@ -720,7 +727,7 @@ async fn with_no_worker_the_laid_instruction_of_each_open_update_names_who_is_as
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     assert!(worker.wait(until).await.success());
-    let printed = pasted(&case, &cut("for id in $(factory-runtime updates"), "");
+    let printed = pasted(&case, &cut(".pending == []"), "");
     assert_eq!(printed, format!("assignments/kai/{open}.md\n"));
 }
 
@@ -744,7 +751,7 @@ async fn the_lines_over_the_ended_updates_print_how_each_ended_and_what_moved_it
         let described = engine(DESCRIBE, &case.namespace, id, &[], until);
         millis(&described["workflowExecutionInfo"]["closeTime"])
     };
-    let lines = cut("curl -sS -G");
+    let lines = cut("--data-urlencode 'query=");
     loop {
         let printed = pasted(&case, &lines, "");
         let read = printed.lines().map(|line| line.splitn(3, '\t').collect());
