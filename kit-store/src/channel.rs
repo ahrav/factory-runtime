@@ -474,8 +474,8 @@ impl Channel {
             return Err(format!("{kit}: {}. `lift` that first", frozen.sentence()));
         }
         // The last one that any host was given, a stopped one among them.
-        let (last, stopped) = row.as_ref().map_or((None, false), |row| row.last());
-        let newest = match last {
+        let (given, stopped) = row.as_ref().map_or((None, false), |row| row.last());
+        let newest = match given {
             Some(n) => self
                 .parcel(kit, &format!("releases/{n}"), scratch)?
                 .map(|(p, _)| p),
@@ -501,7 +501,8 @@ impl Channel {
         let release = Release {
             kit: kit.to_owned(),
             contract: contract.to_owned(),
-            generation: last.map_or(1, |l| l.generation + 1),
+            // A host counts upward alone, also where the channel has lost the last one.
+            generation: last.map(|l| l.generation).max(given).map_or(1, |n| n + 1),
             digest,
             ready_at: rfc3339(SystemTime::now()),
             checks,
