@@ -40,8 +40,10 @@ files() { cat "$camp/one" "$camp/two" 2>/dev/null | tr '\n' ' '; }
 laid() { for unit in "$name.service" "$name-back.service" "$name.timer"; do echo "== $unit"; cat "$units/$unit"; done; }
 at() { sed -n 's/^  "at": "\(.*\)",$/\1/p' "$top/state.json"; }
 is() { [ "$2" = "$3" ] || { say "$1: $2, and $3 was expected"; exit 1; }; }
+# systemd refuses a sixth start within 10 s, and it counts the starts by the timer too. `reset-failed` sets the count to 0.
+begin() { s reset-failed "$name.service"; s start "$@" "$name.service"; }
 pass() {
-    s start "$name.service"; is "the pass" "$(s show -p Result --value "$name.service")" success
+    begin; is "the pass" "$(s show -p Result --value "$name.service")" success
 }
 runs() {
     for _ in $(seq 12); do
@@ -50,7 +52,7 @@ runs() {
     say "the store does not take $1"; exit 1
 }
 killed() {
-    rm -f "$held"; : > "$hold"; ship "$1"; s start --no-block "$name.service"
+    rm -f "$held"; : > "$hold"; ship "$1"; begin --no-block
     for _ in $(seq 900); do [ ! -e "$held" ] || break; sleep 0.1; done
     is "the files in the lay" "$(files)" "$1 $1 "; before=$(at) start=$(date +%s%N)
     s kill -s KILL "$name.service"; rm "$hold"
