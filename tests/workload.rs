@@ -6057,7 +6057,9 @@ fn a_work_directory_with_a_mount_below_it_stays_and_is_a_fault_of_the_run() {
 /// A work directory whose removal fails stays and is a fault of the run that names it: one that
 /// holds a directory of mode 0555 with a file in it, which its owner cannot empty. It runs in a
 /// process of its own, since the fault is the process's; root, whom no mode keeps from the removal,
-/// passes it over. Rejects a drop that passes the removal's failure by.
+/// passes it over. Behind the fault the cases' helper makes no run again and passes none: the fault
+/// is the end of each, with the run's own ahead of it. Rejects a drop that passes the removal's
+/// failure by, and a helper that makes a refused run again, or gives a line, over what a run left.
 #[test]
 fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
     use std::os::unix::fs::PermissionsExt;
@@ -6083,6 +6085,15 @@ fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
         path.display()
     );
     assert!(fault.starts_with(&named), "{fault:?}");
+    // Behind it no run of a case is made again and none passes: the fault is the end of each.
+    let runtime = tokio::runtime::Builder::new_current_thread().build();
+    let runtime = runtime.expect("a runtime");
+    let (ran, made) = runtime.block_on(made_over(&[Err(REFUSED), Ok("a line")]));
+    let both = format!("{REFUSED}; and a teardown of this process failed: {fault}");
+    assert_eq!((ran, made), (Err(Fault(both)), 1));
+    let (ran, made) = runtime.block_on(made_over(&[Ok("a line")]));
+    let alone = format!("a teardown of this process failed: {fault}");
+    assert_eq!((ran, made), (Err(Fault(alone)), 1));
 }
 
 /// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
@@ -6110,17 +6121,22 @@ where
     judged(tag, no_verdict, run).await
 }
 
-/// The most runs that [`judged`] makes for one end. On a host with few processors the readings of
-/// a recovery's kill stand past their bound in a good part of the runs, whatever runs beside them:
-/// the signal wakes every thread of the killed worker, and the killer's thread waits for its
-/// processor behind them. Three such runs in a row failed a case on a change that it does not
-/// read; at the rate at which one refused run follows another, ten in a row are rare.
-const RUNS: u32 = 10;
+/// The most runs that [`judged`] makes where the kill's bound refused each, by the fault that
+/// begins [`APART`]. On a host with few processors the signal wakes every thread of the killed
+/// worker, the killer's thread can wait for its processor behind them, and the readings then stand
+/// past their bound in run after run: three such runs in a row failed a case on a change that it
+/// does not read.
+const KILL_RUNS: u32 = 10;
+
+/// The most runs that [`judged`] makes where another fault that is no verdict ended the last.
+const INVALID_RUNS: u32 = 3;
 
 /// The end of a run by `run`, which takes the run's namespace, and that namespace. A run with a
 /// fault that `no_verdict` holds, one that a busy host gives, is no verdict of a case and runs again
-/// a second later in a namespace of its own, [`RUNS`] runs at the most; the last's end, and any
-/// other, is the case's to judge.
+/// in a namespace of its own: [`KILL_RUNS`] runs at the most where the kill's bound refused the
+/// last, [`INVALID_RUNS`] where another fault ended it, all counted as one row. The last's end,
+/// and any other, is the case's to judge. A teardown that failed in this process, which
+/// [`drive::survivor`] holds, is the end in the run's place, so no later run passes over it.
 async fn judged<F>(
     tag: &str,
     no_verdict: fn(&str) -> bool,
@@ -6131,6 +6147,19 @@ where
 {
     let base = Target::from_env().unwrap_or_else(|e| panic!("{e}"));
     let base = format!("{}-{tag}-{}", base.namespace, std::process::id());
+    made_again(&base, tag, no_verdict, run).await
+}
+
+/// [`judged`] in the namespaces that begin `base`.
+async fn made_again<F>(
+    base: &str,
+    tag: &str,
+    no_verdict: fn(&str) -> bool,
+    run: impl Fn(String) -> F,
+) -> (Result<String, Fault>, String)
+where
+    F: std::future::Future<Output = Result<String, Fault>>,
+{
     let mut nth = 1;
     loop {
         let nanos = SystemTime::now()
@@ -6139,15 +6168,76 @@ where
             .as_nanos();
         let namespace = format!("{base}-{nanos}");
         let ran = run(namespace.clone()).await;
-        match &ran {
-            Err(fault) if nth < RUNS && no_verdict(&fault.0) => {
-                eprintln!("{tag}: run {nth} is no verdict: {fault}");
-                nth += 1;
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            _ => return (ran, namespace),
+        if let Some(left) = drive::survivor() {
+            let end = ran
+                .err()
+                .map_or(String::new(), |fault| format!("{fault}; and "));
+            let end = format!("{end}a teardown of this process failed: {left}");
+            return (Err(Fault(end)), namespace);
         }
+        let Err(fault) = &ran else {
+            return (ran, namespace);
+        };
+        let most = if fault.0.starts_with(APART) {
+            KILL_RUNS
+        } else {
+            INVALID_RUNS
+        };
+        if nth >= most || !no_verdict(&fault.0) {
+            return (ran, namespace);
+        }
+        eprintln!("{tag}: run {nth} is no verdict: {fault}");
+        nth += 1;
     }
+}
+
+/// A fault of a kill whose readings stand past their bound, as [`drive::Worker::kill`] words it.
+const REFUSED: &str = "the clocks' readings on either side of the kill stand 2ms apart, past the \
+                       bound of 1ms; the run is invalid";
+
+/// The end that [`made_again`] gives over `ends`, the ends of its runs in turn, each a line or a
+/// fault, and how many runs it made. A run behind the last end given panics.
+async fn made_over(ends: &[Result<&str, &str>]) -> (Result<String, Fault>, usize) {
+    let made = std::cell::Cell::new(0);
+    let run = |_: String| {
+        let end = ends[made.get()];
+        made.set(made.get() + 1);
+        async move {
+            end.map(str::to_owned)
+                .map_err(|fault| Fault(fault.to_owned()))
+        }
+    };
+    let invalid = |fault: &str| fault.ends_with("the run is invalid");
+    let (ran, _) = made_again("base", "scripted", invalid, run).await;
+    (ran, made.get())
+}
+
+/// A run that the kill's bound refused is made again up to ten runs, one that another bound made
+/// invalid up to three, both in one row, and a line or a fault of another kind ends the row at
+/// once. The counts are written out here, and a run more than the ends given would panic. Rejects a
+/// helper that gives every invalid run the kill's ten, under which a fault that a regression
+/// brings now and then passes on a later run, one that counts the two kinds apart, and one that
+/// makes a run again behind a fault that is no bound's.
+#[tokio::test]
+async fn a_run_is_made_again_ten_times_behind_the_kills_bound_and_three_behind_another() {
+    let late = "update u-1: accepted 101 ms behind its moment, past the bound of 100 ms; the run \
+                is invalid";
+    let left = "the killed worker left commands that it had started: processes [7]";
+    assert!(REFUSED.starts_with(APART), "the kill's fault");
+    let fault = |text: &str| Err(Fault(text.to_owned()));
+    let line = || Ok("a line".to_owned());
+    assert_eq!(made_over(&[Err(REFUSED); 10]).await, (fault(REFUSED), 10));
+    let mut ends = [Err(REFUSED); 10];
+    ends[9] = Ok("a line");
+    assert_eq!(made_over(&ends).await, (line(), 10));
+    assert_eq!(made_over(&[Err(late); 3]).await, (fault(late), 3));
+    let mixed = [Err(REFUSED), Err(REFUSED), Err(REFUSED), Err(late)];
+    assert_eq!(made_over(&mixed).await, (fault(late), 4));
+    assert_eq!(
+        made_over(&[Err(REFUSED), Err(left)]).await,
+        (fault(left), 2)
+    );
+    assert_eq!(made_over(&[Ok("a line")]).await, (line(), 1));
 }
 
 /// One recovery on the stack by the definitions' values, on the example at `example`: the run's
