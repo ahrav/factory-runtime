@@ -243,11 +243,13 @@ highest_laid() { # <at an entry>
     highest=0 unstated='' text=$own_files/laid.read tree=$home/run/assignments
     ! stands "$tree" || { [ -d "$tree" ] && [ -r "$tree" ] && [ -x "$tree" ]; } ||
         "$1" "$tree cannot be listed or searched; nothing of $id is delivered"
-    for dir in "$tree/"*; do
-        [ ! -d "$dir" ] || [ -x "$dir" ] ||
+    for dir in "$home/run" "$tree/"*; do
+        [ ! -d "$dir" ] || [ -x "$dir" ] || ! is_name "${dir##*/}" ||
             "$1" "$dir cannot be searched; nothing of $id is delivered"
     done
-    for instruction in "$tree/"*"/$id.md"; do
+    for instruction in "$tree/"*/; do
+        # A shell can leave a link that leads nowhere out of what a pattern gives.
+        instruction=$instruction$id.md
         ! stands "$instruction" || is_plain "$instruction" ||
             "$1" "$instruction is a link or no regular file; nothing of $id is delivered"
         [ -f "$instruction" ] || continue

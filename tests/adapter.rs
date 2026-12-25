@@ -1425,9 +1425,10 @@ fn delivers_the_highest_once_it_reads(shop: &Shop) {
 /// Part 4 of the adapter's document, status 3 of `deliver`: with the owner's instruction laid and
 /// not carried yet, an entry at an instruction's name that is a link or no regular file, whoever's
 /// name it is, refuses the id by the line that names it; nothing is delivered. Rejects the adapter
-/// with the refusal's line taken out, which passes over the entry and carries the owner's
-/// instruction at status 0; one that holds the owner's and the successor's names alone; and one
-/// that reads or copies an instruction through a link to a regular file.
+/// with the refusal's line taken out, which carries the owner's instruction at status 0, follows a
+/// link to a file that reads and ends with another line at a file that does not; one that holds the
+/// owner's and the successor's names alone; one that takes a link to a file that reads for a laid
+/// file; and, for a user whom a mode binds, one that copies through a link ahead of its refusal.
 #[test]
 fn an_entry_that_is_no_plain_file_at_an_instructions_name_refuses_the_delivery() {
     under_each_shell(|shop| {
@@ -1435,16 +1436,13 @@ fn an_entry_that_is_no_plain_file_at_an_instructions_name_refuses_the_delivery()
             ("lin", "mkdir report-7.md"),
             ("lin", "ln -s absent report-7.md"),
             ("lin", "ln -s report-7.md report-7.md"),
-            ("lin", "ln -s ../../../../../outside report-7.md"),
+            ("lin", ": >shut; chmod 0 shut; ln -s shut report-7.md"),
+            ("lin", "ln -s ../ada/report-7.md report-7.md"),
             ("lin", "mkfifo report-7.md"),
             ("kai", "mkdir report-7.md"),
         ] {
             let shop = &Shop::new(shop.shell);
             shop.started();
-            shop.write("outside", &instruction("lin", 2));
-            // A read through the link fails here, and shows by its own line.
-            let closed = fs::Permissions::from_mode(0o000);
-            fs::set_permissions(shop.path("outside"), closed).expect("set the mode");
             let dir = shop.path(&format!("work/report-7/run/assignments/{name}"));
             fs::create_dir(&dir).expect("make the assignment's directory");
             let mut sh = Command::new("sh");
@@ -1459,12 +1457,15 @@ fn an_entry_that_is_no_plain_file_at_an_instructions_name_refuses_the_delivery()
 }
 
 /// Part 4 of the adapter's document, status 3 of `deliver`: with the owner's instruction of version
-/// 1 and the successor's of version 2 laid, the successor's directory with no search bit, and the
-/// directory of the instructions with no read bit and with no search bit, each refuse the id by the
-/// line that names the directory; nothing is delivered. Rejects the adapter with the line of the
-/// holder's directory taken out, which carries the owner's instruction at status 0; the one with
-/// the line of the instructions' directory taken out, which carries both; and one that asks for one
-/// of the two rights alone. A mode denies nothing to the superuser: there the case ends as passed,
+/// 1 and the successor's of version 2 laid, `run`, the successor's and a third holder's directory
+/// with no search bit, and the directory of the instructions with no read bit and with no search
+/// bit, each refuse the id by the line that names the directory; nothing is delivered. `bring` sends
+/// an answer over each. A directory whose name is no holder's refuses nothing. Rejects the adapter
+/// with the line of `run` and the holders' directories taken out, which carries a lower version or
+/// nothing at status 0; the one with the line of the instructions' directory taken out, which
+/// carries both instructions with no read bit, and nothing with no search bit; one that asks for one
+/// of these two rights alone, or holds the two holders alone; one that refuses at any name; and one
+/// whose `bring` refuses. A mode denies nothing to the superuser: there the case ends as passed,
 /// with one line that says so.
 #[test]
 fn a_directory_of_instructions_that_cannot_be_read_refuses_the_delivery() {
@@ -1474,45 +1475,63 @@ fn a_directory_of_instructions_that_cannot_be_read_refuses_the_delivery() {
         fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("set the mode");
     };
     bits(probe.path(), 0o000);
-    if fs::read_dir(probe.path()).is_ok() {
+    let listed = fs::read_dir(probe.path()).is_ok();
+    bits(probe.path(), 0o700);
+    if listed {
         println!("not run: this user lists a directory of mode 0, so no mode denies it a read");
         return;
     }
     under_each_shell(|shop| {
         for (dir, mode, cause) in [
-            ("assignments/lin", 0o600, "cannot be searched"),
-            ("assignments", 0o300, "cannot be listed or searched"),
-            ("assignments", 0o600, "cannot be listed or searched"),
+            ("run", 0o600, "cannot be searched"),
+            ("run/assignments/lin", 0o600, "cannot be searched"),
+            ("run/assignments/kai", 0o600, "cannot be searched"),
+            ("run/assignments", 0o300, "cannot be listed or searched"),
+            ("run/assignments", 0o600, "cannot be listed or searched"),
         ] {
             let shop = &Shop::new(shop.shell);
             shop.started();
             shop.lay("lin", 2);
-            let dir = shop.path("work/report-7/run").join(dir);
+            shop.lay("kai", 1);
+            let dir = shop.path("work/report-7").join(dir);
             bits(&dir, mode);
             let end = shop.deliver();
             bits(&dir, 0o700);
             assert_eq!(end, (3, String::new(), unread(&dir, cause)), "{mode:o}");
+            let other = shop.path("work/report-7/run/assignments/lost+found");
+            fs::create_dir(&other).expect("make a directory");
+            bits(&other, 0o600);
             delivers_the_highest_once_it_reads(shop);
+            let line = LINE.replace("ada", "lin").replace("1\n", "2\n");
+            shop.write("places/lin/report-7.2.answer", &line);
+            bits(&dir, mode);
+            let end = shop.bring();
+            bits(&dir, 0o700);
+            assert_eq!((end.0, end.2.as_str()), (0, ""), "{mode:o}");
+            assert_eq!(shop.receipts("brought"), ["lin.2"]);
         }
     });
 }
 
 /// Part 4 of the adapter's document, status 0 of `deliver`: with no directory of instructions yet,
 /// and with an empty one, none is due and no line is printed. Rejects an adapter that refuses a
-/// directory that does not stand, and one that takes the listing's own pattern for an entry.
+/// directory that does not stand, one that makes it, and one that refuses where its listing gives
+/// no name.
 #[test]
 fn a_tree_of_instructions_that_does_not_stand_yet_ends_a_delivery_at_0() {
     under_each_shell(|shop| {
         assert_eq!(shop.start().0, 0);
         assert_eq!(shop.deliver(), (0, String::new(), String::new()));
+        assert!(!shop.path("work/report-7/run").exists());
         fs::create_dir_all(shop.path("work/report-7/run/assignments")).expect("make it");
         assert_eq!(shop.deliver(), (0, String::new(), String::new()));
     });
 }
 
 /// Part 4 of the adapter's document: `bring` sends an answer whatever stands at an instruction's
-/// name, here a directory at the successor's, which `deliver` refuses. Rejects an adapter whose
-/// `bring` refuses the id as its `deliver` does.
+/// name, here a directory at the successor's, which `deliver` refuses, and counts the versions
+/// behind it. Rejects an adapter whose `bring` refuses the id as its `deliver` does, and one whose
+/// count ends at the entry.
 #[test]
 fn an_answer_is_brought_beside_an_entry_that_refuses_the_delivery() {
     under_each_shell(|shop| {
@@ -1520,9 +1539,11 @@ fn an_answer_is_brought_beside_an_entry_that_refuses_the_delivery() {
         assert_eq!(shop.deliver().0, 0);
         let entry = shop.path("work/report-7/run/assignments/lin/report-7.md");
         fs::create_dir_all(&entry).expect("make a directory");
+        shop.lay("zed", 2);
         shop.write("places/ada/report-7.1.answer", LINE);
-        let line =
-            "workshop.sh: brought the answer of ada to the request report-7 under authority 1\n";
+        let line = "workshop.sh: brought the answer of ada to the request report-7 under \
+                    authority 1; it counts for nothing, since authority 2 is laid for the \
+                    request\n";
         assert_eq!(shop.bring(), (0, line.to_owned(), String::new()));
     });
 }
