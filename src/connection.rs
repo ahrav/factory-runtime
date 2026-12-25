@@ -8,7 +8,7 @@
 use std::{fmt, time::Duration};
 
 use temporalio_client::{
-    errors::ClientConnectError, Client, ClientOptions, ConnectionOptions, Url,
+    errors::ClientConnectError, tonic::Code, Client, ClientOptions, ConnectionOptions, Url,
 };
 
 use crate::update::{ADDRESS_VAR, NAMESPACE_VAR};
@@ -52,6 +52,18 @@ impl fmt::Display for Error {
             }
             Error::Address => write!(f, "{ADDRESS_VAR} is not an address of the form host:port"),
             Error::Connect(address, e) => {
+                // A server that answers its first call with this code listens at the address.
+                if matches!(e, ClientConnectError::SystemInfoCallError(status)
+                    if status.code() == Code::ResourceExhausted)
+                {
+                    return write!(
+                        f,
+                        "the Temporal server at {address} answered and refused this call for \
+                         its rate limit ({}); nothing was started or taken by this call, and \
+                         the same command again sends it",
+                        plain(e)
+                    );
+                }
                 write!(
                     f,
                     "no connection to the Temporal server at {address}: {}; the commands need a \
@@ -158,6 +170,30 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server's answer that it refused the first call for its rate limit is told as that, with
+    /// the server's words, and another status of that call as no connection, each line written
+    /// here by hand. Rejects a line that sends the caller to look for a server that listens
+    /// where one answered, and one that tells every answer of the server as a rate limit.
+    #[test]
+    fn a_call_refused_for_the_rate_limit_is_told_from_no_connection() {
+        use temporalio_client::tonic::Status;
+        let told = |status: Status| {
+            let refused = ClientConnectError::SystemInfoCallError(status);
+            Error::Connect("127.0.0.1:7233".into(), refused).to_string()
+        };
+        assert_eq!(
+            told(Status::resource_exhausted("service rate limit exceeded")),
+            "the Temporal server at 127.0.0.1:7233 answered and refused this call for its rate \
+             limit (service rate limit exceeded); nothing was started or taken by this call, \
+             and the same command again sends it"
+        );
+        assert_eq!(
+            told(Status::unavailable("the server shuts down")),
+            "no connection to the Temporal server at 127.0.0.1:7233: the server shuts down; \
+             the commands need a server that listens at the address TEMPORAL_ADDRESS names"
+        );
+    }
 
     type Vars<'a> = &'a [(&'a str, &'a str)];
 
