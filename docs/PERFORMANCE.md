@@ -80,6 +80,21 @@ the run reaps the orphans of its processes, so each script of an ended worker, a
 a script left behind, is its child, and a process that does not end, or a record in `/proc` that
 does not read, leaves the run with no figure.
 
+An example of the caller's own, a directory that `--example` names, is held to four things. The
+harness lays the target of every update itself: the directory `dashboard` in the update's own
+directory, with one file, `dashboard.md`, whose content is the one line `# Dashboard`; nothing of
+the example's own target directory is laid in it. An update that ends `completed` must leave its
+request's line, `- <change> (request <id>)`, exactly once in that file, as a whole line, where
+`<change>` is the `change` of the example's request and `<id>` the update's id, as `warm` or `u-1`;
+the line in another file alone, or in another form, ends the run with no figure. The worker starts
+the example's applier and verifier as `sh example/apply.sh` and `sh example/verify.sh`: the two
+names are fixed, and `sh` runs them, so a script's first line chooses no interpreter, and a program
+of another kind under one of these names is read by `sh` as a script. Of the example's
+`request.json` a run sets `id`, `target` and `result` itself, whatever the example's say,
+and keeps every other member, the pair of `owner` and `successor` among them, which it needs;
+`duty_deadline_seconds` and `deadline_seconds` stay as they are but for the update that `idle`
+reads, whose two deadlines stand the window behind the example's.
+
 One update ahead of the arrivals warms each run, must complete, and stands outside the figures;
 its workflow closes ahead of any reading.
 
@@ -221,10 +236,10 @@ of `load` and of `recovery`, are the `completed` updates whose result appeared i
 arrival window, over that window's length; `idle` has no arrival window.
 
 Correctness is read from the files behind each run: every update started has its one result,
-and every `completed` one has its request's line exactly once in its target; the target of a
-failed or timed-out update is asked nothing. A run that fails either names the update and the
-fault, prints no performance figure and ends the command above status 0, as an invalid run
-does.
+and every `completed` one has its request's line, `- <change> (request <id>)` as "The workload"
+defines it, exactly once in its target; the target of a failed or timed-out update is asked nothing.
+A run that fails either names the update and the fault, prints no performance figure and ends the
+command above status 0, as an invalid run does.
 
 CPU time and memory are read from `/proc` for three groups: the worker, the server, and the
 database's postmaster, each with its descendants. CPU time is the group's user and system time,

@@ -256,11 +256,10 @@ fn the_latency_ends_at_the_reply_and_the_completion_counts_at_the_results_appear
     assert_eq!(line["figures"]["verified_per_second"], 0.5);
 }
 
-/// The line's function returns the fault, which names the update, and no line.
-fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
-    let dir = TempDir::new();
-    let good = update(&dir, "u-1", Some(Outcome::Completed), 1);
-    let bad = update(&dir, "u-2", outcome, held);
+/// The line's function returns the fault, which names the update, laid in `dir`, and no line.
+fn faulted(dir: &TempDir, outcome: Option<Outcome>, held: usize) -> Fault {
+    let good = update(dir, "u-1", Some(Outcome::Completed), 1);
+    let bad = update(dir, "u-2", outcome, held);
     let mut updates = vec![good, bad];
     let now = SystemTime::now();
     for update in &mut updates {
@@ -277,24 +276,40 @@ fn faulted(outcome: Option<Outcome>, held: usize) -> Fault {
 
 #[test]
 fn a_missing_result_is_a_fault_and_no_figure() {
-    assert_eq!(faulted(None, 0).0, "update u-2: no result");
+    let dir = TempDir::new();
+    assert_eq!(faulted(&dir, None, 0).0, "update u-2: no result");
 }
 
+/// The fault names the line that is due, whole, and the file that was read. This case and those
+/// below that hold its words reject a refusal that names the target's directory or the result in
+/// the place of that file, and one that prints the line without its update's id.
 #[test]
 fn a_missing_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted(Some(Outcome::Completed), 0);
+    let dir = TempDir::new();
+    let fault = faulted(&dir, Some(Outcome::Completed), 0);
     assert_eq!(
         fault.0,
-        "update u-2: completed with its line 0 times in its target, where once is due"
+        format!(
+            "update u-2: completed with the line `- Show the count of builds that passed this week \
+             (request u-2)` 0 times in {}/u-2/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
 #[test]
 fn a_doubled_line_of_a_completed_update_is_a_fault_and_no_figure() {
-    let fault = faulted(Some(Outcome::Completed), 2);
+    let dir = TempDir::new();
+    let fault = faulted(&dir, Some(Outcome::Completed), 2);
     assert_eq!(
         fault.0,
-        "update u-2: completed with its line 2 times in its target, where once is due"
+        format!(
+            "update u-2: completed with the line `- Show the count of builds that passed this week \
+             (request u-2)` 2 times in {}/u-2/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
@@ -339,7 +354,12 @@ fn a_line_that_holds_the_updates_line_as_a_part_is_not_its_line() {
     let fault = record::oracle(&[completed]).expect_err("no line of its own");
     assert_eq!(
         fault.0,
-        "update u-1: completed with its line 0 times in its target, where once is due"
+        format!(
+            "update u-1: completed with the line `- Show the count of builds that passed this week \
+             (request u-1)` 0 times in {}/u-1/dashboard/dashboard.md, where once is due; the \
+             harness lays that file and reads there the line that the example's applier adds",
+            dir.path().display()
+        )
     );
 }
 
@@ -393,9 +413,10 @@ fn pipe(path: &Path) {
 
 /// The oracle reads an update's own files: a target that is a link to a file outside its
 /// directory, a result that is such a link, and a target that is a pipe with no writer are each a
-/// fault that names the update, where the files that the links lead to would pass. The oracle runs
-/// on a thread with a bound, since a read of the pipe does not return. Rejects an oracle that
-/// reads what a link leads to, and one that opens the entry ahead of asking its type.
+/// fault that names the update, and a target's names the file, where the files that the links lead
+/// to would pass. The oracle runs on a thread with a bound, since a read of the pipe does not
+/// return. Rejects an oracle that reads what a link leads to, and one that opens the entry ahead of
+/// asking its type.
 #[test]
 fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     let (dir, outside) = (TempDir::new(), TempDir::new());
@@ -410,12 +431,18 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     linked(&updates[1].result, "result.json");
     fs::remove_file(&updates[2].target).expect("remove the target");
     pipe(&updates[2].target);
-    for (update, what) in updates.into_iter().zip(["target", "result", "target"]) {
+    let at = dir.path().display();
+    let due = [
+        format!("target does not read at {at}/u-1/dashboard/dashboard.md"),
+        "result does not read".to_owned(),
+        format!("target does not read at {at}/u-3/dashboard/dashboard.md"),
+    ];
+    for (update, what) in updates.into_iter().zip(due) {
         let (id, (told, read)) = (update.id.clone(), std::sync::mpsc::channel());
         std::thread::spawn(move || told.send(record::oracle(&[update])));
         let read = read.recv_timeout(Duration::from_secs(5));
         let read = read.unwrap_or_else(|_| panic!("the oracle of {id} does not return"));
-        let fault = format!("update {id}: its {what} does not read: it is no regular file");
+        let fault = format!("update {id}: its {what}: it is no regular file");
         assert_eq!(read, Err(Fault(fault)));
     }
 }
@@ -4905,8 +4932,9 @@ fn the_definitions_name_each_row_of_a_report() {
 /// Each value that `docs/PERFORMANCE.md` states stands on the line that names it, as the
 /// constant the program takes its default from, behind the colon; and the definitions' sentences
 /// state the shipped request's two deadlines, the lead of `load`'s readings, the most that the
-/// idle window's readings start late, how often the watch reads the clocks and the owner looks, and
-/// the workload's identifier a second time. Rejects a constant or a shipped deadline changed alone,
+/// idle window's readings start late, how often the watch reads the clocks and the owner looks,
+/// the workload's identifier a second time, and the two commands that the worker starts the
+/// example's scripts by. Rejects a constant, a shipped deadline or a command changed alone,
 /// and an identifier changed in one of its two places.
 #[test]
 fn the_definitions_state_the_programs_defaults() {
@@ -4916,6 +4944,11 @@ fn the_definitions_state_the_programs_defaults() {
     let (duty, deadline) = (shipped.duty_deadline_seconds(), shipped.deadline_seconds());
     let (lead, look) = (drive::LEAD.as_millis(), drive::CLOCK_LOOK.as_millis());
     let poll = drive::POLL.as_millis();
+    let worker = drive::worker_command(Path::new("worker"), Path::new("work"), "a-run");
+    let args: Vec<&str> = worker.get_args().filter_map(|arg| arg.to_str()).collect();
+    let ["worker", "--apply", apply, "--verify", verify] = args[..] else {
+        panic!("the worker's words are {args:?}");
+    };
     let words = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         format!("(the shipped request's {duty} and {deadline} seconds)"),
@@ -4924,6 +4957,7 @@ fn the_definitions_state_the_programs_defaults() {
         format!("against the monotonic clock every {look} ms"),
         format!("with no wait for its next look each {poll} ms"),
         format!("The workload's identifier is `{}`.", rules::WORKLOAD),
+        format!("starts the example's applier and verifier as `{apply}` and `{verify}`:"),
     ] {
         assert!(words.contains(&sentence), "no sentence states {sentence}");
     }

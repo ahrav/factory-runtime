@@ -153,13 +153,17 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
                 return Err(fault(format!("its result names {}", result.id)));
             }
             if result.outcome == Outcome::Completed {
+                let path = update.target.display();
                 let text = plain(&update.target)
                     .and_then(|_| fs::read_to_string(&update.target))
-                    .map_err(|e| fault(format!("its target does not read: {e}")))?;
+                    .map_err(|e| fault(format!("its target does not read at {path}: {e}")))?;
                 let held = text.lines().filter(|line| *line == update.line).count();
                 if held != 1 {
                     return Err(fault(format!(
-                        "completed with its line {held} times in its target, where once is due"
+                        "completed with the line `{}` {held} times in {path}, where once is due; \
+                         the harness lays that file and reads there the line that the example's \
+                         applier adds",
+                        update.line
                     )));
                 }
             }
