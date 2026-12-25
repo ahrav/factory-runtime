@@ -440,16 +440,19 @@ instruction nobody answers goes to the successor at its deadline, and the update
 The two commands that it does not call are commands of the contract (part 6 there).
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
-worker of the namespace returns it, with each answer the update read and whether it counted. A
+worker of the namespace returns it, with the answers that it keeps (part 6) and whether each
+counted. A
 read that the server hands to a worker while no task of that update is pending or running is
 answered in a pass of its own, at an earlier task's time (part 11 of the contract): it can show an
 answer or a deadline's end that reached the update behind its last task as no task judges it, such
 as the owner's answer `counted` where the task that reads it refuses it. Such a read settles
 nothing and changes nothing of the update, since the release's worker keeps no run between tasks
 (`docs/decisions/122-no-kept-run.md`): the update's tasks judge each event at their own times, and
-a read behind them states what they left. So a factory reads the record of an open update once a
-worker serves and has taken the update's task, and takes no verdict from a read that was under way
-with no worker. A
+a read behind them states what they left. So a factory takes no verdict from a read that was under
+way with no worker. A serving worker narrows the case and does not close it: a read that waits for
+the worker while an answer or a deadline's end reaches the update is answered in the same pass.
+What stands is what a read behind the task that read the event states, as the record of an update
+that has ended does. A
 factory that asks only how an update ended needs neither: it reads the result, or the engine where
 an update ended with none (part 4).
 
