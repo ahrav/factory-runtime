@@ -5,7 +5,7 @@ use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{key_of, observed, older, part_of, State, STEP};
+use crate::pass::{key_of, observed, older, part_of, releases, State, STEP};
 use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -106,9 +106,10 @@ impl Look<'_> {
 
     /// The generation and the digest of RELEASE as the campaign runs it with no fault.
     fn in_use(&self, join: &Join, release: u64) -> Result<(u64, String), Short> {
-        let mine = |generation: u64| generation / STEP == release;
-        let part = part_of(join);
-        let seen = observed(self.top, &key_of(join)).map_err(waits)?;
+        let (part, key) = (part_of(join), key_of(join));
+        let of = releases(self.top, &key);
+        let mine = |generation: u64| of(generation) == release;
+        let seen = observed(self.top, &key).map_err(waits)?;
         let Some(seen) = seen.filter(|seen| mine(seen.desired)) else {
             let fault = self.state.faults.get(&format!("channel for {part}"));
             let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));

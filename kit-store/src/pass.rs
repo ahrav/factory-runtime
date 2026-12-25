@@ -138,7 +138,8 @@ fn goes(
     from: Option<u64>,
     to: u64,
 ) -> bool {
-    let own = from.is_some_and(|from| from / STEP == to / STEP);
+    let of = releases(top, key);
+    let own = from.is_some_and(|from| of(from) == of(to));
     let back = top.checks(&key.campaign, &key.kit).join("back");
     let back = files::optional::<u64>(&back).ok().flatten();
     own || match back {
@@ -201,6 +202,30 @@ fn furnish(
 /// revisions of it take the numbers behind it.
 pub const STEP: u64 = 1000;
 
+const APART: usize = 100;
+
+fn apart_at(top: &Top, key: &Subscription) -> PathBuf {
+    top.checks(&key.campaign, &key.kit).join("apart")
+}
+
+/// Each host assigns increasing generation numbers, so a revision of an earlier release can receive a generation in a
+/// later release's range. The file `apart` maps such a generation to the release that the campaign revised.
+pub fn releases(top: &Top, key: &Subscription) -> impl Fn(u64) -> u64 {
+    let apart = files::optional::<BTreeMap<u64, u64>>(&apart_at(top, key));
+    let apart = apart.ok().flatten().unwrap_or_default();
+    move |generation| *apart.get(&generation).unwrap_or(&(generation / STEP))
+}
+
+fn note_apart(top: &Top, key: &Subscription, generation: u64, release: u64) -> Res<()> {
+    let place = apart_at(top, key);
+    let mut apart: BTreeMap<u64, u64> = files::optional(&place)?.unwrap_or_default();
+    apart.insert(generation, release);
+    while apart.len() > APART {
+        apart.pop_first();
+    }
+    files::save(&place, &apart)
+}
+
 /// The name of a generation: a release of the channel, or a campaign's own revision of one.
 pub fn named(generation: u64) -> String {
     match (generation / STEP, generation % STEP) {
@@ -236,6 +261,18 @@ fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
     Ok(seen.and_then(|seen| Some((seen.exercised?, seen.exercised_digest?))))
 }
 
+// While a revision of an earlier release awaits its checks, `has` returns `target / STEP`, the later release whose range
+// contains `target`. Once `observed` records `target` as exercised or failed, `has` returns the revision's mapped release.
+fn has(top: &Top, key: &Subscription, target: u64) -> Res<u64> {
+    let of = releases(top, key)(target);
+    let ended = observed(top, key)?.is_some_and(|seen| {
+        let failed = seen.failure.filter(|failure| !failure.interrupted);
+        let failed = failed.map(|failure| failure.generation);
+        [seen.exercised, failed].contains(&Some(target))
+    });
+    Ok(if ended { of } else { target / STEP })
+}
+
 // The head names what this host takes. Without one it is the channel's newest release.
 fn wanted(
     top: &Top,
@@ -247,7 +284,7 @@ fn wanted(
     target: u64,
 ) -> Res<Option<Wanted>> {
     let part = part_of(join);
-    let has = target / STEP;
+    let has = has(top, &key_of(join), target)?;
     let Some(head) = force.head.as_ref().map_err(String::clone)? else {
         let found = newest
             .entry(join.kit.clone())
@@ -406,7 +443,12 @@ fn take(
         description.digest = bundle::digest(&tree).at(tree.display())?;
         description.generation += u64::from(description.digest != parcel.release.digest);
     }
-    if joined || stopped.is_some() {
+    // A revision of an earlier release may already occupy the proposed generation.
+    description.generation = description.generation.max(target.generation + 1);
+    if description.generation / STEP != release {
+        return Err(format!("release {release} has had 999 revisions here"));
+    }
+    if joined || stopped.is_some() || description.generation % STEP != 0 {
         lay::note(top, join, &brought, &tree, &description.digest)?;
     }
     if stopped.is_some() {
@@ -543,6 +585,10 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let generation = last.generation.max(seen.desired).max(base.generation) + 1;
     if generation % STEP == 0 {
         return Err("this release has had 999 revisions".into());
+    }
+    let release = releases(top, &key)(base.generation);
+    if release != generation / STEP {
+        note_apart(top, &key, generation, release)?;
     }
     let mut checks = seen.exercised_checks;
     checks.extend(last.checks);
@@ -1016,10 +1062,16 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             Ok(seen) => {
                 let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
                 let held = held.map_or(String::new(), |why| format!(". {why}"));
+                let of = releases(top, &key);
+                let apart = seen.exercised.filter(|n| of(*n) != n / STEP);
+                let apart = apart.map_or(String::new(), |n| {
+                    format!(". It is a revision of release {}", of(n))
+                });
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                lines.push(line(&key, &seen, last.as_deref(), files_alone(&key)) + &held);
+                let said = line(&key, &seen, last.as_deref(), files_alone(&key));
+                lines.push(said + &apart + &held);
                 rows.push(serde_json::json!(seen));
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(

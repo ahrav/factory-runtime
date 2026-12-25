@@ -184,6 +184,11 @@ behind these words, that tree becomes the revision. With `revise_after_minutes` 
 this by itself. A revision passes the checks that the join names and those that the tree in use has a test for, and
 the campaign stays on the last good one where it fails them.
 
+A host counts upward alone. So a revision of release 1 that the campaign makes while release 2 is refused is named
+"release 2 in this campaign's own revision 1", and `status` adds "It is a revision of release 1". A freeze lets it
+pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2 again,
+with the campaign's changes in it.
+
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
 publisher's word that the release holds the change.
