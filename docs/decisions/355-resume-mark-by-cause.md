@@ -16,15 +16,15 @@ The three causes are the ones that a resume's first task can take, by the writer
 `src/update/record.rs` at this change. `Record::reckon` raises the version ahead of the task's
 messages:
 
-- by `close` (line 2250, through `Record::fail`, which takes it at line 2700), at or behind the
+- by `close` (line 2251, through `Record::fail`, which takes it at line 2708), at or behind the
   request's deadline or on a cancel request;
-- by `deadline` (line 2257), behind the duty's deadline where another than the successor holds the
+- by `deadline` (line 2258), behind the duty's deadline where another than the successor holds the
   duty;
-- by `resume` (line 2264), where neither of those took one.
+- by `resume` (line 2265), where neither of those took one.
 
 The writer raises a resume's version by no fourth cause. A transfer in that task is judged behind
-`Record::reckon` (line 2345), and `Record::refusal` refuses it until the install has returned (line
-2365).
+`Record::reckon` (line 2346), and `Record::refusal` refuses it until the install has returned (line
+2366).
 
 This follows the entries of issue 326 (`326-read-in-one-pass.md`), whose one pass kept the former
 reader's rule, and of issue 332 (`332-resumed-record-reads-in.md`), whose rule of the completing
