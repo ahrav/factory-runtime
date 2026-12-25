@@ -32,9 +32,9 @@ export LC_ALL
 unset CDPATH
 
 # The pin: the release's tag, which never moves, and its contract's version; and the adapter's own.
-RELEASE=v0.1.0
+RELEASE=v0.2.0
 CONTRACT=0
-VERSION=0.1.0
+VERSION=0.2.0
 # Working values: how long one call of `answer` may take, since the pinned release's commands set
 # no bound of their own, and the longest answer file that is read as one.
 ANSWER_SECONDS=30
@@ -140,6 +140,15 @@ read_profile() { # <profile>
     found=$(sha256sum <"$binary") || refuse "the binary $binary cannot be read"
     [ "${found%% *}" = "$sum" ] ||
         refuse "the binary $binary has the sha256 ${found%% *}, and the profile states $sum for its build of $RELEASE"
+    # The first line of the binary's own word. A build of `main` behind the tag reads the same number,
+    # so the word finds a binary of another release and proves no origin.
+    wanted="factory-runtime ${RELEASE#v}"
+    word=$("$binary" --version 2>/dev/null) || word=''
+    word=${word%%"$NEWLINE"*}
+    case $word in
+    "$wanted" | "$wanted+"*) ;;
+    *) refuse "the binary $binary names itself \`$word\`, and this adapter wants \`$wanted\`" ;;
+    esac
     [ -z "$later" ] || refuse "the profile $1 holds $later"
 
     given=$work

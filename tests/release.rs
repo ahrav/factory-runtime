@@ -235,13 +235,14 @@ fn the_files_of_a_release_stand_with_the_notes_of_the_packages_version() {
     );
 }
 
-/// The checkpoint's commands and its layout are placed in the release that first holds them: the
-/// tag `v0.1.0` has none of them, so they come with the release after it. Rejects a README or a
-/// part 7 that lists them among what stands in the first release.
+/// The checkpoint's commands and its layout are placed in the release that first holds them,
+/// `v0.2.0`. Rejects a README or a part 7 that lists them among what stands in the first release,
+/// or that still places them behind it.
 #[test]
-fn the_checkpoints_commands_are_placed_in_the_release_after_the_first() {
-    let placed = "`export`, `next` and the checkpoint's layout stand on `main` behind the tag \
-                  `v0.1.0` and come with the release after it";
+fn the_checkpoints_commands_are_placed_in_the_release_that_first_holds_them() {
+    let placed =
+        "`export`, `next`, `resume` and the checkpoint's layout stand in the release `v0.2.0` \
+                  and in none ahead of it";
     for document in ["README.md", "docs/contract/v0.md"] {
         let text = fs::read_to_string(tree().join(document)).expect("the document reads");
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

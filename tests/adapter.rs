@@ -2,7 +2,7 @@
 //! stand-in for the runtime, a script that records each call, and run it under `sh` and under each
 //! shell of another family that stands on the `PATH`; the two cases marked `#[ignore]` hand it the
 //! build under test, on the stack that `./check.sh` starts. Each expectation is written by hand
-//! from the contract of the release `v0.1.0`, `docs/contract/v0.md` at that tag, and from the
+//! from the contract of the release `v0.2.0`, `docs/contract/v0.md` at that tag, and from the
 //! statuses that the script's head states.
 
 mod common;
@@ -97,12 +97,20 @@ impl Shop {
         fs::read_to_string(self.path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    /// Lays a stand-in for the runtime that records its words and then runs `behavior`, and the
-    /// profile that names it.
+    /// Lays a stand-in for the pinned release that records its words and then runs `behavior`, and
+    /// the profile that names it.
     fn stand_in(&self, behavior: &str) {
+        self.stand_in_named("echo 'factory-runtime 0.2.0'", behavior);
+    }
+
+    /// The same, whose answer to `--version` is what `word` does. The question is recorded in a file
+    /// of its own, so that the calls hold acts alone.
+    fn stand_in_named(&self, word: &str, behavior: &str) {
         let calls = self.path("calls");
         let record = format!("printf '%s\\n' \"$*\" >>'{}'", calls.display());
-        self.program("runtime", &format!("{record}\n{behavior}"));
+        let asked = self.path("asked").display().to_string();
+        let named = format!("[ \"$*\" != --version ] || {{ echo >>'{asked}'; {word}; exit; }}");
+        self.program("runtime", &format!("{named}\n{record}\n{behavior}"));
         self.profile(|_| {});
     }
 
@@ -134,7 +142,7 @@ impl Shop {
         let mut profile = json!({
             "profile": 0,
             "runtime": {
-                "binary": "runtime", "release": "v0.1.0", "sha256": sum(&self.path("runtime"))
+                "binary": "runtime", "release": "v0.2.0", "sha256": sum(&self.path("runtime"))
             },
             "table": {
                 "file": "duties.tsv", "responsibility": "owed", "role": "holder",
@@ -239,15 +247,26 @@ impl Shop {
     }
 }
 
-/// The instruction of part 4 of the contract, for the shop's request.
+/// The instruction of part 4 of the contract, for the shop's request, with two of the paragraphs
+/// behind the answer's command left out.
 fn instruction(name: &str, n: u8) -> String {
     format!(
         "# Assignment\n\n\
-         You own the dashboard update of request {ID}. Answer once you take the duty; the update \
-         goes on behind your answer.\n\n\
-         - request: {ID}\n- change: {CHANGE}\n- authority: {n}\n\n\
+         You own the update of request {ID}. With your answer you take the duty; the application of \
+         the change and its verification follow your answer.\n\n\
+         - request: {ID}\n- target: /factory/board\n- change: {CHANGE}\n- authority: {n}\n\
+         - result: /factory/work/{ID}/run/result.json\n\
+         - answer by: 2026-12-20T09:14:20.250Z, behind which the duty goes to lin\n\
+         - the update ends: 2026-12-20T09:16:00.250Z\n\n\
+         Where you come to this file late, read the update's record first, ahead of the answer:\n\n    \
+         factory-runtime record --request {ID} --out -\n\n\
+         It says who holds the duty (`holder`), under which version (`authority_version`), and what \
+         the update waits for (`open`). Where it names another holder, nothing is asked of you.\n\n\
          The answer:\n\n    \
-         factory-runtime answer --request {ID} --as {name} --authority {n}\n"
+         factory-runtime answer --request {ID} --as {name} --authority {n}\n\n\
+         This file is the runtime's: leave its bytes as laid and keep notes elsewhere. Where the \
+         duty comes back to you with an answer due, its instruction stands at this path under \
+         another `- authority: `; answer with the command of the file as it then stands.\n"
     )
 }
 
@@ -347,7 +366,7 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
             shop.run(&["version"]),
             (
                 0,
-                "workshop.sh: version 0.1.0, pinned to the release v0.1.0 with its contract's \
+                "workshop.sh: version 0.2.0, pinned to the release v0.2.0 with its contract's \
                  version 0\n"
                     .to_owned(),
                 String::new()
@@ -356,10 +375,10 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         let stated = "1".repeat(64);
         let held = sum(&shop.path("runtime"));
         let faults: [(&str, &str, [&str; 2]); 4] = [
-            ("release", "v0.2.0", ["v0.2.0", "v0.1.0"]),
-            ("release", "v0.1.01", ["v0.1.01", "to v0.1.0\n"]),
+            ("release", "v0.1.0", ["v0.1.0", "v0.2.0"]),
+            ("release", "v0.2.01", ["v0.2.01", "to v0.2.0\n"]),
             ("sha256", &stated, [&stated, &held]),
-            ("release", "v0.1.0\n", ["`runtime.release`", "no text"]),
+            ("release", "v0.2.0\n", ["`runtime.release`", "no text"]),
         ];
         for (field, value, words) in faults {
             // Also a profile that holds an unknown field.
@@ -400,6 +419,45 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         }
         assert_eq!(shop.calls(), "");
         assert!(shop.receipts("brought").is_empty());
+    });
+}
+
+/// The binary's own word names the pinned release, with or without a build's commit behind a `+`,
+/// and each command asks for it behind the check of the sum and ahead of every act. Rejects a word
+/// compared by its first letters or on another line than the first, one taken from a call that
+/// failed, and a binary that runs ahead of the check of its sum.
+#[test]
+fn no_command_acts_on_a_binary_whose_own_word_is_not_the_pins() {
+    under_each_shell(|shop| {
+        let wanted = "wants `factory-runtime 0.2.0`";
+        for (word, found) in [
+            ("echo factory-runtime 0.1.0", "`factory-runtime 0.1.0`"),
+            ("echo factory-runtime 0.2.01", "`factory-runtime 0.2.01`"),
+            ("echo a factory-runtime 0.2.0", "`a factory-runtime 0.2.0`"),
+            ("echo; echo factory-runtime 0.2.0", "``"),
+            ("echo factory-runtime 0.2.0; exit 1", "``"),
+            (":", "``"),
+        ] {
+            shop.stand_in_named(word, "");
+            for end in [shop.start(), shop.deliver(), shop.bring()] {
+                refused(&end, 3, &[found, wanted]);
+                assert_eq!(shop.calls(), "");
+                assert!(!shop.path("work").exists());
+            }
+        }
+        for word in [
+            "echo factory-runtime 0.2.0",
+            "echo factory-runtime 0.2.0+4cf77529; echo another line",
+        ] {
+            shop.stand_in_named(word, "");
+            assert_eq!(shop.start().0, 0, "{word}");
+            assert!(shop.calls().starts_with("request "), "{word}");
+        }
+
+        fs::remove_file(shop.path("asked")).expect("the word was asked for");
+        shop.profile(|profile| profile["runtime"]["sha256"] = json!("1".repeat(64)));
+        refused(&shop.deliver(), 3, &["has the sha256"]);
+        assert!(!shop.path("asked").exists());
     });
 }
 

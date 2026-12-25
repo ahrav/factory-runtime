@@ -20,26 +20,32 @@ once and ends. The adapter holds no wait, loop, retry or store of its own: the d
 runtime's, the repetition is the factory's schedule, and the files it keeps beside a request only
 stop a second act.
 
-It is pinned to the release `v0.1.0`, whose contract has the version 0, and its own version is
-`0.1.0`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
-"The contract" below is `docs/contract/v0.md` at the tag `v0.1.0`.
+It is pinned to the release `v0.2.0`, whose contract has the version 0, and its own version is
+`0.2.0`. The three stand at the script's head, and `sh adapter/workshop.sh version` prints them.
+"The contract" below is `docs/contract/v0.md` at the tag `v0.2.0`.
 
 ## 2. The pin and its check
 
 A factory builds the binary from the release's tag and writes the release's name into its profile as
-`runtime.release`, and the binary's sum, the 64 hex digits alone, as `runtime.sha256`. The tag's
-tree holds no `adapter/`, so the build has a worktree and a target directory of its own:
+`runtime.release`, and the binary's sum, the 64 hex digits alone, as `runtime.sha256`. The
+build has a worktree and a target directory of its own, and `FACTORY_RUNTIME_COMMIT` gives it the
+tag's commit, which `--version` then names:
 
-    git worktree add --detach ../runtime-v0.1.0 v0.1.0 && cd ../runtime-v0.1.0 &&
-        cargo build --locked --target-dir target && sha256sum target/debug/factory-runtime
+    git worktree add --detach ../runtime-v0.2.0 v0.2.0 && cd ../runtime-v0.2.0 &&
+        FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)" cargo build --locked --target-dir target &&
+        sha256sum target/debug/factory-runtime
 
 Ahead of every file it makes, each command but `version` refuses at status 3:
 
 - a profile whose `release` is not the adapter's pin; the line names both releases;
-- a binary whose sum is not the profile's; the line names both sums and the release.
+- a binary whose sum is not the profile's; the line names both sums and the release;
+- a binary whose own word is not the pin's: the first line of `<binary> --version` is
+  `factory-runtime 0.2.0`, or that with a `+` and the build's commit behind it. The line names what it
+  found and what it wants. A binary that ends above status 0 there has no word.
 
-So the check finds a profile written for another release and a binary changed since the factory
-recorded it. It proves no origin: a binary that never was the release passes with its own sum. It
+So the check finds a profile written for another release, a binary changed since the factory
+recorded it and a binary of another number. It proves no origin: a plain build of `main` between this
+release and the next reads the same number, and passes with its own sum. It
 reads the binary of the adapter's own two calls, `request` and `answer`, and no worker. The factory
 starts its worker from the same binary, since two parties that exchange the contract's files run
 one release.
@@ -181,8 +187,8 @@ written ends it at 3; its other answers wait for the next run. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
 seconds and KILL 5 seconds behind it`.
 
-A file at a former holder's name under `run/assignments/` can be the notice that this tree's runtime,
-and not the pinned release, leaves there behind a move of the duty. `deliver` carries it to no place
+A file at a former holder's name under `run/assignments/` can be the notice that the runtime leaves
+there behind a move of the duty. `deliver` carries it to no place
 and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
 With a notice that names no one version `deliver` refuses the `<id>` at status 3.
 
@@ -273,10 +279,14 @@ one, is the factory's own: none lies in the places, and no holder can write ther
 
 ## 6. A holder's part
 
-A factory can hand this part to its holders, with its own words for two things that the instruction
-leaves out: which duty it is, and what is changed. The text is the runtime's, byte for byte. It
-speaks of "the dashboard update" and gives the request's id and the cell under `change`, and neither
-the responsibility nor the target.
+A factory can hand this part to its holders, with its own words for the one thing that the
+instruction leaves out: which duty it is. The text is the runtime's, byte for byte. It gives the
+request's id, the target, the cell under `change`, the version, the result's path, the moment by
+which the holder answers and the moment the update ends, and names no responsibility.
+
+The text also names the command `factory-runtime record`, which a holder on a host that reaches the
+server can run to see who holds the duty. A holder that sees its place alone passes over that
+paragraph and answers by the file below.
 
 **The instruction** arrives in the holder's place as `<id>.<n>.md`, readable whatever the factory's
 umask. `<n>` is the authority version: 1 for the owner, and the next number for the holder that the
@@ -286,8 +296,8 @@ successor that `start` wrote into the request and no other, so an instruction th
 for a third holder is not delivered.
 Once a higher number stands, an answer to a lower one for the same id counts no more.
 
-**The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the line that ends the
-instruction, the one under `The answer:`, with no blank ahead of it, one line feed behind it and
+**The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the instruction's line
+under `The answer:`, with no blank ahead of it, one line feed behind it and
 nothing else; the instruction shows that line behind four blanks. The holder does not run that line
 as a command, since `bring` runs the runtime's `answer` for a file that holds it. The holder writes
 the file whole under another name, readable by the adapter's user, and
@@ -375,7 +385,7 @@ answer counted, and an update completes by the verifier's read of the target alo
 instruction nobody answers goes to the successor at its deadline, and the update fails at
 `assignment` at the request's.
 
-The two commands that it does not call stand at the release outside its contract (part 7 there).
+The two commands that it does not call are commands of the contract (part 6 there).
 `transfer` hands a duty to the name that its caller gives, under the next authority version.
 `record`, as `factory-runtime record --request <id> --out <file>`, writes an update's record as a
 worker of the namespace returns it, with each answer the update read and whether it counted. A
@@ -409,9 +419,11 @@ applier's install fails, no instruction is laid for the successor, and the updat
 `assignment` at its deadline. The attempt's `output.log` tells the cause, for an application
 `<work>/<id>/run/runs/<id>/apply/attempt-1/output.log`.
 
-A serving worker of the release prints nothing, and SIGTERM or SIGINT ends it at status 0 once the
-commands it runs have ended. This tree's worker says on its standard error that it serves and that
-it stops.
+The worker says on its standard error that it serves, which build it is, why an attempt failed and
+that it stops. SIGTERM, SIGINT or SIGHUP ends it at status 0 once the commands it runs have ended.
+The server's dynamic configuration holds the key `frontend.enableCancelWorkerPollsOnShutdown`, as
+the repository's `stack/dynamic.yaml` has it: the key keeps a task that the server hands out in the
+moment of the stop.
 
 A factory writes the two for its own targets, by parts 4 and 5 of the contract, or keeps a target in
 the form of the reference client's two scripts, `apply.sh` and `verify.sh` of
