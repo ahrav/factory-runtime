@@ -352,7 +352,7 @@ the update is open the server takes it at status 0, and it counts for nothing. T
 says so where a higher version stood laid for the request when the run began (part 4). In every
 other case the line reads as any other answer's, as where the duty had moved and nothing of the new
 version was laid yet. That the server took an answer is no verdict on it: the update's record tells
-whether an answer was refused, read with the care that part 7 names, and the result of an update
+whether an answer was refused (part 7 says when a read of it is unsafe), and the result of an update
 that has ended names whose answer counted and no answer that was refused.
 
 **What the holder does not learn.** Nothing but instructions comes to a place. That an answer was
@@ -422,12 +422,17 @@ The two commands that it does not call stand at the release outside its contract
 worker of the namespace returns it, with each answer the update read and whether it counted. At
 the release `v0.1.0` a read of the record is unsafe whenever the server hands it to a worker while
 no task of that update is pending or running, with a worker serving or with none: the worker
-applies the events that reached the update since its last task, in a pass of its own, at that
-earlier task's time, and with a kept run, which the release's worker has, the next task sends the
-commands of that pass. An answer or a timer's end among them is so judged at an earlier task's
-time (the release's notes, item 122, and `docs/decisions/122-no-kept-run.md`). The care that the
-notes name is that a reader starts a worker and lets it take its first task before it reads the
-record of an open update. A
+hands the events that reached the update since its last task to the workflow's code, in a pass of
+its own, at that earlier task's time, and with a kept run, which the release's worker has, the next
+task sends the commands of that pass. An answer or a timer's end among them is so judged at an
+earlier task's time (the release's notes, item 122, and `docs/decisions/122-no-kept-run.md`). The
+decision gives the costs with a kept run: a read under way behind a killed worker let the owner's
+answer that the server took ahead of the duty's deadline count in a task behind it, started the
+duty's timer again so that the update never ended, and left histories that no worker replays. The
+notes have a reader start a worker and let it take its first task before it reads the record of an
+open update. That care does not make a later read safe: once that task has ended and no task of
+the update is pending or running, a read is still unsafe. The read that makes no pass of its own
+is one that the server hands over while a task of the update is pending: it travels on that task. A
 factory that asks only how an update ended needs neither: it reads the result, or the engine where
 an update ended with none (part 4).
 
