@@ -4,9 +4,11 @@ mod attach;
 mod channel;
 mod check;
 mod files;
+mod head;
 mod host;
 mod lay;
 mod pass;
+mod trial;
 
 use channel::{Channel, Shipment};
 use factory_runtime::deployment::{self, BrokenPipe, Subscription};
@@ -34,9 +36,16 @@ On a campaign host:
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
 At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
+  kit-store sign CHANNEL.json KEY [KIT ...]      sign the channel's head; each new KIT stands at its newest release
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                                                 sign TREE and lay it in the channel; it holds each REVISION
-  kit-store fleet CHANNEL.json                   the last report of every host
+                 [--stages 'HOST ... / HOST ... / *'] [--uses N]
+                                                 sign TREE and lay it in the channel; it holds each REVISION.
+                                                 Where a head stands, it goes on trial at the first stage
+  kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
+  kit-store stop CHANNEL.json KEY KIT WHY        take the release on trial back
+  kit-store fleet CHANNEL.json                   what is in force, and the last report of every host
+  kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
+Each of these takes several channels as one word, with a comma between their files.
 The words --top DIR and --host NAME ahead of a command set another store and this host's name. The
 word --no-units ahead of both lays a store that changes no unit, so its passes are yours to start.
 A store stands in ~/.local/share/systemd/kit-store unless DIR says otherwise.";
@@ -93,11 +102,83 @@ fn work() -> Res<PathBuf> {
     Ok(place)
 }
 
-fn fleet(channel: &Channel) -> Res<ExitCode> {
+fn channels(files: &str) -> Res<Vec<Channel>> {
+    let read = |file| {
+        let channel: Channel = files::read(Path::new(file))?;
+        channel.check().map(|()| channel)
+    };
+    files.split(',').map(read).collect()
+}
+
+/// Runs ACT with a directory of its own.
+fn within<T>(act: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
     let scratch = work()?;
-    let seen = channel.reports(&scratch);
+    let done = act(&scratch);
     files::remove(&scratch)?;
-    for report in seen? {
+    done
+}
+
+/// Takes the option NAME and its value out of WORDS.
+fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
+    let Some(at) = words.iter().position(|word| *word == name) else {
+        return Ok(None);
+    };
+    if at + 1 >= words.len() {
+        return Err(format!("{name}: it needs a value"));
+    }
+    Ok(words.drain(at..at + 2).next_back())
+}
+
+fn ship(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let stages = option(&mut words, "--stages")?;
+    let uses = option(&mut words, "--uses")?;
+    let uses = uses.map(|n| n.parse().at("--uses")).transpose()?;
+    let [files, key, kit, contract, tree, checks, from @ ..] = &words[..] else {
+        return usage();
+    };
+    let channels = channels(files)?;
+    let plan = within(|scratch| head::plan(&channels, kit, stages, uses, scratch))?;
+    for channel in &channels {
+        let wanted = Shipment {
+            kit,
+            contract,
+            checks: checks
+                .split(',')
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>(),
+            tree: Path::new(tree),
+            from: from.first().copied().unwrap_or(""),
+            holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
+        };
+        let (release, new) =
+            within(|scratch| channel.ship(Path::new(key), wanted, &plan, scratch))?;
+        let word = match (new, plan.stages.first()) {
+            (false, _) => "already the newest".to_owned(),
+            (true, None) => "shipped".to_owned(),
+            (true, Some(hosts)) => format!("on trial at {}", head::names(hosts)),
+        };
+        say(&format!(
+            "{kit} release {} {word}: {}",
+            release.generation, release.digest
+        ));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tell(lines: &[String]) {
+    for line in lines {
+        say(&shown(line));
+    }
+}
+
+fn fleet(channels: &[Channel]) -> Res<ExitCode> {
+    tell(&within(|scratch| Ok(head::sentences(channels, scratch)))?);
+    let mut seen = Vec::new();
+    for channel in channels {
+        seen.extend(within(|scratch| channel.reports(scratch))?);
+    }
+    for report in seen {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
@@ -140,10 +221,11 @@ fn run(args: &[&str]) -> Res<ExitCode> {
     match args {
         ["version"] => say(env!("CARGO_PKG_VERSION")),
         ["setup", channel, joins @ ..] => {
-            let channel: Channel = files::read(Path::new(channel))?;
+            let mut channel: Channel = files::read(Path::new(channel))?;
             let top = given(top)?;
             let config = Config {
                 host: name.unwrap_or_else(hostname),
+                least: channel.least.take().unwrap_or(0),
                 channel,
                 keep_hours: 7 * 24,
                 keep: 2,
@@ -221,31 +303,34 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             check::self_test(Path::new(dir), other.first().map(Path::new))?
         }
         ["key", file] => say(&channel::make_key(Path::new(file))?),
-        ["ship", channel, key, kit, contract, tree, checks, from @ ..] => {
-            let channel: Channel = files::read(Path::new(channel))?;
-            channel.check()?;
-            let scratch = work()?;
-            let wanted = Shipment {
-                kit,
-                contract,
-                checks: checks
-                    .split(',')
-                    .map(str::to_owned)
-                    .collect::<BTreeSet<_>>(),
-                tree: Path::new(tree),
-                from: from.first().copied().unwrap_or(""),
-                holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
-            };
-            let shipped = channel.ship(Path::new(key), wanted, &scratch);
-            files::remove(&scratch)?;
-            let (release, new) = shipped?;
-            let word = if new { "shipped" } else { "already the newest" };
-            say(&format!(
-                "{kit} release {} {word}: {}",
-                release.generation, release.digest
-            ));
+        ["ship", rest @ ..] => return ship(rest),
+        ["sign", files, key, kits @ ..] => {
+            let channels = channels(files)?;
+            tell(&within(|scratch| {
+                head::begin(&channels, Path::new(key), kits, scratch)
+            })?);
         }
-        ["fleet", channel] => return fleet(&files::read(Path::new(channel))?),
+        ["advance", files, key] => {
+            let channels = channels(files)?;
+            let (said, faults) =
+                within(|scratch| head::advance(&channels, Path::new(key), scratch))?;
+            tell(&said);
+            if !faults.is_empty() {
+                return Err(faults.join("; "));
+            }
+        }
+        ["stop", files, key, kit, why] => {
+            let channels = channels(files)?;
+            tell(&within(|scratch| {
+                head::stop(&channels, Path::new(key), kit, why, scratch)
+            })?);
+        }
+        ["serial", file] => {
+            let channel: Channel = files::read(Path::new(file))?;
+            let head = within(|scratch| head::read(&channel, scratch))?;
+            say(&head.map_or(0, |(head, _)| head.serial).to_string());
+        }
+        ["fleet", files] => return fleet(&channels(files)?),
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),
     }

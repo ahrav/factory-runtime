@@ -78,6 +78,22 @@ fn note(root: &Path, key: &Subscription, start: &Start) -> io::Result<()> {
     open(&path)?.write_all(format!("{}\n", serde_json::to_string(start)?).as_bytes())
 }
 
+/// Every start on record, the oldest first.
+pub fn starts(root: &Path, key: &Subscription) -> io::Result<Vec<Start>> {
+    let dir = key.dir(root)?;
+    let mut all = Vec::new();
+    for name in [EARLIER_USES, USES] {
+        let text = match fs::read_to_string(dir.join(name)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            text => text?,
+        };
+        for line in text.lines() {
+            all.push(serde_json::from_str(line)?);
+        }
+    }
+    Ok(all)
+}
+
 /// The last start of this subscription, for a reader that joins it to the job's own record.
 pub fn last_start(root: &Path, key: &Subscription) -> io::Result<Option<Start>> {
     let dir = key.dir(root)?;
