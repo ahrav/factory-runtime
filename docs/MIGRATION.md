@@ -831,9 +831,10 @@ shows a break of it). In order:
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 5. Give each holder of the duty the new installation's `TEMPORAL_ADDRESS` and
    `TEMPORAL_NAMESPACE`. An answer counts under those two alone: one sent to the installation that
-   was left, while its update stands open there, is taken by its server at status 0, with a line
-   of `answer` that names that server and
-   its namespace, and read by no worker while the rule is kept. The
+   was left, while its update stands open there, is taken by its server and read by no worker
+   while the rule is kept, so `answer` ends at status 3 behind its 15 seconds, with a line
+   that names that server and
+   its namespace. The
    instruction that the resume lays names neither value, so a holder reads them from the operator,
    or from the line that the worker that laid the file wrote at its start, which names the
    namespace and the server that it serves.
