@@ -6026,6 +6026,36 @@ fn a_revision_of_an_earlier_build_under_a_refused_release_lets_the_next_one_wait
     );
 }
 
+/// Rejects a record that takes a refused release for a joined one where the cleanup has taken its tree.
+#[test]
+fn a_revision_of_an_earlier_build_waits_also_where_the_refused_release_is_cleaned_up() {
+    let whole = Whole::new();
+    open_as_laid(&whole);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "1"), ("new", "2")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.host.config(0, 0);
+    whole.host.pass();
+    let refused = body(&whole.host.dir.join("channel/camp/releases/2.json"));
+    let refused = refused["release"]["digest"].as_str().unwrap();
+    let store = whole.host.dir.join("store/store/whole.camp");
+    for place in ["releases", "registry/camp"] {
+        assert!(!store.join(place).join(refused).exists(), "{place}");
+    }
+    as_an_earlier_build(&whole, &json!({}));
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("a", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Release 3 waits") && said.contains("both changed LEAD.md, a, new"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "mine");
+}
+
 #[test]
 fn a_joined_release_that_an_earlier_build_left_waiting_is_completed_behind_its_lay() {
     let whole = Whole::new();

@@ -510,8 +510,9 @@ fn take(
     told
 }
 
-// Completes the record of a revision that an earlier build laid. A release whose own tree stands here was not joined to
-// it, unless that tree is the very revision of the campaign that the release names.
+// Completes the record of a revision that an earlier build laid. `revise` notes the number of each revision in `spared`
+// ahead of its entry, so a later number is that of a release joined to the campaign's changes. A release can also be the
+// very revision that it names. Of any other the origin is unknown, and the cleanup can have taken the release's tree.
 fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
     let held = lay::record(top, join)?;
     let Some(held) = held.filter(lay::Record::earlier) else {
@@ -522,10 +523,10 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
     let object = format!("releases/{}", held.generation / STEP);
     let sent = config.channel.parcel(&join.kit, &object, &top.scratch())?;
     let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
-    let digest = &sent.release.digest;
-    let places = [&releases, &store.join("registry").join(&join.kit)];
-    let stood = places.iter().any(|place| place.join(digest).is_dir());
-    let joined = !stood || sent.holds.contains(digest);
+    let spared = top.checks(&join.campaign, &join.kit).join("spared");
+    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
+    let joined = revised.is_some_and(|(last, _)| last < held.generation)
+        || sent.holds.contains(&sent.release.digest);
     let release = config.channel.unpack(&sent, &top.scratch())?;
     lay::complete(top, join, &release, joined, &releases.join(&held.digest))?;
     files::remove(&release)
