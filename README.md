@@ -1228,8 +1228,9 @@ line; where no worker answers the query within its call timeout of 15 seconds it
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `request <id>: invalid: no
-record came: <the refusal>; the same command again is refused alike`; in each case it writes
-nothing.
+record came: <the refusal>; the same command again is refused alike`; where a later build started the
+update's workflow run from a carried record, it ends at status 3 with the line that part 6 of
+[docs/contract/v0.md](docs/contract/v0.md) gives; in each case it writes nothing.
 Where the record that came is of another request than `--request`, it ends at status 1 with the word
 `invalid` and both ids named, and writes nothing.
 Behind the query, whatever it gave, it asks the engine once, within
@@ -1521,7 +1522,14 @@ where `--to` lies in the staging directory of another export, told by its name, 
 that came is of another request than `--request`, where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
-it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
+it ends at status 1 with one line and leaves nothing new at `--to`. It ends at status 3, also where no
+worker answers, where a later build started the update's workflow run from a carried record, which
+this build does not read, and leaves nothing new at `--to`: the
+line is `request <id>: a later build started this update's run from a carried record, which this
+build does not read; a worker of that build carries it on`, with which `record` ends at status 3 as well
+(part 6 of [docs/contract/v0.md](docs/contract/v0.md)). Where the update's refusal of the query says
+so itself, `export` asks no further question, and behind each other query that brought no record it
+takes the start from the server, inside 15 seconds more. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 The set's two directories, its `record.json` and its manifest take the request file's bits, as a
 new read-out does.
@@ -1661,6 +1669,18 @@ the new version fences and what a result says.
    comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the
    pinned server it ended with that line, and the server's history held the failed task and its next
    try.
+
+   `record` and `export` of an update whose workflow run started from an input that this build does
+   not know end no worker, a payload that the worker's library takes as a reference to its external
+   storage aside, which it refuses ahead of the workflow's own code: that workflow run waits with its
+   input whole for a worker of the build
+   that started it. For a carried record, from which a later build may start one, each ends at
+   status 3 with the line that says so
+   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds that share one queue"). A start that is not one JSON
+   payload is no carried record, whatever its first payload holds: `record` and `export` of it end
+   at status 1 with the worker's refusal, which says that the input does not read, or, where no record
+   came, as by the engine's refusal of the query, at status 3 with `record`'s line, and never with a
+   carried record's.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. A cancel request is
@@ -2147,6 +2167,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - an update that another request's hold excludes, whose handoff still installs its version;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
+- an update's workflow run that a later build started from a carried record, asked for by `record`,
+  `export` and `transfer` beside an update that goes on;
 - `updates` over fifty open updates, which it lists, and six ended ones and the namespace's
   allocation, which it leaves out, with a worker and with every worker killed;
 - the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds

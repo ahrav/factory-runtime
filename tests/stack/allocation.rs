@@ -94,10 +94,10 @@ pub(super) async fn within<T>(until: Instant, call: impl std::future::Future<Out
 }
 
 /// The address of a relay to the stack's server that takes one connection and hands on what the
-/// client sends, and of the server's frames those of the connection and of its first call alone, so
-/// the client connects and no later call of it is answered; where `refuses`, the second one, the
-/// question for the namespace, is answered by the status CANCELLED.
-fn first_answer_alone(refuses: bool) -> std::net::SocketAddr {
+/// client sends, and of the server's frames those of the connection and of its first `calls` calls
+/// alone, so the client connects and no later call of it is answered; where `refuses`, the second
+/// one, the question for the namespace, is answered by the status CANCELLED.
+pub(super) fn first_answers_alone(calls: u32, refuses: bool) -> std::net::SocketAddr {
     use std::io::{copy, Read, Write};
     let server = factory_runtime::connection::Target::from_env().expect("the server's variables");
     let relay = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
@@ -119,7 +119,9 @@ fn first_answer_alone(refuses: bool) -> std::net::SocketAddr {
             if ends {
                 frame = [b"\0\0\x10", &head[3..], b"\x88\0\x0bgrpc-status\x011"].concat();
             }
-            if (ends || head[5..] <= [0, 0, 0, 1][..]) && client.write_all(&frame).is_err() {
+            // A client's calls take the odd streams in turn, and stream 0 is the connection's.
+            let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]);
+            if (ends || stream < 2 * calls) && client.write_all(&frame).is_err() {
                 return;
             }
         }
@@ -416,8 +418,8 @@ async fn an_allocation_that_no_worker_answers_writes_no_read_out() {
     let change = ["allocate", "--file", "first.json", "--expect", "0"];
     let unheard = at(address, &change);
     let read = ["allocation", "--out", "out.json"];
-    let unconfirmed = at(first_answer_alone(false), &read);
-    let [sent, asked] = [&change[..], &read].map(|args| at(first_answer_alone(true), args));
+    let unconfirmed = at(first_answers_alone(1, false), &read);
+    let [sent, asked] = [&change[..], &read].map(|args| at(first_answers_alone(1, true), args));
     let started = Instant::now();
     let read = case.allocation("allocation", until).await;
     assert_eq!(read, (1, NO_WORKER.into()));
@@ -504,7 +506,7 @@ async fn a_repeat_and_a_refused_change_add_no_signal_to_the_history() {
 fn a_record_with_no_answer_for_its_namespace_ends_at_3_and_writes_nothing() {
     let dir = TempDir::new();
     let namespace = support::namespace("unconfirmed-record");
-    let (relay, server) = (first_answer_alone(true).to_string(), address());
+    let (relay, server) = (first_answers_alone(1, true).to_string(), address());
     let failed = format!(
         "factory-runtime: the server at {relay} did not confirm the namespace {namespace}: The \
          operation was cancelled\n"
@@ -729,6 +731,17 @@ pub(super) async fn unheld(
     let kind = UntypedWorkflow::new("held-by-no-worker");
     let run = case.client.start_workflow(kind, RawValue::empty(), options);
     let run = std::sync::Arc::new(run.await.expect("start the workflow"));
+    complete_first_task(case, queue).await;
+    move || {
+        let (run, query) = (run.clone(), UntypedQuery::new("state"));
+        let options = WorkflowQueryOptions::default();
+        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
+    }
+}
+
+/// Completes the first task that stands on `queue` by a client of the case's own, with no command,
+/// while no worker of `queue` polls.
+pub(super) async fn complete_first_task(case: &Case, queue: &str) {
     let mut poll = service::PollWorkflowTaskQueueRequest::default();
     poll.namespace.clone_from(&case.namespace);
     poll.task_queue.get_or_insert_default().name = queue.to_owned();
@@ -739,11 +752,6 @@ pub(super) async fn unheld(
     done.task_token = task.await.expect("the first task").into_inner().task_token;
     let done = client.respond_workflow_task_completed(tonic::Request::new(done));
     done.await.expect("complete the first task");
-    move || {
-        let (run, query) = (run.clone(), UntypedQuery::new("state"));
-        let options = WorkflowQueryOptions::default();
-        tokio::spawn(async move { drop(run.query(query, RawValue::empty(), options).await) })
-    }
 }
 
 /// Fails the run of the worker of `queue`, started here, by the query of [`unheld`].
