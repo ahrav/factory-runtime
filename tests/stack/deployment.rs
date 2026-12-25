@@ -6,7 +6,7 @@
 use super::*;
 use factory_runtime::deployment::{bundle, pin, status, Observation, Subscription};
 use factory_runtime::update::rfc3339;
-use factory_runtime::workflow::notify;
+use factory_runtime::workflow::{notify, DEPLOYMENT_QUEUE};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 const VERIFY: &str = r#"#!/bin/sh
@@ -211,4 +211,29 @@ async fn a_long_subscription_turns_its_history_and_takes_the_next_release() {
     store.deliver(2, seconds(10)).await;
     store.exercised(2, seconds(15)).await;
     assert_eq!(store.calls(), ["1", "2"]);
+}
+
+/// A kit worker that serves and runs no exercise is stopped by SIGTERM: it ends at status 0, and
+/// its log holds the line of its start and the last line of a worker that ends so, by hand from
+/// the contract's part 6. Rejects a kit worker that ends with no line, as one that ends through
+/// another function than the duties' worker.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_kit_worker_stopped_by_sigterm_ends_at_status_0_with_the_line_of_a_clean_end() {
+    let store = Store::new("kit-stopped-worker").await;
+    let mut worker = store.worker("kit-worker");
+    let namespace = &store.case.namespace;
+    let serves = format!(
+        "factory-runtime: the kit worker serves {DEPLOYMENT_QUEUE} in namespace {namespace} at {}\n",
+        address()
+    );
+    let until = seconds(30);
+    while store.case.log("kit-worker") != serves {
+        assert!(Instant::now() < until, "{}", store.case.log("kit-worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    worker.terminate();
+    let ended = worker.wait(until).await;
+    assert_eq!(ended.code(), Some(0), "the kit worker ended with {ended}");
+    assert_eq!(store.case.log("kit-worker"), serves + HAS_ENDED);
 }

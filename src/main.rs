@@ -6223,8 +6223,10 @@ mod tests {
 
     /// A failed run's line names the run that the library holds no workflow for, from the end of
     /// the error's source, and any other error keeps the library's message alone: a source that
-    /// names a run elsewhere, one whose last word is no run's id, and an error of the validation.
-    /// Each text is by hand. Rejects a run's id read from another error's text.
+    /// names a run elsewhere, one whose last word is no run's id, by its letters or by its length,
+    /// short or long, and an error of the validation.
+    /// Each text is by hand. Rejects a run's id read from another error's text, and a last word
+    /// taken for one by its length alone or by its letters alone.
     #[test]
     fn a_failed_runs_line_names_the_run_that_this_build_cannot_create() {
         let run = "0194f0c2-7d1e-7a55-9b1c-3f2e5d6c7b8a";
@@ -6245,6 +6247,9 @@ mod tests {
         for other in [
             format!("no word for unknown workflow {run} of this build"),
             "no word for unknown workflow held-by-no-worker".to_owned(),
+            "no word for unknown workflow held-by-no-worker-of-this-builds-own".to_owned(),
+            "no word for unknown workflow 0194f0c2-7d1e-7a55-9b1c".to_owned(),
+            format!("no word for unknown workflow {run}0"),
             format!("the completion of {run} failed"),
         ] {
             assert_eq!(failed(other), "workflow activation processing failed");
