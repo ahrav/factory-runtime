@@ -21,6 +21,8 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+# Exported by the reader, one of these would hand a whole file to each program, and none would start.
+unset text table records record found failures
 # A replacement object of the clone would stand for the object whose id the check reads.
 export GIT_NO_REPLACE_OBJECTS=1
 usage() {
@@ -56,6 +58,9 @@ case $version in
 esac
 is_id() { case $1 in *[!0-9a-f]*) false ;; *) [ ${#1} -eq 40 ] ;; esac; }
 is_id "$commit" || why "the commit is its full id of 40 lower-case hex digits, and not $commit"
+# Git opens the clone's grafts file at its first read of a commit, and at a FIFO there it waits.
+grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ -e "$grafts" ] && [ ! -f "$grafts" ] &&
+    why "$grafts is no regular file, and the check opens nothing there"
 # The id that the ref of this full name holds; by the name git could read a ref that ends in it.
 held() { git show-ref --verify --hash "$1" 2>/dev/null; }
 # By git's rules a tag or a local branch of a short name would stand for the branch as fetched.
@@ -71,10 +76,14 @@ true) why "this clone is shallow, and the check reads a full one: git fetch --un
 *) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
 esac
 # A graft of the clone gives a commit other parents, and a landing would be read along them.
-grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ ! -s "$grafts" ] ||
+[ -n "$grafts" ] && [ ! -s "$grafts" ] ||
     why "$grafts holds a line, and the check reads no grafted history"
 
 STATUS=release/status.tsv
+# The bytes that a table or a record has at most, a working value: the check holds each whole.
+BOUND=1048576
+# Between these two stands each byte but NUL.
+LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
 NAMES='version	commit	subject	state	issues'
 RECORD_NAMES='kind	version	commit	platform	record'
 TAB='	'
@@ -127,12 +136,36 @@ committed() { # <what is dated> <the commit, as git's arguments>...
 landing() { committed "the landing of $1" --first-parent "$view" -- ":/$1"; }
 # Reads into `text` a file that stands at the view, and ends above 0 where none does. Git stores a
 # link's target as a blob, so only the entry's mode shows a regular file. A listing that fails is none
-# that lacks the entry: the check ends there, as at an instant.
+# that lacks the entry: the check ends there, as at an instant. The object is looked at and read by
+# the entry's id. The check ends ahead of the read where it is no blob, since git would follow a tag
+# to another object, and where it is above the bound; and behind it where the bytes do not hash to
+# the id, which git gives with no word of it. The text that the check parses is itself what it hashes,
+# with the last lines' ends that a substitution drops. A file with a NUL byte ends the check as well:
+# a shell drops the byte, and a line can then open a block that the file does not open. A shell that
+# keeps it could hand it to an awk that ends a line there, so each byte is looked at beside the count
+# of them.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
         why "the history that this clone holds does not read, and does not list $1"
-    case $entry in 100*) text=$(git cat-file blob "$view:$1" 2>/dev/null) ;; *) false ;; esac
+    case $entry in 100*) ;; *) return 1 ;; esac
+    entry=${entry%%"$TAB"*}
+    id=${entry##* }
+    other="this clone's store gives other bytes for $1 than the tree names"
+    size=$(printf '%s\n' "$id" |
+        git cat-file --batch-check='%(objecttype) %(objectsize)' 2>/dev/null)
+    case $size in 'blob '*) size=${size#* } ;; '' | *' missing') return 1 ;; *) why "$other" ;; esac
+    [ "$size" -le $BOUND ] ||
+        why "$1 is of $size bytes, and the check reads a file of at most $BOUND"
+    # A shell may say on the standard error that it dropped a byte. The dot keeps the last lines' ends.
+    { text=$(git cat-file blob "$id" && echo .); } 2>/dev/null || return 1
+    text=${text%.}
+    if [ ${#text} -ne "$size" ] ||
+        case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
+        why "$1 holds a NUL byte, and the check reads text"
+    fi
+    [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"
+    text=$(printf '%s' "$text")
 }
 # Prints the one row of the table on the input whose cells <a> and <b> are <the two cells>, a tab
 # between. It ends at 1 where no row is, at 2 where several are, and at 3 where the row has not

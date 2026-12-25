@@ -257,6 +257,19 @@ place it does not list. No `result:` stands then, and the lines that the check p
 read state nothing. A commit that states no date, or the first second of 1970, which git prints for
 a time past its range, is undated to the check in a whole clone too, and a new clone reads the same.
 
+The check holds what it reads, and ends at status 2 with one of these lines where that fails:
+
+- `<path> is no regular file, and the check opens nothing there`: the grafts file's path, where a
+  FIFO, a directory or a device stands there. Git opens it, and at a FIFO it waits;
+- `<path> is of <size> bytes, and the check reads a file of at most 1048576`: a table or a record
+  above the bound, a working value, which the check asks ahead of the read;
+- `this clone's store gives other bytes for <path> than the tree names`: the bytes of a table or a
+  record do not hash to the id that the view's tree names, which git reads with no word of it. A new
+  clone of a sound source, which shares no object file with this one, repairs it. The check holds no
+  commit and no tree to its id: `git fsck` does;
+- `<path> holds a NUL byte, and the check reads text`: a table or a record whose bytes the shell
+  does not keep whole, by which a line could read as another.
+
 The instants are the dates that the commits themselves state, and they bound nothing where a
 committer's clock was wrong or a date was set by hand; but for that end at an undated commit, no
 status rests on what one says.
