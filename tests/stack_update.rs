@@ -75,6 +75,8 @@ mod address;
 mod allocation;
 #[path = "stack/cancel.rs"]
 mod cancel;
+#[path = "stack/cancelled_laying.rs"]
+mod cancelled_laying;
 #[path = "stack/checkpoint.rs"]
 mod checkpoint;
 #[path = "stack/deployment.rs"]
