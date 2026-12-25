@@ -578,7 +578,8 @@ async fn many(open: &str) -> (Case, Instant) {
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
     assert!(worker.wait(until).await.success());
-    assert!(case.answer("passed", "ada", until).await.success());
+    // The command would wait 15 seconds for a worker's task, past the duty's deadline.
+    case.send_answer("passed", "ada", None).await;
     let behind = Duration::from_secs(PASSES) + AWAY;
     case.sleep_behind_start("passed", behind, until).await;
     case.start_worker();
