@@ -179,8 +179,8 @@ async fn a_room_whose_check_of_the_namespace_is_refused_ends_the_worker_at_statu
 /// The worker of the activities whose check of the namespace is refused ends the worker: the
 /// relay refuses the question on the connection that the worker opens fifth and last, behind its
 /// first and those of its three further rooms. Rejects the same two workers, and one that drives
-/// each run by the library's `run_until`, which waits behind a failed check of a worker that
-/// registers activities for an end that does not come.
+/// each run by the library's `run_until`: behind a failed check of a worker that registers
+/// activities, that call did not return inside these 30 seconds.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_of_the_activities_whose_check_is_refused_ends_the_worker_at_status_1() {
