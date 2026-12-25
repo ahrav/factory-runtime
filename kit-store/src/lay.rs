@@ -91,6 +91,17 @@ pub enum Lay {
     Fails(String),
 }
 
+/// What the tree of a lay is to the campaign.
+#[derive(Clone, Copy)]
+pub enum Own {
+    /// A release, or a revision of another release than the directory holds.
+    No,
+    /// A revision of the release that the directory holds, given by hand or made by an earlier build.
+    Made,
+    /// A revision that was copied from the directory.
+    Copied,
+}
+
 /// The release that a directory holds, and what the campaign changed in it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Record {
@@ -802,15 +813,15 @@ fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool
 
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
 /// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
-/// takes the lay back. When `copy` is true, TREE was copied from the directory, and a file that the campaign changed since
-/// then makes the lay write nothing: each file that differs from TREE counts as the campaign's later change.
+/// takes the lay back. The lay of `Own::Copied` writes no file, and that of `Own::Made` writes none when the campaign has
+/// changed one of its files. Each file that differs from TREE then counts as changed by the campaign.
 pub fn lay(
     top: &Top,
     join: &Join,
     tree: &Path,
     generation: u64,
     digest: &str,
-    copy: bool,
+    own: Own,
 ) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
@@ -846,9 +857,13 @@ pub fn lay(
     let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
     for path in paths {
         let (old, to) = (held.files.get(path), new.get(path));
-        real_parent(dir, path)?;
+        let copied = matches!(own, Own::Copied);
+        if !copied {
+            real_parent(dir, path)?;
+        }
         let spot = match Spot::of(dir, path, false) {
             Err(Errno::NOENT) => None,
+            Err(Errno::NOTDIR) if copied => None,
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
@@ -892,7 +907,12 @@ pub fn lay(
             both.insert(path.clone(), now);
         }
     }
-    if copy && !both.is_empty() {
+    let record_alone = match own {
+        Own::No => false,
+        Own::Made => !both.is_empty(),
+        Own::Copied => true,
+    };
+    if record_alone {
         kept.append(&mut both);
         kept.extend(steps.drain(..).map(|step| (step.path, step.from)));
         dropped.clear();

@@ -8,7 +8,7 @@ use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscrip
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
-use crate::lay::{self, Lay};
+use crate::lay::{self, Lay, Own};
 use crate::rotate;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Look, Trial, Verdict};
@@ -256,8 +256,8 @@ fn furnish(
     // A release can wait for days, and its tree can change on disk in that time.
     let store = top.store(&join.campaign, &join.kit);
     deployment::repair(&store, &key).at("the release in use")?;
-    let copy = is_copy(top, join, held.generation, generation);
-    let laid = lay::lay(top, join, tree, generation, digest, copy).unwrap_or_else(Lay::Fails);
+    let own = own(top, join, held.generation, generation);
+    let laid = lay::lay(top, join, tree, generation, digest, own).unwrap_or_else(Lay::Fails);
     lay::refuse(top, join, generation, &laid)?;
     match laid {
         Lay::Waits(why) => {
@@ -275,15 +275,30 @@ fn furnish(
     }
 }
 
-/// Returns true when the join revises by itself and `revise` made `generation` of the release that the directory holds
-/// as generation `laid`. A record that does not read gives false.
-fn is_copy(top: &Top, join: &Join, laid: u64, generation: u64) -> bool {
+/// Tells whether `revise` made `generation` of the release that the directory holds as generation `laid`. A record that does
+/// not read gives `Own::No`.
+fn own(top: &Top, join: &Join, laid: u64, generation: u64) -> Own {
     let (Ok(Some(last)), Ok(bases)) = (last_revised(top, join), bases(top, &key_of(join))) else {
-        return false;
+        return Own::No;
     };
-    join.revise_after_minutes.is_some()
-        && generation <= last
-        && base_in(&bases, laid) == base_in(&bases, generation)
+    if generation > last || base_in(&bases, laid) != base_in(&bases, generation) {
+        return Own::No;
+    }
+    match copies(top, join).contains(&generation) {
+        true => Own::Copied,
+        false if join.revise_after_minutes.is_some() => Own::Made,
+        false => Own::No,
+    }
+}
+
+fn copies_file(top: &Top, join: &Join) -> PathBuf {
+    top.checks(&join.campaign, &join.kit).join("copies")
+}
+
+/// The revisions that `revise` copied from the directory. A file that does not read counts as empty.
+fn copies(top: &Top, join: &Join) -> BTreeSet<u64> {
+    let copies = files::optional(&copies_file(top, join));
+    copies.ok().flatten().unwrap_or_default()
 }
 
 /// `revise` writes the number of each revision to `spared` ahead of its entry.
@@ -695,6 +710,9 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
             digest,
         };
     }
+    let held = lay::record(top, join)?.unwrap_or_default();
+    // A tree in use whose files are not laid has files that the directory lacks.
+    let copied = tree.is_none() && held.digest == base.digest;
     let made = top.scratch().join("revision");
     files::remove(&made)?;
     let tree = match tree {
@@ -738,6 +756,11 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
     let place = top.checks(&join.campaign, &join.kit).join("spared");
     files::save(&place, &(generation, spared))?;
+    // A call that ended ahead of its entry can have noted this number for another tree.
+    let mut copies = copies(top, join);
+    copies.retain(|copy| *copy > held.generation && *copy != generation);
+    copies.extend(copied.then_some(generation));
+    files::save(&copies_file(top, join), &copies)?;
     let release = base_of(top, &key, base.generation)?;
     note_base(top, &key, generation, release)?;
     let description = Release {

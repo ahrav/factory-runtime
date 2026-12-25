@@ -287,9 +287,13 @@ A file that the campaign has changed since that copy then stays and counts as it
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
-this by itself. A file that the campaign changes behind that copy stays, and `status` names it. Once the files have rested
-again, they become the next revision. The same holds there for a tree that was given by hand: where the campaign has
-changed one of its files, no file of it is laid. The channel keeps that tree.
+this by itself.
+
+The lay of a revision that was copied from the directory writes no file. What the campaign changes or takes back behind
+the copy stays, and `status` names it as changed. With `revise_after_minutes` it becomes the next revision once the files
+have rested again. A tree that was given by hand brings its files. Where the campaign has changed one of them, no file of
+it is laid. The tree then waits, or, with `revise_after_minutes`, the directory as it stands becomes the next revision and
+the channel keeps the given tree.
 
 A revision passes the checks that the join names and those that the tree in use has a test for, and the campaign stays
 on the last good one where it fails them.
