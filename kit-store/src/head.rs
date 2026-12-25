@@ -227,17 +227,27 @@ fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
             head.serial, head.expires
         ));
     }
-    // The freeze goes ahead of the serial, so no kill between the two loses it.
-    if files::optional(&frozen_at(top)).as_ref() != Ok(&head.frozen) {
-        match &head.frozen {
-            Some(frozen) => files::save(&frozen_at(top), frozen)?,
-            None => files::remove(&frozen_at(top))?,
-        }
+    let held = head.frozen.clone().map(|frozen| Held {
+        serial: head.serial,
+        frozen,
+    });
+    if held.is_some() && files::optional(&frozen_at(top)).as_ref() != Ok(&held) {
+        files::save(&frozen_at(top), &held)?;
     }
-    if head.serial > least {
+    if files::optional(&seen_at(top)) != Ok(Some(head.serial)) {
         files::save(&seen_at(top), &head.serial)?;
     }
+    if held.is_none() {
+        files::remove(&frozen_at(top))?;
+    }
     Ok(Some(head))
+}
+
+/// `serial` sets a lower bound on the head's serial even if the process stops before saving `seen_at`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct Held {
+    serial: u64,
+    frozen: Frozen,
 }
 
 fn frozen_at(top: &Top) -> PathBuf {
@@ -245,7 +255,9 @@ fn frozen_at(top: &Top) -> PathBuf {
 }
 
 pub fn frozen(top: &Top) -> Option<Frozen> {
-    files::optional(&frozen_at(top)).unwrap_or_else(|why| {
+    let held = files::optional::<Held>(&frozen_at(top));
+    let held = held.map(|held| held.map(|held| held.frozen));
+    held.unwrap_or_else(|why| {
         Some(Frozen {
             kits: BTreeSet::from([ALL.to_owned()]),
             at: "an unknown time".into(),
@@ -263,7 +275,9 @@ fn seen_at(top: &Top) -> PathBuf {
 /// The greatest serial that this host has seen, or the least one that its setup gave.
 pub fn seen(top: &Top, config: &Config) -> Res<u64> {
     let seen: Option<u64> = files::optional(&seen_at(top))?;
-    Ok(seen.unwrap_or(0).max(config.least))
+    let held = files::optional::<Held>(&frozen_at(top)).ok().flatten();
+    let held = held.map_or(0, |held| held.serial);
+    Ok(seen.unwrap_or(0).max(held).max(config.least))
 }
 
 pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {

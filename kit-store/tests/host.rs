@@ -5816,3 +5816,36 @@ fn the_late_write_of_a_killed_last_stage_puts_no_older_release_back() {
     wait_for("landed");
     assert_eq!(newest(), 3);
 }
+
+/// A pass is killed between the record of a freeze and the record of the head's serial.
+#[test]
+fn a_freeze_whose_pass_was_killed_ahead_of_the_serial_is_lifted_by_no_older_head() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    fleet.ship(2, "*");
+    fleet.publish("stop", &["tool", "a doubt"]);
+    fleet.publish("sign", &[]);
+    fleet.pass(1);
+    let seen = fleet.host.dir.join("store-1/joins/head");
+    let earlier = fs::read(&seen).unwrap();
+    // The next head would let every host take release 4.
+    fleet.ship(4, "*");
+    let open = fs::read(&head).unwrap();
+    fleet.publish("freeze", &["a bad week"]);
+    assert!(fleet.pass(1).contains("the channel is frozen since "));
+    fs::write(&seen, &earlier).unwrap();
+    fs::write(&head, open).unwrap();
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("shows its head 5, and this host has seen its head 6"),
+        "{said}"
+    );
+    assert!(said.contains("the channel is frozen since "), "{said}");
+    assert_eq!(fleet.work(1, 1), "release 1 x");
+    // The lift counts on from the serial in the freeze.
+    fleet.advance();
+    fleet.publish("lift", &[]);
+    assert!(!fleet.pass(1).contains("frozen"));
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "8");
+    assert_eq!(fleet.work(1, 1), "release 4 x");
+}
