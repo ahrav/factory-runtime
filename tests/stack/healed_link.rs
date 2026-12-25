@@ -136,7 +136,13 @@ async fn a_failed_worker_of_the_activities_takes_no_attempt_once_its_polls_are_t
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(10);
     for asked in &asked {
-        let answered = factory_runtime::workflow::answer(&case.client, asked, "bea".into(), None);
+        let answered = factory_runtime::workflow::answer(
+            &case.client,
+            asked,
+            "bea".into(),
+            None,
+            factory_runtime::workflow::token(),
+        );
         answered.await.expect("answer in the owner's name");
         while attempt(&case, asked, apply).await != Some((1, false)) {
             assert!(Instant::now() < until, "no application of {asked} waits");
@@ -307,8 +313,9 @@ async fn a_transfer_beside_refused_polls_of_the_activities_waits_for_their_retur
         assert!(Instant::now() < until, "no install waits for a worker");
         tokio::time::sleep(POLL).await;
     }
-    assert!(case.answer(&moved, "bea", until).await.success());
-    case.answer_as(&moved, "noor", 2, until).await;
+    assert_eq!(case.answer(&moved, "bea", until).await.code(), Some(1));
+    let early = case.answer_under(&moved, "noor", 2, until).await;
+    assert_eq!(early.code(), Some(1), "{}", case.log("answer-noor"));
     let out = read_out(
         &case,
         &moved,

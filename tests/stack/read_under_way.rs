@@ -39,7 +39,7 @@ async fn a_read_under_way_leaves_the_owners_answer_behind_the_duty_deadline_refu
 
     let mut read = case.start("read", &["record", "--request", id, "--out", "read.json"]);
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(case.answer(id, "ada", far).await.success());
+    case.send_answer(id, "ada", None).await;
     assert!(
         started.elapsed() < duty,
         "the owner's answer went out behind the duty's deadline"
@@ -202,7 +202,7 @@ async fn reads_under_way_in_every_room_leave_the_owners_answer_behind_the_duty_d
     };
     let mut reads: Vec<Process> = (0..READS).map(read).collect();
     tokio::time::sleep(Duration::from_secs(2)).await;
-    assert!(case.answer(id, "ada", far).await.success());
+    case.send_answer(id, "ada", None).await;
     assert!(
         started.elapsed() < duty,
         "the answer went out behind the deadline"

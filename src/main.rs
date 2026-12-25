@@ -5,6 +5,7 @@
 
 mod kit_commands;
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -23,7 +24,9 @@ use factory_runtime::connection::Error::Connect;
 use factory_runtime::connection::Target;
 use factory_runtime::lines;
 use factory_runtime::update::hold::Hold;
-use factory_runtime::update::record::{overlong, Record};
+use factory_runtime::update::record::{
+    overlong, verdict_of, LastVersion, Record, Sent, Verdict, KEPT,
+};
 use factory_runtime::update::{
     check_id, modes, parse_rfc3339, read_text, rfc3339, Effect, FormatError, Holders, Outcome,
     Request, Stage, UpdateResult, MOMENT_FORM, RESULT_BYTES,
@@ -78,8 +81,9 @@ const ROOMS: usize = 4;
 /// beside the rooms, which take none: the number of the SDK's default, set here.
 const ACTIVITY_SLOTS: usize = 100;
 const _: () = assert!(ROOMS > 0);
-/// A working value: how long `record` and `export` wait for a worker to answer each query, and
-/// `record` and `answer` for the engine's word of an update.
+/// A working value: how long `record`, `export` and `answer` wait for a worker to answer each query,
+/// `answer` for the task that judges its answer, and `record` and `answer` for the engine's word of
+/// an update.
 const RECORD_TIMEOUT: Duration = Duration::from_secs(15);
 /// A working value: how long `transfer` waits for its outcome. A workflow task that a killed
 /// worker had started waits out its timeout before another worker takes it; a worker of this
@@ -179,10 +183,13 @@ starts nothing. Beside the result, the files of a failed application or verifica
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/. Beside a
 completed result whose answered_by is another name than the request's owner, request says on
 standard error that the duty moved on, and names record, which shows each version's cause.
-answer: status 0 and its line say that the server took the answer, and not that the answer
-counts; the line names the server and the namespace that took it. Once a worker's task has read
-the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
-refused with its reason; the result's answered_by names whose answer counted last.
+answer: ends by what the update's record made of the answer: at 0 where it counted; at 1 where the
+record refused it, or where nothing was taken, as with no connection or no open update of the id;
+and at 3 where no verdict was read. A line at 1 that opens with one of six words gives the reason
+and the next step. Once the server took the answer, the command waits up to 15 seconds for a
+worker's task to judge it and then up to 15 for the record. Behind status 3 its line says why, and
+what factory-runtime record --request <id> --out - can show; the same command again sends a second
+answer.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
 came in 15 seconds, which the same command again returns.
@@ -875,7 +882,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     let end = tokio::time::timeout_at(limit, end).await.ok();
     let end = end.map(|end| end.map(|_| ()));
     let history = handle.fetch_history(Default::default());
-    let replied = replied(REPLY_MARGIN, history.into_events());
+    // A read that fails, or gives no word in its bound, tells of no completed reply.
+    let replied = completed_reply(REPLY_MARGIN, history.into_events());
+    let replied = replied.map(|replied| replied == Some(true));
     report(&request, end, wait, replied, io::stderr()).await
 }
 
@@ -928,7 +937,7 @@ fn unstarted(id: &str, error: Option<WorkflowStartError>) -> String {
 enum Word {
     /// The call's version is behind the record.
     Stale,
-    /// The call's version is ahead of the record, or the duty takes no transfer yet.
+    /// The call's version is ahead of the record, or the duty takes no such call yet.
     Early,
     /// What the call asks stands already.
     Same,
@@ -1117,14 +1126,14 @@ fn moved_on(request: &Request, standing: &Standing) -> Option<String> {
     ))
 }
 
-/// Whether the history that `read` gives inside `bound` holds the update's reply as completed. A
-/// read that fails, or gives no word by then, tells of none.
-async fn replied(
+/// Whether the history that `read` gives inside `bound` holds the update's reply as completed, or
+/// none where the read fails or gives no word by then.
+async fn completed_reply(
     bound: Duration,
     read: impl Future<Output = Result<Vec<HistoryEvent>, WorkflowInteractionError>>,
-) -> bool {
-    let read = tokio::time::timeout(bound, read).await;
-    matches!(read, Ok(Ok(events)) if reply_completed(&events))
+) -> Option<bool> {
+    let read = tokio::time::timeout(bound, read).await.ok()?;
+    read.ok().map(|events| reply_completed(&events))
 }
 
 /// Whether `events`, a history, hold an end as completed whose schedule names the reply's activity.
@@ -1645,14 +1654,16 @@ fn reasons(request: &Request, stage: Stage, effect: Option<Effect>) -> String {
 }
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
-/// the update of the request `id`. The server's taking it completes nothing: the record judges
-/// it and keeps it with its verdict, a refused one while it is among the last 3 of its group, the
-/// result's `answered_by` names whose answer counted last but where the update failed at the
-/// assignment, and the line this prints on its standard output, by [`delivered`], says that the
-/// server took it and what must hold for it to count. A name that no holder can have, by its length
-/// or its form, and the version 0 are refused ahead of the connection, since the record counts no
-/// such answer. Behind a not-found it asks the engine once how the update stands, and ends as
-/// [`undelivered`] says.
+/// the update of the request `id`, and ends by what the duty's record made of it: at 0 where it
+/// counted, at 1 where it was refused, with the reason's word and next step by [`step_of`], and at
+/// 3 where its verdict was not read. The answer goes under a signal request of this call's own, by
+/// which it waits up to `RECORD_TIMEOUT` for the workflow task that judged it, [`judging`]; then it
+/// reads the record once, by [`record_query`], and takes the verdict of this answer's own entry,
+/// [`verdict_of`]. A name that no holder can have, by its length or its form, and the version 0 are
+/// refused ahead of the connection, since the record counts no such answer. Behind a not-found it
+/// asks the engine how the update stands, [`ask_end`], and ends as [`undelivered`] says. A call
+/// that failed with no word of whether the server took the answer, [`may_have_gone`], is followed by
+/// the same look for its signal, and ends by the verdict where the history holds it, else at 3.
 async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1665,46 +1676,293 @@ async fn answer(id: &str, name: &str, authority: Option<u64>) -> Result<ExitCode
         );
     }
     let (target, client) = connect().await?;
-    if let Err(e) = workflow::answer(&client, id, name.to_owned(), authority).await {
-        let standing = match &e {
-            WorkflowInteractionError::NotFound(_) => {
-                Some(ask_standing(&client, id, RECORD_TIMEOUT).await)
-            }
-            _ => None,
-        };
-        return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
+    let call = workflow::token();
+    let sent = workflow::answer(&client, id, name.to_owned(), authority, call.clone()).await;
+    let lost = match sent {
+        Ok(()) => None,
+        Err(e) if may_have_gone(&e) => Some(e),
+        Err(e) => {
+            let standing = match &e {
+                WorkflowInteractionError::NotFound(_) => {
+                    Some(ask_end(&client, id, RECORD_TIMEOUT).await)
+                }
+                _ => None,
+            };
+            return Err(undelivered(id, &target.namespace, &e, standing.as_ref()));
+        }
+    };
+    let answered = Answered {
+        id,
+        name,
+        authority,
+        target: &target,
+    };
+    let seen = Cell::new(false);
+    let read = workflow::judged(&client, id, &call, &seen);
+    Ok(tell(match judging(RECORD_TIMEOUT, read).await {
+        Err(unjudged) => answered.unjudged(unjudged, lost.as_ref().filter(|_| !seen.get())),
+        Ok(judged) => {
+            let text = came(record_query(&client, id).await);
+            answered.judged(&judged, text)
+        }
+    }))
+}
+
+/// What the same command does behind an answer whose verdict was not read.
+const SECOND: &str = "the same command again sends a second answer";
+
+/// Why no workflow task that judged an answer was read: the history shows the answer and the update's
+/// close with none, or none was seen in the wait, with why.
+#[derive(Debug, PartialEq)]
+enum Unjudged {
+    Closed,
+    Unseen(String),
+}
+
+/// The task that `read` finds behind an answer, inside `bound`.
+async fn judging(
+    bound: Duration,
+    read: impl Future<Output = Result<Option<Sent>, WorkflowInteractionError>>,
+) -> Result<Sent, Unjudged> {
+    match tokio::time::timeout(bound, read).await {
+        Ok(Ok(judged)) => judged.ok_or(Unjudged::Closed),
+        Ok(Err(e)) => Err(Unjudged::Unseen(format!(" ({})", shown(&e.to_string())))),
+        Err(_) => Err(Unjudged::Unseen(format!(" in {bound:?}"))),
     }
-    say(io::stdout(), &delivered(&target, id, name, authority));
-    Ok(ExitCode::SUCCESS)
 }
 
-/// The line of an answer in the name `name` that the server of `target` took, with what must hold
-/// for it to count. It names the server and the namespace, since an id serves one update in each
-/// namespace: behind a resume the installation that the duty left takes the same words, and no worker
-/// reads them there. It counts `only if` those hold: on a duty that a resume took up they can hold
-/// while the record still refuses the answer, until a read has stated the target's change.
-fn delivered(target: &Target, id: &str, name: &str, authority: Option<u64>) -> String {
-    let first = "the first version that it held";
-    let at = authority.map_or(first.into(), |n| format!("version {n}"));
-    format!(
-        "request {id}: the server at {} took the answer of {name} in the namespace {}; it counts \
-         only if, when a worker's task reads it, the duty is not moving, {name} is its present \
-         holder at {at} and its assignment is open; unless a transfer read later in that task \
-         takes the duty first, or that task holds a cancel request, the next step for a counted \
-         answer is an application or, if a target read is due, a read that completes the update if \
-         it finds the change present; the result's answered_by, if present, names whose answer \
-         counted last",
-        target.address, target.namespace
-    )
+/// An answer that the server of `target` took. Its lines name the server and the namespace, since
+/// an id serves one update in each namespace: behind a resume the installation that the duty left
+/// takes the same words, and no worker judges them there.
+struct Answered<'a> {
+    id: &'a str,
+    name: &'a str,
+    authority: Option<u64>,
+    target: &'a Target,
 }
 
-/// The line of an answer that the call's error `e` kept from the update: by [`gone`] where the
+impl Answered<'_> {
+    /// The installation that took the answer.
+    fn place(&self) -> String {
+        let Target { address, namespace } = self.target;
+        format!("in the namespace {namespace} of the server at {address}")
+    }
+
+    /// The command that reads the update's record.
+    fn record(&self) -> String {
+        format!("`factory-runtime record --request {} --out -`", self.id)
+    }
+
+    /// The end at status 3 of an answer whose verdict was not read, with `why`. Its line gives the
+    /// same command as no next step: that sends a second answer.
+    fn unread(&self, why: String) -> Told {
+        let (name, place) = (self.name, self.place());
+        let line = format!("the answer of {name} was taken {place}, and {why}; {SECOND}");
+        Told::unknown(self.id, line)
+    }
+
+    /// The end of an answer behind which no task that judged it was read. `lost` is the error of a call
+    /// that left open whether the server took the answer, where the history showed no answer of it.
+    fn unjudged(&self, unjudged: Unjudged, lost: Option<&WorkflowInteractionError>) -> Told {
+        let (record, name, place) = (self.record(), self.name, self.place());
+        if let Some(e) = lost {
+            let line = format!(
+                "the call of the answer of {name} {place} failed ({}), and no answer of this call was \
+                 read in the update's history by then: the server can still have taken it, and \
+                 {record} shows an answer under `answers` once a task has read it, while its absence \
+                 there does not show that the server did not take it; {SECOND}",
+                shown(&e.to_string())
+            );
+            return Told::unknown(self.id, line);
+        }
+        self.unread(match unjudged {
+            Unjudged::Unseen(why) => format!(
+                "no completed workflow task behind it was read{why}: the engine holds the answer, \
+                 and {record}, once a worker of the namespace runs, shows its verdict under \
+                 `answers`"
+            ),
+            Unjudged::Closed => format!(
+                "the engine ended the update with no workflow task that read it, so it counted for \
+                 nothing: {record}, once a worker of the namespace runs, shows the update as its \
+                 last task left it"
+            ),
+        })
+    }
+
+    /// The end of the answer in the task `judged`, by the read-out `text` or why none came.
+    fn judged(&self, judged: &Sent, text: Result<String, Unread>) -> Told {
+        let (id, name, record, place) = (self.id, self.name, self.record(), self.place());
+        let at = rfc3339(judged.at);
+        let unread = |why: String| self.unread(format!("the task of {at} judged it, and {why}"));
+        let read = text.and_then(|text| {
+            verdict_of(&text, judged)
+                .map_err(|e| Unread::Nothing(format!("the record does not read: {e}")))
+        });
+        let told = |status, line| Told {
+            status,
+            out: status == 0,
+            line,
+        };
+        match read {
+            Ok(Verdict::Counted) => {
+                let first = "the first version that it held";
+                let version = self.authority.map_or(first.into(), |n| format!("version {n}"));
+                let line = format!("request {id}: the answer of {name} counted at {version} {place}");
+                told(0, line)
+            }
+            Ok(Verdict::Refused(reason, stands)) => {
+                let reason = shown(&reason);
+                let (word, why, next) = step_of(&reason, stands.as_ref());
+                let stands = format!("the answer of {name} did not count {place}: {why}");
+                Told::refused(id, &End::new(word, stands, next))
+            }
+            Ok(Verdict::Dropped(counts)) => {
+                let count = |(name, count): &(Option<String>, u64)| match name {
+                    Some(name) => format!("{count} in the name of {}", shown(name)),
+                    None => format!("{count} in all others"),
+                };
+                let counts: Vec<_> = counts.iter().map(count).collect();
+                let line = format!(
+                    "request {id}: the answer of {name} did not count {place}: the task of {at} \
+                     refused it, and later refusals pushed its entry, with the reason, out of the \
+                     last {KEPT} of its group, where the record counts of refused answers {}; \
+                     {record} shows the last of each group",
+                    counts.join(" and ")
+                );
+                told(1, line)
+            }
+            Ok(Verdict::Shared) => unread(format!(
+                "another task of the update started in the same millisecond and read an equal answer, \
+                 so the record's entries of that moment cannot be told apart: {record} shows the \
+                 entries under `answers`"
+            )),
+            Ok(Verdict::LeftOut) => unread(format!(
+                "the read-out under its cap left entries of `answers` out, and this answer's of that \
+                 moment can be among them, so its verdict cannot be read there: {record} shows `open` \
+                 and `result`, which a read-out holds whole at any size, and `actions` beside them, \
+                 and part 11 of the contract says how each reads"
+            )),
+            Ok(Verdict::Elsewhere) => unread(format!(
+                "the record holds no entry of it at that moment, as in an update that began under a \
+                 build which gives a task no time of its own: {record} shows the entries under \
+                 `answers`"
+            )),
+            Ok(Verdict::Crowded) => unread(format!(
+                "answers that came behind that task stand at its time in the record and can have \
+                 pushed its entry out, so its verdict cannot be told from theirs: {record} shows the \
+                 entries under `answers`"
+            )),
+            Err(Unread::Carried) => unread(format!("no record came: {CARRIED}")),
+            Err(Unread::Refused(why)) => unread(format!(
+                "no record came: {why}: {record} is refused alike and shows no verdict"
+            )),
+            Err(Unread::Absent) => unread(
+                "no record came: the namespace holds no update of this id any longer".to_owned(),
+            ),
+            Err(Unread::Nothing(why)) => unread(format!(
+                "its verdict was not read ({why}): {record}, once a worker of the namespace runs, \
+                 shows it under `answers`"
+            )),
+        }
+    }
+}
+
+/// The word, what stands and the next step of an answer that the record refused for `reason`, whose
+/// forms are those of the record's own step; an answer of no form gives any other. `former` is the
+/// version that stands, given for a name that held an earlier one: such a name's answer to a duty that
+/// another holds is stale, and its step says what moved the duty, by [`moved_by`].
+fn step_of<'a>(reason: &'a str, former: Option<&LastVersion>) -> (Word, &'a str, String) {
+    let versions = reason
+        .strip_prefix("the answer names version ")
+        .and_then(|rest| rest.split_once(", and the duty stands at version "))
+        .and_then(|(named, stands)| {
+            Some((named.parse::<u64>().ok()?, stands.parse::<u64>().ok()?))
+        });
+    if let Some((named, stands)) = versions {
+        let word = if named < stands {
+            Word::Stale
+        } else {
+            Word::Early
+        };
+        let next = format!("answer under version {stands}, the one that stands");
+        return (word, reason, next);
+    }
+    let opens = |with: &str| reason.starts_with(with);
+    let (word, next) = match reason {
+        "the duty is closed" => (Word::Ended, "read the result or the record"),
+        "the duty is unassigned" => (Word::Early, "answer once the duty has a holder"),
+        "an answer counted already" => (Word::Same, "nothing is owed"),
+        // This reason states its next step itself.
+        _ if opens("the install of version ") => {
+            let (why, next) = reason
+                .split_once("; ")
+                .unwrap_or((reason, "read the record"));
+            return (Word::Early, why, next.to_owned());
+        }
+        _ if opens("the duty moves to version ") => (
+            Word::Early,
+            "answer once the instruction of that version stands",
+        ),
+        _ if opens("the duty resumes at version ") => (
+            Word::Early,
+            "answer once a read has stated the target's change",
+        ),
+        _ if opens("the answer names no version, ") => {
+            (Word::Stale, "name the version that is held now")
+        }
+        _ if opens("the duty is ") => match former {
+            Some(stands) => return (Word::Stale, reason, moved_by(stands)),
+            None => (
+                Word::Invalid,
+                "the holder answers, or a transfer gives this name the duty",
+            ),
+        },
+        _ => (Word::Invalid, "the same answer is refused alike"),
+    };
+    (word, reason, next.to_owned())
+}
+
+/// The next step of a former holder's answer: what moved the duty to the version that stands, and when.
+/// The record's reason says what the task that judged the answer found; this step is told from the
+/// read-out's last version, which can be later than that task, as behind a further transfer or the
+/// close.
+fn moved_by(stands: &LastVersion) -> String {
+    let at = rfc3339(stands.at);
+    let by = match stands.cause {
+        "deadline" => "the duty's deadline handed it to",
+        "resume" => "a resume took it up for",
+        _ => "a transfer gave it to",
+    };
+    match &stands.holder {
+        Some(holder) => {
+            let holder = shown(holder);
+            format!(
+                "{by} {holder} at {at}, so {holder} answers, or a transfer gives this name the duty"
+            )
+        }
+        None => format!(
+            "the duty closed at {at}, so nobody answers, and the result or the record says how it ended"
+        ),
+    }
+}
+
+/// Whether the call's error `e` leaves open that the server took the answer: it is no not-found and
+/// no other code of [`states_refusal`].
+fn may_have_gone(e: &WorkflowInteractionError) -> bool {
+    match e {
+        WorkflowInteractionError::NotFound(_) => false,
+        WorkflowInteractionError::Rpc(status) => !states_refusal(status.code()),
+        _ => true,
+    }
+}
+
+/// The line of an answer that the call's error `e`, none of [`may_have_gone`], kept from the update:
+/// by [`gone`] where the
 /// server found no open update of the id and the engine then gave `standing`, and with the
 /// server's message where it refused the call's arguments, as at its bound of an update's
-/// signals, or refused the call by another code of [`states_refusal`]. Any other error leaves open
-/// whether the server took the answer, and a not-found with no word of the engine whether the
-/// update has ended, so their lines take none of the six words; that of a call refused by another
-/// code takes none either.
+/// signals, or refused the call by another code of [`states_refusal`]. A not-found with no word of
+/// the engine leaves open whether the update has ended, so its line takes none of the six words, and
+/// that of a call refused by another code takes none either.
 fn undelivered(
     id: &str,
     namespace: &str,
@@ -1717,23 +1975,23 @@ fn undelivered(
             let stands = format!("the server refused the answer ({})", told(s));
             End::new(Word::Invalid, stands, REFUSED_ALIKE).line(id)
         }
-        (_, Some(standing)) => match gone(namespace, standing, done) {
-            Some(end) => end.line(id),
-            None => format!(
+        (_, Some(standing)) => match (gone(namespace, standing, done), standing) {
+            (Some(end), _) => end.line(id),
+            (None, UpdateStanding::Open) => {
+                format!("{done} to request {id}: {}", opened(namespace))
+            }
+            _ => format!(
                 "{done} to request {id}: the namespace {namespace} holds no open update of this \
                  id; it has not started there, or it has ended; {ASK_AGAIN}"
             ),
         },
-        (WorkflowInteractionError::Rpc(s), None) if states_refusal(s.code()) => format!(
+        (e, None) => format!(
             "{done} to request {id}: the server refused it ({}), and nothing was delivered; the \
              same answer again once what the server names is settled",
-            told(s)
-        ),
-        (e, None) => format!(
-            "the answer to request {id} may have been taken: {}; `factory-runtime record --request \
-             {id} --out -` shows under `answers` whether it was, and where it is not there, the \
-             same answer is sent again",
-            shown(&e.to_string())
+            match e {
+                WorkflowInteractionError::Rpc(s) => told(s),
+                e => shown(&e.to_string()),
+            }
         ),
     }
 }
@@ -1743,15 +2001,35 @@ const ASK_AGAIN: &str =
     "the same command again asks again, and `factory-runtime updates` shows whether the namespace \
      holds the update";
 
+/// What a call says whose not-found stands beside the engine's word of an open update, as where the
+/// request started between the two.
+fn opened(namespace: &str) -> String {
+    format!(
+        "the call found no open update of this id in the namespace {namespace}, and the engine \
+         reports one open now; the same command again reaches it"
+    )
+}
+
 /// The end of a call that met no open update of its request, by how the engine holds the update,
-/// with `done`, what the call came to: ended by its reply, ended by the engine, or none of the id
-/// in `namespace`. It is `None` where the engine gave no word, or that of an open update.
+/// with `done`, what the call came to: ended by its reply or with none, ended by the engine, or
+/// none of the id in `namespace`. It is `None` where the engine gave no word, or that of an open
+/// update.
 fn gone(namespace: &str, standing: &UpdateStanding, done: &str) -> Option<End> {
     let (word, stands, next) = match standing {
-        UpdateStanding::Replied => (
+        UpdateStanding::Completed(Some(true)) => (
             Word::Ended,
             "the update has ended by its reply".to_owned(),
             "read its result at the path its request named, or its record",
+        ),
+        UpdateStanding::Completed(Some(false)) => (
+            Word::Ended,
+            "the update has ended with no reply and no result".to_owned(),
+            "read its record, which a running worker of the namespace returns",
+        ),
+        UpdateStanding::Completed(None) => (
+            Word::Ended,
+            "the update has ended".to_owned(),
+            "read its record, which a running worker of the namespace returns",
         ),
         UpdateStanding::Ended { how, at } => (
             Word::Ended,
@@ -1775,9 +2053,10 @@ fn gone(namespace: &str, standing: &UpdateStanding, done: &str) -> Option<End> {
 /// `replayed`. It ends at 0 where the record took the next version and its holder, with a line on
 /// standard output that names the record's state and whether an instruction is laid for the
 /// holder. It ends at 1 with the one-line reason where the update refused it, naming the version
-/// it was judged at; where the namespace holds no open update of the id, saying by one question
-/// to the engine whether the update ended by its reply, the engine ended it, or the namespace
-/// holds none of the id; where the server holds no namespace of that name; and where the server
+/// it was judged at; where the namespace holds no open update of the id, saying by the engine's
+/// word, [`ask_end`], whether the update ended by its reply or with none, the engine ended it, or
+/// the namespace holds none of the id; where the server holds no namespace of that name; and where
+/// the server
 /// refuses the call's arguments, or refuses it as a failed precondition whose message starts with
 /// `BOUND_OF_UPDATES`, its bound of updates. It ends at 3 where no outcome came: the
 /// address does not answer, the server's rate limit held the call back, another failed
@@ -1819,7 +2098,7 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         to,
         namespace: &target.namespace,
         expect,
-        token: token(),
+        token: workflow::token(),
     };
     Ok(tell(match moved(&client, &target, &call).await {
         Ok(told) => told,
@@ -1937,15 +2216,6 @@ fn further(expect: u64, to: &str) -> String {
     format!("transfer-again-{expect}-{to}")
 }
 
-/// The token of this call: the process's id and the moment of the call, in nanoseconds, which
-/// no other call of the host shares.
-fn token() -> String {
-    let since = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{}-{}", std::process::id(), since.as_nanos())
-}
-
 /// One call of `transfer`: the request's id, the name it hands the duty to, the namespace it is
 /// sent in, the version it expects and the call's own token.
 struct Call<'a> {
@@ -2033,8 +2303,8 @@ async fn send(
 }
 
 /// What a transfer that brought no outcome of its own tells, or its end; where the namespace
-/// holds no open update of the id, by one question to the engine. Where that question gave no
-/// word, or that of an open update, the line at status 1 takes none of the six words.
+/// holds no open update of the id, by the engine's word of it, [`ask_end`]. Where the engine gave
+/// no word, or that of an open update, the line at status 1 takes none of the six words.
 async fn unsettle(
     client: &Client,
     target: &Target,
@@ -2044,7 +2314,7 @@ async fn unsettle(
     let id = call.id;
     match unsettled {
         Unsettled::NotFound => {
-            let standing = ask_standing(client, id, TRANSFER_TIMEOUT).await;
+            let standing = ask_end(client, id, TRANSFER_TIMEOUT).await;
             unmoved(id, &target.namespace, &standing)
         }
         Unsettled::Failed(e) => failed_transfer(&target.address, call, e),
@@ -2226,18 +2496,25 @@ fn taken(call: &Call<'_>, version: u64, stage: Option<Stage>, replayed: bool) ->
 }
 
 /// The end of a transfer that met no open update of the request `id`, by [`gone`]; where the
-/// engine gave no word of the update, or that of an open one, the line that says that much, which
+/// engine gave no word of the update, or reports one open now, the line that says which, which
 /// takes none of the six words.
 fn unmoved(id: &str, namespace: &str, standing: &UpdateStanding) -> Result<Told, End> {
     gone(namespace, standing, "the transfer moved nothing").map_or_else(
         || {
-            Ok(Told {
-                status: 1,
-                out: false,
-                line: format!(
+            let line = match standing {
+                UpdateStanding::Open => format!(
+                    "request {id}: the transfer moved nothing: {}",
+                    opened(namespace)
+                ),
+                _ => format!(
                     "request {id}: the namespace {namespace} holds no open update of this id that \
                      took the transfer: it has not started there, or it has ended; {ASK_AGAIN}"
                 ),
+            };
+            Ok(Told {
+                status: 1,
+                out: false,
+                line,
             })
         },
         Err,
@@ -2345,8 +2622,9 @@ fn said(status: &tonic::Status) -> &str {
 enum UpdateStanding {
     /// The update is open.
     Open,
-    /// The update ended by its own reply.
-    Replied,
+    /// The engine holds the update as completed: whether by its own reply, as its history shows,
+    /// where that was read.
+    Completed(Option<bool>),
     /// The engine ended the update with no reply: how, in the runtime's word, and when.
     Ended {
         how: &'static str,
@@ -2368,6 +2646,20 @@ async fn ask_standing(client: &Client, id: &str, bound: Duration) -> UpdateStand
     word_of(bound, answer)
 }
 
+/// How the update `id` stands behind a call that met no open update of it, by [`ask_standing`] and,
+/// for a completed one, one read of its history inside a further `bound`: a resumed duty that no
+/// install returned to is completed with no reply and no result.
+async fn ask_end(client: &Client, id: &str, bound: Duration) -> UpdateStanding {
+    match ask_standing(client, id, bound).await {
+        UpdateStanding::Completed(_) => {
+            let handle = client.get_workflow_handle::<TargetUpdate>(id);
+            let read = handle.fetch_history(Default::default()).into_events();
+            UpdateStanding::Completed(completed_reply(bound, read).await)
+        }
+        standing => standing,
+    }
+}
+
 /// What the engine's `answer` to the question for an update's standing tells, `None` where none
 /// came in `bound`: no answer and a failed question are no word of the update, never an open
 /// one, and a not-found is an id that the namespace does not hold.
@@ -2384,7 +2676,8 @@ fn word_of(
 }
 
 /// How the update that the server's `reply` describes stands. An update that failed at a stage
-/// ends by its reply, and the engine holds it as completed; one the engine holds as failed spent
+/// ends by its reply, and the engine holds it as completed, as it does a resumed duty that ended with
+/// none; one the engine holds as failed spent
 /// its reply's attempts, and a result can stand behind an attempt that failed behind its
 /// publication. A reply that tells neither open nor ended is no word.
 fn update_standing_of(reply: &DescribeWorkflowExecutionResponse) -> UpdateStanding {
@@ -2402,7 +2695,7 @@ fn update_standing_of(reply: &DescribeWorkflowExecutionResponse) -> UpdateStandi
         Status::Canceled => "cancelled",
         Status::TimedOut => "timed out",
         Status::Failed => "its reply's attempts failed",
-        Status::Completed => return UpdateStanding::Replied,
+        Status::Completed => return UpdateStanding::Completed(None),
         _ => {
             return UpdateStanding::NoWord(
                 "the engine holds the update closed by none of its ends".into(),
@@ -2472,7 +2765,8 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// the query fails or times out. Each call has its own `RECORD_TIMEOUT` and identifies the update
 /// by `id` alone.
 ///
-/// Behind the written record it ends at 0 where the update is open or ended by its reply; at 1,
+/// Behind the written record it ends at 0 where the update is open or the engine holds it as
+/// completed, by its reply or, as a resumed duty with no install returned, with none; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
 /// Where no record came it writes nothing: at 3, with the line of [`CARRIED`], where the update's
@@ -2645,7 +2939,8 @@ fn finish((status, line): (u8, Option<String>)) -> ExitCode {
 }
 
 /// The status of `record` behind a record it wrote at `place`, and its line: 0 where the update
-/// is open or ended by its reply, 1 where the engine ended it, and 3 where the engine gave no
+/// is open or the engine holds it as completed, 1 where the engine ended it, and 3 where the engine
+/// gave no
 /// word of it.
 fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Option<String>) {
     let no_word = |why: &str| {
@@ -2656,7 +2951,7 @@ fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Opt
         (3, Some(line))
     };
     match standing {
-        UpdateStanding::Open | UpdateStanding::Replied => (0, None),
+        UpdateStanding::Open | UpdateStanding::Completed(_) => (0, None),
         UpdateStanding::Ended { how, at } => {
             let next = format!(
                 "read the record {place}: it is as its last task left it, and nothing it names \
@@ -3496,7 +3791,6 @@ mod tests {
     use super::*;
     use factory_runtime::checkpoint::access;
     use factory_runtime::update::record;
-    use std::cell::Cell;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::time::UNIX_EPOCH;
@@ -3801,10 +4095,12 @@ mod tests {
 
     /// The one read of the update's history, over events written by hand: the reply's activity
     /// counts as completed by its own name, at the schedule that the end names. Behind a history
-    /// whose last completed activity is another, a reply scheduled and not completed, a read that
-    /// fails and one with no word inside its bound, a made 50 milliseconds, it does not count.
+    /// whose last completed activity is another, and one with a reply scheduled and not completed, it
+    /// does not count, and a read that fails and one with no word inside its bound, a made 50
+    /// milliseconds, tell of neither.
     /// Rejects a reply found by its place in the list, a completed activity of any name, a schedule
-    /// read as an end, and a read that holds `request` past its bound or fails it.
+    /// read as an end, a read that holds a command past its bound or fails it, and a failed read
+    /// told as an update that ended with no reply.
     #[tokio::test]
     async fn a_reply_counts_as_completed_by_its_own_end_in_the_history_alone() {
         use temporalio_common::protos::temporal::api::common::v1::ActivityType;
@@ -3835,17 +4131,19 @@ mod tests {
         let both = [scheduled(5, verify), scheduled(6, reply)];
         let read = |end: Option<HistoryEvent>| {
             let events = both.iter().cloned().chain(end).collect::<Vec<_>>();
-            replied(Duration::from_secs(5), async { Ok(events) })
+            completed_reply(Duration::from_secs(5), async { Ok(events) })
         };
-        assert!(read(Some(completed(9, 6))).await);
-        assert!(!read(Some(completed(9, 5))).await, "another's end");
-        assert!(!read(None).await, "a reply that is still tried");
+        assert_eq!(read(Some(completed(9, 6))).await, Some(true));
+        let other = read(Some(completed(9, 5))).await;
+        assert_eq!(other, Some(false), "another's end");
+        assert_eq!(read(None).await, Some(false), "a reply that is still tried");
         let refused = tonic::Status::unavailable("the connection was reset");
         let fails = async { Err(WorkflowInteractionError::Rpc(refused)) };
-        assert!(!replied(Duration::from_secs(5), fails).await, "no read");
-        let silent = replied(Duration::from_millis(50), std::future::pending());
+        let failed = completed_reply(Duration::from_secs(5), fails).await;
+        assert_eq!(failed, None, "no read");
+        let silent = completed_reply(Duration::from_millis(50), std::future::pending());
         let silent = tokio::time::timeout(Duration::from_secs(5), silent).await;
-        assert_eq!(silent.ok(), Some(false), "no word");
+        assert_eq!(silent.ok(), Some(None), "no word");
     }
 
     /// Behind an update that ended with no result, `request` names the request whose hold stands
@@ -4121,7 +4419,7 @@ mod tests {
         let told = [
             (1, UpdateStanding::Open),
             (8, UpdateStanding::Open),
-            (2, UpdateStanding::Replied),
+            (2, UpdateStanding::Completed(None)),
             (3, ended("its reply's attempts failed")),
             (4, ended("cancelled")),
             (5, ended("terminated")),
@@ -4185,7 +4483,7 @@ mod tests {
             (0, None)
         );
         assert_eq!(
-            ended_by_engine("u-1", place, &UpdateStanding::Replied),
+            ended_by_engine("u-1", place, &UpdateStanding::Completed(None)),
             (0, None)
         );
         let terminated = UpdateStanding::Ended {
@@ -4250,7 +4548,7 @@ mod tests {
         let none = came(None).unwrap_err();
         let line = "request u-1: no worker gave the record in 15s; a running worker of the \
                     namespace ns returns the record, of an ended update as well";
-        let told = no_record("u-1", "ns", none, &UpdateStanding::Replied);
+        let told = no_record("u-1", "ns", none, &UpdateStanding::Completed(None));
         assert_eq!(told, (3, Some(line.to_owned())));
         let missing = || tonic::Status::new(Code::NotFound, "workflow not found for ID: u-1");
         let absent = || came(Some(Err(WorkflowQueryError::NotFound(missing())))).unwrap_err();
@@ -4357,15 +4655,29 @@ mod tests {
 
     /// `transfer`'s three sentences where no open update of the id stands, each written here by
     /// hand from the ticket: ended by its reply, ended by the engine, or none of the id in the
-    /// namespace. Rejects a line in the engine's words for an update.
+    /// namespace; and of a completed update whose history shows no completed reply, that it ended
+    /// with none and with no result, and of one whose history was not read, that it ended. Rejects a
+    /// line in the engine's words for an update, and a reply told of a resumed duty that ended with
+    /// none.
     #[test]
     fn a_transfer_tells_why_it_moved_nothing() {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
         let told = [
             (
-                UpdateStanding::Replied,
+                UpdateStanding::Completed(Some(true)),
                 "request u-1: ended: the update has ended by its reply, and the transfer moved \
                  nothing; read its result at the path its request named, or its record",
+            ),
+            (
+                UpdateStanding::Completed(Some(false)),
+                "request u-1: ended: the update has ended with no reply and no result, and the \
+                 transfer moved nothing; read its record, which a running worker of the namespace \
+                 returns",
+            ),
+            (
+                UpdateStanding::Completed(None),
+                "request u-1: ended: the update has ended, and the transfer moved nothing; read \
+                 its record, which a running worker of the namespace returns",
             ),
             (
                 UpdateStanding::Ended {
@@ -4393,9 +4705,9 @@ mod tests {
             ),
             (
                 UpdateStanding::Open,
-                "request u-1: the namespace ns holds no open update of this id that took the \
-                 transfer: it has not started there, or it has ended; the same command again asks \
-                 again, and `factory-runtime updates` shows whether the namespace holds the update",
+                "request u-1: the transfer moved nothing: the call found no open update of this id \
+                 in the namespace ns, and the engine reports one open now; the same command again \
+                 reaches it",
             ),
         ];
         for (standing, line) in told {
@@ -4418,7 +4730,11 @@ mod tests {
         let at = Some(UNIX_EPOCH + Duration::new(1_797_847_200, 123_000_000));
         let line = "request u-1: ended: the update has ended by its reply, and no answer was \
                     delivered; read its result at the path its request named, or its record";
-        assert_eq!(told(UpdateStanding::Replied), line);
+        assert_eq!(told(UpdateStanding::Completed(Some(true))), line);
+        let line = "request u-1: ended: the update has ended with no reply and no result, and no \
+                    answer was delivered; read its record, which a running worker of the \
+                    namespace returns";
+        assert_eq!(told(UpdateStanding::Completed(Some(false))), line);
         let line = "request u-1: ended: the engine ended this update with no reply (timed out at \
                     2026-12-21T10:00:00.123Z), and no answer was delivered; read its record, which \
                     a running worker of the namespace returns";
@@ -4436,9 +4752,11 @@ mod tests {
         assert_eq!(undelivered("u-1", "ns", &full, None), line);
     }
 
-    /// An answer behind whose not-found the engine gives no word, or that of an open update: the
-    /// line says that it is one of two, takes no word and names the next step, by hand. Rejects
-    /// `ended` or `unknown` on a line that does not know which of them holds.
+    /// An answer behind whose not-found the engine gives no word: the line says that it is one of two,
+    /// takes no word and names the next step, by hand. Behind one whose update the engine reports
+    /// open, as where its request started between the two calls, the line says that and that the same
+    /// command reaches it. Rejects `ended` or `unknown` on a line that does not know which of them
+    /// holds, and an open update told as one that has not started or has ended.
     #[test]
     fn an_answer_with_no_word_of_the_engine_takes_no_word_itself() {
         let missing = tonic::Status::new(Code::NotFound, "workflow execution already completed");
@@ -4448,96 +4766,601 @@ mod tests {
                     asks again, and `factory-runtime updates` shows whether the namespace holds \
                     the update";
         let silent = UpdateStanding::NoWord("no answer in 15s".into());
-        for standing in [silent, UpdateStanding::Open] {
-            let told = undelivered("u-1", "ns", &missing, Some(&standing));
-            assert_eq!(told, line, "{standing:?}");
-        }
+        let told = |standing| undelivered("u-1", "ns", &missing, Some(&standing));
+        assert_eq!(told(silent), line);
+        let line = "no answer was delivered to request u-1: the call found no open update of this \
+                    id in the namespace ns, and the engine reports one open now; the same command \
+                    again reaches it";
+        assert_eq!(told(UpdateStanding::Open), line);
     }
 
-    /// An answer whose call failed with neither a not-found nor a refusal of its arguments, by the
-    /// codes that sort a start's, each line by hand: a code that states the server's refusal says
-    /// that nothing was delivered; an acknowledgement that was lost, a call that timed out, and one
-    /// that no answer of the server ended may have been taken, and the record shows it. None takes a
-    /// word. Rejects "no answer was delivered" behind a lost acknowledgement (issue 114, C18), and
-    /// `invalid` or `unknown` on an answer that may count.
+    /// An answer that the server refused by a code that states it, by hand: the line says that nothing
+    /// was delivered and takes no word. Rejects `invalid` on a call that a later one can get through.
     #[test]
-    fn an_answer_whose_call_was_lost_may_have_been_taken_and_names_the_record() {
-        let said = |e| undelivered("u-1", "ns", &e, None);
-        let rpc = |code, why| WorkflowInteractionError::Rpc(tonic::Status::new(code, why));
+    fn an_answer_that_the_server_refused_was_not_delivered() {
+        let refused = tonic::Status::new(Code::PermissionDenied, "no\nright");
+        let refused = WorkflowInteractionError::Rpc(refused);
         let line =
             "no answer was delivered to request u-1: the server refused it (no\\nright), and \
                     nothing was delivered; the same answer again once what the server names is \
                     settled";
-        assert_eq!(said(rpc(Code::PermissionDenied, "no\nright")), line);
-        let taken = "the answer to request u-1 may have been taken: ";
-        let next =
-            "; `factory-runtime record --request u-1 --out -` shows under `answers` whether \
-                    it was, and where it is not there, the same answer is sent again";
-        let none = WorkflowInteractionError::Other("the call got\nno answer".into());
-        assert_eq!(said(none), format!("{taken}the call got\\nno answer{next}"));
-        for code in [Code::Unavailable, Code::DeadlineExceeded] {
-            let lost = said(rpc(code, "the connection\nwas reset"));
-            assert!(lost.starts_with(taken), "{lost}");
-            assert!(lost.contains(r"the connection\nwas reset"), "{lost}");
-            assert!(lost.ends_with(next), "{lost}");
+        assert_eq!(undelivered("u-1", "ns", &refused, None), line);
+    }
+
+    /// A call that failed with no word of whether the server took the answer goes on to look for it,
+    /// by the codes that sort a start's, and no other failed call does. Where the history showed no
+    /// answer of the call it ends at 3 with a line of its own, by hand; where it showed one, as any
+    /// answer that no task read. Rejects a second look behind a refusal, status 1, which says that the
+    /// record refused the answer, "no answer was delivered" of one that may count (issue 114, C18), and
+    /// a line that gives as a step the same command, or a second answer where the record lists none.
+    #[test]
+    fn a_lost_call_goes_on_to_look_for_its_answer_and_ends_at_3_where_none_is_found() {
+        let rpc = |code| WorkflowInteractionError::Rpc(tonic::Status::new(code, "no"));
+        for code in [
+            Code::Unavailable,
+            Code::DeadlineExceeded,
+            Code::ResourceExhausted,
+        ] {
+            assert!(may_have_gone(&rpc(code)), "{code:?}");
+        }
+        let lost = WorkflowInteractionError::Other("the call got\nno answer".into());
+        assert!(may_have_gone(&lost));
+        for code in [Code::InvalidArgument, Code::PermissionDenied] {
+            assert!(!may_have_gone(&rpc(code)), "{code:?}");
+        }
+        let missing = tonic::Status::not_found("no");
+        assert!(!may_have_gone(&WorkflowInteractionError::NotFound(missing)));
+
+        let unseen = || Unjudged::Unseen(" in 15s".to_owned());
+        let told = by_ada(None, |t| t.unjudged(unseen(), Some(&lost)));
+        let line = "request u-1: the call of the answer of ada in the namespace ns of the server at \
+                    127.0.0.1:7233 failed (the call got\\nno answer), and no answer of this call was \
+                    read in the update's history by then: the server can still have taken it, and \
+                    `factory-runtime record --request u-1 --out -` shows an answer under `answers` \
+                    once a task has read it, while its absence there does not show that the server \
+                    did not take it; the same command again sends a second answer";
+        assert_eq!((told.status, told.out, &*told.line), (3, false, line));
+        let told = by_ada(None, |t| t.unjudged(unseen(), None));
+        assert!(told.line.contains("was taken"), "{}", told.line);
+    }
+
+    /// An answer of ada's, as the server that serves at 127.0.0.1:7233 took it in the namespace `ns`.
+    fn by_ada<T>(authority: Option<u64>, end: impl FnOnce(&Answered<'_>) -> T) -> T {
+        by("ada", authority, end)
+    }
+
+    /// The same of an answer in `name`.
+    fn by<T>(name: &str, authority: Option<u64>, end: impl FnOnce(&Answered<'_>) -> T) -> T {
+        let target = Target {
+            address: "127.0.0.1:7233".into(),
+            namespace: "ns".into(),
+        };
+        end(&Answered {
+            id: "u-1",
+            name,
+            authority,
+            target: &target,
+        })
+    }
+
+    /// An answer in the name `name` that names `authority`, as the record takes it.
+    fn answers(name: &str, authority: Option<u64>) -> record::Event {
+        record::Event::Answer {
+            name: Ok(name.to_owned()),
+            authority,
         }
     }
 
-    /// The line of an answer that the server took, by hand from the maintainers' ruling, with a
-    /// version and with none, the server and the namespace that took it, and the course that its
-    /// `only if` holds: on a duty that a resume took up, whose install has returned, the duty is held
-    /// and not moving, ada is its holder at the version the answer names and the assignment is open,
-    /// and the record still refuses the answer. Rejects "it counts if", which is untrue
-    /// there, and a line that reads alike where the same words went to the installation that a duty
-    /// left and where they went to the one that holds it.
+    /// The one answer of ada's that a task at `at` read, with no version.
+    fn sent(at: SystemTime) -> Sent {
+        Sent {
+            name: "ada".to_owned(),
+            version: None,
+            at,
+            before: None,
+            read: 1,
+            of: 1,
+            ahead: 0,
+        }
+    }
+
+    /// An answer that counted ends at 0 with one line on the standard output, by hand: the verdict,
+    /// the name, the version, or the first that it held where it named none, and the installation. One
+    /// that the record refused ends at 1 on the standard error, with the reason's word ahead and its
+    /// next step behind. One that counted ends at 0 also where three refused answers of a former holder
+    /// came behind its task and stand at its time. An equal answer that a task a millisecond later read
+    /// ends at 1 with `same`. Each read-out is the record's own. Rejects a status 0 of an answer that the
+    /// server took and the record refused, and a status 3 for another's refusals or for an equal answer
+    /// of another moment.
     #[test]
-    fn a_taken_answers_line_names_what_must_hold_and_promises_no_count() {
-        let line = |at: &str| {
-            format!(
-                "request u-1: the server at 127.0.0.1:7233 took the answer of ada in the namespace \
-                 held; it counts only if, when a worker's task reads it, the duty is not moving, \
-                 ada is its present holder at {at} and its assignment is open; unless a transfer \
-                 read later in that task takes the duty first, or that task holds a cancel \
-                 request, the next step for a counted answer is an application or, if a target \
-                 read is due, a read that completes the update if it finds the change present; the \
-                 result's answered_by, if present, names whose answer counted last"
-            )
-        };
-        let first = "the first version that it held";
-        let told = |namespace: &str, authority| {
-            let target = Target {
-                address: "127.0.0.1:7233".into(),
-                namespace: namespace.into(),
+    fn an_answer_ends_at_0_where_it_counted_and_at_1_where_it_was_refused() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        for (authority, version) in [
+            (None, "the first version that it held"),
+            (Some(1), "version 1"),
+        ] {
+            let counted = record::task(held.clone(), vec![answers("ada", authority)], at(2));
+            let judged = Sent {
+                version: authority,
+                ..sent(at(2))
             };
-            delivered(&target, "u-1", "ada", authority)
+            let told = by_ada(authority, |t| t.judged(&judged, Ok(counted.read_out())));
+            let line = format!(
+                "request u-1: the answer of ada counted at {version} in the namespace ns of the \
+                 server at 127.0.0.1:7233"
+            );
+            let counted = Told {
+                status: 0,
+                out: true,
+                line,
+            };
+            assert_eq!(told, counted);
+        }
+        let installed = |number| {
+            let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+            vec![record::Event::Installed { number, ended }]
         };
-        assert_eq!(told("held", None), line(first));
-        assert_eq!(told("held", Some(2)), line("version 2"));
-        assert_ne!(told("left", Some(2)), told("held", Some(2)));
+        let mut back = record::task(moved_to_kai(0).1, installed(1), at(3));
+        back.transfer("ada", 2, at(4)).unwrap();
+        let back = record::task(back, installed(2), at(5));
+        let read = record::task(back, vec![answers("ada", Some(3))], at(6));
+        let shown = record::task(read, vec![answers("kai", None); 3], at(6));
+        let judged = Sent {
+            version: Some(3),
+            ..sent(at(6))
+        };
+        let told = by_ada(Some(3), |t| t.judged(&judged, Ok(shown.read_out())));
+        assert_eq!((told.status, told.out), (0, true), "{}", told.line);
+        let next = at(2) + Duration::from_millis(1);
+        let again = record::task(held.clone(), vec![answers("ada", None)], at(2));
+        let again = record::task(again, vec![answers("ada", None)], next);
+        let judged = Sent {
+            before: Some(at(2)),
+            ..sent(next)
+        };
+        let told = by_ada(None, |t| t.judged(&judged, Ok(again.read_out())));
+        let line = "request u-1: same: the answer of ada did not count in the namespace ns of the \
+                    server at 127.0.0.1:7233: an answer counted already; nothing is owed";
+        assert_eq!((told.status, &*told.line), (1, line));
+        let closed = record::task(held, vec![], at(121));
+        let closed = record::task(closed, vec![answers("ada", None)], at(122));
+        let told = by_ada(None, |t| t.judged(&sent(at(122)), Ok(closed.read_out())));
+        let line =
+            "request u-1: ended: the answer of ada did not count in the namespace ns of the \
+                    server at 127.0.0.1:7233: the duty is closed; read the result or the record";
+        let refused = Told {
+            status: 1,
+            out: false,
+            line: line.to_owned(),
+        };
+        assert_eq!(told, refused);
+    }
+
+    /// The word and the next step of each reason for which the record itself refuses an answer, over
+    /// records made by the record's own steps, each line by hand from the ticket. Rejects a version
+    /// compared the wrong way round, a reason of the record that the command no longer reads, and
+    /// `invalid` on an answer that a later moment lets count.
+    #[test]
+    fn each_refusal_of_an_answer_has_its_word_and_its_next_step() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let done = || record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+        let returned = |record, number, second| {
+            let ended = done();
+            let installed = record::Event::Installed { number, ended };
+            record::task(record, vec![installed], at(second))
+        };
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let moving = moved_to_kai(0).1;
+        let moved = returned(moving.clone(), 1, 3);
+        let mut back = moved.clone();
+        back.transfer("ada", 2, at(4)).unwrap();
+        let back = returned(back, 2, 5);
+        let resumed = record::task(held.clone().resume(at(3)).unwrap(), vec![], at(3));
+        let resumed = returned(resumed, 2, 4);
+        let counted = record::task(held.clone(), vec![answers("ada", None)], at(2));
+        let told = [
+            (
+                record::task(held.clone(), vec![], at(121)),
+                answers("ada", None),
+                "ended: the duty is closed; read the result or the record",
+            ),
+            (
+                held.clone(),
+                record::Event::answer_of(b"{}"),
+                "invalid: the answer is no object with a string name and an optional whole-number \
+                 authority; the same answer is refused alike",
+            ),
+            (
+                accepted("", start),
+                answers("ada", None),
+                "early: the duty is unassigned; answer once the duty has a holder",
+            ),
+            (
+                held.clone(),
+                answers("rue", None),
+                "invalid: the duty is ada's; the holder answers, or a transfer gives this name the \
+                 duty",
+            ),
+            (
+                moved_to_kai(3).1,
+                answers("kai", None),
+                "early: the install of version 2 failed; a transfer, the handoff or the request's \
+                 deadline moves the duty on",
+            ),
+            (
+                moving,
+                answers("kai", None),
+                "early: the duty moves to version 2, whose install has not returned; answer once \
+                 the instruction of that version stands",
+            ),
+            (
+                resumed,
+                answers("ada", Some(2)),
+                "early: the duty resumes at version 2, and no read has stated the target's change; \
+                 answer once a read has stated the target's change",
+            ),
+            (
+                moved,
+                answers("kai", Some(1)),
+                "stale: the answer names version 1, and the duty stands at version 2; answer under \
+                 version 2, the one that stands",
+            ),
+            (
+                held,
+                answers("ada", Some(10)),
+                "early: the answer names version 10, and the duty stands at version 1; answer under \
+                 version 1, the one that stands",
+            ),
+            (
+                back,
+                answers("ada", None),
+                "stale: the answer names no version, and ada held the duty ahead of version 3; name \
+                 the version that is held now",
+            ),
+            (
+                counted,
+                answers("ada", None),
+                "same: an answer counted already; nothing is owed",
+            ),
+        ];
+        for (record, answer, line) in told {
+            let second = record.last_moment() + Duration::from_secs(1);
+            let out = record::task(record, vec![answer], second).read_out();
+            let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let entry = out["answers"].as_array().and_then(|all| all.last());
+            let reason = entry.expect(line)["reason"].as_str().expect(line);
+            let (word, stands, next) = step_of(reason, None);
+            let said = End::new(word, stands, next).line("u-1");
+            assert_eq!(said, format!("request u-1: {line}"));
+        }
+    }
+
+    /// A former holder's answer is stale, and its line says what moved the duty and when, each line
+    /// whole and by hand, over records made by the record's own steps: the duty's deadline, which the
+    /// task of ada's answer reads ahead of it, as where a worker comes late, with no version and under
+    /// version 1 as her instruction prints the command; a transfer; and a resume behind that transfer.
+    /// The head as it stood ahead of this rule gives each `invalid`. The row under version 1 rejects a
+    /// rule for answers that name none. The transfer's and the resume's reject the refusing task's
+    /// moment told for the version's, and the resume's another version's cause than the last one's.
+    /// Rue, who held no version, stays `invalid` in each record, which rejects `stale` for every name
+    /// but the holder's.
+    #[test]
+    fn a_former_holders_answer_is_stale_and_says_what_moved_the_duty() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let moving = moved_to_kai(0).1;
+        let moved = record::task(moving.clone(), vec![returned(1)], at(3));
+        let laid = record::Event::Laid {
+            name: "kai".to_owned(),
+            version: 2,
+            ended: record::Laying::Laid,
+        };
+        let moved = record::task(moved, vec![laid], at(4));
+        let rows = [
+            (
+                held.clone(),
+                None,
+                61,
+                "lin",
+                "the duty's deadline handed it to lin at 2026-12-21T10:01:01.000Z",
+            ),
+            (
+                held,
+                Some(1),
+                61,
+                "lin",
+                "the duty's deadline handed it to lin at 2026-12-21T10:01:01.000Z",
+            ),
+            (
+                moving,
+                None,
+                4,
+                "kai",
+                "a transfer gave it to kai at 2026-12-21T10:00:02.000Z",
+            ),
+            (
+                record::task(moved.resume(at(5)).unwrap(), vec![], at(5)),
+                None,
+                7,
+                "kai",
+                "a resume took it up for kai at 2026-12-21T10:00:05.000Z",
+            ),
+        ];
+        for (record, authority, second, holder, moved) in rows {
+            let read = vec![answers("ada", authority), answers("rue", None)];
+            let text = record::task(record, read, at(second)).read_out();
+            let stale = format!(
+                "request u-1: stale: the answer of ada did not count in the namespace ns of the \
+                 server at 127.0.0.1:7233: the duty is {holder}'s; {moved}, so {holder} answers, or a \
+                 transfer gives this name the duty"
+            );
+            assert_eq!(refused_line("ada", authority, at(second), &text), stale);
+            let invalid = format!(
+                "request u-1: invalid: the answer of rue did not count in the namespace ns of the \
+                 server at 127.0.0.1:7233: the duty is {holder}'s; the holder answers, or a transfer \
+                 gives this name the duty"
+            );
+            assert_eq!(refused_line("rue", None, at(second), &text), invalid);
+        }
+    }
+
+    /// The edges of a former holder's word. A read-out whose cap left ada's version out, and still holds
+    /// her answer's entry, tells her of no version, so the word is `invalid`, where the whole one gives
+    /// `stale`: rejects a former holder told by the entry's group or by the count of what was left out.
+    /// And where the duty closed between the refusal and the read, nobody holds the version that stands,
+    /// and the step says so: rejects a holder made up for it.
+    #[test]
+    fn a_former_holders_word_reads_the_versions_that_the_read_out_holds() {
+        let (start, moving) = moved_to_kai(0);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut record = record::task(moving.clone(), vec![returned(1)], at(3));
+        for (version, to) in (2..8).zip(["lin", "kai"].into_iter().cycle()) {
+            record.transfer(to, version, at(2 * version)).unwrap();
+            let number = usize::try_from(version).unwrap();
+            record = record::task(record, vec![returned(number)], at(2 * version + 1));
+        }
+        let record = record::task(record, vec![answers("ada", None)], at(20));
+        let whole = record.read_out();
+        let left = |text: &String| {
+            let read: serde_json::Value = serde_json::from_str(text).unwrap();
+            let left = &read["left_out"];
+            left["versions"].is_u64() && left["answers"].is_null() && read["versions"].is_array()
+        };
+        let caps = (0..2 * whole.len()).rev();
+        let capped = caps.map(|cap| record.read_out_within(cap)).find(left);
+        let word = |text: &str| {
+            let line = refused_line("ada", None, at(20), text);
+            line.split(": ").nth(1).map(str::to_owned)
+        };
+        assert_eq!(word(&whole).as_deref(), Some("stale"));
+        let capped = capped.expect("such a cap");
+        assert_eq!(word(&capped).as_deref(), Some("invalid"));
+
+        let read = vec![answers("ada", None), answers("rue", None)];
+        let read = record::task(moving, read, at(4));
+        let held = record::task(read, vec![returned(1)], at(5));
+        let applying = record::task(held, vec![answers("kai", None)], at(6));
+        let closed = record::task(applying, vec![], at(120)).read_out();
+        let line = "request u-1: stale: the answer of ada did not count in the namespace ns of the \
+                    server at 127.0.0.1:7233: the duty is kai's; the duty closed at \
+                    2026-12-21T10:02:00.000Z, so nobody answers, and the result or the record says how \
+                    it ended";
+        assert_eq!(refused_line("ada", None, at(4), &closed), line);
+    }
+
+    /// The return of the install of the entry `number`.
+    fn returned(number: usize) -> record::Event {
+        let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+        record::Event::Installed { number, ended }
+    }
+
+    /// The line at status 1 of the one answer in `name`, naming `authority`, of a task at `at` that
+    /// read two answers, by the read-out `text`.
+    fn refused_line(name: &str, authority: Option<u64>, at: SystemTime, text: &str) -> String {
+        let judged = Sent {
+            name: name.to_owned(),
+            version: authority,
+            read: 2,
+            ..sent(at)
+        };
+        let told = by(name, authority, |t| t.judged(&judged, Ok(text.to_owned())));
+        assert_eq!((told.status, told.out), (1, false), "{}", told.line);
+        told.line
+    }
+
+    /// An answer whose entry later refusals pushed out of its group's last three ends at 1 with no
+    /// word, since its reason stands no longer, and with the counts that the read-out states, both
+    /// groups' by hand: five answers of ada's behind a transfer of the duty to kai, a second apart,
+    /// with four of a stranger's. Rejects such an answer read as one that no task judged, and a
+    /// line that names a reason of another answer.
+    #[test]
+    fn an_answer_pushed_out_by_later_refusals_ends_at_1_with_the_counts() {
+        let (start, mut record) = moved_to_kai(0);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        for second in 5..10 {
+            let mut read = vec![answers("ada", None)];
+            read.extend((second > 5).then(|| answers("rue", None)));
+            record = record::task(record, read, at(second));
+        }
+        let told = by_ada(None, |t| t.judged(&sent(at(5)), Ok(record.read_out())));
+        let line =
+            "request u-1: the answer of ada did not count in the namespace ns of the server \
+                    at 127.0.0.1:7233: the task of 2026-12-21T10:00:05.000Z refused it, and later \
+                    refusals pushed its entry, with the reason, out of the last 3 of its group, \
+                    where the record counts of refused answers 5 in the name of ada and 4 in all \
+                    others; `factory-runtime record --request u-1 --out -` shows the last of each \
+                    group";
+        let pushed = Told {
+            status: 1,
+            out: false,
+            line: line.to_owned(),
+        };
+        assert_eq!(told, pushed);
+    }
+
+    /// A missing entry is told as pushed out only by a count of a group that can be the answer's own,
+    /// its name's or that of all others. In an update whose tasks were taken as one the entry stands
+    /// at another moment, beside a count of another holder's four answers: the end is 3. Rejects any
+    /// group's count taken for the proof that this answer was refused and pushed out.
+    #[test]
+    fn a_count_of_another_names_group_pushes_no_answer_out() {
+        let (start, record) = moved_to_kai(0);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let kai = (0..4).map(|_| answers("kai", Some(1))).collect();
+        let record = record::task(record, kai, at(4));
+        let record = record::task(record, vec![answers("ada", None)], at(5));
+        assert!(record.read_out().contains("\"count\": 4"));
+        let told = by_ada(None, |t| t.judged(&sent(at(3)), Ok(record.read_out())));
+        assert_eq!(told.status, 3, "{}", told.line);
+        let none = "the record holds no entry of it at that moment";
+        assert!(told.line.contains(none), "{}", told.line);
+    }
+
+    /// A read-out of another version, as a later build's worker can give it, and one of none give no
+    /// verdict: the counted answer of version 0 ends at 3 with the field named, by hand, and with
+    /// `record` as the step. Rejects a reader that passes the version over, under which both count.
+    #[test]
+    fn a_read_out_of_another_version_gives_no_verdict() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let text = record::task(held, vec![answers("ada", None)], at(2)).read_out();
+        let told = |text: &str| by_ada(None, |t| t.judged(&sent(at(2)), Ok(text.to_owned())));
+        assert_eq!(told(&text).status, 0);
+        let version = "\"version\": 0,";
+        for (other, why) in [("\"version\": 1,", "expected 0, found 1"), ("", "missing")] {
+            let told = told(&text.replacen(version, other, 1));
+            assert_eq!((told.status, told.out), (3, false), "{}", told.line);
+            let line = format!(
+                "its verdict was not read (the record does not read: field `version`: {why}): \
+                 `factory-runtime record --request u-1 --out -`"
+            );
+            assert!(told.line.contains(&line), "{}", told.line);
+        }
+    }
+
+    /// The ends at 3, each line by hand, one for each way in which no verdict was read: no
+    /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
+    /// update; a read-out under a made cap that keeps no entry; an equal answer that an earlier task
+    /// of the judging one's millisecond read, where the head ahead of that rule ends at 0; an entry at
+    /// another moment alone, as where two tasks were taken as one; more answers at the task's time than
+    /// it read, which can have pushed the own entry out; and a query that gave no value, or that the
+    /// update refused, as one whose run a later build started from a carried record. Rejects a wait
+    /// that never ends, `refused` for an answer that can have counted, and a line that offers the
+    /// same command as the read of the verdict.
+    #[tokio::test]
+    async fn an_answer_whose_verdict_was_not_read_ends_at_3_and_says_why() {
+        let bound = Duration::from_millis(50);
+        let unseen = judging(bound, std::future::pending()).await.unwrap_err();
+        assert_eq!(unseen, Unjudged::Unseen(" in 50ms".to_owned()));
+        let refused = tonic::Status::unavailable("reset\n");
+        let refused = async { Err(WorkflowInteractionError::Rpc(refused)) };
+        let failed = judging(bound, refused).await.unwrap_err();
+        assert!(matches!(&failed, Unjudged::Unseen(why) if why.contains("reset")));
+        let closed = judging(bound, async { Ok(None) }).await.unwrap_err();
 
         let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
         let at = |seconds| start + Duration::from_secs(seconds);
-        let pair = r#""owner": "ada", "successor": "lin","#;
-        let resumed = accepted(pair, start).resume(at(3)).unwrap();
-        let resumed = record::task(resumed, vec![], at(3));
-        let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
-        let installed = record::Event::Installed { number: 2, ended };
-        let held = record::task(resumed, vec![installed], at(4));
-        let answer = record::Event::Answer {
-            name: Ok("ada".to_owned()),
-            authority: Some(2),
+        let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
+        let counted = record::task(held, vec![answers("ada", None)], at(2));
+        let capped = counted.read_out_within(0);
+        let behind = at(2) + Duration::from_micros(500);
+        let shared = record::task(counted.clone(), vec![answers("ada", None)], behind);
+        let second = Sent {
+            before: Some(at(2)),
+            ..sent(behind)
         };
-        let read = |record: &Record| -> serde_json::Value {
-            serde_json::from_str(&record.read_out()).unwrap()
-        };
-        let out = read(&held);
-        assert_eq!(
-            (&out["state"], &out["holder"]),
-            (&"held".into(), &"ada".into())
-        );
-        assert_eq!((held.version(), held.stage()), (2, Some(Stage::Assignment)));
-        let judged = read(&record::task(held, vec![answer], at(5)));
-        assert_eq!(judged["answers"][0]["verdict"], "refused", "{judged}");
+        let crowded = record::task(counted.clone(), vec![], at(121));
+        let further = (0..4).map(|_| answers("ada", None)).collect();
+        let crowded = record::task(crowded, further, at(122));
+        let read = |judged: Sent, text| by_ada(None, |t| t.judged(&judged, text));
+        let judged = "the task of 2026-12-21T10:00:02.000Z judged it, and";
+        let record = "`factory-runtime record --request u-1 --out -`";
+        let told = [
+            (
+                by_ada(None, |t| t.unjudged(unseen, None)),
+                format!(
+                    "no completed workflow task behind it was read in 50ms: the engine holds the \
+                     answer, and {record}, once a worker of the namespace runs, shows its verdict \
+                     under `answers`"
+                ),
+            ),
+            (
+                by_ada(None, |t| t.unjudged(closed, None)),
+                format!(
+                    "the engine ended the update with no workflow task that read it, so it counted \
+                     for nothing: {record}, once a worker of the namespace runs, shows the update \
+                     as its last task left it"
+                ),
+            ),
+            (
+                read(sent(at(2)), Ok(capped)),
+                format!(
+                    "{judged} the read-out under its cap left entries of `answers` out, and this \
+                     answer's of that moment can be among them, so its verdict cannot be read there: \
+                     {record} shows `open` and `result`, which a read-out holds whole at any size, \
+                     and `actions` beside them, and part 11 of the contract says how each reads"
+                ),
+            ),
+            (
+                read(second, Ok(shared.read_out())),
+                format!(
+                    "{judged} another task of the update started in the same millisecond and read \
+                     an equal answer, so the record's entries of that moment cannot be told apart: \
+                     {record} shows the entries under `answers`"
+                ),
+            ),
+            (
+                read(sent(at(1)), Ok(counted.read_out())),
+                format!(
+                    "the task of 2026-12-21T10:00:01.000Z judged it, and the record holds no entry \
+                     of it at that moment, as in an update that began under a build which gives a \
+                     task no time of its own: {record} shows the entries under `answers`"
+                ),
+            ),
+            (
+                read(sent(at(122)), Ok(crowded.read_out())),
+                format!(
+                    "the task of 2026-12-21T10:02:02.000Z judged it, and answers that came behind \
+                     that task stand at its time in the record and can have pushed its entry out, so \
+                     its verdict cannot be told from theirs: {record} shows the entries under \
+                     `answers`"
+                ),
+            ),
+            (
+                read(sent(at(2)), came(None)),
+                format!(
+                    "{judged} its verdict was not read (no worker gave the record in 15s): \
+                     {record}, once a worker of the namespace runs, shows it under `answers`"
+                ),
+            ),
+            (
+                read(sent(at(2)), Err(Unread::Refused("no form".to_owned()))),
+                format!(
+                    "{judged} no record came: no form: {record} is refused alike and shows no \
+                     verdict"
+                ),
+            ),
+            (
+                read(sent(at(2)), Err(Unread::Carried)),
+                format!(
+                    "{judged} no record came: a later build started this update's run from a \
+                     carried record, which this build does not read; a worker of that build carries \
+                     it on"
+                ),
+            ),
+        ];
+        for (told, why) in told {
+            let line = format!(
+                "request u-1: the answer of ada was taken in the namespace ns of the server at \
+                 127.0.0.1:7233, and {why}; the same command again sends a second answer"
+            );
+            assert_eq!((told.status, told.out, told.line), (3, false, line));
+        }
     }
 
     /// A call of `transfer` to kai in the namespace `ns` that expects `expect`, with the token `t-1`.
@@ -4917,11 +5740,18 @@ mod tests {
         let text = serde_json::to_string(&input).unwrap();
         assert_eq!(text, r#"{"to":"kai","expect":1,"token":"t-1"}"#);
         assert!(serde_json::from_str::<Transfer>(r#"{"to":"kai","expect":1}"#).is_err());
-        // The token is the call's own: two calls of one process carry two. Rejects a token of
-        // the process id alone, under which a call reads an earlier call's outcome as its own.
-        let first = token();
-        std::thread::sleep(Duration::from_millis(1));
-        assert_ne!(first, token());
+        // The token is the call's own: behind the process's id, two calls of one process differ in
+        // their first 64 bits as well. Rejects a token of the process's id alone, under which a call
+        // reads an earlier call's outcome as its own, and one of the clock or a count, which two
+        // hosts or two process namespaces can share: the server drops the second answer under it.
+        let own = format!("{}-", std::process::id());
+        let [first, second] = [(); 2].map(|()| {
+            let token = workflow::token();
+            let random = token.strip_prefix(&own).expect("the process's id");
+            assert_eq!(random.len(), 32, "{token}");
+            random[..16].to_owned()
+        });
+        assert_ne!(first, second);
         let taken =
             r#"{"accepted":{"version":2,"holder":"kai","token":"t-1","stage":"verification"}}"#;
         let read: Transferred = serde_json::from_str(taken).unwrap();
