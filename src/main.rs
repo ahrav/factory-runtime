@@ -3413,10 +3413,11 @@ async fn connect() -> Result<(Target, Client), String> {
 /// server's refusals of the other calls there name it in the engine's words. Its limits: a
 /// frontend asked for a name ahead of its registration answers that it is not found for about a
 /// second behind it, so a command started in that second is refused once; and a later failure
-/// of the engine library's own validation of the namespace is not covered: a worker whose
-/// server refuses that validation, as for a namespace it does not hold, on a further connection
-/// of its start ends by itself at status 1, behind its line that it serves, with the library's
-/// words of the refusal and none of this function's (`tests/stack/namespace_check.rs`).
+/// of the engine library's own validation of the namespace is not covered: where the server
+/// refuses, as for a namespace it does not hold, the validation that the library makes as a run
+/// starts on a further connection, that run fails ahead of its first poll and stops the worker
+/// as any failed run does, at status 1 once the other runs have ended, with the library's words
+/// of the refusal where no other run failed first (`tests/stack/namespace_check.rs`).
 async fn hold_namespace(target: &Target, client: &Client) -> Result<(), String> {
     held(target, ask_namespace(target, client).await)
 }
