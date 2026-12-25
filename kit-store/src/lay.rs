@@ -114,6 +114,9 @@ pub struct Record {
     /// Each file of the release that reads otherwise now. None: the file is gone.
     #[serde(default)]
     pub changed: BTreeMap<String, Option<Entry>>,
+    /// Each file that the campaign has and its revision lacks, because the campaign brought it back behind the copy.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    beyond: BTreeSet<String>,
     /// Each file that others could not read when the release took it. The store goes on reading these.
     #[serde(default)]
     closed: BTreeSet<String>,
@@ -802,7 +805,12 @@ fn changes(dir: &Path, held: &Record) -> BTreeMap<String, Option<Entry>> {
         let now = theirs(CWD, &dir.join(path), held.closed.contains(path));
         (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
     };
-    held.files.iter().filter_map(differs).collect()
+    let mut changed: BTreeMap<_, _> = held.files.iter().filter_map(differs).collect();
+    changed.extend(held.beyond.iter().filter_map(|path| {
+        let now = theirs(CWD, &dir.join(path), held.closed.contains(path))?;
+        Some((path.clone(), Some(now)))
+    }));
+    changed
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
@@ -854,16 +862,16 @@ pub fn lay(
     let (mut both, mut dropped) = (BTreeMap::new(), Vec::new());
     let as_stands = held.digest.is_empty()
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
-    let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
-    for path in paths {
+    let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
+    for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
-        let copied = matches!(own, Own::Copied);
-        if !copied {
+        let written = !matches!(own, Own::Copied) && (old.is_some() || to.is_some());
+        if written {
             real_parent(dir, path)?;
         }
         let spot = match Spot::of(dir, path, false) {
             Err(Errno::NOENT) => None,
-            Err(Errno::NOTDIR) if copied => None,
+            Err(Errno::NOTDIR) if !written => None,
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
@@ -1057,7 +1065,11 @@ pub fn lay(
     if let Some((_, noted)) = noted {
         own = noted;
     }
+    let beyond = kept.iter().filter(|(_, now)| now.is_some());
+    let beyond = beyond.map(|(path, _)| path);
+    let beyond = beyond.filter(|path| !new.contains_key(*path));
     let record = Record {
+        beyond: beyond.cloned().collect(),
         generation,
         digest: digest.to_owned(),
         files: new,
