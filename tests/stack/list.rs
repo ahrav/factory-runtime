@@ -107,9 +107,10 @@ fn duration(seconds: i64, nanos: i32) -> Duration {
     Duration::new(seconds as u64, nanos as u32)
 }
 
-/// The list of `rows`, a whole history from its first event. A timer whose task's start the rows
-/// do not hold, or whose start-to-fire time is no wait of [`WAITS`] and whose deadline is no whole
-/// number of seconds, each to the nanosecond, fails the reading with the timer named.
+/// The list of `rows`, a whole history from its first event. A timer whose completed task and that
+/// task's start are not each the one row of its id, ahead of the timer, or whose start-to-fire time
+/// is no wait of [`WAITS`] and whose deadline is no whole number of seconds, each to the nanosecond,
+/// fails the reading with the timer named.
 pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
     let first = rows.first().map_or(Duration::ZERO, |row| row.time);
     rows.iter()
@@ -127,7 +128,11 @@ pub fn list(rows: &[Row]) -> Result<Vec<Entry>, String> {
 /// The entry of the started timer `timer`: a next attempt's wait where its start-to-fire time is
 /// one, else the deadline it serves, in whole seconds from `first`.
 fn started(rows: &[Row], timer: &Row, first: Duration) -> Result<Entry, String> {
-    let by_id = |id, kind| rows.iter().find(|row| row.id == id && row.kind == kind);
+    let by_id = |id, kind| {
+        let one = rows.iter().filter(|row| row.id == id).count() == 1;
+        let mut ahead = rows.iter().take_while(|row| !std::ptr::eq(*row, timer));
+        ahead.find(|row| one && row.id == id && row.kind == kind)
+    };
     let task = by_id(timer.behind, EventType::WorkflowTaskCompleted)
         .and_then(|completed| by_id(completed.behind, EventType::WorkflowTaskStarted))
         .ok_or_else(|| {
@@ -335,6 +340,25 @@ mod rules {
             let mut rows = failed(3_250, fire);
             rows[10].behind = 8;
             let refused = list(&rows).expect_err("a timer behind no task reads");
+            let named = "the timer 3 of event 11 stands behind no started workflow task";
+            assert!(refused.contains(named), "{refused}");
+        }
+    }
+
+    /// The start of a timer's task, or that task's completion, in a second row as well, or behind
+    /// the timer alone. Rejects a list that takes the first row of an id wherever it stands.
+    #[test]
+    fn a_timer_behind_a_doubled_or_a_later_row_is_refused() {
+        for (at, doubled) in [(8, true), (9, true), (8, false), (9, false)] {
+            let mut rows = failed(3_250, 1_000);
+            rows.push(Row {
+                name: String::new(),
+                ..rows[at]
+            });
+            if !doubled {
+                rows.remove(at);
+            }
+            let refused = list(&rows).expect_err("a timer behind such a row reads");
             let named = "the timer 3 of event 11 stands behind no started workflow task";
             assert!(refused.contains(named), "{refused}");
         }
