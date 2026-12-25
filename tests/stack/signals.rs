@@ -11,7 +11,9 @@
 //!
 //! The made delays and bounds of these cases: the gate of case 9's applier, which the case opens
 //! once it has read the worker's line at the signal; the gates of the install and of the read of
-//! the case of a stop over each, which it opens so as well; the gates of the ended applier's
+//! the case of a stop over each, which it opens so as well; the turn of the owner's layings in
+//! the case of a stop over an open laying, which it drops two seconds behind the worker's line at
+//! the signal; the gates of the ended applier's
 //! first child
 //! and of the leaving applier's
 //! member, which the cases open behind the reply; each gate opens by itself after ten
@@ -502,6 +504,42 @@ async fn a_worker_whose_install_application_and_read_have_ended_runs_no_command_
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
     let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
     assert_eq!(case.log("worker"), said);
+}
+
+/// A stop of the worker over an open laying: the laying of the owner's instruction waits for the
+/// turn of the owner's directory, which the case holds, while SIGTERM reaches the worker. No
+/// install, application or read is open, so the worker says that it runs no command now, the
+/// stop's form at a count of 0, which says nothing of the laying (part 6 of the contract). Two
+/// seconds behind that line, a made delay, the worker has not ended; behind the turn's drop it
+/// ends at status 0 with its last line, and the instruction stands: it waited for the laying.
+/// Rejects a count that a laying holds a part of, under which the worker says that it waits for
+/// the commands it runs, and a worker that ends over its open laying, which lays no instruction.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_stop_over_an_open_laying_says_that_no_command_runs_and_waits_for_the_laying() {
+    let id = "stopped-over-laying";
+    let mut case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let turn = super::failed_room::turn(&case, "ada");
+    let _request = case.request();
+    let until = Instant::now() + STOPPED;
+    case.accepted(id, until).await;
+    while laying(&case, id).await != Some((1, true)) {
+        assert!(Instant::now() < until, "no open laying in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let said = format!("{}{STOPS_IDLE}", serves(&case));
+    assert_eq!(case.worker_log(2, until).await, said);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ended = worker.child.try_wait().expect("look at the worker");
+    assert!(ended.is_none(), "the worker ended over its open laying");
+    drop(turn);
+    let ended = worker.wait(until).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    let laid = case.path(&format!("assignments/ada/{id}.md")).is_file();
+    assert!(laid, "the worker ended over a laying that it did not end");
+    assert_eq!(case.log("worker"), said + HAS_ENDED);
 }
 
 /// A made applier whose leader leaves a member in its group: the member records its start,

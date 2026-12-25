@@ -1598,7 +1598,8 @@ the new version fences and what a result says.
    server to end its polls, and behind the server's return for as long as a poll stands. Where no
    script ran at the signal, its line there says so: `the worker stops: it runs no command now, takes
    no new task but one that a poll standing at the signal still hands it, and ends once the server has
-   ended its polls`; it says nothing of a script that ended whose report the server has not taken. A
+   ended its polls`; it says nothing of a script that ended whose report the server has not taken,
+   nor of a laying or reply that is open then, for which the worker waits as well. A
    kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
    and of one that ended while the server was away, whose report the worker sends again for about ten
