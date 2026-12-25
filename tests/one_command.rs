@@ -313,6 +313,16 @@ case "$name $*" in
     [ "$1" = -n ] && mode=-n || mode=wait
     STAND_IN_FLOCK=$mode exec "$STAND_IN_TEST" --exact stand_in_flock <&"$fd"
     ;;
+"two_builds.sh "*)
+    # The script of the two walks: what the stage named to it by environment, and in a case walk-N
+    # its status N behind two lines on the error stream, the cause last.
+    echo "the walk's report"
+    echo "the walk's $WALK_HOLD, $WALK_SCRATCH, $WALK_TARGET, $CARGO_BUILD_TARGET, ${WALK_SOURCE:-no source}" \
+        >>"$STAND_IN_WORLD/calls"
+    ! PATH=${PATH#*:} flock -n "$FACTORY_RUNTIME_CACHE/replay.lock" true ||
+        echo "the walk runs beside a free lock" >>"$STAND_IN_WORLD/calls"
+    [[ $STAND_IN_CASE != walk-* ]] || { printf 'a line\nthe cause\n' >&2; exit "${STAND_IN_CASE#walk-}"; }
+    ;;
 "git "*)
     # The world names another repository by GIT_DIR and GIT_WORK_TREE, as a git hook's caller has
     # them, and a shallow file and a graft file; the call records each of them that reaches git.
@@ -625,7 +635,15 @@ fn world(case: &str) -> World {
     // The kernel names a process's directory by its path without symbolic links.
     let dir = dir.canonicalize().expect("the world's path");
     let tmp = tmp.canonicalize().expect("the parent's path");
-    for sub in ["tree/docs", "tree/stack", "bin", "pack", "cache", "by"] {
+    for sub in [
+        "tree/docs",
+        "tree/stack",
+        "tree/tests/replay_walk",
+        "bin",
+        "pack",
+        "cache",
+        "by",
+    ] {
         fs::create_dir_all(dir.join(sub)).expect("a directory of the world");
     }
     fs::create_dir_all(dir.join("share/extension")).expect("the share directory");
@@ -656,6 +674,8 @@ fn world(case: &str) -> World {
     for name in ["temporal-server", "temporal-sql-tool"] {
         symlink(&stand_in, dir.join("pack").join(name)).expect("a stand-in for the archive");
     }
+    let walks = dir.join("tree/tests/replay_walk/two_builds.sh");
+    symlink(&stand_in, walks).expect("a stand-in of the script of two builds");
 
     let tree = common::tree();
     let script = fs::read_to_string(tree.join("check.sh")).expect("check.sh");
@@ -1114,7 +1134,7 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" => {
+        "hostless" | "walk-1" | "walk-2" | "walk-137" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1133,6 +1153,7 @@ fn lay(world: &mut World, case: &str) {
     // The stage's entries where they are links or no plain files, with its mark where it stands.
     let entry = match case {
         "id-link" => Some("id".to_owned()),
+        "script-lock-link" => Some("target/replay-walk.lock".to_owned()),
         "target-link" => Some("target".to_owned()),
         "debug-link" => Some("target/debug".to_owned()),
         "host-link" => Some(format!("target/{HOST}")),
@@ -1472,13 +1493,13 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         );
         Some(words.to_owned())
     };
-    // The stage's last line: the last of the command's own between the line of the scratch
-    // directory and the line of the schema.
+    // The earlier build's last line: the last of the command's own between the line of the scratch
+    // directory and the line of the walks, or of the schema.
     let line = |output: &str| {
         let own = output.lines().filter_map(|l| l.strip_prefix("check.sh: "));
         let stage = own.skip_while(|l| !l.starts_with("the stack in ")).skip(1);
         stage
-            .take_while(|l| *l != "the schema")
+            .take_while(|l| *l != "the schema" && !l.starts_with("the walks of "))
             .last()
             .map(str::to_owned)
     };
@@ -1603,6 +1624,74 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let run = world.end(last);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     left_nothing("built", &run, 3);
+}
+
+/// The stage has the script of two builds walk the earlier commit and HEAD under the lock of the
+/// earlier build, with its files in the command's scratch directory, the earlier build's own
+/// target directory and build target, and no walk's file of the caller's. It names the base
+/// `default` where the commit is the one that the default finds, also where the variable names
+/// it, else `hand`. Where the script ends at 3 the command says that the walk did not run, by the
+/// script's last line, and goes on. A command given calls no walk, also under a commit named by
+/// the variable. Rejects a stage that reads the variable alone for the base,
+/// one that takes `HEAD^1` for the default beside a merge base, or names a base where git computes
+/// none, one that builds elsewhere, one that keeps an earlier build behind a failed script, and one
+/// that calls the script for a command given.
+#[test]
+fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
+    let mut world = world("walked");
+    world.vars.push(("WALK_SOURCE", "the-callers".into()));
+    let commits = format!("HEAD {NO_WORKER}\nHEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
+    let merged = format!("{commits}merge-base {OTHER}\nrefs/remotes/origin/main {OTHER}\n");
+    let landed = format!("{commits}merge-base {NO_WORKER}\nrefs/remotes/origin/main {OTHER}\n");
+    for (commits, case, earlier, base) in [
+        (&commits, "walked", FIRST_PARENT, "default"),
+        (&commits, "base-other", OTHER, "hand"),
+        (&commits, "base-HEAD^1", FIRST_PARENT, "default"),
+        (&merged, "base-other", OTHER, "default"),
+        (&merged, "base-HEAD^1", FIRST_PARENT, "hand"),
+        (&landed, "base-HEAD^1", FIRST_PARENT, "default"),
+        (&landed, "base-other", OTHER, "hand"),
+    ] {
+        fs::write(world.dir.join("commits"), commits).expect("the commits");
+        let (status, output, calls) = world.next(case);
+        assert_eq!(status, Some(0), "{case}: {output}");
+        let scratch = (output.lines()).find_map(|l| l.strip_prefix("check.sh: the stack in "));
+        let target = world.dir.join("cache/replay/target");
+        let call = format!(
+            "two_builds.sh {earlier} HEAD\nthe walk's {base}, {}/walk, {}, {HOST}, no source\n",
+            scratch.expect("the scratch directory's line"),
+            target.display()
+        );
+        assert!(calls.contains(&call), "{case}: {call}{calls}");
+        let lock = ["holds the lock", "beside a free lock"].map(|mark| calls.contains(mark));
+        assert_eq!(lock, [false; 2], "{case}: {calls}");
+    }
+    // A merge base that git fails to compute names no base. A failure of the script leaves no
+    // record of the earlier build, whose tree this clone laid as well.
+    let id = world.dir.join("cache/replay/id");
+    assert!(id.exists(), "the record of the last build");
+    let (status, output, _) = world.next("walk-2");
+    assert_eq!((status, id.exists()), (Some(1), false), "{output}");
+    let fails = format!("{merged}merge-fails\n");
+    fs::write(world.dir.join("commits"), fails).expect("the commits");
+    let (status, output, calls) = world.next("base-other");
+    let line = output.ends_with("check.sh: git merge-base failed: fatal: a bad object\n");
+    assert!(status == Some(1) && line, "{output}");
+    assert!(!calls.contains("two_builds.sh"), "{calls}");
+    fs::write(world.dir.join("commits"), &commits).expect("the commits");
+    let last = world.start("walk-3", false, &[]);
+    let run = world.end(last);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let over = "check.sh: the walk of two builds did not run: the cause\ncheck.sh: the schema\n";
+    assert!(run.output.contains(over), "{}", run.output);
+    left_nothing("walked", &run, 3);
+
+    let world = self::world("walk-given");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let given = world.start("base-other", false, &GIVEN);
+    let run = world.end(given);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    assert!(!run.calls.contains("two_builds.sh"), "{}", run.calls);
 }
 
 /// D1 under a caller's build target. Cargo lays a build's output under the triple's directory
@@ -1812,15 +1901,26 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("script-lock-link", 1, "/cache/replay/target/replay-walk.lock is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("debug-link", 1, "/cache/replay/target/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
+        ("walk-1", 1, "the walks of the two builds were refused, as the lines above say", false, 3),
+        ("walk-2", 1, "the walk of two builds failed: the cause", false, 3),
+        ("walk-137", 1, "the walk of two builds failed: the cause", false, 3),
     ];
     for (case, status, line, started, cached) in cases {
         let run = run(case, false);
         ends_on(case, &run, status, line, started, cached);
+        // The script's report, a refusal's lines among it, reaches the command's reader.
+        let report = if case.starts_with("walk-") {
+            "the walk's report\n"
+        } else {
+            ""
+        };
+        assert!(run.stdout.ends_with(report), "{case}: {}", run.stdout);
         // The tracer's step comes ahead of every build.
         let tracer = ["absent", "older", "refused"].contains(&case);
         let built = run.calls.contains("cargo ");
@@ -2073,7 +2173,7 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
             continue;
         }
         let mut world = world(&format!("stack-{signal}"));
-        let _held = TcpListener::bind(("127.0.0.1", world.base + 10)).expect("a free port");
+        let _held = taken(world.base + 10).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of, also where the
         // variable names it, as in the last of the three; the second's names no commit, and the
         // word reads none.
