@@ -59,10 +59,13 @@
 //! engine allowed it on the worker's monotonic clock, which the stage's entry checks, and the
 //! engine holds the attempt, as the answer to its heartbeat tells, each asked ahead of each
 //! further making and behind each wait: no command started, so nothing is repeated, and where the
-//! allowance ends first the attempt fails as one whose command did not start. A name
+//! allowance ends first the attempt fails as one whose command did not start. Behind that check,
+//! ahead of the first making and of each further one, an install, an application and a read look at
+//! the result's path, and an entry there ends the attempt with nothing further made and no command
+//! started; a look that the system refuses is a refused making. A name
 //! too long for the file system, a link where the runtime expects its directory and a command
-//! that cannot start end the attempt at once, and so do another's hold on the result's path and an
-//! entry at that path behind an application's take of the hold.
+//! that cannot start end the attempt at once, and so does another's hold on the result's path,
+//! which an application's take meets; that take looks at the path as well, behind the hold.
 //!
 //! Laying an instruction, resolving an address and replying are the workflow's own writes, which
 //! the engine tries with no count of attempts within the deadline that bounds each
@@ -97,14 +100,16 @@
 mod activities;
 mod allocation;
 mod deployment;
+mod judged;
 mod room;
 
-pub use activities::Activities;
+pub use activities::{refused_at_target, Activities};
 pub use allocation::{
     read_allocation, send_change, Allocation, Change, Standing, Unsent, ALLOCATION_ID,
     ALLOCATION_QUEUE,
 };
 pub use deployment::{notify, DeploymentActivities, ReconcileDeployment, DEPLOYMENT_QUEUE};
+pub use judged::judged;
 pub use room::{door, moves, room};
 
 use std::error::Error;
@@ -292,13 +297,16 @@ fn json_of(payload: &Payload) -> Option<&[u8]> {
 }
 
 /// Sends one answer in the name `name`, naming the authority version `authority` where given, to
-/// the update of the request `id`. It is the one answer: the binary's `answer` and the workload's
-/// scripted owner both call it.
+/// the update of the request `id`, under the signal request `request`, which is one for each
+/// answer: the server drops, unseen, a later answer to the update under an id that it took. It is
+/// the one answer: the binary's `answer` and the workload's scripted owner both call it. It does
+/// not wait for the task that judges the answer, which [`judged`] finds by that request.
 pub async fn answer(
     client: &Client,
     id: &str,
     name: String,
     authority: Option<u64>,
+    request: String,
 ) -> Result<(), WorkflowInteractionError> {
     let mut input = serde_json::json!({ "name": name });
     if let Some(n) = authority {
@@ -309,9 +317,19 @@ pub async fn answer(
         .signal(
             TargetUpdate::answer,
             json(&input),
-            WorkflowSignalOptions::default(),
+            WorkflowSignalOptions::builder().request_id(request).build(),
         )
         .await
+}
+
+/// A token of one call: the process's id, which names the caller in a history, and 128 random bits,
+/// which no other call shares, on whatever host or in whatever process namespace it runs. It panics,
+/// ahead of any send, where the system gives no random bytes.
+pub fn token() -> String {
+    let mut random = [0; 16];
+    aws_lc_rs::rand::fill(&mut random).expect("the system gives random bytes");
+    let random = u128::from_be_bytes(random);
+    format!("{}-{random:032x}", std::process::id())
 }
 
 /// `value` as one JSON payload, the form in which the commands send a signal and start a resume.

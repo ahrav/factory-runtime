@@ -230,7 +230,13 @@ async fn an_application_beside_failed_rooms_waits_for_a_room_that_runs_it() {
     }
 
     for asked in &asked {
-        let answered = factory_runtime::workflow::answer(&case.client, asked, "bea".into(), None);
+        let answered = factory_runtime::workflow::answer(
+            &case.client,
+            asked,
+            "bea".into(),
+            None,
+            factory_runtime::workflow::token(),
+        );
         answered.await.expect("answer in the owner's name");
     }
     tokio::time::sleep(ANSWERED).await;
@@ -313,7 +319,13 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
         return;
     }
     hold(&case, &format!("{id}-held"), &["ada"; HELD], until).await;
-    let answered = factory_runtime::workflow::answer(&case.client, &asked, "bea".into(), None);
+    let answered = factory_runtime::workflow::answer(
+        &case.client,
+        &asked,
+        "bea".into(),
+        None,
+        factory_runtime::workflow::token(),
+    );
     answered.await.expect("answer in the owner's name");
     while attempt(&case, &asked, apply).await != Some((1, true)) {
         assert!(Instant::now() < until, "no open application in time");

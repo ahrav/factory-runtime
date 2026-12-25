@@ -681,7 +681,7 @@ async fn the_worker_killed_between_an_effects_end_and_its_acknowledgement_reads_
     case.bound(until);
 
     case.instruction(id, "ada", until).await;
-    case.answer_as(id, "ada", 1, until).await;
+    case.send_answer(id, "ada", Some(1)).await;
     case.signalled("stopped", until).await;
     case.order(&KILLED[..2], until).await;
     let applier = fs::read_to_string(case.path("applier.pid")).expect("the applier's id");
