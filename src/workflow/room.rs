@@ -27,7 +27,9 @@ const BESIDE_FILE: usize = 2_048;
 /// and the events of the two with their tasks and the transfer's own.
 const MOVE_INPUTS: usize = 2;
 const MOVE_EVENTS: usize = 20;
-/// What stays free behind the last move. The inputs are those of the record's longest course:
+/// What stays free behind the last move. The inputs are those of the record's longest course with
+/// three reads behind each application, a series; a read that the rule of issue 220 opens behind the
+/// third of a series stands outside this reserve, its input and its events alike:
 /// the last move's install and the handoff's, each with its tries and its laying; under each of
 /// the two versions the reads behind an application that the move left unknown; the applications
 /// of the last version with the reads behind each; the close's install and read and the reply;

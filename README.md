@@ -975,7 +975,9 @@ moves. Each step's input carries the request's text, and the engine ends an upda
 whose history passes 52,428,800 bytes or 51,200 events, so `transfer` refuses a move that would
 leave the update no room for its reply: at status 1, with the limit that refused it, the count of
 moves the request's size leaves or the 2,000 transfers below, what the record opened, the version
-the duty stays at, what still moves it and what remains. That count is some 1,380 moves under a
+the duty stays at, what still moves it and what remains. The room it keeps holds three reads of the
+verifier behind each application, and a read behind the third ("Attempts, the close and a rerun")
+stands outside it. That count is some 1,380 moves under a
 text that the history carries in 16 KiB, 113 at 192 KiB, and 49 under a text of quotes at the
 reader's bound, whose carried form is twice its bytes; a move is refused where twice the installs
 that the record opened, each further try among them, plus its applications and its reads reach
