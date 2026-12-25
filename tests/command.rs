@@ -81,7 +81,9 @@ another update holds, or under a hold that an ended update left, starts nothing 
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
 under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
-answer: prints that the server took the answer; the result's answered_by names whose answer
+answer: status 0 and its line say that the server took the answer, and not that the answer
+counts. Once a worker's task has read it, factory-runtime record --request <id> --out - shows it
+under answers, counted or refused with its reason; the result's answered_by names whose answer
 counted last.
 transfer: ends at 0 where the record took the next version and its holder, at 1 where the
 update or the server refused it or no open update of the id stands, and at 3 where no outcome
@@ -1188,10 +1190,11 @@ fn answer_refuses_a_name_longer_than_a_holders_ahead_of_its_connection() {
 }
 
 /// The worker reads its holders file at its start, ahead of its connection: a file of another
-/// version, one of a byte above the bound, a source with no end, `/dev/zero`, and a file that is
-/// not there, each end it at status 1 with the file and the refusal named, ahead of the missing
-/// server variables. Rejects a worker that reads the file at a resolution, or takes no account
-/// of it, and a read of the whole file ahead of the bound, which does not end.
+/// version, one of a byte above the bound, one of a tebibyte with no bytes laid, `/dev/zero`, which
+/// is no regular file, and a file that is not there, each end it at status 1 with the file and the
+/// refusal named, ahead of the missing server variables. Rejects a worker that reads
+/// the file at a resolution, or takes no account of it, and a read of the whole file ahead of the
+/// bound, which the tebibyte ends.
 #[test]
 fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let dir = TempDir::new();
@@ -1200,11 +1203,16 @@ fn worker_refuses_a_holders_file_it_cannot_read_at_its_start() {
     let empty = r#"{"version": 0, "holders": []}"#;
     let blank = " ".repeat(1_048_577 - empty.len());
     let long = dir.write("long.json", &format!("{empty}{blank}"));
+    let sparse = dir.write("sparse.json", "");
+    let file = std::fs::File::options().write(true).open(&sparse);
+    let laid = file.and_then(|file| file.set_len(1 << 40));
+    laid.expect("a sparse file");
     let endless = std::path::PathBuf::from("/dev/zero");
     for (file, named) in [
         (&later, "field `version`"),
         (&long, "field `text`: expected at most 1048576 bytes"),
-        (&endless, "field `text`: expected at most 1048576 bytes"),
+        (&sparse, "field `text`: expected at most 1048576 bytes"),
+        (&endless, "expected a regular file, or a link to one"),
         (&missing, "missing.json"),
     ] {
         let file = file.to_str().expect("a UTF-8 path");
