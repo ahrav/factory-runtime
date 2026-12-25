@@ -65,7 +65,8 @@
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
 //! The case of two passed duties in `stack/engine.rs` keeps its second duty's worker away until one
-//! second behind that duty's deadline, a made delay.
+//! second behind that duty's deadline, a made delay, as its case of the way back keeps the worker of
+//! each of its two duties, which comes behind the 15 seconds of that duty's `answer` with no worker.
 
 mod common;
 #[path = "support/installation.rs"]

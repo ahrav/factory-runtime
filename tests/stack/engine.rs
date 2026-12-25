@@ -5,9 +5,11 @@
 //! nothing of them is read from the README: the README is held to them, by the test that reads its
 //! item 7, so a call that the README names is one that the case makes on the stack. Item 10 of
 //! that section, on a duty that passed to its successor, is held the same way to the case that
-//! reads two such duties by its words.
+//! reads two such duties by its words, and that item's part on the way back to the case that gives
+//! such a duty back to its owner.
 
 use super::allocation::limits;
+use super::transfer::{answers, owned, versions};
 use super::*;
 use factory_runtime::update::parse_rfc3339;
 use serde_json::{json, Value};
@@ -512,4 +514,270 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     let [due, handed, read, took] = read.await;
     let task = [took < due, due + away.as_millis() <= handed, handed <= read];
     assert_eq!(task, [true; 3], "{took} {due} {handed} {read}");
+}
+
+/// What item 10 of the README gives the way back of a passed duty by, written here by hand: the
+/// transfer to the name that the duty left, with `<id>`, `<owner>` and `<n>` where the id, the
+/// name and the version stand; the item of the owner's notice and the member of the record that
+/// name the version; the item that the returned instruction lacks and the option that its answer
+/// names; the item of an instruction's version; the first word of a transfer's refusal behind the
+/// update's end; the first word and the end of the line that refuses an earlier answer; the mark
+/// of an outcome told again; and the kind and the members of what `updates` lists as waiting.
+const BACK: &str = "factory-runtime transfer --request <id> --to <owner> --expect <n>";
+const MOVED_TO: &str = "- moved to version: <n>";
+const STANDS: &str = "authority_version";
+const ANSWER_BY: &str = "- answer by: ";
+const UNDER_VERSION: &str = "--authority";
+const HELD: &str = "- authority: ";
+const ENDED: &str = "ended";
+const STALE: &str = "stale";
+const WAY: &str = "or a transfer gives this name the duty";
+const REPLAYED: &str = "replayed";
+const WAITS: [&str; 3] = ["task", "taken", "at"];
+
+/// Item 10 of the README names, between backquotes, the command and each word by which the case
+/// below gives a passed duty back to its owner. Rejects a README whose command, item or member is
+/// another than the one that the case runs or reads on the stack.
+#[test]
+fn item_10_of_the_readme_names_the_way_back_that_the_case_walks() {
+    let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
+    let (_, item) = readme
+        .split_once("\n    - **The way back for an answer in time.**")
+        .expect("the way back of the README's item 10");
+    let (item, _) = item.split_once("\n    - **").expect("the part behind it");
+    let item = item.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = [
+        BACK,
+        MOVED_TO,
+        STANDS,
+        ANSWER_BY,
+        UNDER_VERSION,
+        HELD,
+        ENDED,
+        STALE,
+        WAY,
+        REPLAYED,
+    ];
+    for word in words.iter().chain(&WAITS) {
+        assert!(
+            item.contains(&format!("`{word}`")),
+            "the way back names no {word}"
+        );
+    }
+}
+
+/// The record of the update `id`, read by `record --out -` under the log's name `reads`, which the
+/// case gives one read alone, since a log takes each run of its name behind the last.
+async fn record_of(case: &Case, id: &str, reads: &str, until: Instant) -> Value {
+    let record = ["record", "--request", id, "--out", "-"];
+    assert!(case.start(reads, &record).wait(until).await.success());
+    serde_json::from_str(&case.out(reads)).expect("JSON")
+}
+
+/// Waits until the file `name` of the case's directory holds the whole line `line`, and returns
+/// the file's text; the case fails where it does not at `until`.
+async fn laid_with(case: &Case, name: &str, line: &str, until: Instant) -> String {
+    loop {
+        let text = fs::read_to_string(case.path(name)).unwrap_or_default();
+        if text.lines().any(|laid| laid == line) {
+            return text;
+        }
+        assert!(
+            Instant::now() < until,
+            "{name} holds no line {line} in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Brings the update `id` of the request file `file`, started as the process `name`, to the
+/// state that the way back starts from, and reads it as item 10 reads it with no worker: the
+/// owner's instruction stands under version 1, the worker is stopped, the owner answers by the
+/// command of that instruction, and `updates` lists a task that no worker has taken, at a moment
+/// ahead of the one by which the instruction asks the answer. Each wait ends 90 seconds behind
+/// the start, the deadline of the case's requests. Returns the `request`, the `answer`, which
+/// waits for a task to its bound, and the moment of the start.
+async fn answered_with_no_worker(
+    case: &mut Case,
+    id: &str,
+    file: &str,
+    name: &str,
+) -> (Process, Process, Instant) {
+    let started = Instant::now();
+    let until = started + Duration::from_secs(90);
+    let request = case.start(name, &["request", file]);
+    let first = format!("{HELD}1");
+    let laid = laid_with(case, &format!("assignments/ada/{id}.md"), &first, until).await;
+    let due = laid.lines().find_map(|item| item.strip_prefix(ANSWER_BY));
+    let due = due.and_then(|due| due.split(',').next()).expect("a moment");
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(worker.wait(until).await.success());
+    let answer = ["answer", "--request", id, "--as", "ada", UNDER_VERSION, "1"];
+    let answer = case.start(&format!("first-{id}"), &answer);
+    let [task, taken, at] = WAITS;
+    let mut read = 0;
+    let waits = loop {
+        read += 1;
+        let reads = format!("updates-{id}-{read}");
+        let mut listed = case.start(&reads, &["updates", "--prefix", id]);
+        assert!(listed.wait(until).await.success());
+        let line = case.out(&reads).lines().next().map(str::to_owned);
+        let line: Value = serde_json::from_str(&line.expect("a line")).expect("JSON");
+        let mut waits = line["pending"].as_array().into_iter().flatten();
+        if let Some(waits) = waits.find(|waits| waits["kind"] == task) {
+            break waits.clone();
+        }
+        assert!(Instant::now() < until, "no task waits in time: {line}");
+        tokio::time::sleep(POLL).await;
+    };
+    assert_eq!(waits[taken], false, "{waits}");
+    assert!(millis(&waits[at]) < millis(&json!(due)), "{waits} {due}");
+    (request, answer, started)
+}
+
+/// One duty that passed to its successor over an answer that the server took in time, given back
+/// to its owner as item 10 of the README gives it back, in its two courses, each transfer with
+/// the version that the part names for it. In the first, `record` and the owner's `answer` end
+/// at status 3 with no worker, the worker starts behind the duty's deadline, the successor's
+/// instruction is laid and the owner's file is a notice, and the owner's command again is refused
+/// as stale, in a line that ends with the way back; the transfer names the version of that
+/// notice, and behind it the owner's instruction stands under the next version with no item of
+/// the duty's deadline, the successor's file is a notice, the command of the first instruction
+/// and an answer with no version are refused as stale and leave the duty held, the answer under
+/// the version that stands completes the update in the owner's name, and the transfer once more
+/// behind that end is refused as one of an ended update. In the second the same transfer, with
+/// the version one above the instruction's, goes out while no worker runs and ends at status 3;
+/// the worker's first task takes the handoff and the transfer at one moment, the successor is
+/// laid nothing, the same command again tells the outcome as replayed, and the owner answers
+/// under the version behind the handoff's. Rejects a part whose transfer names another version
+/// than the one that stands, as the first instruction's, by the transfer's status; a runtime
+/// under which the owner's first answer, or its command again, counts once the duty is back; one
+/// that asks the successor where the transfer stood ahead of the worker; and a transfer ahead of
+/// the worker that is lost or refused.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_duty_that_passed_over_an_answer_in_time_comes_back_to_its_owner_by_a_transfer() {
+    let (behind, ahead) = ("back-behind-the-handoff", "back-ahead-of-the-worker");
+    let (duty, away) = (8, Duration::from_secs(1));
+    let mut case = Case::new(Some(&request(behind, duty, 90)), None).await;
+    let text = request(ahead, duty, 90).replace("result.json", "second.json");
+    case.dir.write("second-request.json", &text);
+    let file = |name: &str, id: &str| format!("assignments/{name}/{id}.md");
+    let version = |laid: &str, item: &str| {
+        let stated = laid.lines().find_map(|line| line.strip_prefix(item));
+        stated
+            .and_then(|n| n.parse::<u64>().ok())
+            .expect("a version")
+    };
+    let transfer = |id: &str, expect: u64| {
+        let back = BACK.replace("<id>", id).replace("<owner>", "ada");
+        let back = back.replace("<n>", &expect.to_string());
+        back.split(' ')
+            .skip(1)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let stale = |case: &Case, id: &str| {
+        let said = case.log("answer-ada");
+        let said = said.lines().last().unwrap_or_default().to_owned();
+        let opens = format!("factory-runtime: request {id}: {STALE}: ");
+        assert!(said.starts_with(&opens), "{said}");
+        said
+    };
+    let json = |text: String| serde_json::from_str::<Value>(&text).expect("JSON");
+    let moves = [(1, "ada", "accepted"), (2, "lin", "deadline")];
+    let moves = owned(&[&moves[..], &[(3, "ada", "transfer")]].concat());
+    let refused = ("ada".to_owned(), "refused".to_owned());
+    // The command waits its 15 seconds behind the server's taking of the answer.
+    let bound = Duration::from_secs(duty + 15);
+    let late = "the owner's answer went out behind the duty's deadline";
+
+    let (mut first, mut answer, started) =
+        answered_with_no_worker(&mut case, behind, "request.json", "request").await;
+    let until = started + Duration::from_secs(90);
+    let record = ["record", "--request", behind, "--out", "-"];
+    let mut unread = case.start("record-unread", &record);
+    assert_eq!(answer.wait(until).await.code(), Some(3));
+    assert!(started.elapsed() < bound, "{late}");
+    assert_eq!(unread.wait(until).await.code(), Some(3));
+    case.sleep_behind_start(behind, Duration::from_secs(duty) + away, until)
+        .await;
+    case.start_worker();
+    case.wait_for(&file("lin", behind), until).await;
+    let moved = |n: &str| MOVED_TO.replace("<n>", n);
+    let notice = laid_with(&case, &file("ada", behind), &moved("2"), until).await;
+    assert!(notice.starts_with(NOTICE), "{notice}");
+    let again = case.answer_under(behind, "ada", 1, until).await;
+    assert_eq!(again.code(), Some(1));
+    let said = stale(&case, behind);
+    assert!(said.ends_with(WAY), "{said}");
+    let stands = version(&notice, MOVED_TO.trim_end_matches("<n>"));
+    let args = transfer(behind, stands);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let back = case.start("back", &args).wait(until).await;
+    assert!(back.success(), "{}", case.log("back"));
+    let third = format!("{HELD}3");
+    let returned = laid_with(&case, &file("ada", behind), &third, until).await;
+    assert!(!returned.contains(ANSWER_BY), "{returned}");
+    let left = laid_with(&case, &file("lin", behind), &moved("3"), until).await;
+    assert!(left.starts_with(NOTICE), "{left}");
+    let again = case.answer_under(behind, "ada", 1, until).await;
+    assert_eq!(again.code(), Some(1));
+    stale(&case, behind);
+    let bare = case.answer(behind, "ada", until).await;
+    assert_eq!(bare.code(), Some(1));
+    stale(&case, behind);
+    let record = record_of(&case, behind, "record-held", until).await;
+    assert_eq!(record[STANDS], 3, "{record}");
+    assert_eq!(record["state"], "held", "{record}");
+    let unheard = answers(&record).iter().all(|answer| *answer == refused);
+    assert!(unheard, "{record}");
+    case.answer_as(behind, "ada", 3, until).await;
+    assert!(first.wait(until).await.success());
+    let result = fs::read_to_string(case.path("result.json")).expect("the result");
+    assert_eq!(json(result)["answered_by"], "ada");
+    let record = record_of(&case, behind, "record-closed", until).await;
+    assert_eq!(versions(&record), moves, "{record}");
+    let args = transfer(behind, 3);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let over = case.start("late", &args).wait(until).await;
+    assert_eq!(over.code(), Some(1), "{}", case.log("late"));
+    let word = format!("request {behind}: {ENDED}: ");
+    assert!(case.log("late").contains(&word), "{}", case.log("late"));
+
+    let (mut second, mut answer, started) =
+        answered_with_no_worker(&mut case, ahead, "second-request.json", "second").await;
+    let until = started + Duration::from_secs(90);
+    let laid = fs::read_to_string(case.path(&file("ada", ahead))).expect("the instruction");
+    let args = transfer(ahead, version(&laid, HELD) + 1);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut sent = case.start("ahead", &args);
+    assert_eq!(answer.wait(until).await.code(), Some(3));
+    assert!(started.elapsed() < bound, "{late}");
+    assert_eq!(
+        sent.wait(until).await.code(),
+        Some(3),
+        "{}",
+        case.log("ahead")
+    );
+    case.sleep_behind_start(ahead, Duration::from_secs(duty) + away, until)
+        .await;
+    case.start_worker();
+    let returned = laid_with(&case, &file("ada", ahead), &third, until).await;
+    assert!(!returned.contains(ANSWER_BY), "{returned}");
+    assert!(!case.path(&file("lin", ahead)).exists());
+    let record = record_of(&case, ahead, "record-ahead", until).await;
+    assert_eq!(versions(&record), moves, "{record}");
+    assert_eq!(record["versions"][1]["at"], record["versions"][2]["at"]);
+    let laid = record["instructions"].as_array().expect("the instructions");
+    assert!(laid.iter().all(|laid| laid["to"] == "ada"), "{record}");
+    assert_eq!(answers(&record), [refused], "{record}");
+    assert!(case.start("ahead", &args).wait(until).await.success());
+    let told = format!("{REPLAYED}: version 3 went to ada");
+    assert!(case.out("ahead").contains(&told), "{}", case.out("ahead"));
+    case.answer_as(ahead, "ada", 3, until).await;
+    assert!(second.wait(until).await.success());
+    let result = fs::read_to_string(case.path("second.json")).expect("the result");
+    assert_eq!(json(result)["answered_by"], "ada");
 }
