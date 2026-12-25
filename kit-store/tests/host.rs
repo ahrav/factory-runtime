@@ -6242,7 +6242,9 @@ fn a_stop_reaches_each_channel_that_answers() {
         script(&tree.join("bin/tool"), &format!("echo release {n}"));
         tree.to_str().unwrap().to_owned()
     };
-    assert!(call("ship", &["tool", "v1", &tree(1), "says"]).status.success());
+    assert!(call("ship", &["tool", "v1", &tree(1), "says"])
+        .status
+        .success());
     assert!(call("sign", &["tool"]).status.success());
     let words = ["tool", "v1", &tree(2), "says", "--stages", "*"];
     assert!(call("ship", &words).status.success());

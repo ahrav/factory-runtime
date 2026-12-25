@@ -398,21 +398,25 @@ struct Seen {
     reports: Vec<Res<Value>>,
     /// Multi-channel calls map each kit to its last stopped release's digest.
     stopped: BTreeMap<String, String>,
+    removed: BTreeSet<String>,
 }
 
 fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     let mut reports = channel.reports(scratch)?;
     // A host whose store was removed takes nothing and holds no stage.
+    let mut removed = BTreeSet::new();
     reports.retain(|report| {
-        !report
-            .as_ref()
-            .is_ok_and(|report| report["removed"].is_string())
+        let gone = report.as_ref().ok();
+        let gone = gone.filter(|report| report["removed"].is_string());
+        removed.extend(gone.map(|report| host_of(report).to_owned()));
+        gone.is_none()
     });
     let head = read(channel, scratch)?.map(|(head, _)| head);
     Ok(Seen {
         head,
         reports,
         stopped: BTreeMap::new(),
+        removed,
     })
 }
 
@@ -545,6 +549,7 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
         .collect();
     let mut found = false;
     for seen in all.iter().flatten() {
+        absent.retain(|host| !seen.removed.contains(*host));
         let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
         // Each channel counts its releases by itself, and the tree is the same.
         let digest = &staged.release.digest;
@@ -803,23 +808,31 @@ pub fn stop(
     kit: &str,
     why: &str,
     scratch: &Path,
-) -> Res<Vec<String>> {
+) -> Res<(Vec<String>, Vec<String>)> {
     let _turn = turn(key)?;
-    let mut said = Vec::new();
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        let (head, over) = current(channel, key, scratch)?;
-        let mut head = head.unwrap_or_default();
-        let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
-            continue;
-        };
-        stop_row(channel, key, kit, row, why, scratch)?;
-        sign(channel, key, &mut head, over, scratch)?;
-        said.push(format!("{}: {kit} is stopped", channel.source));
+        match stop_one(channel, key, kit, why, scratch) {
+            Ok(true) => said.push(format!("{}: {kit} is stopped", channel.source)),
+            Ok(false) => {}
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
     }
-    if said.is_empty() {
+    if said.is_empty() && faults.is_empty() {
         return Err(format!("no release of {kit} is on trial"));
     }
-    Ok(said)
+    Ok((said, faults))
+}
+
+fn stop_one(channel: &Channel, key: &Path, kit: &str, why: &str, scratch: &Path) -> Res<bool> {
+    let (head, over) = current(channel, key, scratch)?;
+    let mut head = head.unwrap_or_default();
+    let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
+        return Ok(false);
+    };
+    stop_row(channel, key, kit, row, why, scratch)?;
+    sign(channel, key, &mut head, over, scratch)?;
+    Ok(true)
 }
 
 // A host counts upward alone, so what stood gets a number above the stopped release. The hosts that took none of
