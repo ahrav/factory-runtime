@@ -123,9 +123,8 @@ impl Host {
         let tree = self
             .dir
             .join(format!("tree-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        // Equal trees of two tests would share a digest, and the cleanup spares by the digest.
-        let mark = self.dir.display();
-        script(&tree.join("bin/tool"), &format!("# {mark}\n{body}"));
+        script(&tree.join("bin/tool"), body);
+        self.mark(&tree);
         let words = [
             "ship",
             &self.path("channel.json"),
@@ -136,6 +135,12 @@ impl Host {
             checks,
         ];
         self.command().args(words).output().unwrap()
+    }
+
+    /// Gives TREE a digest of this case alone. The cleanup spares a digest that any process of the login names, so
+    /// a job of another case would hold an equal tree.
+    fn mark(&self, tree: &Path) {
+        fs::write(tree.join("mark"), self.path("")).unwrap();
     }
 
     fn ship(&self, body: &str) {
@@ -662,6 +667,7 @@ fn ship_self(host: &Host, change: impl Fn(&Path)) {
     fs::create_dir_all(program.parent().unwrap()).unwrap();
     fs::copy(PROGRAM, &program).unwrap();
     change(&program);
+    host.mark(&tree);
     let words = [
         "ship",
         &host.path("channel.json"),
@@ -1091,6 +1097,7 @@ impl Whole {
             .dir
             .join(format!("tree-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
         script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        self.host.mark(&tree.join(".kit"));
         for (path, body) in files {
             if path.ends_with("tick") {
                 script(&tree.join(path), body);
@@ -2678,6 +2685,37 @@ fn a_description_that_no_store_takes_is_refused_ahead_of_its_publication() {
 }
 
 #[test]
+fn the_self_test_ends_well_beside_a_job_of_another_stores_self_test() {
+    let host = Host::bare();
+    let tree = host.dir.join("tree");
+    script(&tree.join("bin/tool"), "echo release 4 $1");
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let said = host.ok(&[
+        "ship",
+        &channel,
+        &key,
+        "tool",
+        "v1",
+        tree.to_str().unwrap(),
+        "says",
+    ]);
+    let digest = said.rsplit(' ').next().unwrap();
+    let mut job = Command::new("sleep")
+        .arg("60")
+        .env("TREE", format!("/elsewhere/releases/{digest}"))
+        .spawn()
+        .unwrap();
+    let out = host
+        .command()
+        .args(["self-test", &host.path("made")])
+        .output();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn the_self_test_takes_no_directory_that_stands() {
     let host = Host::new();
     let kept = host.dir.join("ledger/rows");
@@ -3370,6 +3408,7 @@ impl Fleet {
         let tree = self.host.dir.join(format!("tree-{n}"));
         script(&tree.join("bin/tool"), "");
         fs::write(tree.join("bin/tool"), text).unwrap();
+        self.host.mark(&tree);
         let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
         self.publish("ship", &[&words[..], stages].concat())
     }
@@ -5161,6 +5200,7 @@ impl Fleet {
         let tree = self.host.dir.join(format!("page-{n}"));
         fs::create_dir(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
+        self.host.mark(&tree);
         let words = ["page", "v1", tree.to_str().unwrap(), "reads"];
         self.call("ship", &[&words[..], stages].concat())
     }

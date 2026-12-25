@@ -40,7 +40,7 @@ printf '{"campaign":"made","kit":"%s","contract":"v1","checks":{"says":"says"},"
     "$kit" "$tick" > "$dir/join/join.json"
 
 ship() { # WORD BODY: a release whose tool runs BODY
-    t=$dir/tree-$1; mkdir -p "$t/bin"; printf '#!/bin/sh\n%s\n' "$2" > "$t/bin/tool"; chmod 755 "$t/bin/tool"
+    t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"; printf '#!/bin/sh\n%s\n' "$2" > "$t/bin/tool"; chmod 755 "$t/bin/tool"
     "$program" ship "$dir/channel.json" "$key" "$kit" v1 "$t" says "rehearsal"
 }
 good() { echo "[ \"\$1\" != probe ] || { echo release $1; exit; }; echo \"release $1 \$1 \$2\" >> $log"; }
@@ -93,7 +93,7 @@ at=$(date +%s); ship 4 "$(good 4)"; until_log "release 4 a b" 90; say "release 4
 
 ship_self() { # WORD: this build as a release of the store. The words bad and lame add a fault: one
     # program fails each pass of this store alone, and the other starts no job
-    t=$dir/self-$1; mkdir -p "$t/bin"; p=$t/bin/kit-store-$(uname -m)
+    t=$dir/self-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"; p=$t/bin/kit-store-$(uname -m)
     case $1 in bad) fault="'pass $top'" ;; lame) fault="'run '*" ;; *) fault= ;; esac
     if [ -n "$fault" ]; then cp "$program" "$t/bin/real"
         printf '#!/bin/sh\ncase "$1 $2" in %s) echo fails in use >&2; exit 5 ;; esac\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' "$fault" > "$p"

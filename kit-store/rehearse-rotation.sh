@@ -43,7 +43,7 @@ done
 rest() { for n in $hosts; do s stop "$name-$n.timer"; done; }
 rest
 ship() { # KEY WORD: a release for every host, whose job writes WORD into its campaign's log
-    t=$dir/tree-$2; mkdir -p "$t/bin"
+    t=$dir/tree-$2; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n' "$2" "$2" > "$t/bin/tool"
     chmod 755 "$t/bin/tool"; "$program" ship "$channel" "$dir/$1" made v1 "$t" says rehearsal "${@:3}"
 }
