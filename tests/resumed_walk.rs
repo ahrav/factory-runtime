@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use factory_runtime::update::record::{
-    self, Acted, Deadline, Event, Laying, Open, Read, Reading, Record, Stated,
+    self, Acted, Event, Laying, Open, Read, Reading, Record, Stated,
 };
 use factory_runtime::update::{Holding, Request, RequestFile, Stage};
 use factory_runtime::workflow::door;
@@ -205,9 +205,8 @@ impl Duty {
             self.pending.borrow_mut().get_or_insert_with(|| fault(line));
         }
         let open = record::open(record);
-        let timer = |item: &Open| matches!(item, Open::Timer { deadline, .. } if *deadline == Deadline::Request);
         let waits = match (record.stage(), record.result(), record.replied()) {
-            (Some(_), ..) => open.iter().any(timer) || !open.is_empty(),
+            (Some(_), ..) => !open.is_empty(),
             (None, Some(_), None) => matches!(open.as_slice(), [Open::Reply { .. }]),
             (None, ..) => open.is_empty(),
         };
@@ -376,9 +375,16 @@ fn walk(seed: u64, steps: usize) -> Result<(), String> {
 /// where its reply is written, and so does the same record where the reply ended with no result
 /// and while it is open. Rejects a read-in that takes the resume's read for the read that
 /// completed the update, though the answer counted behind it, and one that rebuilds the writer's
-/// result only where the read-out states it.
+/// result only where the read-out states it. The course runs twice: with each task at a moment of
+/// its own, and with every task behind the resume at the resume's moment, which rejects a read-in
+/// that tells by their moments whether the answer stood at the read.
 #[test]
 fn a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in() {
+    ended_in_its_answers_task(&at);
+    ended_in_its_answers_task(&|seconds| at(seconds.min(2)));
+}
+
+fn ended_in_its_answers_task(at: &dyn Fn(u64) -> SystemTime) {
     let accepted = Record::accept(request(), at(0)).expect("the acceptance reads");
     let laid = Event::Laid {
         name: OWNER.to_owned(),
@@ -424,7 +430,7 @@ fn a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in() {
     let text = closed.read_out();
     let read = Record::read_in(&text);
     let read = read.unwrap_or_else(|e| panic!("the closed record does not read in: {e}\n{text}"));
-    assert_eq!(read.result(), Some(&failed));
+    assert_eq!((read.result(), read.replied()), (Some(&failed), Some(true)));
     // The same record while its reply is open, and where its reply ended with no result.
     let unwritten = vec![Event::Cancelled, Event::Replied { ok: false }];
     let unwritten = record::task(ended.clone(), unwritten, at(6));
@@ -434,7 +440,8 @@ fn a_resumed_duty_that_a_cancel_request_ends_in_its_answers_task_reads_in() {
     }
 }
 
-/// Walks the duty from each seed, on every core, and prints the first seeds that break a rule.
+/// Walks the duty from each seed, on every core, and prints how many walks broke a rule, by the
+/// first line of each fault, and the shortest fault with its seed.
 /// On a read-in that takes a resume's read for the read that completed the update, as the one at
 /// 42fef8325d0f674e4f0d6903eba6d71809e4ce2b, each walk that breaks a rule holds the course of the
 /// case above. `WALK_SEEDS` gives the count of seeds and `WALK_FIRST` the first one.
