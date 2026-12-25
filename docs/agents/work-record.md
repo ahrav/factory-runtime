@@ -24,8 +24,10 @@ shows another risk.
 - `docs/DECISIONS.md` and `docs/decisions/` say what makes "CI is green". The
   latest entry is "Hosted CI runs the README's checks, and "CI is green" rests
   on it".
-- Merge with `.github/merge.sh NUMBER`, which refuses a head that is not green at
-  that moment.
+- A merge queue lands a ready pull request whose `checks` passed and whose threads are
+  answered, by `.github/merge.sh NUMBER`, which refuses a head that is not green at that
+  moment. Keep a pull request that should wait as a draft, and land a change of `.github/`
+  by that command yourself.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
 - For a critical check the pull request's body shows that a plausible broken

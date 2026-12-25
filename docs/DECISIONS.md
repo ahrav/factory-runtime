@@ -967,3 +967,43 @@ needs no clock and no state of the runtime at the target.
 version and mutual exclusion; or a party other than the worker's user
 inside the target's directory, which docs/TRUST.md leaves outside this
 increment.
+
+## 2026-12-25: The Temporal part goes on: its first task replaced the factory's pass of due decisions
+
+**Decision:** the Temporal part of the runtime stays. Its first real task is the
+decision that falls due on an incident of the factory. The runtime holds who
+decides, the due time, the successor and the version under which each decides.
+The factory's own pass at each tick of its program is deleted, with the notice
+by which a former holder took a decision back. The factory keeps the record of
+its incidents, the choice of the successor from its table of duties, and one
+command that passes a decision by hand.
+
+**Reason:** the trial that `docs/ADOPTION.md` states under "observation". Over
+the six days before it, the factory's own pass came a median of 5.5 minutes
+late, and on 2,089 of 7,012 passed decisions both sessions acted. In the live
+form one of the two is refused.
+
+**The price:** some 500 lines of shell join the factory with the runtime, and
+about 90 lines of its program went, so this task alone made the factory's code
+larger. What it bought is the refusal. The pass depends on one host, and the
+sessions that a passed decision waits for are as few as before: the runtime
+makes no session answer sooner.
+
+**What would change it:** a week in which the runtime loses a decision or lets
+two sessions decide one; or no second mechanism of the factory that it can
+replace by the end of January 2027.
+
+## 2026-12-25: The hosted run stands for the other party's run
+
+**Decision:** this entry changes "Hosted CI runs the README's checks on each pull
+request" (docs/decisions/323-hosted-ci.md). A head whose job `checks` passed
+needs no second run of the same checks by another party. A merge queue lands a
+ready pull request with that job passed and no open thread, by
+`.github/merge.sh`, every five minutes. A pull request that should wait is a
+draft. The queue leaves a change of `.github/` to its author.
+
+**Reason:** the owner's word of 25 December 2026, given to the maintainers, that
+the queue merges on the approval and the hosted checks alone.
+
+**What would change it:** the owner's word, or a fault on `main` that the second
+run would have found.
