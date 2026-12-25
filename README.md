@@ -1813,8 +1813,10 @@ the new version fences and what a result says.
    the namespace's own as not applied.
    `env` prints three lines `NAME=value`. A service takes them as its environment file, which under
    systemd is `EnvironmentFile=`. A shell takes them for the commands it starts by
-   `set -a; eval "$(stack/keep.sh env "$HOME/runtime-server" decisions)"; set +a`, since a plain
-   `eval` exports none of them.
+   `lines=$(stack/keep.sh env "$HOME/runtime-server" decisions) && { set -a; eval "$lines"; set +a; } || false`,
+   since a plain `eval` exports none of them. Where `env` fails, as on a directory that `init` did
+   not make, the line sets none of them and ends at status 1, also in a shell under `set -e`, which
+   ends there: what an earlier line set stays, so a command behind the line belongs behind `&&`.
 
    Run `postgres`, `server` and the worker as three services that the host starts at its boot and
    starts again when they end, with SIGINT as the stop signal of `postgres`. The worker ends at

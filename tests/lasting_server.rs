@@ -261,12 +261,15 @@ fn init_lays_a_fetched_archive_in_the_cache_and_the_next_init_fetches_none() {
 
 /// The line of the script's head and of the README's item 9 by which a shell takes `env`, and a
 /// command that such a shell starts.
-const SHELL_LINE: &str = r#"set -a; eval "$(stack/keep.sh env DIR NAME)"; set +a"#;
+const SHELL_LINE: &str =
+    r#"lines=$(stack/keep.sh env DIR NAME) && { set -a; eval "$lines"; set +a; } || false"#;
 const CHILD: &str = r#"sh -c 'echo "$TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE"'"#;
 
 /// Rejects a head or a README that gives a shell the plain `eval`, whose commands see neither
 /// variable, as the base's head gives no line; and a script whose `env` prints another form than
-/// the three lines that a service's environment file takes.
+/// the three lines that a service's environment file takes. Rejects a line that ends at status 0
+/// where `env` fails, as `set -a; eval "$(stack/keep.sh env DIR NAME)"; set +a`, and one that fails
+/// ahead of an `&&` alone: behind either a shell goes on with the values of an earlier line.
 #[test]
 fn the_shell_s_line_gives_both_variables_to_a_command_and_a_plain_eval_gives_neither() {
     let temp = TempDir::new();
@@ -297,6 +300,19 @@ fn the_shell_s_line_gives_both_variables_to_a_command_and_a_plain_eval_gives_nei
     };
     assert_eq!(child_sees(SHELL_LINE), "127.0.0.1:7231 NAME\n");
     assert_eq!(child_sees(r#"eval "$(stack/keep.sh env DIR NAME)""#), " \n");
+    // Over a directory that holds no settings `env` ends at status 1 with its line and prints
+    // nothing: a command behind `&&` does not start, and a shell under `set -e` ends at the line.
+    fs::remove_file(tree.join("DIR/settings")).unwrap();
+    let said = "keep.sh: DIR is no directory that init made\n";
+    for (flags, join) in [("-c", " && "), ("-ec", "; ")] {
+        let earlier = "export TEMPORAL_ADDRESS=earlier TEMPORAL_NAMESPACE=line";
+        let all = format!("{earlier}; {SHELL_LINE}{join}{CHILD}");
+        let mut shell = Command::new("bash");
+        shell.args([flags, &all]).current_dir(&tree);
+        let out = shell.output().expect("bash runs");
+        assert_eq!(ended(&out), (Some(1), said.to_owned()), "{flags}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{flags}");
+    }
 }
 
 /// Rejects a script that ends with `pg_dumpall`'s words alone, as the base's; one that names the

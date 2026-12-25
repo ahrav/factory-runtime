@@ -12,7 +12,9 @@
 #     stack/keep.sh env DIR NAME          print the two variables of the runtime's commands, and the HTTP address
 #
 # A service takes the lines of `env` as its environment file, in the form a service manager reads.
-# A shell takes them for the commands it starts by: set -a; eval "$(stack/keep.sh env DIR NAME)"; set +a
+# A shell takes them for the commands it starts by the line below. Where `env` fails, that line sets
+# none of them and ends at status 1, which ends a shell under `set -e` as well:
+#     lines=$(stack/keep.sh env DIR NAME) && { set -a; eval "$lines"; set +a; } || false
 #
 # `init` refuses a directory that stands. It lays copies of the programs and of the two files, so the
 # server that runs stays as it is while the tree moves on; a new pin is a new directory, with the
