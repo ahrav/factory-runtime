@@ -7847,6 +7847,62 @@ fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
     assert!(row("other")["staged"].is_object(), "{said}");
 }
 
+/// Two kits in two buckets, where one of the channels has a release of the first kit on trial.
+#[test]
+fn an_advance_over_two_channels_reads_the_releases_of_the_kits_on_trial_alone() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    let calls = host.dir.join("calls");
+    let count = format!("echo \"$@\" >>{}\n{AWS}", calls.display());
+    script(&host.dir.join("bin/aws"), &count);
+    for name in ["one", "two"] {
+        let file = host.dir.join(format!("{name}.json"));
+        fs::copy(host.dir.join("channel.json"), &file).unwrap();
+        change(&file, |channel| {
+            channel["source"] = format!("s3://made/{name}").into()
+        });
+    }
+    let run = |words: &[&str]| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", "none").env("MADE_RACE", "none");
+        let out = command.args(words).output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let (two, key) = (host.path("two.json"), host.path("key"));
+    let both = format!("{},{two}", host.path("one.json"));
+    let [first, second] = ["first", "second"].map(|n| host.made(n, &format!("echo release {n}")));
+    for kit in ["other", "tool"] {
+        run(&["ship", &both, &key, kit, "v1", &first, "says"]);
+    }
+    run(&["sign", &both, &key, "other", "tool"]);
+    run(&["ship", &two, &key, "tool", "v1", &second, "says"]);
+    let read = || {
+        fs::write(&calls, "").unwrap();
+        let said = run(&["advance", &both, &key]);
+        let calls = fs::read_to_string(&calls).unwrap();
+        let words = calls.split_whitespace();
+        let mut read: Vec<_> = (words.filter(|word| word.contains("/releases/")))
+            .map(str::to_owned)
+            .collect();
+        read.sort();
+        (said, read)
+    };
+    let (said, parcels) = read();
+    assert!(said.contains("tool release 2 waits at *"), "{said}");
+    let of_tool = [
+        "one/tool/releases/1",
+        "two/tool/releases/1",
+        "two/tool/releases/2",
+    ];
+    assert_eq!(parcels, of_tool.map(|name| format!("{name}.json")));
+    run(&["stop", &both, &key, "tool", "a doubt"]);
+    assert_eq!(read().1, [""; 0]);
+}
+
 /// The last stage of a release in a bucket, whose call is killed at its write of the newest release.
 #[test]
 fn the_late_write_of_a_killed_last_stage_puts_no_older_release_back() {
