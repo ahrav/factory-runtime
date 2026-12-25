@@ -1641,6 +1641,24 @@ the new version fences and what a result says.
      applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
      hour a `request` that still waits ends at status 3, and an action behind that point stays done
      at the target, while the new run's record does not hold it.
+9. **A server that lasts.** `./check.sh serve` keeps its stack for one run. For a server that lasts
+   on one host, `stack/keep.sh` makes one directory with the pinned server, a PostgreSQL cluster of
+   its own that syncs its writes, a password file and the ports, all on the loopback address:
+
+   ```sh
+   stack/keep.sh init "$HOME/runtime-server" 7230   # once
+   stack/keep.sh postgres "$HOME/runtime-server"    # a service: runs in the foreground
+   stack/keep.sh server "$HOME/runtime-server"      # a service: waits for the database
+   stack/keep.sh namespace "$HOME/runtime-server" decisions
+   stack/keep.sh env "$HOME/runtime-server" decisions   # the variables of the runtime's commands
+   stack/keep.sh dump "$HOME/runtime-server" "$HOME/runtime-server.sql.gz"
+   ```
+
+   Run `postgres` and `server` as two services that the host starts at its boot and starts again when
+   they end, with SIGINT as the stop signal of `postgres`. Take a dump each hour and keep a copy on
+   another disk: this server has one database and no second host, so a lost disk loses each open
+   update behind the last dump. The server asks no login, so each user of the host reaches it
+   (docs/TRUST.md).
 
 ## The allocation
 
