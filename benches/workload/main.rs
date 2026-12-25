@@ -37,6 +37,9 @@ const BUILT: [(&str, &str); 2] = [
     ),
 ];
 
+/// The shipped example of the tree that the harness was built in.
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/dashboard-update");
+
 /// A scenario of the workload.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
@@ -205,11 +208,7 @@ pub fn plan(options: &Options) -> Result<(Option<drive::Arrivals>, u64, Value), 
 /// One run in a namespace of its own: its line of JSON on the output and status 0, or its
 /// fault and status 1.
 fn run(options: &Options) -> ExitCode {
-    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example = options
-        .example
-        .clone()
-        .unwrap_or_else(|| tree.join("examples/dashboard-update"));
+    let example = options.example.clone().unwrap_or(SHIPPED.into());
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -364,6 +363,15 @@ pub fn reported(
     let arms = 1 + usize::from(options.base_run.is_some());
     let of = (options.runs.checked_mul(arms))
         .ok_or_else(|| format!("{} runs an arm are past the command's count", options.runs))?;
+    // With no `--example` each arm runs the shipped example of its own tree. A caller's is a copy of
+    // the shipped one only by its digest.
+    let shipped = match (&options.base_run, &options.example) {
+        (Some(_), Some(_)) => Some(
+            drive::example_digest(Path::new(SHIPPED))
+                .map_err(|e| format!("the shipped example was not read: {e}; no run is started"))?,
+        ),
+        _ => None,
+    };
     let mut lines: Vec<(Arm, Value)> = Vec::new();
     for at in 0..of {
         // The arm that goes first changes from pair to pair.
@@ -451,7 +459,9 @@ pub fn reported(
         }
     };
     text.push('\n');
-    table(&mut text, &arms, &lines);
+    let shipped =
+        shipped.is_none_or(|shipped| lines.iter().all(|(_, line)| digest(line) == shipped));
+    table(&mut text, &arms, &lines, shipped);
     Ok(text)
 }
 
@@ -480,8 +490,10 @@ fn workloads_differ(arm: Arm, line: &Value, first: &Value) -> String {
 
 /// Writes each count and figure of the lines with its least, median and greatest for each arm,
 /// over the arm's runs that hold it and with their count where a run holds none, and, behind two
-/// arms, its reading; a name that [`rules::names`] does not hold is no figure of the harness.
-fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
+/// arms, its reading; a name that [`rules::names`] does not hold is no figure of the harness. The
+/// figures of [`rules::HELD_TO_SHIPPED`] are judged only where `shipped` says that each arm ran the
+/// shipped example.
+fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)], shipped: bool) {
     let cell = |text: String| format!("  {text:>30}");
     let heads: Vec<String> = arms
         .iter()
@@ -519,7 +531,8 @@ fn table(text: &mut String, arms: &[Arm], lines: &[(Arm, Value)]) {
                     }
                 })
                 .collect();
-            let reading = match (compared, worse(name)) {
+            let held_back = !shipped && rules::HELD_TO_SHIPPED.contains(&name.as_str());
+            let reading = match (compared, worse(name).filter(|_| !held_back)) {
                 (false, _) => String::new(),
                 (true, None) if known.iter().any(|(known, _)| known == name) => {
                     "  not judged".into()

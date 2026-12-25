@@ -245,6 +245,10 @@ the worker hands its commands. A process whose parent ignores the signal of a ch
 by the kernel with no wait of the parent, and its time goes into no record: where an applier or a
 verifier of a caller's own starts programs so, the group's time and the commands' part leave out
 those that have ended, and read low. The shipped scripts start none so.
+A comparison therefore does not judge `worker_cpu_per_completion_ms` and
+`worker_commands_cpu_per_completion_ms` for an example that is not the shipped one: it prints both
+as `not judged`. `worker_own_cpu_per_completion_ms` stays judged for any example, since the worker's
+own time is in its record whatever its commands ignore.
 A process that a script of the run left behind, or one of a command that the worker stopped at its
 limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
 and one that is the run's own child at a window's end makes the run invalid.
@@ -302,7 +306,8 @@ stand together. The end of a figure's name is its unit, `ms` for milliseconds, `
   in `idle`.
 
 A comparison judges each of these rows but the counts and the three groups' CPU time over the
-arrivals, which it prints as `not judged`.
+arrivals and, for an example that is not the shipped one, `worker_cpu_per_completion_ms` and
+`worker_commands_cpu_per_completion_ms`; it prints those as `not judged`.
 
 The parameters of the report's first line are values of the run by these names: `rate` and
 `seconds`, `answer_ms` for the owner's answer, `late_ms` for the bound on a late send, `grace_s` for
@@ -351,9 +356,9 @@ revisions whose schedules round otherwise can start another count at one rate.
 
 Arms whose examples' digests differ are refused at the first line that shows it, behind the refusal
 of another workload and ahead of any figure: the command prints both digests, as the head's and the
-base's, and ends at status 1. With `--examples-differ`, which takes no value, it judges them, and the
-report says that the arms ran two examples, with both digests. The word waives the equality of the
-two arms' digests and nothing else, changes nothing where they are equal, and is handed to no
+base's, and ends at status 1. With `--examples-differ`, which takes no value, it compares them,
+and the report says that the arms ran two examples, with both digests. The word waives the equality of
+the two arms' digests and nothing else, changes nothing where they are equal, and is handed to no
 arm's run. A cached tree stands as its commit's also where a file's mode differs, so one whose
 script lost its execute bit reads another digest, and the refusal names both.
 
@@ -361,7 +366,13 @@ A comparison judges the two delays by their medians and their p95, the CPU time 
 verified completion, with the worker's two parts of it, and over the idle window, the peak memory
 and the two recovery times, where the greater is the worse, and verified completions a second, where
 the smaller is the worse. It
-prints the counts for both arms and judges none. Where the arms' ranges of a judged figure do not
+prints the counts for both arms and judges none. For an example that is not the shipped one it
+judges neither the worker's CPU time for each verified completion nor the commands' part of it,
+which can read low there, as "What a run reads" says: it prints both, with `--examples-differ` as
+without it, and still judges the worker's own part. With no `--example` each arm runs the shipped
+example of its own tree. A directory that `--example` names is the shipped one where the digest that
+each line states is that of the shipped example in the head's tree, so a copy of it loses no row.
+Where the arms' ranges of a judged figure do not
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
 it does with fewer than 5 runs an arm, whatever `--runs` says, or with a run that holds no

@@ -3860,6 +3860,63 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
     assert_eq!(starts(&dir), [start("head"), start("head")]);
 }
 
+/// A comparison judges the worker's CPU time for each completion, whole and as its commands' part,
+/// only where each arm ran the shipped example, and the worker's own part always. By hand: the
+/// medians differ by 10, 8 and 2 ms, each more than a tenth of the base's, 4, 2.8 and 1.2, so a
+/// judged row reads `faster`. A caller's example, of one digest in both arms or of two under
+/// `--examples-differ`, leaves the first two `not judged`, also where the head's digest alone is the
+/// shipped one's. A caller's copy of the shipped example, whose digest is read here from a copy made
+/// as a run makes it, and the two trees' own examples, equal or not, leave all three judged. Rejects
+/// a comparison that judges the two rows over a caller's example, one that takes the word from a
+/// copy of the shipped example, one that takes it from the worker's own part as well, and one that
+/// reads the head's digest alone.
+#[test]
+fn a_comparison_judges_the_commands_cpu_time_over_the_shipped_example_alone() {
+    const CALLERS: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
+    let copy = TempDir::new();
+    let copy = copy.path().join("example");
+    drive::copy_for_run(&common::example(""), &copy).expect("a run's copy");
+    let shipped = &drive::example_digest(&copy).expect("a digest");
+    let compared = |head: &str, base: &str, more: &[&str]| {
+        let dir = TempDir::new();
+        let lines = |example: &str, [all, commands, own]: [u32; 3]| {
+            let mut line = run_line(
+                1.0,
+                json!({"worker_cpu_per_completion_ms": all,
+                       "worker_commands_cpu_per_completion_ms": commands,
+                       "worker_own_cpu_per_completion_ms": own}),
+            );
+            line.as_mut().expect("a line")["example"] = json!(example);
+            vec![line; 5]
+        };
+        let head = arm(&dir, "head", &lines(head, [30, 20, 10]));
+        let base = arm(&dir, "base", &lines(base, [40, 28, 12]));
+        let base = base.to_str().expect("a path");
+        let args = [more, &["--base", "0abc", "--base-run", base]].concat();
+        let report = reported(&head, &args).expect("a comparison");
+        ["worker_cpu_per", "worker_commands", "worker_own"].map(|name| row(&report, name).join(" "))
+    };
+    let judged = [
+        "worker_cpu_per_completion_ms 30 / 30 / 30 40 / 40 / 40 faster",
+        "worker_commands_cpu_per_completion_ms 20 / 20 / 20 28 / 28 / 28 faster",
+        "worker_own_cpu_per_completion_ms 10 / 10 / 10 12 / 12 / 12 faster",
+    ];
+    let callers = [
+        "worker_cpu_per_completion_ms 30 / 30 / 30 40 / 40 / 40 not judged",
+        "worker_commands_cpu_per_completion_ms 20 / 20 / 20 28 / 28 / 28 not judged",
+        "worker_own_cpu_per_completion_ms 10 / 10 / 10 12 / 12 / 12 faster",
+    ];
+    let example = &["--example", "copy"][..];
+    let word = &["--examples-differ"][..];
+    let both = &[example, word].concat()[..];
+    assert_eq!(compared(CALLERS, CALLERS, example), callers, "a caller's");
+    assert_eq!(compared(shipped, shipped, example), judged, "a copy");
+    assert_eq!(compared(CALLERS, EXAMPLE, both), callers, "two callers'");
+    assert_eq!(compared(shipped, CALLERS, both), callers, "one shipped");
+    assert_eq!(compared(shipped, shipped, &[]), judged, "one tree's");
+    assert_eq!(compared(shipped, CALLERS, word), judged, "two trees'");
+}
+
 /// A base arm's line under an earlier identifier, which has neither the example's digest nor the
 /// names that came behind it, is refused as another workload with both identifiers, with
 /// `--examples-differ` as without it, and no run starts behind it. Rejects a comparison that holds
