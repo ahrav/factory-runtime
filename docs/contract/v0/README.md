@@ -150,7 +150,9 @@ A pair that keeps part 4 fails a case where:
 - its applier gives up where another's write came first, in place of trying again inside its 60
   seconds, or takes so long that eight of them, one behind the other, do not end inside them;
 - its applier leaves a process of its group behind that holds the exclusion: the worker kills it at
-  the command's end, and cases 7 and 8 when they come to that command;
+  the command's end, and the cases when they come to that command. Case 6 comes to it behind the
+  install, which waits for the exclusion until its 60 seconds end: the case fails, and takes a
+  minute for each such moment. Cases 7 and 8 come to it behind each command started ahead of it;
 - its command counts on leading its process group, which here the program that holds the limit does;
 - `FRESH` starts the service that a target needs: what is left of its group is killed at its end, as
   behind each command, so that service runs ahead of the cases and is the party's to stop.
