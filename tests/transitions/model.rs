@@ -11,6 +11,11 @@
 //! its task. It counts the four states and the five kinds of step, and [`Model::counted`] fails
 //! by name where a count is 0.
 //!
+//! The model holds a duty that a request started. A duty that a resume took up from a record is
+//! outside it: its statements are not written for the resume's own version, for a cancel request in
+//! the task that returns the install a resume took, or for an end with no result while the resume
+//! is not admitted.
+//!
 //! A read settles an action of open or unknown end where it stands behind it and found the
 //! change present, or, for an application, found it absent behind a returned install of a later
 //! version (the contract's outcome: "Once the target holds that version, a former holder's
@@ -287,15 +292,15 @@ impl<'a> Duty<'a> {
         })
     }
 
-    /// Whether an action of open or unknown end under a version below `below` stands with no
+    /// Whether an action of open or unknown end under a version up to `last` stands with no
     /// read behind it that settled it: where `writes` holds, an application, which a read of the
     /// change present or, behind a fence, absent settles; else an action of any kind, which a read
     /// of the change present alone settles (the close's guard,
     /// docs/decisions/47-two-transitions.md).
-    fn unsettled(&self, below: u64, writes: bool) -> bool {
+    fn unsettled(&self, last: u64, writes: bool) -> bool {
         (self.actions().iter().enumerate()).any(|(at, action)| {
             matches!(action["outcome"].as_str(), Some("open" | "unknown"))
-                && action["version"].as_u64() < Some(below)
+                && action["version"].as_u64() <= Some(last)
                 && (!writes || action["kind"] == "apply")
                 && !self.settled(at, writes)
         })
@@ -347,6 +352,10 @@ fn ends_once(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
         let own = ending(event).is_some_and(|(kind, n)| e["kind"] == kind && e["number"] == n);
         if opened && e["outcome"] != "open" && !own && (reported(e) || !left) {
             return Err("an entry ends by another event than its own end, a move or the fix");
+        }
+        // An end of an entry that its own task opened is passed over, and that entry stays open.
+        if own && at < was.len() && e["outcome"] == "open" {
+            return Err("an entry stays open behind its own end");
         }
         // D2 reads a task's deadlines and its moves ahead of its ends: an own end is left
         // `unknown` behind a move the step takes, or in a task at or behind the request's
@@ -466,9 +475,10 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
     let added = a.added(b, "versions");
     for (at, version) in added.iter().enumerate() {
         let to = version["holder"].as_str();
-        if version["version"] != standing + 1 || version["at"] != rfc3339(t) {
+        let rises = |to: &u64| version["version"] == *to && version["at"] == rfc3339(t);
+        let Some(next) = standing.checked_add(1).filter(rises) else {
             return Err("a version does not rise by one, in the step's task");
-        }
+        };
         let before = &now[..was.len() + at];
         let taken = |cause: &str| before.iter().any(|v| v["cause"] == cause);
         let timed = |o: &Value| o["kind"] == "timer" && o["deadline"] == "duty";
@@ -490,7 +500,7 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                     _ => false,
                 };
                 let owed = (b.due(t, b.deadlines.1) || ends) && !taken("close");
-                to.is_none() && at + 1 == added.len() && owed && a.unsettled(standing + 1, false)
+                to.is_none() && at + 1 == added.len() && owed && a.unsettled(standing, false)
             }
             _ => false,
         };
@@ -499,14 +509,14 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
                 "a version rises by no transfer of the standing version, due handoff or owed close",
             );
         }
-        (standing, holder) = (standing + 1, to);
+        (standing, holder) = (next, to);
     }
     let returned = ending(event).is_some_and(|(kind, number)| {
         a.action(number).is_some_and(|install| {
             kind == "install"
-                && install["version"] == a.version
+                && install["version"] == b.version
                 && install["outcome"] == "completed"
-                && a.entry(a.version)["installed_at"] == rfc3339(t)
+                && a.entry(b.version)["installed_at"] == rfc3339(t)
         })
     });
     let illegal = match (b.state, a.state) {
@@ -516,6 +526,16 @@ fn guards(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(), &'
         (State::Closed, later) => later != State::Closed,
         _ => false,
     };
+    // A mark that the step sets is the return of the install of the version that stood ahead of it,
+    // on that version.
+    let marked = |(at, n): (usize, &Value)| {
+        let own = returned && n["version"] == b.version;
+        let set = |w: &Value| w["installed_at"].is_null() && !own;
+        !n["installed_at"].is_null() && was.get(at).is_none_or(set)
+    };
+    if !illegal && now.iter().enumerate().any(marked) {
+        return Err("a version is marked by another step than its own install's return");
+    }
     match illegal {
         true => Err(
             "a duty moves, is held, or leaves closing or closed other than as D2 and the table say",
@@ -692,7 +712,7 @@ fn may_start(b: &Duty, (event, t): (&Event, SystemTime), a: &Duty) -> Result<(),
             State::Closed => b.fixed == Some(t),
             _ => {
                 b.version == version && list(b.out, "open").iter().any(named)
-                    || a.entry(version + 1)["at"] == now
+                    || (version.checked_add(1)).is_some_and(|next| a.entry(next)["at"] == now)
                     || list(a.out, "answers")
                         .iter()
                         .any(|answer| counted(answer, to))
@@ -927,6 +947,8 @@ mod steps {
             { "name": "kai", "verdict": "refused", "at": when(7) },
         ]);
         let timer = json!({ "kind": "timer", "deadline": "duty" });
+        let resumed = put(moving(KAI, "resume", 5), "/open/1", timer.clone());
+        let marked = put(resumed["versions"][1].clone(), "/installed_at", when(20));
         let answered = put(put(returned(), "/open/1", timer), "/answers", answers);
         let handed_on = out(
             "moving",
@@ -1028,7 +1050,22 @@ mod steps {
             (
                 answered.clone(),
                 (Event::Due(Deadline::Duty), 20),
-                put(handed_on, "/answers", answered["answers"].clone()),
+                put(handed_on.clone(), "/answers", answered["answers"].clone()),
+                &["moving", "a move by the deadline's handoff"],
+            ),
+            // The handoff that opens the entry 1 passes over an end of that number.
+            (
+                held(),
+                (installed(1), 20),
+                moving(LIN, "deadline", 20),
+                &["moving", "a move by the deadline's handoff"],
+            ),
+            // The duty's deadline waits for the install that a resume took, whose return marks its
+            // version ahead of the handoff in one task.
+            (
+                resumed,
+                (installed(1), 20),
+                put(handed_on, "/versions/1", marked),
                 &["moving", "a move by the deadline's handoff"],
             ),
         ];
@@ -1059,9 +1096,9 @@ mod steps {
         let fixed = Some(at(120));
         let step = model.step((&failed, fixed), (&lay, at(120)), &listed);
         step.unwrap_or_else(|broken| panic!("{broken}"));
-        // The thirteen steps and this one: each state and each kind of step, counted by hand.
-        let counted = "held: 2, moving: 6, closing: 3, closed: 3, \
-            a move by an explicit transfer: 3, a move by the deadline's handoff: 4, \
+        // The fifteen steps and this one: each state and each kind of step, counted by hand.
+        let counted = "held: 2, moving: 8, closing: 3, closed: 3, \
+            a move by an explicit transfer: 3, a move by the deadline's handoff: 6, \
             the install's return: 1, a close: 2, a fixed result: 2";
         assert_eq!(model.counted(), Ok(counted.to_owned()));
     }
@@ -1101,6 +1138,7 @@ mod steps {
     const NO_TRIES: &str = "a laying's reason in open stands with no end of its tries";
     const NOT_REPORTED: &str = "an entry ends other than its own end reports";
     const NOT_KEPT: &str = "an entry's end changed, or an entry left the record";
+    const STAYS_OPEN: &str = "an entry stays open behind its own end";
     const NOT_MOVED: &str =
         "a version rises by no transfer of the standing version, due handoff or owed close";
 
@@ -1175,6 +1213,13 @@ mod steps {
         }
         *at = value;
         out
+    }
+
+    /// The read-out `out` of a duty under its first version, with the last number in its place.
+    fn at_the_last_number(out: Value) -> Value {
+        let out = put(out, "/versions/0/version", json!(u64::MAX));
+        let out = put(out, "/versions/0/installed_at", when(0));
+        put(out, "/authority_version", json!(u64::MAX))
     }
 
     /// Read-outs that fit no state of the model, each refused by the map.
@@ -1492,6 +1537,13 @@ mod steps {
                 listed("ada", 1, 3),
             ),
             lists(
+                "a laying under the last number that open does not name",
+                at_the_last_number(answered.clone()),
+                (lay("ada", u64::MAX, true), 3),
+                at_the_last_number(answered.clone()),
+                listed("ada", u64::MAX, 3),
+            ),
+            lists(
                 "another name's laying listed to the owner",
                 held(),
                 (lay("kai", 1, true), 3),
@@ -1695,7 +1747,46 @@ mod steps {
         let third = put(moving(KAI, "transfer", 5), "/versions/1/version", json!(3));
         let third = put(third, "/authority_version", json!(3));
         let rises = "a version does not rise by one, in the step's task";
+        let marks = "a version is marked by another step than its own install's return";
+        let kai = put(returned(), "/actions", json!([]));
+        let returns = Event::Installed {
+            number: 1,
+            ended: passed(),
+        };
+        let last = put(kai.clone(), "/versions/1/version", json!(u64::MAX));
+        let last = put(last, "/authority_version", json!(u64::MAX));
+        let added = json!({ "version": 0, "holder": "kai", "cause": "transfer", "at": when(7) });
+        let past = put(last.clone(), "/versions/2", added);
+        let past = put(past, "/authority_version", json!(0));
         vec![
+            refused(
+                "a transfer that marks the version it adds and opens no install",
+                held(),
+                (transfer(), 5),
+                put(kai, "/versions/1/installed_at", when(5)),
+                (S2, marks),
+            ),
+            refused(
+                "a standing version marked by the duty's timer",
+                held(),
+                (due(), 5),
+                put(held(), "/versions/0/installed_at", when(5)),
+                (S2, marks),
+            ),
+            refused(
+                "a former version marked at the return of the standing one's install",
+                moving(KAI, "transfer", 5),
+                (returns, 6),
+                put(returned(), "/versions/0/installed_at", when(6)),
+                (S2, marks),
+            ),
+            refused(
+                "a version behind the last number",
+                last,
+                (transfer(), 7),
+                put(past, "/state", json!("moving")),
+                (S2, rises),
+            ),
             changes(
                 "a version's number changed",
                 "/versions/0/version",
@@ -2268,6 +2359,13 @@ mod steps {
                 ),
             ),
             refused(
+                "an application's own end that leaves it open",
+                applying(),
+                (applied(passed()), 5),
+                applying(),
+                (S3, STAYS_OPEN),
+            ),
+            refused(
                 "an application left unknown by a timer, with no move and no fix",
                 applying(),
                 (due(), 5),
@@ -2448,6 +2546,13 @@ mod steps {
             "the close starts no install, a read with no install returned, or another action";
         let behind = "the close fixes its result other than behind its read's end or its install's";
         let may_write = "a result is fixed over an application that may still write, with no close";
+        let applies_last = |out| {
+            put(
+                at_the_last_number(out),
+                "/actions/0/version",
+                json!(u64::MAX),
+            )
+        };
         let states = "the close's result states another effect than its install and read give";
         let reply = json!([{ "kind": "reply" }]);
         let closed = |out: Value| put(put(out, "/state", json!("closed")), "/open", reply.clone());
@@ -2551,7 +2656,7 @@ mod steps {
                 reading(),
                 (no_report, 122),
                 closed(reading()),
-                (S4, behind),
+                (S3, STAYS_OPEN),
             ),
         ];
         rows.extend([
@@ -2593,6 +2698,13 @@ mod steps {
                 unread.clone(),
                 (deadline(), 120),
                 closed(put(unread, "/actions/2/outcome", json!("unknown"))),
+                (S4, may_write),
+            ),
+            refused(
+                "a result fixed over an application of unknown end under the last number",
+                applies_last(applying()),
+                (deadline(), 120),
+                applies_last(replied()),
                 (S4, may_write),
             ),
             refused(
