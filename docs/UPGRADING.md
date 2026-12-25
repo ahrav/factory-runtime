@@ -89,7 +89,8 @@ move.
 Beside these, step 5 of "The order of a move" says what a client of one of the two builds reads of
 a result that the other's worker wrote, and which commands reach a worker of the other build; and
 the paragraph on the names above says what a command of one build gets for an update of the
-other's names.
+other's names while no worker of those names runs. Where one runs, it answers a read in its own
+build's form, as the paragraph below on a duty read out in two texts says.
 
 ### Two builds that share one queue
 
