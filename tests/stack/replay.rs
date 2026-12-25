@@ -598,7 +598,12 @@ async fn beside(case: &Case, n: usize, first: &Path, second: &Path, ids: &[Strin
         if both(&events) {
             break;
         }
-        answer(case, [first, second][sent % 2], &id, STRANGER, until).await;
+        // The head's `answer` ends at 1 where the record refused the answer, and a build ahead
+        // of issue 333 at 0, as the first case has it.
+        let program = [first, second][sent % 2];
+        let head = program == Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        let refused: &[i32] = if head { &[1] } else { &[0, 1] };
+        answer(case, program, &id, STRANGER, refused, until).await;
         let read = |events: &[HistoryEvent]| {
             taken(events) && driver::count(events, EventType::WorkflowExecutionSignaled) == sent
         };
@@ -611,7 +616,7 @@ async fn beside(case: &Case, n: usize, first: &Path, second: &Path, ids: &[Strin
          workers {ids:?} did not each complete a workflow task of it: {:?}",
         completed_by(&events)
     );
-    answer(case, second, &id, OWNER, until).await;
+    answer(case, second, &id, OWNER, &[0], until).await;
     let status = request.wait(until).await;
     let events = checked(case, &id).await;
     assert!(
