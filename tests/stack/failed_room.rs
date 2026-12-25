@@ -17,7 +17,7 @@
 //! well. The made delays are the constants below and the second behind [`OBSERVED`] in which the
 //! worker writes its lines.
 
-use super::allocation::unheld;
+use super::allocation::{unheld, unserved};
 use super::refused_writes::{takes_a_name, Mode};
 use super::signals::attempt;
 use super::*;
@@ -99,9 +99,6 @@ async fn ends(case: &Case, mut worker: Process, last: fs::File, why: &str) {
     );
 }
 
-/// The library's word of a room's run that the query failed.
-const ROOM: &str = "workflow activation processing failed";
-
 /// A room that fails while layings are open takes no attempt that nothing runs. 24 updates'
 /// layings for `ada` wait for their turn, which the case holds; a query of a workflow that no
 /// worker holds then fails one room's run. 16 updates started 2 seconds behind that query are
@@ -125,7 +122,7 @@ async fn a_room_that_fails_over_an_open_laying_takes_no_attempt_that_nothing_run
         println!("the mode binds nothing, as for root: the case holds nothing");
         return;
     }
-    let read = unheld(&case, TASK_QUEUE).await;
+    let (run, read) = unheld(&case, TASK_QUEUE).await;
     case.start_worker();
     let until = Instant::now() + Duration::from_secs(20);
     hold(&case, &format!("{id}-held"), &["ada"; HELD], until).await;
@@ -155,7 +152,7 @@ async fn a_room_that_fails_over_an_open_laying_takes_no_attempt_that_nothing_run
 
     drop(closed);
     let worker = case.worker.take().expect("the worker");
-    ends(&case, worker, held, ROOM).await;
+    ends(&case, worker, held, &unserved(&run)).await;
     assert!(
         unsaid.is_empty(),
         "the engine handed the worker {} attempts that it did not run, each ended by the engine: \
@@ -191,7 +188,7 @@ async fn an_application_beside_failed_rooms_waits_for_a_room_that_runs_it() {
     let id = "failed-rooms";
     let mut case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
     let (kept, given) = (turn(&case, "ada"), turn(&case, "cy"));
-    let read = unheld(&case, TASK_QUEUE).await;
+    let (run, read) = unheld(&case, TASK_QUEUE).await;
     case.start_worker();
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(40);
@@ -245,7 +242,7 @@ async fn an_application_beside_failed_rooms_waits_for_a_room_that_runs_it() {
         }
     }
     let worker = case.worker.take().expect("the first worker");
-    ends(&case, worker, kept, ROOM).await;
+    ends(&case, worker, kept, &unserved(&run)).await;
 
     let until = Instant::now() + Duration::from_secs(60);
     let mut ends = Vec::new();
@@ -297,7 +294,7 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
     let id = "deaf-room";
     let mut case = Case::without_worker(Some(&request(id, 100, 200)), Some(TOLD_APPLIER)).await;
     let held = turn(&case, "ada");
-    let read = unheld(&case, TASK_QUEUE).await;
+    let (run, read) = unheld(&case, TASK_QUEUE).await;
     case.start_worker();
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(20);
@@ -333,7 +330,7 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
     let late = case.path("applications.log").exists();
     let entry = fs::symlink_metadata(case.path(&format!("{asked}.json")));
     let worker = case.worker.take().expect("the first worker");
-    ends(&case, worker, held, ROOM).await;
+    ends(&case, worker, held, &unserved(&run)).await;
     let absent = entry.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
     assert!(absent, "an entry stands at the result's path");
     assert!(rode, "an applier started in a directory that took no name");
@@ -597,7 +594,7 @@ async fn a_worker_whose_polls_for_activities_are_refused_serves_on_and_runs_what
 async fn a_room_that_fails_while_the_polls_for_activities_are_refused_ends_with_its_own_line() {
     let id = "refused-room";
     let case = Case::without_worker(Some(&request(id, 100, 200)), None).await;
-    let read = unheld(&case, TASK_QUEUE).await;
+    let (run, read) = unheld(&case, TASK_QUEUE).await;
     let (address, cut, _, polls) = relay();
     let mut worker = relayed(&case, "worker", address);
     let (_request, started, _) = case.request();
@@ -614,6 +611,6 @@ async fn a_room_that_fails_while_the_polls_for_activities_are_refused_ends_with_
     let ended = worker.wait(until).await;
     let said = case.log("worker");
     assert_eq!(ended.code(), Some(1), "{said}");
-    let line = format!("factory-runtime: the worker stopped: {ROOM}\n");
+    let line = format!("factory-runtime: the worker stopped: {}\n", unserved(&run));
     assert!(said.ends_with(&line), "{said}");
 }

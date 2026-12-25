@@ -45,8 +45,8 @@ impl Holding {
 const HOLDERS_BYTES: usize = 1024 * 1024;
 
 /// A holders file that the reader accepted: each address, a scope and a responsibility, with
-/// its holding. A worker given no file holds the default, which names no address.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// its holding.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Holders(BTreeMap<(String, String), Holding>);
 
 impl Holders {
