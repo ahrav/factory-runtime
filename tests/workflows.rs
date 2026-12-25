@@ -25,6 +25,7 @@ fn workflows() -> Vec<(PathBuf, String)> {
 /// What breaks the rules in one workflow's text, a line each.
 fn faults(text: &str) -> Vec<String> {
     let mut faults = Vec::new();
+    let mut above = "";
     for line in text.lines() {
         // YAML takes a word in quotes, in another spacing and, for a secret, in another case.
         let plain = line.to_lowercase().replace(['"', '\''], "");
@@ -42,7 +43,14 @@ fn faults(text: &str) -> Vec<String> {
                 .and_then(|action| action.split_once('@'))
                 .and_then(|(_, rest)| rest.split_once(" # v"))
                 .map(|(commit, _)| commit);
-            !commit.is_some_and(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
+            // A cache that a pull request saved would reach no other run, and one that main saved
+            // reaches all, so a job restores where it likes and saves for a push to main alone.
+            let kept = plain.contains("actions/cache");
+            let read = plain.contains("actions/cache/restore@");
+            let push = above.starts_with("- if: github.event_name == 'push' && ");
+            (kept && !read && !push)
+                || !commit
+                    .is_some_and(|c| c.len() == 40 && c.bytes().all(|b| b.is_ascii_hexdigit()))
         } else {
             [
                 "self-hosted",
@@ -62,6 +70,7 @@ fn faults(text: &str) -> Vec<String> {
         if bad {
             faults.push(line.to_owned());
         }
+        above = line.trim_start();
     }
     if !text.contains("\npermissions:\n  contents: read\n\n") {
         faults.push("no top-level permissions of contents: read alone".into());
@@ -111,6 +120,11 @@ fn each_broken_rule_is_seen() {
             "  contents: read\n  packages: write\n",
         ),
         ("permissions:\n  contents: read\n", ""),
+        (
+            "- if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'\n        uses",
+            "- uses",
+        ),
+        ("actions/cache/restore@", "actions/cache@"),
     ] {
         assert!(whole.contains(from), "the workflow holds {from}");
         assert_ne!(faults(&whole.replacen(from, to, 1)), [""; 0], "{to}");

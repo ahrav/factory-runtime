@@ -187,6 +187,17 @@ mod tests {
         Request::read(&file).unwrap()
     }
 
+    /// Releases, again for as long as the lock is held. A case beside this one starts programs, and a child
+    /// holds each open file of this process, a lock with it, from its fork to its program's start.
+    fn released(request: &Request) {
+        let start = std::time::Instant::now();
+        while let Err(error) = release(request) {
+            assert!(turn_is_held(&error), "{error}");
+            assert!(start.elapsed().as_secs() < 10, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     /// Of two requests on one result path, the one that takes the hold first holds it, in each
     /// order: the second's take is refused and leaves the first's line, an equal take passes,
     /// and the release of the second leaves the first's hold. Rejects a take that settles any line
@@ -201,9 +212,9 @@ mod tests {
             let taken = take(first).map_err(|e| e.to_string());
             let refused = take(second);
             let again = take(first).map_err(|e| e.to_string());
-            release(second).unwrap();
+            released(second);
             let stands = Hold::read(&first.hold());
-            release(first).unwrap();
+            released(first);
             let freed = Hold::read(&first.hold());
             ends.push((taken, refused, again, stands, freed));
         }

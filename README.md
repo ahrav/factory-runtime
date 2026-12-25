@@ -1697,7 +1697,7 @@ the new version fences and what a result says.
      applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
      hour a `request` that still waits ends at status 3, and an action behind that point stays done
      at the target, while the new run's record does not hold it.
-9. **A server that lasts.** `./check.sh serve` keeps its stack for one run. For a server that lasts
+9. **A server that lasts.** `./check.sh stack` keeps its stack for one run. For a server that lasts
    on one host, `stack/keep.sh` makes one directory with the pinned server, a PostgreSQL cluster of
    its own that syncs its writes, a password file and the ports, all on the loopback address:
 
@@ -2006,9 +2006,11 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
-Hosted CI runs all of this on each pull request and on each commit of `main`
+Hosted CI runs all of this on Linux arm64 for each pull request. For `main` it runs rustfmt and clippy on
+arm64 and the rest on arm64 and amd64, and of the commits that wait there the newest gets the run
 (`.github/workflows/checks.yml`). The three checks and `./check.sh cases` are together what
-`./check.sh` runs, and the workflow runs them as separate jobs at the same time. With the one word
+`./check.sh` runs, and the workflow splits them over jobs that run side by side. There the package
+`factory-runtime` is built unoptimized, except for the two long walks. With the one word
 `cases` the command passes over the three plain checks and does the rest. The job `checks` passes only
 where every other job passed. `.github/merge.sh NUMBER` merges a pull request where that job and every
 other check on its exact head are green at that moment, and refuses any other.
@@ -2219,12 +2221,12 @@ uses:
   command gets its program. The word `stack` and `./bench.sh` make none.
 
 The platforms: Linux on arm64 or amd64. Hosted CI runs the tests and `./check.sh cases`
-on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
+on arm64 for a pull request and on both for `main`, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
-The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
+The package's version, `0.2.1`, names the release `v0.2.1`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.1.md](release/notes/v0.2.1.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2235,7 +2237,7 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+the worker's holders file stands in every release, and `export`, `next`, `resume` and the
 checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
 `allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,
