@@ -6927,6 +6927,93 @@ fn a_revision_of_an_earlier_release_whose_checks_were_cut_ends_them_ahead_of_the
     assert_eq!([whole.read("a"), whole.read("b")], ["2", "mine"], "{said}");
 }
 
+/// The campaign runs its revision of release 1 while release 2 is refused. The answer is the file that says so.
+fn revised_under_a_refusal() -> (Whole, PathBuf) {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "2")]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let bases = whole.host.dir.join("store/checks/whole/camp/bases");
+    (whole, bases)
+}
+
+#[test]
+fn a_revision_in_use_keeps_its_release_behind_a_hundred_later_ones() {
+    let (whole, bases) = revised_under_a_refusal();
+    change(&bases, |all| {
+        for n in 3001..=3100 {
+            all[n.to_string()] = 1.into();
+        }
+    });
+    // The next one fails its checks, so the first stays in use.
+    fs::write(whole.at("LEAD.md"), "").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    let said = whole.host.ok(&["status", &whole.host.path("store")]);
+    assert!(
+        said.contains("own revision 1") && said.contains("It is a revision of release 1"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_host_reads_which_release_was_revised_from_the_file_of_the_other_build() {
+    let (whole, bases) = revised_under_a_refusal();
+    fs::rename(&bases, bases.with_file_name("apart")).unwrap();
+    let status = || whole.host.ok(&["status", &whole.host.path("store")]);
+    assert!(status().contains("It is a revision of release 1"));
+    // A revision of that revision is one of the same release.
+    fs::write(whole.at("a"), "mine again").unwrap();
+    whole.revise();
+    let said = status();
+    assert!(
+        said.contains("own revision 2") && said.contains("It is a revision of release 1"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_joined_release_is_no_revision_of_the_one_that_a_killed_call_noted() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let bases = whole.host.dir.join("store/checks/whole/camp/bases");
+    fs::write(bases, json!({"2001": 1}).to_string()).unwrap();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2")]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"], "{said}");
+    assert!(!said.contains("It is a revision of release"), "{said}");
+}
+
+#[test]
+fn an_urgent_release_that_was_refused_gives_a_revision_no_reason() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let tree = whole.host.dir.join("rush");
+    script(&tree.join(".kit/checks/reads"), "exit 1");
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "2")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    let tree = tree.to_str().unwrap();
+    whole.publish(&["ship", "camp", "v1", tree, "reads", "--urgent", "a rush"]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let said = whole.host.ok(&["status", &whole.host.path("store")]);
+    assert!(said.contains("It is a revision of release 1"), "{said}");
+    assert!(!said.contains("by the urgent road"), "{said}");
+}
+
 #[test]
 fn a_later_release_takes_no_number_of_the_release_behind_it() {
     let whole = Whole::new();
