@@ -287,6 +287,32 @@ the install by a failed workflow task in a crossing, behind the read by the list
 behind the stop since an update that has its answer takes no message until its result, so nothing
 holds it still there for a stop.
 
+A third case of that file, `replay::updates_end_under_two_builds_that_poll_beside_each_other`,
+stops no worker: a worker of each build polls the one queue of one namespace at once, in one
+directory, and four updates of the shipped example run side by side there, each under an id and a
+result's name of its own and with a duty of 60 seconds:
+
+1. Both workers start, and behind the line of each one's start, waited for no longer than 10 seconds
+   since v0.1.0 writes none, the earlier build's `request` starts each update.
+2. Once an update's owner's instruction stands and the history shows the task that took the end of
+   its laying, answers in a third name follow, sent by the two builds' `answer` in turns and each
+   read in a task of its own, until each of the two workers has completed a workflow task of that
+   update, and at most 40 of them.
+3. The head's `answer` sends the owner's answer, and `request` ends inside 60 seconds of its start.
+
+The case fails at the first failed or timed-out workflow task, as the two cases above do, and where
+40 such answers leave every task of an update with one worker, as a build that polls another queue
+leaves it, v0.1.0 beside this tree. It shows each `request` at status 0, each update `completed` in
+the owner's name, both workers alive behind the last result, and the target as it was laid down
+with each request's line once behind it, and it prints the two workers and the workers of each
+update's completed tasks in their order. So each update passes from the one build to the other
+between two tasks, once or more, at places and in directions that the engine chooses: it hands
+each task to whichever worker polls. The case compares no results and no lists, and it stops no
+worker, so it shows no stop of the one build's worker beside the other's. For a row of
+REPLAY-BREAKS.md its failed or timed-out workflow task on a pair counts as that of one of the two
+cases above; its other failure shows that nothing crossed, and no break. With no earlier program
+both workers are the head's.
+
 ### The list
 
 `tests/stack/list.rs` reads a history as a list: each event's kind, an activity's type, a

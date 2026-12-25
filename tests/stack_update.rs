@@ -53,6 +53,9 @@
 //! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
 //! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
 //! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
+//! Each case of `stack/namespace_check.rs` bounds its worker's end by 30 seconds from its start.
+//! The cases of `stack/hung.rs` hold 100 commands, each a sleep of 90 seconds that the worker
+//! stops at its limit, 60 seconds at the most, and their file names their made delays and bounds.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -61,6 +64,8 @@
 //! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
 //! request's deadline of 30 seconds.
+//! The case of two builds beside each other in `stack/replay.rs` waits up to 10 seconds for the
+//! lines of its two workers' starts, ahead of its requests' starts.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -100,6 +105,8 @@ mod failed_room;
 mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/hung.rs"]
+mod hung;
 #[path = "stack/interval.rs"]
 mod interval;
 #[path = "stack/joined_tasks.rs"]
@@ -110,6 +117,8 @@ mod load;
 mod memory;
 #[path = "stack/moves.rs"]
 mod moves;
+#[path = "stack/namespace_check.rs"]
+mod namespace_check;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/overlapping_reads.rs"]

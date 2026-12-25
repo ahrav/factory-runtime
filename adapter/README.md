@@ -53,7 +53,9 @@ one release.
 **A move to another release.** While the profile's `release` differs from the pin, every command but
 `version` ends at status 3: `deliver` and `bring` stop, and no update's deadline does. A factory
 therefore moves its adapter, its profile's `release` and `sha256`, its binary and its worker
-together, with no update open, by the rule of a move in [docs/UPGRADING.md](../docs/UPGRADING.md).
+together, by the rule of a move in [docs/UPGRADING.md](../docs/UPGRADING.md): with no update open,
+but between two releases of which a section there says that an open update crosses in both
+directions.
 
 ## 3. The profile, the table and the holders' file
 
@@ -431,7 +433,8 @@ factory's own outside the places leads through them, since that is held by where
   alone, and the caller's environment names the server and the namespace at each call. A `bring`
   under another namespace can answer an open update of the same id there and record the answer as
   brought, so the right update never gets it.
-- An id keeps, for all its rounds, the profile and the server's two variables of its start. `start`
+- An id keeps, for all its rounds, the profile and the server's two variables of its start, but for
+  the profile's `runtime` fields, which a move that an open update crosses changes (part 2). `start`
   carries the target as the profile spells it, made absolute, so a later `start` with another
   spelling of the same target is another request and is refused at status 3.
 - Each holder writes in its own place alone, and `places` and each directory above it are writable by

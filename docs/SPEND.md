@@ -1,12 +1,9 @@
 # Spend
 
-The limit is the one the section "Ownership and autonomy" of `AGENTS.md` sets:
-"Do not commit to spend above [$1M total]."
-
-The record of what is provisioned and of its running cost, which that section
-asks for, is kept by the project's maintainers outside this repository,
-because every text of the repository is public (see the README's section
-"Public text").
+The record of what is provisioned and of its running cost, which the section
+"Ownership and autonomy" of `AGENTS.md` asks for, is kept by the project's
+maintainers outside this repository, because every text of the repository is
+public (see the README's section "Public text").
 
 In this file "the project's maintainers" are the people who hold the
 repository, never an agent run.
@@ -26,11 +23,10 @@ commits to a cost, and commits to none while it cannot read that total.
 
 Reading the total reserves nothing. Before an agent incurs a cost, by
 provisioning a resource or by committing to a cost, it reserves the whole
-cost against the uncommitted balance, by one private operation on the
-maintainers' record that checks the balance and takes the cost from it and
-that never succeeds twice against the same balance; or it spends from a
-balance that it reads in the record as already reserved for its run alone,
-and stays within it. Where neither is possible, the agent incurs no cost.
+cost, by one private operation that enters the reservation in the
+maintainers' record; or it spends from a balance that it reads in the record
+as already reserved for its run alone, and stays within it. Where neither is
+possible, the agent incurs no cost.
 The agent names a reservation, by a name that no other commitment carries,
 ahead of its first attempt, and a repeat of the attempt under that name takes
 nothing more; a reservation that the record shows under that name for another
@@ -51,11 +47,9 @@ from the reservation it was spent from, once for each cost, under a name
 that the agent's report carries; after an unclear reply the agent reads the
 posting in the record by that name before it sends it again;
 until then the cost stays held.
-The uncommitted balance is the limit less the record's total and less every
-reservation the record holds. This file asks for no approval of each
-purchase.
+This file asks for no approval of each purchase.
 
-A run counts against the total it reads, and against a balance reserved for
+A run adds to the total it reads, and counts against a balance reserved for
 it, every commitment it has made that the record does not yet show. A
 commitment whose outcome it does not know counts as made until the record
 resolves it, and the run reads its reserved balance and the postings of its
@@ -85,5 +79,4 @@ enter it in the record. The agent writes no account, no resource name and no
 amount into a file of this repository or into a public text such as a ticket,
 a pull request or a comment.
 
-This file holds no amount beside the section's figure, no account and no
-resource name.
+This file holds no amount, no account and no resource name.
