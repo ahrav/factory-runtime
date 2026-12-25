@@ -20,7 +20,7 @@ Setup lays the store, enrolls the campaigns, takes the newest releases and start
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
 use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
 file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
-under it begins anew. Its count of failures begins at none. A setup or a join that fails leaves the campaign's files as they
+under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
 the channel then says that its store was removed, and no stage waits for it.

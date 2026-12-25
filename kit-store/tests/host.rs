@@ -7395,7 +7395,14 @@ fn both_entries_of_an_urgent_release_stand_ahead_of_the_head_and_none_is_overwri
     assert!(text(&out.stderr).contains("it stands already"), "{out:?}");
     assert_eq!(fs::read(&taken).unwrap(), b"another");
     assert_eq!(fs::read(&entries[0]).unwrap(), first);
-    // The held write of the first call can land now. The second release is on no trial.
+    // The held write of the first call lands now. The second release is on no trial.
+    for _ in 0..1000 {
+        if body(&head)["serial"] == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(body(&head)["serial"], 2);
     assert_ne!(
         body(&head)["kits"]["tool"]["staged"]["release"]["generation"],
         3
