@@ -370,6 +370,26 @@ fn item_10_of_the_readme_names_the_line_the_call_and_the_words_that_the_case_rea
     }
 }
 
+/// Item 9 of the README holds a lasting server whole, ahead of item 10: the dump, its load and
+/// what the server then brings back. Rejects a README in which another item stands inside item
+/// 9, as a merge of two changes of the list can leave it, so that the load reads as that item's.
+#[test]
+fn item_9_of_the_readme_holds_the_dump_and_its_load_ahead_of_item_10() {
+    let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
+    let (_, item) = readme
+        .split_once("\n9. **A server that lasts.**")
+        .expect("the README's item 9");
+    let (item, _) = item.split_once("\n10. **").expect("item 10 behind it");
+    for words in [
+        "stack/keep.sh dump ",
+        "Take a dump each hour",
+        "stack/keep.sh load ",
+        "What the server brings back is the hour of the dump.",
+    ] {
+        assert!(item.contains(words), "item 9 holds no {words:?}");
+    }
+}
+
 /// A moment in milliseconds since 1970, of the record's form or of the engine's, whose fraction
 /// of a second holds any count of digits, cut here to three.
 fn millis(moment: &Value) -> u128 {

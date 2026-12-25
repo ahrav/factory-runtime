@@ -1852,6 +1852,22 @@ the new version fences and what a result says.
    each new start and no limit on their count. Under systemd that is `RestartSec=2` and
    `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+
+   Take a dump each hour and keep a copy on another disk: this server has one database and no second
+   host. A dump goes into a new directory, ahead of its server's first start:
+
+   ```sh
+   stack/keep.sh init "$HOME/runtime-server-2" 7230
+   stack/keep.sh postgres "$HOME/runtime-server-2"    # the service, started
+   stack/keep.sh load "$HOME/runtime-server-2" "$HOME/runtime-server.sql.gz"
+   stack/keep.sh server "$HOME/runtime-server-2"      # the service, started behind the load
+   ```
+
+   What the server brings back is the hour of the dump. An update that was open then goes on. One
+   that ended behind the dump is open again, and its holder is asked once more, while the result file
+   stays as it is. One that started behind the dump is lost, and its `request` sent again is refused
+   until its files under `holds` and `assignments` are taken away. The dump holds no file of an
+   update, so the results' directories and the target need a backup of their own.
 10. **Why a duty passed to its successor.** A duty passes at its deadline or by a `transfer`.
     - **That it passed.** Beside a result that reads `completed` and whose `answered_by` is
       another name than the request's `owner`, `request` writes one line more on its standard
@@ -1963,22 +1979,6 @@ the new version fences and what a result says.
       moved on: `the result of request <id>, which completed`, or `which failed at <stage>`.
       No line of the worker tells a handoff: of an update it writes a line for a failed attempt
       alone (item 1).
-
-   Take a dump each hour and keep a copy on another disk: this server has one database and no second
-   host. A dump goes into a new directory, ahead of its server's first start:
-
-   ```sh
-   stack/keep.sh init "$HOME/runtime-server-2" 7230
-   stack/keep.sh postgres "$HOME/runtime-server-2"    # the service, started
-   stack/keep.sh load "$HOME/runtime-server-2" "$HOME/runtime-server.sql.gz"
-   stack/keep.sh server "$HOME/runtime-server-2"      # the service, started behind the load
-   ```
-
-   What the server brings back is the hour of the dump. An update that was open then goes on. One
-   that ended behind the dump is open again, and its holder is asked once more, while the result file
-   stays as it is. One that started behind the dump is lost, and its `request` sent again is refused
-   until its files under `holds` and `assignments` are taken away. The dump holds no file of an
-   update, so the results' directories and the target need a backup of their own.
 
 ## The allocation
 
