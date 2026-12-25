@@ -1851,6 +1851,54 @@ fn a_strangers_answers_ahead_of_its_move_stay_the_others() {
     assert_eq!(strangers().read_out(), format!("{MOVING}{kept}"));
 }
 
+/// Group 5: a stranger takes the duty at 10 s, the successor at 5 s and the stranger again at
+/// 6 s, in tasks whose time ran back, each install returned in or behind its step's second.
+/// Three answers in no name and one of the stranger's that names another version follow at 7 s.
+/// The stranger's is of its name's own group, since the version that names it at 6 s stands
+/// ahead of 7 s, so the four stay listed and no count is written. Rejects a group told by the
+/// first version of a name alone, which stands at 10 s here: it files the stranger's answer among
+/// the others, drops the first of the four and writes their count.
+#[test]
+fn a_name_that_took_the_duty_again_at_an_earlier_moment_keeps_its_own_group() {
+    let returned = |number, millis| {
+        let ended = Acted::Completed(evidence("install", 1));
+        (Event::Installed { number, ended }, millis)
+    };
+    let nobody = Event::Answer {
+        name: Err("the answer repeats its name".to_owned()),
+        authority: None,
+    };
+    let course = [
+        (transfer("noor", 1), 10_000),
+        returned(1, 11_000),
+        (transfer("lin", 2), 5000),
+        returned(2, 5000),
+        (transfer("noor", 3), 6000),
+        returned(3, 6000),
+        (nobody.clone(), 7000),
+        (nobody.clone(), 7000),
+        (nobody, 7000),
+        (answer("noor", Some(9)), 7000),
+    ];
+    let out = value(&run(accept(TEXT), &course));
+    let holders: Vec<&Value> = out["versions"]
+        .as_array()
+        .map(|versions| versions.iter().map(|v| &v["holder"]).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        holders,
+        ["ada", "noor", "lin", "noor"],
+        "the course's moves"
+    );
+    let names: Vec<Value> = out["answers"]
+        .as_array()
+        .map(|answers| answers.iter().map(|a| a["name"].clone()).collect())
+        .unwrap_or_default();
+    let listed = [Value::Null, Value::Null, Value::Null, "noor".into()];
+    assert_eq!(names, listed, "{:#}", out["answers"]);
+    assert_eq!(out.get("refused"), None, "no group holds more than three");
+}
+
 /// Group 5: four refused answers in the owner's name, and four in a stranger's, the last of each
 /// at 5 s: the record's last moment is 5 s. Rejects a record that keeps a group's first three.
 #[test]

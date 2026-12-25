@@ -766,12 +766,11 @@ fn start_named<'a>(
     at: SystemTime,
     first: bool,
 ) -> Option<Vec<Open>> {
-    let (named, bounds, file, terms) = ctx.state(|s| {
+    let (named, bounds, terms) = ctx.state(|s| {
         let record = s.record.as_ref().ok()?;
         let named = record::open(record);
         let bounds: Vec<_> = named.iter().map(|action| record.bound(action)).collect();
-        let file = record.request().file().clone();
-        Some((named, bounds, file, record.terms()))
+        Some((named, bounds, record.terms()))
     })?;
     // A timer that ended while the record still names it is started again for its due moment.
     started.retain(|action| {
@@ -792,7 +791,10 @@ fn start_named<'a>(
             started.push(action.clone());
             if *action != Open::Answer {
                 let terms = terms.clone();
-                waiting.push(begin(ctx, token, &file, action, bound, terms, at));
+                // The start borrows the file from the record: a turn that starts none copies none.
+                let start =
+                    |r: &Record| begin(ctx, token, r.request().file(), action, bound, terms, at);
+                waiting.extend(ctx.state(|s| s.record.as_ref().ok().map(start)));
             }
         }
     }
