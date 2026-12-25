@@ -138,6 +138,10 @@ impl Look<'_> {
             seen.exercised.filter(|generation| mine(*generation)),
             seen.exercised_digest,
         ) {
+            // A pass that ended ahead of the lay leaves the files of the release before.
+            (Some(_), Some(digest)) if join.tree.is_some() && held.digest != digest => {
+                Err(waits("its files are not laid"))
+            }
             (Some(generation), Some(digest)) => Ok((generation, digest)),
             _ => Err(waits("its checks have not ended")),
         }

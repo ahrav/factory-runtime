@@ -7704,3 +7704,54 @@ fn a_freeze_leaves_a_campaign_the_revision_of_what_it_runs_behind_an_arrival() {
     assert_eq!(held["generation"], 2001, "{said}");
     assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
 }
+
+/// A kill between the checks and the lay leaves the files of the release before. Rejects a trial whose rest begins
+/// with the checks.
+#[test]
+fn a_release_whose_files_were_not_laid_is_not_at_rest() {
+    let fleet = pages(&[&["one"], &["two"]]);
+    let stages = ["--stages", "h1 / *", "--rest", "60"];
+    assert!(fleet.ship_page("first", &stages).status.success());
+    fleet.pass(1);
+    let record = fleet.host.dir.join("store-1/lays/one.page.json");
+    let page = fleet.host.dir.join("text/one/page/PAGE.md");
+    let before = [&record, &page].map(|path| fs::read(path).unwrap());
+    fleet.age(1, 61);
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 goes on to *"));
+    fleet.pass(2);
+    fleet.age(2, 61);
+    fleet.pass(2);
+    assert!(fleet.advance().contains("page release 1 stands"));
+    assert!(fleet.ship_page("second", &stages).status.success());
+    fleet.pass(1);
+    for (path, bytes) in [&record, &page].into_iter().zip(before) {
+        fs::write(path, bytes).unwrap();
+    }
+    fleet.publish("freeze", &["a doubt"]);
+    fleet.pass(1);
+    fleet.age(1, 61);
+    fleet.pass(1);
+    fleet.publish("lift", &[]);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 2 waits at h1: h1: its files are not laid"),
+        "{said}"
+    );
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "second");
+}
+
+/// Rejects a publisher that counts each entry under `hosts/` for a host.
+#[test]
+fn the_unfinished_report_of_a_killed_pass_is_no_second_host() {
+    let host = Host::new();
+    host.ship("echo release 1");
+    host.pass();
+    let reports = host.dir.join("channel/hosts");
+    let report = fs::read(reports.join("made-host.json")).unwrap();
+    fs::write(reports.join("made-host.json.new-4711"), report).unwrap();
+    host.ship("echo release 2");
+    host.pass();
+    assert_eq!(host.start(), "release 2");
+}

@@ -305,7 +305,7 @@ fn change(
     let keys = [(&way.old, wanted.key), (&way.new, wanted.new)];
     let (mut head, over) = head::handed(keys, wanted.stolen, least, scratch)?;
     let mut kits = way.named.kits()?;
-    kits.retain(|kit| !["hosts", "keys", "revisions"].contains(&kit.as_str()));
+    kits.retain(|kit| !["hosts", "keys", "revisions", "urgent"].contains(&kit.as_str()));
     if let Some(vouch) = vouch {
         let seen = look(&way.old, scratch)?;
         if !matches!(seen, Some((Ok(_), _))) {

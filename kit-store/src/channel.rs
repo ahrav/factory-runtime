@@ -656,7 +656,9 @@ impl Channel {
             }
             let all = fs::read_dir(&dir).at(dir.display())?.flatten();
             let name = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
-            let behind = all.map(name).filter(|name| name.as_str() > after);
+            // A writer that was killed leaves its unfinished copy here under another ending.
+            let whole = |name: &String| name.ends_with(".json") && name.as_str() > after;
+            let behind = all.map(name).filter(whole);
             return Ok(behind.take(MOST + 1).collect());
         };
         let (below, most) = (format!("{prefix}/{place}/"), (MOST + 1).to_string());
