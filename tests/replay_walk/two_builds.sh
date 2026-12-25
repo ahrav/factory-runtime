@@ -131,7 +131,9 @@ for at in 0 1; do
     # Both of the package's units are built from this tree: a unit that cargo kept, as behind a clock
     # that stepped back, would be another tree's.
     program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
-        CARGO_TERM_COLOR=never cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
+        CARGO_TERM_COLOR=never cargo build --locked \
+        --config profile.dev.package.factory-runtime.opt-level=2 \
+        --manifest-path "$scratch/$build/Cargo.toml" \
         --bin replay_walk --message-format=json-render-diagnostics 2>"$log" {lock}>&- |
         jq -r --arg manifest "$scratch/$build/Cargo.toml" 'select(
                 .reason == "compiler-artifact" and .manifest_path == $manifest) |
