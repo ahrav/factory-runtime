@@ -6416,3 +6416,61 @@ fn a_channel_at_the_same_tree_with_fewer_checks_ends_no_trial_of_another() {
     let said = text(&call("advance", &both, &[]).stdout);
     assert_eq!(said.matches("release 2 stands").count(), 2, "{said}");
 }
+
+/// The verifier is away while release 2 arrives, and the campaign then revises release 1.
+fn revised_behind_an_arrival() -> Whole {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let verify = whole.host.dir.join("store/checks/whole/camp/verify");
+    let away = verify.with_extension("away");
+    fs::rename(&verify, &away).unwrap();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2")]);
+    whole.host.pass();
+    fs::rename(&away, &verify).unwrap();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole
+}
+
+#[test]
+fn a_revision_of_an_earlier_release_is_no_use_of_the_one_on_trial() {
+    let whole = revised_behind_an_arrival();
+    whole.revise();
+    fs::write(whole.at("ops/state/rows"), "ended\n".repeat(9)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+    assert!(
+        said.contains("on trial here: the campaign runs its own revision of release 1"),
+        "{said}"
+    );
+    // The same for a revision of that revision.
+    fs::write(whole.at("a"), "mine again").unwrap();
+    whole.revise();
+    whole.host.pass();
+    let said = whole.publish(&["advance"]);
+    assert!(
+        said.contains("release 2 waits at *: made-host: the campaign runs its own"),
+        "{said}"
+    );
+    // The next release goes on trial with the change in it.
+    let files = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+    whole.ship(&[&files[..], &[("a", "1"), ("b", "3")]].concat());
+    let said = whole.host.pass();
+    assert!(said.contains("release 3 passed its trial here"), "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine again", "3"]);
+}
+
+#[test]
+fn a_freeze_leaves_a_campaign_the_revision_of_what_it_runs_behind_an_arrival() {
+    let whole = revised_behind_an_arrival();
+    whole.publish(&["freeze", "a doubt"]);
+    whole.host.pass();
+    whole.revise();
+    let said = whole.host.pass();
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let held: Value = serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+    assert_eq!(held["generation"], 2001, "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+}
