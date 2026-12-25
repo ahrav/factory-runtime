@@ -82,16 +82,19 @@ impl Drop for Workdir {
 }
 
 /// Whether the kernel's list of this process's mounts, as it stands when read, names a mount
-/// point at `path` or below it; a list not UTF-8 errs.
+/// point at `path` or below it; a list not UTF-8, or one that [`names_a_mount`] does not read,
+/// errs.
 fn mounted(path: &Path) -> std::io::Result<bool> {
     let list = fs::read_to_string("/proc/self/mountinfo")?;
-    Ok(names_a_mount(&fs::canonicalize(path)?, &list))
+    names_a_mount(&fs::canonicalize(path)?, &list)
 }
 
 /// Whether `list`, in the form of the kernel's list of mounts, names a mount point at the
 /// resolved path `path` or below it. The list writes a blank, a tab, a line's end and a backslash
-/// as a backslash and three octal digits, and other bytes as they are.
-pub fn names_a_mount(path: &Path, list: &str) -> bool {
+/// as a backslash and three octal digits, and other bytes as they are. A list with no line, or
+/// with a line whose fifth field, the mount point, is missing or empty, errs: it clears no
+/// directory.
+pub fn names_a_mount(path: &Path, list: &str) -> std::io::Result<bool> {
     let mut root = String::new();
     for c in path.to_string_lossy().chars() {
         match c {
@@ -99,8 +102,24 @@ pub fn names_a_mount(path: &Path, list: &str) -> bool {
             c => root.push(c),
         }
     }
-    let mut points = list.lines().filter_map(|line| line.split(' ').nth(4));
-    points.any(|point| point == root || point.starts_with(&format!("{root}/")))
+    // A mount below the directory begins with its name and a slash, which the root's name is.
+    let below = if root == "/" {
+        root.clone()
+    } else {
+        format!("{root}/")
+    };
+    let points: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.split(' ').nth(4).filter(|point| !point.is_empty()))
+        .collect();
+    match points {
+        Some(points) if !points.is_empty() => Ok(points
+            .iter()
+            .any(|point| *point == root || point.starts_with(&below))),
+        _ => Err(std::io::Error::other(
+            "the list holds no line, or a line with no mount point",
+        )),
+    }
 }
 
 /// A worker process of the run. Dropping it ends the process by its id where nothing did, reaps

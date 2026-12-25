@@ -4091,10 +4091,15 @@ struct Bench {
 }
 
 /// The arms of a stand-in of `git` that resolves the revision `v<digit>` to the commit of 40 times
-/// its digit, finds the workload in it, and archives the directory `source` beside the script.
+/// its digit, finds the workload in it, archives the directory `source` beside the script, lists
+/// its files as the commit's paths, names a file that does not stand as the clone's attributes
+/// file, and reads past each setting that the script gives it.
 const ARCHIVING: &str = "\"rev-parse --verify\") rev=${4%%^*}; \
     printf '%040d\\n' 0 | tr 0 \"${rev#v}\" ;;\n\
+    \"rev-parse --git-path\") echo \"$STAND_IN/attributes\" ;;\n\
     \"cat-file -e\") exit 0 ;;\n\
+    \"-c core.\"*) shift 2; exec \"$0\" \"$@\" ;;\n\
+    \"ls-tree -r\") cd \"$STAND_IN/source\" && find . ! -type d -printf '%P\\0' ;;\n\
     \"archive \"*) tar -c -C \"$STAND_IN/source\" . ;;";
 
 impl Bench {
@@ -4140,13 +4145,14 @@ printf '{"reason":"compiler-artifact","target":{"kind":["bench"]},"executable":"
         (output.status.code(), errors, calls)
     }
 
-    /// The command that runs the script with `args`, as [`Bench::run`] does.
+    /// The command that runs the script with `args`, as [`Bench::run`] does: by its path from the
+    /// directory's top, a relative word, for which a shell's cd reads a CDPATH.
     fn command(&self, args: &[&str]) -> std::process::Command {
         let at = &self.at;
         let path = std::env::var("PATH").expect("a PATH");
         let mut bench = std::process::Command::new("timeout");
         bench.args(["30", "bash"]);
-        bench.arg(at.join("tree/bench.sh")).args(args);
+        bench.arg("tree/bench.sh").args(args);
         bench.env("TMPDIR", at.join("scratch"));
         bench.current_dir(at).env("STAND_IN", at);
         bench.env("PATH", format!("{}:{path}", at.join("bin").display()));
@@ -4183,6 +4189,29 @@ fn bench_sh_hands_the_workload_to_check_sh_and_refuses_a_revision_with_no_worklo
         "the stack was started: {calls}"
     );
     assert!(!at.join("cache/bench").exists(), "a tree was laid");
+}
+
+/// `./bench.sh` works in the directory that holds it, whatever CDPATH the caller's environment
+/// holds: called as `tree/bench.sh` with a CDPATH that names a directory in which another `tree`
+/// stands, it hands the workload to the `check.sh` beside itself. By hand: that stand-in writes
+/// its own name ahead of its words, and the other tree's writes `another directory's check.sh`.
+/// Rejects a script whose cd into its directory reads the caller's CDPATH: it enters the other
+/// tree and starts the `check.sh` that stands there.
+#[test]
+fn bench_sh_works_in_the_directory_that_holds_it_whatever_cdpath_the_caller_holds() {
+    let bench = Bench::new("");
+    let at = &bench.at;
+    fs::create_dir_all(at.join("elsewhere/tree")).expect("another directory named tree");
+    let other = "#!/bin/sh\necho \"another directory's check.sh $*\" >>\"$STAND_IN/calls\"\n";
+    stand_in(&at.join("elsewhere/tree"), "check.sh", other);
+    let elsewhere = at.join("elsewhere");
+    let set = [("CDPATH", elsewhere.as_path())];
+    let handed = "check.sh cargo bench --locked --bench workload -- --runs 1\n";
+    let (status, errors, calls) = bench.run_with(&["--runs", "1"], &set);
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(0), "", handed)
+    );
 }
 
 /// `./bench.sh --against` keeps under `bench/` of the cache directory the trees of 3 base arms,
@@ -4732,16 +4761,21 @@ fn bench_sh_ended_while_it_lays_a_tree_leaves_no_part_of_it() {
 
 /// `./bench.sh --against` lays and builds the base arm by its own options and none of the caller's
 /// environment: an option of `tar` there that leaves a file out leaves none out of the tree, `git`
-/// is asked for the commit with its replacement refs off, `tar` for its comparison in the C
+/// is asked for the commit with its replacement refs off and with no repository or work tree of
+/// the caller's variables named to it, `tar` for its comparison in the C
 /// locale, where the caller's environment names none, and a build directory of cargo's there
 /// takes no part of the build, which stands in the tree and goes with it. Rejects a script that
 /// hands `tar` the caller's options, under which the tree and the archive's names lack the file
-/// alike, one that archives a commit's replacement under the commit's name, one that reads
+/// alike, one that archives a commit's replacement under the commit's name, one that resolves the
+/// revision in the repository that the caller's `GIT_DIR` names, whose commit of that name would
+/// be laid and built as the base arm, one that reads
 /// `tar`'s words in the caller's locale, and one that pins the target directory alone.
 #[test]
 fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     let off = "\"archive \"*) [ \"$GIT_NO_REPLACE_OBJECTS\" = 1 ] || exit 3; tar";
-    let bench = Bench::new(&ARCHIVING.replace("\"archive \"*) tar", off));
+    let own = "\"rev-parse --verify\") [ -z \"${GIT_DIR+set}${GIT_WORK_TREE+set}\" ] || exit 3; ";
+    let git = ARCHIVING.replace("\"archive \"*) tar", off);
+    let bench = Bench::new(&git.replace("\"rev-parse --verify\") ", own));
     let at = &bench.at;
     let asked = "#!/bin/sh\ncase \" $* \" in *\" --compare \"*)\n\
                  case ${LC_ALL:-} in C | POSIX) ;; *) exit 3 ;; esac ;;\nesac\n\
@@ -4752,10 +4786,13 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
         fs::write(at.join("source").join(file), "").expect("a file of the tree");
     }
     let elsewhere = at.join("elsewhere");
+    let other = at.join("other");
     let set = [
         ("TAR_OPTIONS", Path::new("--exclude=build.rs")),
         ("CARGO_BUILD_BUILD_DIR", elsewhere.as_path()),
         ("LC_ALL", Path::new("")),
+        ("GIT_DIR", other.as_path()),
+        ("GIT_WORK_TREE", other.as_path()),
     ];
     let (status, errors, _) = bench.run_with(&["--against", "v1", "--runs", "1"], &set);
     assert_eq!((status, errors.as_str()), (Some(0), ""));
@@ -4763,6 +4800,141 @@ fn bench_sh_lays_and_builds_a_tree_by_no_option_of_the_callers_environment() {
     assert!(tree.join("build.rs").exists(), "the tree lacks a file");
     assert!(tree.join("target/units").exists(), "the build's units");
     assert!(!elsewhere.exists(), "the build left the tree");
+}
+
+/// `./bench.sh --against` lays its commit's whole tree, whatever the caller's git configuration and
+/// its `GIT_DIR` ask for, and lays no tree that lacks a path of its commit. The script's directory
+/// is a repository of the host's git, in the stand-in's place. Its first commit, the base, holds
+/// `benches/workload`, `build.rs`, a file whose name is `build.rs`, a line feed and `build.rs`,
+/// and one under `benches` whose name begins with a line feed,
+/// of one line each, and its head holds one path more. The caller's configuration, the file
+/// `.gitconfig` of its home, names an attributes file of the one line `build.rs export-ignore`
+/// and sets `core.autocrlf`, and the caller's `GIT_DIR` names another repository of two commits,
+/// each with a workload. By hand: the tree under the base's id holds `build.rs` with its line
+/// feed, and `check.sh` is handed that id. Then, with an empty cache, the clone's own attributes
+/// file names the path of two lines. By hand: the script ends at 1 on the line that names that
+/// file, ahead of the archive, hands nothing on and lays no tree. Then that file is a commit's
+/// own `.gitattributes`, with a head behind it, and leaves the path out. By hand: the script
+/// ends at 1 by that path, its line
+/// feed written `?`, builds nothing, hands nothing on and leaves no tree under that commit's id.
+/// Rejects a script whose `git archive` reads the caller's attributes file or converts line ends,
+/// one that archives under the clone's own attributes file,
+/// one that reads the revision in the caller's repository or lists another commit's paths, and
+/// one that lays a tree which lacks a path, also where it reads the paths by lines, in which each
+/// line of the path left out is another path's name.
+#[test]
+fn bench_sh_lays_a_tree_by_nothing_of_the_callers_git_configuration() {
+    let bench = Bench::new("");
+    let (at, tree, other) = (&bench.at, bench.at.join("tree"), bench.at.join("other"));
+    fs::remove_file(at.join("bin/git")).expect("the stand-in of git goes");
+    for name in ["tree/benches", "other/benches"] {
+        fs::create_dir_all(at.join(name)).expect("a directory of a commit");
+        fs::write(at.join(name).join("workload"), "a line\n").expect("a workload");
+    }
+    for name in ["build.rs", "build.rs\nbuild.rs", "benches/\nfed"] {
+        fs::write(tree.join(name), "a line\n").expect("a file of a commit");
+    }
+    fs::write(at.join("attributes"), "build.rs export-ignore\n").expect("the attributes file");
+    let git = |dir: &Path, words: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        // No variable of a git around the run, as around a hook, names another repository.
+        let git = git.current_dir(dir).env_clear().env("HOME", at);
+        let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
+        let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
+        let output = git.args(words).output().expect("git runs");
+        assert!(output.status.success(), "git {words:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    for dir in [&other, &tree] {
+        git(dir, &["init", "--quiet"]);
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "--quiet", "-m", "a base"]);
+        fs::write(dir.join("later"), "").expect("a path of the head alone");
+        git(dir, &["add", "--all"]);
+        git(dir, &["commit", "--quiet", "-m", "a head"]);
+    }
+    let text = |name: &str| at.join(name).to_str().expect("a path of text").to_owned();
+    let (file, named, xdg) = (text(".gitconfig"), text("attributes"), at.join("xdg"));
+    let set_to = |key: &str, value: &str| git(&tree, &["config", "--file", &file, key, value]);
+    set_to("core.attributesFile", &named);
+    set_to("core.autocrlf", "true");
+    let (commit, theirs) = (git(&tree, &["rev-parse", "HEAD^1"]), other.join(".git"));
+    // The caller's home and configuration directory, for a git of any age, and its global file.
+    let set = [
+        ("HOME", at.as_path()),
+        ("XDG_CONFIG_HOME", xdg.as_path()),
+        ("GIT_CONFIG_GLOBAL", Path::new(&file)),
+        ("GIT_DIR", theirs.as_path()),
+    ];
+    let against = || bench.run_with(&["--against", "HEAD^1", "--runs", "1"], &set);
+    let (status, errors, calls) = against();
+    assert_eq!((status, errors.as_str()), (Some(0), ""));
+    let laid = at.join("cache/bench").join(&commit);
+    let held = fs::read_to_string(laid.join("build.rs")).ok();
+    assert_eq!(held.as_deref(), Some("a line\n"), "the tree's file");
+    assert!(calls.contains(&format!(" --base {commit} ")), "{calls}");
+    fs::remove_dir_all(at.join("cache")).expect("the cache goes");
+    fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
+    let own = "\"build.rs\\nbuild.rs\" export-ignore\n";
+    fs::write(tree.join(".git/info/attributes"), own).expect("the clone's attributes file");
+    let (status, errors, calls) = against();
+    let named = "bench.sh: the clone's attributes file .git/info/attributes holds lines that git \
+                 archive obeys, or is no plain file; no tree is laid under it\n";
+    assert_eq!(
+        (status, errors.as_str(), calls.as_str()),
+        (Some(1), named, "")
+    );
+    assert!(!laid.exists(), "a tree stands under the commit's name");
+    fs::rename(
+        tree.join(".git/info/attributes"),
+        tree.join(".gitattributes"),
+    )
+    .expect("moved");
+    for message in ["its own attributes", "a head"] {
+        git(&tree, &["add", "--all"]);
+        git(
+            &tree,
+            &["commit", "--quiet", "--allow-empty", "-m", message],
+        );
+    }
+    let commit = git(&tree, &["rev-parse", "HEAD^1"]);
+    let (status, errors, calls) = against();
+    let path = "is not the commit's at the path build.rs?build.rs";
+    let refusal = format!("bench.sh: the tree of {commit} {path}\n");
+    assert_eq!((status, errors, calls.as_str()), (Some(1), refusal, ""));
+    let laid = at.join("cache/bench").join(&commit);
+    assert!(!laid.exists(), "a tree stands under the commit's name");
+}
+
+/// `./bench.sh --against` refuses a clone whose attributes file is a symbolic link, whatever it
+/// leads to: to no file, where git reads what comes to stand at its target, and to an empty plain
+/// file. By hand: each ends at 1 on the line of a file that is no plain file, asks git for no
+/// archive and lays no tree. Rejects a script that asks of the link's target whether it stands
+/// and whether it holds a byte.
+#[test]
+fn bench_sh_refuses_a_clone_whose_attributes_file_is_a_link() {
+    let bench = Bench::new(ARCHIVING);
+    let at = &bench.at;
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    fs::write(at.join("source/Cargo.toml"), "").expect("a file of the tree");
+    std::os::unix::fs::symlink("empty", at.join("attributes")).expect("a link to no file");
+    let refusal = format!(
+        "bench.sh: the clone's attributes file {}/attributes holds lines that git archive obeys, \
+         or is no plain file; no tree is laid under it\n",
+        at.display()
+    );
+    for target in ["no file", "an empty plain file"] {
+        let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+        assert_eq!(
+            (status, errors.as_str()),
+            (Some(1), refusal.as_str()),
+            "{target}"
+        );
+        let laid = calls.contains(" archive ") || at.join("cache/bench").exists();
+        assert!(!laid, "a link to {target}: {calls}");
+        fs::write(at.join("empty"), "").expect("the link's target");
+    }
 }
 
 /// `./bench.sh --against` asks what stands at the commit's name behind the laying its mark and its
@@ -4801,6 +4973,31 @@ fn bench_sh_refuses_an_unmarked_directory_that_a_failed_move_leaves_at_the_name(
     assert!(calls.contains("\ncargo bench"), "no build: {calls}");
     assert_eq!(names("cache/bench"), [commit.as_str()]);
     assert!(names("scratch").is_empty(), "the comparison left a file");
+}
+
+/// `./bench.sh --against` holds what stands at the commit's name behind a failed move to the
+/// commit's paths, as it holds its own part ahead of the move: a stand-in of `mv` leaves there the
+/// marked tree less its `build.rs`, takes that path out of the archive, as a commit's own
+/// attributes leave one out of an archive, and fails. By hand: the command ends at 1 on the line
+/// of that path and builds nothing. Rejects a script that takes the tree of another run by its
+/// comparison with the archive alone, which lacks the path as the tree does.
+#[test]
+fn bench_sh_takes_no_tree_at_the_name_that_lacks_a_path_of_its_commit() {
+    let bench = Bench::new(ARCHIVING);
+    let (at, commit) = (&bench.at, "1".repeat(40));
+    fs::create_dir(at.join("source")).expect("the commit's tree");
+    for file in ["Cargo.toml", "build.rs"] {
+        fs::write(at.join("source").join(file), "").expect("a file of the tree");
+    }
+    let beside = "#!/bin/sh\nPATH=${PATH#*:}\ncase $4 in */.gone.*) exec mv \"$@\" ;; esac\n\
+                  cp -a -- \"$3\" \"$4\" && rm -- \"$4/build.rs\" &&\n\
+                  tar --delete -f \"$TMPDIR\"/tmp.* ./build.rs\nexit 1\n";
+    stand_in(&at.join("bin"), "mv", beside);
+    let (status, errors, calls) = bench.run(&["--against", "v1", "--runs", "1"]);
+    let path = "is not the commit's at the path build.rs";
+    let refusal = format!("bench.sh: the tree of {commit} {path}\n");
+    assert_eq!((status, errors), (Some(1), refusal));
+    assert!(!calls.contains("cargo"), "the tree was built: {calls}");
 }
 
 /// `./bench.sh --against` refuses a revision whose tree holds the path of the mark, as a file
@@ -5581,12 +5778,15 @@ fn a_work_directory_that_was_not_removed_is_a_fault_of_the_run() {
 
 /// The drop's reading of the list of mounts, over the lists of `common::mount_lists`, which run
 /// on every host. Rejects a reading that takes every list as naming none, one that takes a sibling
-/// whose name starts with the directory's as below it, and one that compares the path unescaped.
+/// whose name starts with the directory's as below it, one that compares the path unescaped, one
+/// that takes a list with no line, or with a line whose mount point is missing or empty, as naming
+/// none, under which the drop removes a directory whose mounts it did not read, and one that looks
+/// below the root for a name of two slashes.
 #[test]
 fn the_drop_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_it() {
     for (dir, list, named) in common::mount_lists("/run/work") {
         let read = drive::names_a_mount(Path::new(&dir), &list);
-        assert_eq!(read, named, "{dir} in\n{list}");
+        assert_eq!(read.ok(), named, "{dir} in\n{list:?}");
     }
 }
 

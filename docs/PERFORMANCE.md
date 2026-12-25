@@ -340,7 +340,14 @@ aside ahead of its removal. Ahead of every build it is compared with its commit'
 files by their content and its names one by one, the mark and the build apart, and a tree with
 no mark, or with a file changed, missing or added, goes with its build and is laid again; while
 another comparison runs, that tree stays and this comparison is refused. A mode, an owner and a
-time are not compared. The trees of 3 commits stay, a working value:
+time are not compared. The archive is made by no attributes file of the caller's configuration
+or of the system's, with no line end converted by a setting of the caller's and in no repository
+that a variable of the caller's names to git; a clone's own attributes file (`info/attributes`)
+that holds a byte or is no plain file ends the command ahead of the archive, and a tree whose
+paths are not its commit's, as
+where a commit's own `.gitattributes` leaves one out, is refused by the first that differs, ahead
+of its move into place, or in its place where another run laid it there meanwhile.
+The trees of 3 commits stay, a working value:
 the one compared against and the 2 compared against last before it; an older one goes with its
 build once no other comparison runs, and a later comparison against it lays and builds it again.
 The path of the cache directory holds no quote, no backslash and no control character, or the

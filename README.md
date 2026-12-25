@@ -68,7 +68,7 @@ them:
     set -e
     id=dashboard-update-1
     export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)"
-    cargo build
+    cargo build --target-dir target
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
@@ -299,7 +299,11 @@ ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
-trap, and `request`, started in the background, takes no INT. Where the assignment is still open
+trap, and `request`, started in the background, takes no INT. The script names its worker and
+`request` by their process ids, in its trap and in the `kill -0` of its waits: where one of the
+two has ended and the host has given its id to another process that the script's user may signal,
+a `kill -0` of the id succeeds, so the script takes the one that ended for running, and the
+trap's TERM reaches that process. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
 count from the moment the server accepts the request, and the line of `request` behind its start
@@ -2104,7 +2108,8 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, save in
+the one case of a caller's git configuration, of
 `flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
 needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
 (util-linux), and neither PostgreSQL, Temporal nor `strace`.
@@ -2242,7 +2247,8 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
-  the commit hook and the
+  the commit hook, the two cases of a caller's git configuration, which run `check.sh` and
+  `bench.sh` on the host's git, and the
   two-build runs.
 - The programs and the access below:
   - `bash`;
@@ -2293,12 +2299,33 @@ uses:
   took 79 seconds with the dependencies on an arm64 host, and more where commits of other
   dependencies were built there. A build behind a changed commit rebuilds the package alone (16
   seconds), and the dependencies where they changed (24 seconds where one dependency's features
-  did); one of the same commit, machine and compiler is kept.
+  did); one of the same commit, machine, compiler, compiler's host and settings is kept, where
+  the stage recorded it behind its compare of the laid tree's paths, with the SHA-256 of its
+  copy of the program, which named that commit as its version, and the copy still has those
+  bytes. The settings are the caller's compiler flags (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+  `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<host>_RUSTFLAGS` of the compiler's host), its
+  compiler wrappers (`RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and the two of those names
+  behind `CARGO_BUILD_`), the host's linker (`CARGO_TARGET_<host>_LINKER`), `CARGO_INCREMENTAL`,
+  `CARGO_BUILD_INCREMENTAL` and each `CARGO_PROFILE_DEV_*` variable, so a run under another
+  value of one of them builds anew; cargo's configuration files, and the variables that a
+  dependency's build script reads, as `CC` and `CFLAGS`, are no part of the record. A clone
+  whose own attributes file (`info/attributes` of its git directory)
+  holds a byte or is no plain file fails the command ahead of the earlier build, since
+  `git archive` obeys that file.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
-  that names no commit fails the command. With a command given in the place of the ignored tests
+  that names no commit fails the command, and so does a lookup of that ref that fails for
+  another reason than an absent ref, which `git show-ref --exists` of git 2.43 or later tells
+  apart, where an older git reads each failed lookup as an absent ref; a line of the stage names
+  which of the three gave the commit. With a command given in the place of the ignored tests
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
+
+It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's
+environment that names a repository to git, as `GIT_DIR`, and archive a commit by no attributes
+file of the caller's git configuration or of the system's and with no line end converted by a
+setting of the caller's; each ends where a tree that it lays would lack a path of its commit,
+and where the clone's own attributes file holds a byte or is no plain file.
 
 The platforms: Linux on arm64 or amd64. Hosted CI runs the checks on arm64 for a pull request and on both
 for `main`. The release v0.1.0 had no run on amd64, as its notes say.
