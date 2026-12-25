@@ -286,7 +286,10 @@ fn take(
             None => parcel.holds.contains(&digest),
         };
         if generation % STEP != 0 && !held {
-            let look = format!("{}/{digest}", parcel.archive);
+            // All that the join is judged by. Where one of them changes, the release is judged anew.
+            let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
+            let by = (&parcel.archive, &digest, &parcel.holds, &join.renewed, laid);
+            let look = serde_json::to_string(&by).at("the last judgement")?;
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
@@ -302,6 +305,8 @@ fn take(
         tree.at(format!("release {release} did not arrive"))
     };
     let sent = arrived(&parcel)?;
+    // The join changes this tree in its place.
+    let brought = lay::whole(&sent)?;
     let before = before.filter(|digest| *digest != parcel.release.digest);
     let mut joined = before.is_some();
     let tree = match before {
@@ -349,8 +354,10 @@ fn take(
         description.digest = bundle::digest(&tree).at(tree.display())?;
         description.generation += u64::from(description.digest != parcel.release.digest);
     }
+    if joined || stopped.is_some() {
+        lay::note(top, join, &brought, &tree, &description.digest)?;
+    }
     if stopped.is_some() {
-        lay::note(top, join, &sent, &tree, &description.digest)?;
         // A store takes no release with fewer checks. The verifier passes one that has no test here now.
         description.checks.extend(target.checks);
         let back = top.checks(&join.campaign, &join.kit).join("back");
