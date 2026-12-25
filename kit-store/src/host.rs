@@ -4,6 +4,7 @@ use crate::attach::{self, Laid};
 use crate::channel::Channel;
 use crate::files::{self, At, Res};
 use crate::head;
+use crate::units;
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::{Keep, Subscription};
 use factory_runtime::update::rfc3339;
@@ -19,7 +20,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -654,51 +655,6 @@ pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
     Ok(kept)
 }
 
-fn mark(top: &Top) -> String {
-    format!("# Laid by the kit store at {}.\n", top.path().display())
-}
-
-fn units(top: &Top) -> Vec<(String, String)> {
-    let (name, at) = (top.unit(), top.path().display().to_string());
-    // The timer has to find the `aws` that setup found.
-    let found = std::env::var_os("PATH")
-        .and_then(|all| std::env::split_paths(&all).find(|dir| dir.join("aws").is_file()));
-    let mut path = "/usr/local/bin:/usr/bin:/bin".to_owned();
-    if let Some(dir) = found.map(|d| d.to_string_lossy().into_owned()) {
-        if !path.split(':').any(|p| p == dir) && !dir.contains([' ', '%', '"']) {
-            path = format!("{path}:{dir}");
-        }
-    }
-    let unit = |kind: &str, body: String| (format!("{name}{kind}"), mark(top) + &body);
-    vec![
-        unit(
-            ".service",
-            // A check that takes too much memory ends alone, and the pass goes on to the others.
-            format!(
-                "[Unit]\nDescription=kit store: take the newest releases\n\
-                 OnFailure={name}-back.service\n[Service]\nType=oneshot\nTimeoutStartSec=1200\n\
-                 OOMPolicy=continue\nNice=5\nEnvironment=PATH={path}\n\
-                 ExecStart={at}/program pass {at}\n"
-            ),
-        ),
-        unit(
-            "-back.service",
-            format!(
-                "[Unit]\nDescription=kit store: return to its previous program\n\
-                 ConditionPathExists={at}/previous\n[Service]\nType=oneshot\n\
-                 ExecStart={at}/previous back {at}\n"
-            ),
-        ),
-        unit(
-            ".timer",
-            "[Unit]\nDescription=kit store: a pass each minute\n[Timer]\nOnActiveSec=1\n\
-             OnBootSec=30\nOnUnitInactiveSec=60\nAccuracySec=1s\nRandomizedDelaySec=5\n\
-             [Install]\nWantedBy=timers.target\n"
-                .into(),
-        ),
-    ]
-}
-
 fn numbers(version: &str) -> [u64; 3] {
     let mut parts = version.trim().split('.');
     [(); 3].map(|()| parts.next().and_then(|n| n.parse().ok()).unwrap_or(0))
@@ -757,14 +713,10 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     if standing.is_some_and(|c| c.units != config.units) {
         return Err("the store that stands has the other choice on units; remove it first".into());
     }
-    let dir = unit_directory()?;
-    for (name, _) in units(top) {
-        let seen = fs::read_to_string(dir.join(&name));
-        if config.units && seen.is_ok_and(|text| !text.starts_with(&mark(top))) {
-            return Err(format!(
-                "{name}: a unit of this name stands and is not the store's"
-            ));
-        }
+    if let Some(name) = units::strange(top)?.filter(|_| config.units) {
+        return Err(format!(
+            "{name}: a unit of this name stands and is not the store's"
+        ));
     }
     for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
@@ -787,11 +739,7 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     }
     enroll_self(top)?;
     if config.units {
-        files::directory(&dir)?;
-        for (name, text) in units(top) {
-            files::write(&dir.join(name), text.as_bytes(), 0o644)?;
-        }
-        systemctl(&["daemon-reload"])?;
+        units::lay(top, &top.program())?;
         systemctl(&["enable", &format!("{}.timer", top.unit())])?;
         // A second start of an active timer keeps its schedule.
         systemctl(&["start", &format!("{}.timer", top.unit())])?;
@@ -807,16 +755,8 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     Ok(())
 }
 
-fn enroll_self(top: &Top) -> Res<()> {
-    let staged = top.scratch().join("own");
-    files::remove(&staged)?;
-    files::directory(&staged)?;
-    // The new program proves the whole cycle in a made store, by its own test and by the test of the
-    // program that runs now, which starts, passes and reads through the new one. It also has to read
-    // each record of this host as the program that runs now does. The rule stands here, outside any
-    // build of the store, so no build can change its own examination. The status 2 is the answer of an
-    // earlier program in use that does not know this test.
-    let test = format!(
+fn examination(top: &Top) -> String {
+    format!(
         "#!/bin/sh\np=\"$TREE/bin/kit-store-$(uname -m)\"\n\"$p\" self-test \"$PWD/made\" || exit\n\
          {program} self-test \"$PWD/tried\" \"$p\" || [ $? = 2 ] || exit 1\n\
          now=$({program} records {top})\nnew=$(\"$p\" records {top}) || exit\n\
@@ -824,7 +764,25 @@ fn enroll_self(top: &Top) -> Res<()> {
          echo \"and the program in use as: $now\"; exit 1; }}\n",
         program = top.program().display(),
         top = top.path().display()
-    );
+    )
+}
+
+pub fn renew_own(top: &Top, config: &Config) -> Res<()> {
+    let stands = top.checks(HOST, SELF).join("own/self-test");
+    if fs::read_to_string(stands).ok() != Some(examination(top)) {
+        enroll_self(top)?;
+    }
+    match config.units {
+        true => units::renew(top, true),
+        false => Ok(()),
+    }
+}
+
+fn enroll_self(top: &Top) -> Res<()> {
+    let staged = top.scratch().join("own");
+    files::remove(&staged)?;
+    files::directory(&staged)?;
+    let test = examination(top);
     files::write(&staged.join("self-test.sh"), test.as_bytes(), 0o700)?;
     let own = serde_json::json!({"campaign": HOST, "kit": SELF, "contract": "v1",
         "checks": {"self-test": "self-test.sh"}});
@@ -875,7 +833,7 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     }
     if config.units {
         let dir = unit_directory()?;
-        for (name, _) in units(top) {
+        for name in units::names(top) {
             files::remove(&dir.join(name))?;
         }
         systemctl(&["daemon-reload"])?;

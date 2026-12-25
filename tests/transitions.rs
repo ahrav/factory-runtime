@@ -93,14 +93,27 @@
 //! Group 7, the walk across a resume: from every safe pause of the first walk whose duty is open,
 //! what a resume's record keeps, raises, names open and ends with, each held to the note's D8 read
 //! from the pause's own read-out.
+//!
+//! Group 8, the kept verdicts (issue 326): what the read-in makes of each read-out of the walk of
+//! every order of events and of one edit of each, and of the read-outs of seeded courses and of
+//! their edits, held to `transitions/read_in_verdicts`, which the read-in made ahead of its change
+//! to one pass over a record's entries.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs::File;
 use std::hash::{Hash, Hasher};
+use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::OnceLock;
+use std::thread;
+use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use factory_runtime::checkpoint;
+use factory_runtime::update::parse_rfc3339;
 use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Laying, Open, Read, Reading, Record, Stated, Summary,
     WorkState, ATTEMPTS,
@@ -2067,6 +2080,8 @@ struct Report {
     nodes: usize,
     deliveries: usize,
     paused: Vec<(Record, SystemTime)>,
+    /// The distinct read-outs that a walk with messages read in, in the order it reached them.
+    texts: Vec<Arc<str>>,
     results: Vec<Ended>,
     applications: usize,
     model: model::Model,
@@ -2128,6 +2143,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
     }
     let (mut deliveries, mut next, mut kept_closes) = (0, 0, 0);
     let mut waits = Vec::new();
+    let (mut texts, mut held) = (Vec::new(), HashSet::new());
     while next < nodes.len() {
         let (record, now, was, _) = nodes[next].clone();
         let out = seen.keys[next].0.clone();
@@ -2138,6 +2154,8 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
             false => record.clone(),
         };
         read_in_holds(&written, &read_out(&written)).map_err(|rule| trace(&nodes, next, rule))?;
+        let text: Option<Arc<str>> = walk.messages.then(|| written.read_out().into());
+        texts.extend(text.filter(|text| held.insert(text.clone())));
         // One taken transfer a walk; behind it, the transfers that expect a former version.
         let stale = |expect: u64| was.transfers() < 1 || expect < was.version();
         let message =
@@ -2335,6 +2353,7 @@ fn walk(walk: &Walk, course: &[(Event, SystemTime)]) -> Result<Report, String> {
         nodes: nodes.len(),
         deliveries,
         paused,
+        texts,
         results,
         applications,
         model,
@@ -5563,5 +5582,785 @@ fn a_summary_encodes_as_one_object_of_its_table() {
         );
         let decoded: Summary = serde_json::from_value(encoded).expect("a summary decodes");
         assert_eq!(decoded, summary);
+    }
+}
+
+/// The lists of a read-out, in its order.
+const LISTS: [&str; 4] = ["versions", "instructions", "answers", "actions"];
+
+/// The parts of `body`, lines of a read-out, each opening on a line that stands `indent` spaces
+/// in, with no comma behind it. An edit works on the text itself, since a text parsed and written
+/// again changes its members' order.
+fn parts(body: &str, indent: usize) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let text = line.trim_start();
+        let opens = line.len() - text.len() == indent && !text.starts_with(['}', ']']);
+        match parts.last_mut() {
+            Some(part) if !opens => {
+                part.push('\n');
+                part.push_str(line);
+            }
+            _ => parts.push(line.to_owned()),
+        }
+    }
+    for part in &mut parts {
+        part.truncate(part.trim_end_matches(',').len());
+    }
+    parts
+}
+
+/// The members of the read-out `text`, and the read-out of `members`.
+fn members(text: &str) -> Option<Vec<String>> {
+    let body = text.strip_prefix("{\n")?.strip_suffix("\n}\n")?;
+    Some(parts(body, 2))
+}
+
+fn object(members: &[String]) -> String {
+    format!("{{\n{}\n}}\n", members.join(",\n"))
+}
+
+/// The place of the list `list` among `members`, with its entries; none where it is left out.
+fn listed(members: &[String], list: &str) -> Option<(usize, Vec<String>)> {
+    let opening = format!("  \"{list}\": [\n");
+    let at = members.iter().position(|m| m.starts_with(&opening))?;
+    let body = members[at].strip_prefix(&opening)?.strip_suffix("\n  ]")?;
+    Some((at, parts(body, 4)))
+}
+
+/// Which of a list's entries, by their count, an edit is made at.
+type Place = fn(usize) -> usize;
+
+fn newest(entries: usize) -> usize {
+    entries - 1
+}
+
+/// The read-out `text` with `edit` made on the entries of `list` at `place`; a list it empties is
+/// left out, as a read-out leaves it. None where the edit finds no place.
+fn with_list(
+    text: &str,
+    list: &str,
+    place: Place,
+    edit: impl FnOnce(&mut Vec<String>, usize) -> Option<()>,
+) -> Option<String> {
+    let mut members = members(text)?;
+    let (at, mut entries) = listed(&members, list)?;
+    let n = place(entries.len());
+    edit(&mut entries, n)?;
+    if entries.is_empty() {
+        members.remove(at);
+    } else {
+        members[at] = format!("  \"{list}\": [\n{}\n  ]", entries.join(",\n"));
+    }
+    Some(object(&members))
+}
+
+/// The value of the field `name` of the list's entry `entry`, a string with no quotes.
+fn field<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+    let opening = format!("      \"{name}\": ");
+    let value = entry.lines().find_map(|line| line.strip_prefix(&opening))?;
+    Some(value.trim_end_matches(',').trim_matches('"'))
+}
+
+/// Writes `value` in the place of the field `name` of `entry`, a string where it was one.
+fn set(entry: &mut String, name: &str, value: &str) -> Option<()> {
+    let old = field(entry, name)?;
+    let stands = |quote: &str| format!("\"{name}\": {quote}{old}{quote}");
+    let quote = match entry.contains(&stands("\"")) {
+        true => "\"",
+        false => "",
+    };
+    let new = format!("\"{name}\": {quote}{value}{quote}");
+    *entry = entry.replacen(&stands(quote), &new, 1);
+    Some(())
+}
+
+/// Changes the field `name` of `entry` to the word behind its own in `words`, in turn.
+fn turned(entry: &mut String, name: &str, words: &[&str]) -> Option<()> {
+    let at = words.iter().position(|w| Some(*w) == field(entry, name))?;
+    set(entry, name, words[(at + 1) % words.len()])
+}
+
+/// Raises the version that `entry` states by one, where the form holds a greater number.
+fn raised(entry: &mut String) -> Option<()> {
+    let version: u64 = field(entry, "version")?.parse().ok()?;
+    set(entry, "version", &version.checked_add(1)?.to_string())
+}
+
+fn moment(entry: &str, name: &str) -> Option<SystemTime> {
+    parse_rfc3339(field(entry, name)?)
+}
+
+/// The read-out `text` with the moment of the version at `place` moved: where `list` is
+/// `versions` onto the moment of the version ahead of it, else onto the nearest moment of an entry
+/// of `list` that is not its own; and where `past` holds, one millisecond past that version's
+/// moment or the nearest one, its own among them.
+fn stepped(text: &str, place: Place, list: &str, past: bool) -> Option<String> {
+    let (_, entries) = listed(&members(text)?, list)?;
+    with_list(text, "versions", place, |versions, n| {
+        let own = moment(&versions[n], "at")?;
+        let apart = |at: SystemTime| at.max(own).duration_since(at.min(own)).ok();
+        let onto = match list {
+            "versions" => moment(&versions[n.checked_sub(1)?], "at")?,
+            _ => (entries.iter())
+                .flat_map(|e| ["at", "started_at", "ended_at"].map(|name| moment(e, name)))
+                .flatten()
+                .filter(|at| past || *at != own)
+                .min_by_key(|at| apart(*at))?,
+        };
+        let further = Duration::from_millis(u64::from(past));
+        set(&mut versions[n], "at", &rfc3339(onto + further))
+    })
+}
+
+/// An edit of a read-out at a place of its list; the turn chooses the member that one takes out.
+type Edit = Box<dyn Fn(&str, Place, usize) -> Option<String> + Sync>;
+
+/// The kinds of edit, each by its line's name in the kept file.
+fn kinds() -> Vec<(String, Edit)> {
+    type Own = fn(&mut Vec<String>, usize) -> Option<()>;
+    fn on(list: &'static str, edit: Own) -> Edit {
+        Box::new(move |text, place, _| with_list(text, list, place, edit))
+    }
+    let mut kinds: Vec<(String, Edit)> = Vec::new();
+    let whole: [(&str, Own); 3] = [
+        ("out", |entries, n| {
+            entries.remove(n);
+            Some(())
+        }),
+        ("twice", |entries, n| {
+            entries.insert(n, entries[n].clone());
+            Some(())
+        }),
+        ("exchanged", |entries, n| {
+            entries.swap(n.checked_sub(1)?, n);
+            Some(())
+        }),
+    ];
+    for list in LISTS {
+        kinds.extend(whole.map(|(name, edit)| (format!("{list}-{name}"), on(list, edit))));
+    }
+    let fields: [(&str, &'static str, Own); 6] = [
+        ("version-number", "versions", |v, n| raised(&mut v[n])),
+        ("version-holder", "versions", |v, n| {
+            let other = match field(&v[n], "holder")? {
+                OWNER => SUCCESSOR,
+                _ => OWNER,
+            };
+            set(&mut v[n], "holder", other)
+        }),
+        ("version-cause", "versions", |v, n| {
+            let other = match field(&v[n], "cause")? {
+                "transfer" => "deadline",
+                _ => "transfer",
+            };
+            set(&mut v[n], "cause", other)
+        }),
+        ("action-kind", "actions", |a, n| {
+            turned(&mut a[n], "kind", &["install", "apply", "verify"])
+        }),
+        ("action-outcome", "actions", |a, n| {
+            let words = ["open", "completed", "failed", "refused", "unknown"];
+            turned(&mut a[n], "outcome", &words)
+        }),
+        ("action-version", "actions", |a, n| raised(&mut a[n])),
+    ];
+    kinds.extend(fields.map(|(name, list, edit)| (name.to_owned(), on(list, edit))));
+    for list in LISTS {
+        for (way, past) in [("onto", false), ("past", true)] {
+            let edit: Edit = Box::new(move |text, place, _| stepped(text, place, list, past));
+            kinds.push((format!("version-{way}-{list}"), edit));
+        }
+    }
+    let out: Edit = Box::new(|text, _, turn| {
+        let mut members = members(text)?;
+        members.remove(turn % members.len());
+        Some(object(&members))
+    });
+    kinds.push(("member-out".to_owned(), out));
+    kinds
+}
+
+/// What the read-in makes of `text`: the record's read-out and a line for each thing read of the
+/// record, or the line of its refusal. A moment that a line gives by itself is in nanoseconds; the
+/// read-out, the summary and the words of a refused safe pause keep their own forms.
+fn verdict(text: &str) -> Result<String, String> {
+    let read = Record::read_in(text).map_err(|refused| format!("{refused}\n"))?;
+    let nanos = |at: SystemTime| {
+        let since = at.duration_since(UNIX_EPOCH);
+        u64::try_from(since.expect("a moment behind 1970").as_nanos()).expect("ahead of 2554")
+    };
+    let kept = |item: &Open| match item {
+        Open::Timer { deadline, due } => json!(["timer", deadline, nanos(*due)]),
+        Open::Lay { name, version } => json!(["lay", name, version]),
+        Open::Answer => json!(["answer"]),
+        Open::Resolve => json!(["resolve"]),
+        Open::Install {
+            number,
+            version,
+            closing,
+        } => json!(["install", number, version, closing]),
+        Open::Apply { number, version } => json!(["apply", number, version]),
+        Open::Verify {
+            number,
+            version,
+            closing,
+        } => json!(["verify", number, version, closing]),
+        Open::Reply { answered_by, ended } => match ended {
+            Ok(evidence) => json!(["reply", answered_by, evidence]),
+            Err((stage, stated)) => json!(["reply", answered_by, stage, stated]),
+        },
+    };
+    let mut lines: Vec<Value> = kept_open(&read).iter().map(kept).collect();
+    lines.push(json!(["safe_pause", record::safe_pause(&read).err()]));
+    let ends = read.ends().iter();
+    lines.extend(ends.map(|(stage, at)| json!(["ends", stage, nanos(*at)])));
+    let terms = read.terms();
+    let (accepted, successor) = (nanos(terms.accepted_at), terms.successor);
+    lines.extend([
+        json!(["last_moment", nanos(read.last_moment())]),
+        json!(["handoff_due", read.handoff_due()]),
+        json!(["terms", accepted, successor, terms.answer_by, terms.former]),
+        json!(["answered_by", read.answered_by()]),
+        json!(["replied", read.replied()]),
+        json!(read.summary(1)),
+    ]);
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    Ok(read.read_out() + &lines)
+}
+
+/// The verdicts of `texts` in their order, as one run of bytes, with the counts of what was read.
+struct Verdicts<'a> {
+    texts: Box<dyn Iterator<Item = String> + 'a>,
+    left: Cursor<String>,
+    count: usize,
+    refused: usize,
+    copy: Option<File>,
+}
+
+impl std::io::Read for Verdicts<'_> {
+    fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let given = self.left.read(piece)?;
+            let Some(text) = (given == 0).then(|| self.texts.next()).flatten() else {
+                return Ok(given);
+            };
+            self.count += 1;
+            let verdict = verdict(&text);
+            self.refused += usize::from(verdict.is_err());
+            if let Some(copy) = &mut self.copy {
+                // An accepted text stands in its verdict, as the read-out of its record.
+                let refused = verdict.as_ref().err().map_or("", |_| &text);
+                let verdict = verdict.as_ref().unwrap_or_else(|line| line);
+                write!(copy, "text {}\n{refused}{verdict}", self.count)?;
+            }
+            self.left = Cursor::new(verdict.unwrap_or_else(|line| line));
+        }
+    }
+}
+
+/// The new directory `$TMPDIR/<name>` where the environment's `READ_IN_VERDICTS` gives a name: one
+/// plain name of nothing that stands, so a run writes over no earlier one's verdicts. The cases
+/// of the kept file share it, each line a file of its own.
+fn verdicts_dir() -> Option<&'static Path> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let made = || {
+        let name = PathBuf::from(std::env::var_os("READ_IN_VERDICTS")?);
+        let plain = name.file_name() == Some(name.as_os_str());
+        assert!(plain, "READ_IN_VERDICTS gives no plain name: {name:?}");
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("READ_IN_VERDICTS: {dir:?}: {e}"));
+        Some(dir)
+    };
+    DIR.get_or_init(made).as_deref()
+}
+
+/// The kept file's line `line`: its name, the count of `texts`, the count refused, and the SHA-256
+/// of their verdicts, which a file of `dir` takes as well where one is given.
+fn judged<'a>(line: &str, texts: impl Iterator<Item = String> + 'a, dir: Option<&Path>) -> String {
+    let copy = dir.map(|dir| File::create_new(dir.join(line)).expect("a new file of the verdicts"));
+    let mut verdicts = Verdicts {
+        texts: Box::new(texts),
+        left: Cursor::default(),
+        count: 0,
+        refused: 0,
+        copy,
+    };
+    let (_, digest) = checkpoint::sha256(&mut verdicts).expect("the verdicts read");
+    format!("{line} {} {} {digest}", verdicts.count, verdicts.refused)
+}
+
+/// The kept file's lines of the walk's texts where `walked`, else those of the seeded courses,
+/// whose names begin `seeded-`.
+fn kept_lines(walked: bool) -> Vec<&'static str> {
+    let kept = include_str!("transitions/read_in_verdicts");
+    let seeded = |line: &&str| line.starts_with("seeded-") != walked;
+    kept.lines().filter(seeded).collect()
+}
+
+/// Whether three or more versions of the read-out `text` stand at one moment: two later ones,
+/// each next to the other, state one moment, at which the one ahead of them stands as well.
+fn crowded(text: &str) -> bool {
+    let versions = members(text).and_then(|members| listed(&members, "versions"));
+    let later = |versions: &[String]| {
+        let mut pairs = versions.windows(2).skip(1);
+        pairs.any(|pair| field(&pair[0], "at") == field(&pair[1], "at"))
+    };
+    versions.is_some_and(|(_, versions)| later(&versions))
+}
+
+/// The walk's request moved 2,000 times between its two names, each move behind the counted
+/// answer of the holder it takes the duty from: the answer, the transfer, the return of its
+/// install and the laying of the new holder's instruction, each a task a millisecond behind the
+/// one before. The last read finds the change absent, so the record stands at a safe pause.
+fn moved_often() -> Record {
+    let step = |record: Record, event: Event| {
+        let last = record.last_moment();
+        record::task(record, vec![event], last + Duration::from_millis(1))
+    };
+    // The number of the one action on the target that the record keeps open.
+    let opened = |record: &Record| {
+        let number = record::open(record).iter().find_map(|item| match item {
+            Open::Install { number, .. } | Open::Verify { number, .. } => Some(*number),
+            _ => None,
+        });
+        number.expect("an install or a read is open")
+    };
+    let start = step(accepted(), laid(OWNER, 1, true));
+    let moved = (1..=2000).fold(start, |record, version| {
+        let (from, to) = match version % 2 {
+            1 => (OWNER, SUCCESSOR),
+            _ => (SUCCESSOR, OWNER),
+        };
+        let record = step(record, answer_as(from, Some(version)));
+        let record = step(record, transfer(to, version));
+        let number = opened(&record);
+        let returned = own_act(Acted::Completed(application()), number);
+        let record = step(record, installed(number, returned));
+        step(record, laid(to, version + 1, true))
+    });
+    let number = opened(&moved);
+    step(
+        moved,
+        verified(number, own_read(reads()[2].clone(), number)),
+    )
+}
+
+/// Group 8, the read-in keeps every verdict: each distinct read-out of the walk of every order of
+/// events as it stands, and once more under one kind of edit, the kinds by turns along the walk's
+/// order, where a kind that finds no place in a text, or leaves it as it is, gives way to the
+/// next; and one record of 2,000 moves as it stands and under each kind that finds a place at the
+/// first, a middle and the newest entry, so a number far from 1 is judged. The read-outs in which
+/// three or more versions stand at one moment have a line of their own. Each of these lines of
+/// `transitions/read_in_verdicts` is the kind, the count of its texts, the count refused and the
+/// SHA-256 of the texts' verdicts ([`verdict`]) in their order. The file was made by the read-in
+/// that walked a list for each entry of another, at the commit that added it, from the lines this
+/// case prints. A line differs where a verdict of the read-in changed, and also where the walk
+/// reaches other texts or what [`verdict`] prints of a record changed; such a change makes the file
+/// again in a commit that leaves the read-in as it stands. A change of the read-in rewrites a line
+/// only where it means to change a verdict. `READ_IN_VERDICTS=<name>` writes each line's texts and
+/// verdicts to a file of the directory `<name>` under `$TMPDIR`, so two builds' directories
+/// compared name the text. Rejects a read-in that takes a text the former refused, refuses one it
+/// took, or refuses it by another rule; one that finds a single version at a moment where two or
+/// three stand; an index past a list's end; an end of a stage filled from another entry; and a
+/// walk of the lists merged by their moments.
+#[test]
+fn every_text_of_the_walk_has_the_verdict_that_the_kept_file_holds() {
+    let dir = verdicts_dir();
+    let texts = &every_order().texts;
+    let started = Instant::now();
+    let kinds = kinds();
+    let edited = |kind: usize, n: usize, text: &str, place: Place| {
+        let edited = kinds[kind].1(text, place, n / kinds.len());
+        edited.filter(|edited| edited != text)
+    };
+    let mut plain = [Vec::new(), Vec::new()];
+    let mut turns = vec![Vec::new(); kinds.len()];
+    for (n, text) in texts.iter().enumerate() {
+        plain[usize::from(crowded(text))].push(n);
+        let mut turn = (n..).map(|kind| kind % kinds.len()).take(kinds.len());
+        let kind = turn.find(|kind| edited(*kind, n, text, newest).is_some());
+        turns[kind.expect("each text has a member to take out")].push(n);
+    }
+    let made: Vec<String> = thread::scope(|scope| {
+        let (edited, kinds) = (&edited, &kinds);
+        let names = ["as-it-stands", "three-versions-at-one-moment"];
+        let as_they_stand = names.into_iter().zip(&plain).map(|(line, of)| {
+            let texts = of.iter().map(|n| texts[*n].to_string());
+            scope.spawn(move || judged(line, texts, dir))
+        });
+        let mut lines: Vec<_> = as_they_stand.collect();
+        for (kind, of) in turns.iter().enumerate() {
+            let again = move |n: &usize| edited(kind, *n, &texts[*n], newest);
+            let line = move || judged(&kinds[kind].0, of.iter().filter_map(again), dir);
+            lines.push(scope.spawn(line));
+        }
+        lines.push(scope.spawn(move || {
+            let places: [Place; 3] = [|_| 0, |entries| entries / 2, newest];
+            let whole = moved_often().read_out();
+            let turns = (0..places.len() * kinds.len())
+                .filter_map(|n| edited(n % kinds.len(), n, &whole, places[n / kinds.len()]));
+            judged(
+                "moved-2000-times",
+                std::iter::once(whole.clone()).chain(turns),
+                dir,
+            )
+        }));
+        let join = |line: thread::ScopedJoinHandle<String>| line.join().expect("a line");
+        lines.into_iter().map(join).collect()
+    });
+    let took = started.elapsed();
+    eprintln!("{} read-outs of the walk, judged in {took:?}", texts.len());
+    println!("{}", made.join("\n"));
+    let kept = kept_lines(true);
+    for (made, kept) in made.iter().zip(&kept) {
+        assert_eq!(
+            made, kept,
+            "a kind, its texts, those refused, their verdicts"
+        );
+    }
+    assert_eq!(made.len(), kept.len(), "the lines");
+}
+
+/// The turns of a seeded course and of its edits: a generator whose numbers the seed alone fixes,
+/// so a run in a fresh process makes the texts of a line of the kept file again.
+struct Turns(u64);
+
+impl Turns {
+    fn of(seed: u64) -> Turns {
+        Turns(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    /// The next number below `bound`, and 0 below none.
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        let high = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 40;
+        usize::try_from(high).expect("24 bits") % bound.max(1)
+    }
+
+    /// One of `all` by the next number; none of none.
+    fn pick<'a, T>(&mut self, all: &'a [T]) -> Option<&'a T> {
+        all.get(self.below(all.len()))
+    }
+}
+
+/// The read-outs of the course of the seed `seed`, one behind the acceptance, each task and each
+/// resume. The request names the walk's pair or none, under one of four pairs of deadlines. Each
+/// of up to 30 tasks stands at the moment of the one before, at an open timer's due moment or the
+/// millisecond behind it, or milliseconds or a second later, and holds one to three events: an
+/// answer, a transfer, a cancel request, or an end of something open, each end that [`ends_of`]
+/// gives, so installs, applications and reads fail, end with no report and are tried again behind
+/// their waits. At a safe pause, at times, the course goes on from a resume of the read-out read
+/// in, as a successor's does.
+fn seeded_course(seed: u64) -> Vec<String> {
+    let mut turns = Turns::of(seed);
+    let pair = match turns.below(5) {
+        0 => String::new(),
+        _ => format!(r#""owner": "{OWNER}", "successor": "{SUCCESSOR}", "#),
+    };
+    let (duty, close) = [(20, 120), (0, 120), (5, 10), (2, 4)][turns.below(4)];
+    let request = parsed(&format!(
+        r#"{{"version": 0, "id": "walk-1", "scope": "reports", "responsibility": "board",
+        "target": "dashboard", "change": "Add a row", {pair}"duty_deadline_seconds": {duty},
+        "deadline_seconds": {close}, "result": "result.json"}}"#
+    ));
+    let mut record = Record::accept(request, at(0)).expect("the acceptance reads");
+    let mut now = at(0);
+    let mut texts = vec![record.read_out()];
+    let later = [0, 1, 2, 3, 500, 3000].map(Duration::from_millis);
+    for _ in 0..3 + turns.below(28) {
+        let open = record::open(&record);
+        if open.is_empty() {
+            break;
+        }
+        let far = turns.below(4) == 0;
+        let due = |item: &Open| match item {
+            Open::Timer { deadline, due } if far || *deadline == Deadline::Attempt => {
+                Some(*due).filter(|due| *due >= now)
+            }
+            _ => None,
+        };
+        let dues: Vec<SystemTime> = open.iter().filter_map(due).collect();
+        now = match (turns.below(8), turns.pick(&dues)) {
+            (0 | 1, _) => now,
+            (2..=4, Some(due)) => *due + later[turns.below(2)],
+            (5, _) => now + Duration::from_secs(1),
+            _ => now + later[1 + turns.below(3)],
+        };
+        let version = record.version();
+        let mut events = Vec::new();
+        for _ in 0..1 + turns.below(3) {
+            let name = NAMES[turns.below(NAMES.len())];
+            let named = [None, Some(version), Some(1), Some(2), Some(3), Some(4)];
+            let ends = turns.pick(&open).map(ends_of).unwrap_or_default();
+            events.extend(match turns.below(10) {
+                0 if turns.below(6) == 0 => Some(nobody(NO_ANSWER)),
+                0 | 1 => Some(answer_as(name, named[turns.below(named.len())])),
+                2 => Some(transfer(name, version)),
+                3 if turns.below(8) == 0 => Some(Event::Cancelled),
+                way if way % 2 == 0 => ends.first().cloned(),
+                _ => turns.pick(&ends).cloned(),
+            });
+        }
+        record = record::task(record, events, now);
+        texts.push(record.read_out());
+        let resumes = turns.below(4) == 0 && record::safe_pause(&record).is_ok();
+        let start = now + later[turns.below(later.len())];
+        let set = resumes.then(|| Record::read_in(&record.read_out()).ok());
+        if let Some(resumed) = set.flatten().and_then(|set| set.resume(start).ok()) {
+            (record, now) = (resumed, start);
+            texts.push(record.read_out());
+        }
+    }
+    texts
+}
+
+/// The read-out `text` under one edit that `turns` chooses. One in nine is a kind of `kinds` at
+/// the first, a middle or the newest entry of its list, and one the word of `state` changed. Each
+/// other is made on one entry of one list: a field taken out; a field's value changed to the one
+/// that another entry of the list states; a field that the entry lacks added where another entry
+/// states it; a moment moved onto any moment that the text states, or one millisecond to either
+/// side of it; or a number changed to the one below it or above it, to 0 or to the greatest that
+/// the form holds. None where the edit finds no place.
+fn seeded_edit(text: &str, kinds: &[(String, Edit)], turns: &mut Turns) -> Option<String> {
+    let way = turns.below(9);
+    if way == 0 {
+        let places: [Place; 3] = [|_| 0, |entries| entries / 2, newest];
+        let (place, turn) = (places[turns.below(3)], turns.below(16));
+        return turns.pick(kinds)?.1(text, place, turn);
+    }
+    if way == 1 {
+        let words = ["held", "moving", "closing", "closed", "unassigned"];
+        let mut members = members(text)?;
+        let state = members.iter_mut().find(|m| m.starts_with("  \"state\""))?;
+        *state = format!("  \"state\": \"{}\"", words[turns.below(words.len())]);
+        return Some(object(&members));
+    }
+    let stated = |line: &str| parse_rfc3339(line.split('"').nth(3)?);
+    let moments: Vec<SystemTime> = text.lines().filter_map(stated).collect();
+    let name = |line: &String| line.split('"').nth(1).map(str::to_owned);
+    let fields = |entry: &String| -> Vec<String> {
+        let lines = entry.lines().filter(|line| line.starts_with("      "));
+        lines
+            .map(|line| line.trim_end_matches(',').to_owned())
+            .collect()
+    };
+    let list = LISTS[turns.below(LISTS.len())];
+    with_list(text, list, newest, |entries, _| {
+        let (n, m) = (turns.below(entries.len()), turns.below(entries.len()));
+        let (mut own, other) = (fields(&entries[n]), fields(&entries[m]));
+        let k = turns.below(own.len());
+        let field = name(own.get(k)?);
+        let lacked = |line: &&String| !own.iter().any(|held| name(held) == name(line));
+        match way {
+            2 => drop(own.remove(k)),
+            3 | 4 => own[k] = other.iter().find(|line| name(line) == field)?.clone(),
+            5 => {
+                let lacking: Vec<&String> = other.iter().filter(lacked).collect();
+                let line = *turns.pick(&lacking)?;
+                let held = |ahead: &String| own.iter().position(|held| name(held) == name(ahead));
+                let ahead = other.iter().take_while(|ahead| *ahead != line);
+                let place = ahead.filter_map(held).last().map_or(0, |place| place + 1);
+                own.insert(place, line.clone());
+            }
+            6 | 7 => {
+                let timed = (0..own.len()).filter(|k| stated(&own[*k]).is_some());
+                let timed: Vec<usize> = timed.collect();
+                let (k, onto) = (*turns.pick(&timed)?, *turns.pick(&moments)?);
+                let millisecond = Duration::from_millis(1);
+                let onto = [onto, onto + millisecond, onto - millisecond][turns.below(3)];
+                own[k] = format!("      \"{}\": \"{}\"", name(&own[k])?, rfc3339(onto));
+            }
+            _ => {
+                let number = |k: &usize| own[*k].rsplit(' ').next()?.parse::<u64>().ok();
+                let counted: Vec<usize> = (0..own.len()).filter(|k| number(k).is_some()).collect();
+                let k = *turns.pick(&counted)?;
+                let stands = number(&k)?;
+                let other = [
+                    stands.saturating_sub(1),
+                    stands.saturating_add(1),
+                    0,
+                    u64::MAX,
+                ];
+                own[k] = format!("      \"{}\": {}", name(&own[k])?, other[turns.below(4)]);
+            }
+        }
+        entries[n] = format!("    {{\n{}\n    }}", own.join(",\n"));
+        Some(())
+    })
+}
+
+/// The texts of the courses of `seeds`: each read-out of each course as it stands and, behind it,
+/// four times more under one seeded edit, or under two, where the edits find a place.
+fn seeded_texts(
+    seeds: std::ops::Range<u64>,
+    kinds: &[(String, Edit)],
+) -> impl Iterator<Item = String> + '_ {
+    seeds.flat_map(move |seed| {
+        let mut turns = Turns::of(!seed);
+        let mut texts = Vec::new();
+        for text in seeded_course(seed) {
+            let mut edits = Vec::new();
+            for _ in 0..4 {
+                let mut edited = seeded_edit(&text, kinds, &mut turns);
+                if turns.below(3) == 0 {
+                    let once = edited.as_deref();
+                    let twice = once.and_then(|once| seeded_edit(once, kinds, &mut turns));
+                    edited = twice.or(edited);
+                }
+                edits.extend(edited.filter(|edited| *edited != text));
+            }
+            texts.push(text);
+            texts.append(&mut edits);
+        }
+        texts
+    })
+}
+
+/// The seeds of one line of the seeded courses, and the count of such lines.
+const SEEDS: u64 = 1_250;
+const SEEDED_LINES: u64 = 16;
+
+/// Group 8, the read-in keeps every verdict on texts that the walk leaves out: the read-outs of
+/// 20,000 seeded courses ([`seeded_course`]), which hold records behind a resume, retries behind
+/// failed installs, applications and reads, and requests that name no pair, each as it stands and
+/// under seeded edits ([`seeded_edit`]) of any entry's fields, one or two to a text. Each line of
+/// `transitions/read_in_verdicts` that begins `seeded-` is the first of its 1,250 seeds, the count
+/// of its texts, the count refused and the SHA-256 of their verdicts ([`verdict`]) in their order.
+/// The lines were made as the walk's were, by the read-in that walked a list for each entry of
+/// another: from what this case prints over `src/update/record.rs` of the commit that added the
+/// file. A line's seeds make its texts again in any process, and `READ_IN_VERDICTS` writes them
+/// with their verdicts as the walk's case does. Rejects a read-in that takes an answer in a name
+/// that its version did not hold; one that searches the stated moments out of their order; one
+/// that holds a version to wait at the moment of its own step or of its install's return; one
+/// that takes an action under a version that did not stand at its start; one that finds the first
+/// version by a number below it; one that leaves a close's version under another word than
+/// `closing` to the later rules; and a refused safe pause that gives an unfenced application
+/// under the fence's own version the words of an unread one.
+#[test]
+fn every_text_of_the_seeded_courses_has_the_verdict_that_the_kept_file_holds() {
+    let (dir, kinds) = (verdicts_dir(), kinds());
+    let started = Instant::now();
+    let made: Vec<String> = thread::scope(|scope| {
+        let kinds = &kinds;
+        let line = |first: u64| {
+            let texts = seeded_texts(first..first + SEEDS, kinds);
+            move || judged(&format!("seeded-{first}"), texts, dir)
+        };
+        let lines = (0..SEEDED_LINES).map(|n| scope.spawn(line(n * SEEDS)));
+        let lines: Vec<_> = lines.collect();
+        let join = |line: thread::ScopedJoinHandle<String>| line.join().expect("a line");
+        lines.into_iter().map(join).collect()
+    });
+    eprintln!("the seeded courses, judged in {:?}", started.elapsed());
+    println!("{}", made.join("\n"));
+    let kept = kept_lines(false);
+    for (made, kept) in made.iter().zip(&kept) {
+        assert_eq!(
+            made, kept,
+            "a first seed, its texts, those refused, their verdicts"
+        );
+    }
+    assert_eq!(made.len(), kept.len(), "the lines");
+}
+
+/// Group 1, the entry that a refused safe pause names: a transfer's install ends twice with no
+/// report and returns at the third attempt, so the first two entries owe a read each and the
+/// record keeps open its timers and the answer alone. The refusal names action 1. Rejects a walk
+/// of the actions from the last one that names the first it meets.
+#[test]
+fn a_safe_pause_refused_over_two_entries_that_owe_names_the_first() {
+    let lost = |number| vec![installed(number, Acted::Unknown(LOST.to_owned()))];
+    let returned = installed(3, Acted::Completed(application()));
+    let tasks = [
+        vec![transfer(SUCCESSOR, 1)],
+        lost(1),
+        lost(2),
+        vec![returned],
+        vec![laid(SUCCESSOR, 2, true)],
+    ];
+    let step = |record, (events, seconds)| record::task(record, events, at(seconds));
+    let record = tasks.into_iter().zip(1..).fold(accepted(), step);
+    let rests = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&record), rests);
+    let refusal =
+        "action 1 (install) reads unknown: no read behind it stated the change present or absent";
+    assert_eq!(record::safe_pause(&record), Err(refusal.to_owned()));
+}
+
+/// Group 1, the rule of `state`: the accepted request's read-out that states `closing`, where no
+/// close took a version, is refused by that rule's own words. Rejects a read-in that leaves the
+/// word to the comparison with the record it builds, which names the field with other words.
+#[test]
+fn a_closing_state_with_no_closes_version_is_refused_by_its_own_rule() {
+    let text = accepted().read_out();
+    let closing = text.replacen("\"state\": \"held\"", "\"state\": \"closing\"", 1);
+    let refused = Record::read_in(&closing).expect_err("no close stands");
+    let line = "field `state`: expected `closing` exactly where the close's version stands and \
+        the duty is not closed";
+    assert_eq!(refused.to_string(), line);
+}
+
+/// Group 8, three rules that ask of the other entries, each broken in a way that no text of the
+/// kept file breaks it, on the read-out of a course edited by hand. A further application under
+/// version 2 behind one of unknown end is refused, since the return of version 2's own install
+/// fences nothing of version 2. A refusal at the target under version 2 with version 3 behind it is
+/// refused, since a refusal ends the duty. An answer read 1 second behind the duty's deadline and
+/// ahead of the handoff is refused at `versions` while version 2 waits for its install, since a
+/// transfer's version, unlike a resume's, holds no deadline back. Rejects a fence that counts the
+/// entry's own version, a refusal that looks at no entry behind it, and a wait that holds of any
+/// version's install.
+#[test]
+fn a_text_that_breaks_one_rule_on_the_other_entries_is_refused_by_it() {
+    let run = |tasks: Vec<(Event, u64)>| {
+        let step = |record, (event, seconds)| record::task(record, vec![event], at(seconds));
+        tasks.into_iter().fold(accepted(), step).read_out()
+    };
+    let returned = |number| installed(number, Acted::Completed(application()));
+    let again = run(vec![
+        (transfer(SUCCESSOR, 1), 1),
+        (returned(1), 2),
+        (answer(SUCCESSOR), 3),
+        (
+            Event::Applied {
+                number: 2,
+                ended: Acted::Failed(None),
+            },
+            4,
+        ),
+        (verified(3, reads()[2].clone()), 6),
+    ]);
+    let failed = "\"outcome\": \"failed\"";
+    let unknown = format!("\"outcome\": \"unknown\",\n      \"reason\": \"{LOST}\"");
+    let moved = run(vec![
+        (transfer(STRANGER, 1), 1),
+        (installed(1, Acted::Failed(None)), 2),
+        (transfer(SUCCESSOR, 2), 2),
+        (returned(2), 3),
+    ]);
+    let refusal = failed.replace("failed", "refused");
+    let handed = run(vec![
+        (transfer(STRANGER, 1), 17),
+        (nobody(NO_ANSWER), 18),
+        (returned(1), 19),
+        (Event::Due(Deadline::Duty), 20),
+    ]);
+    let to = |text: &str, from, to| text.replace(&rfc3339(at(from)), &rfc3339(at(to)));
+    let late = to(&to(&to(&handed, 19, 23), 20, 23), 18, 21);
+    for (text, broken, field) in [
+        (&again, again.replacen(failed, &unknown, 1), "actions"),
+        (&moved, moved.replacen(failed, &refusal, 1), "actions"),
+        (&handed, late, "versions"),
+    ] {
+        Record::read_in(text).expect("the course's own read-out reads in");
+        assert_ne!(*text, broken, "nothing changed");
+        let refused = Record::read_in(&broken).expect_err(&broken);
+        assert_eq!(refused.field(), Some(field), "{refused}\n{broken}");
     }
 }

@@ -2250,7 +2250,10 @@ Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of
 the one case of a caller's git configuration, of
 `flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
 needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
-(util-linux), and neither PostgreSQL, Temporal nor `strace`.
+(util-linux), and neither PostgreSQL, Temporal nor `strace`. One case of `tests/processes.rs`,
+`an_entry_the_runner_did_not_make_stands_behind_its_refused_making`, needs a kernel that gives
+directory notification (`CONFIG_DNOTIFY`, with `fs.dir-notify-enable` at 1, as Linux sets it);
+where the kernel refuses it, the case fails and says so.
 
 `./check.sh` runs the commands of "First outcome" as its whole-run case, beside cases of:
 
