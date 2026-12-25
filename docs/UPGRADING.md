@@ -129,7 +129,8 @@ behind it starts a timer first. v0.1.0 stands ahead of it: v0.1.0 leaves the tri
 or read to the engine, so its own updates hold no such attempt, and one that a later build ran
 does not cross to it. Each task of such an update fails on the other build's worker, which prints
 nothing, and while that worker serves it a later build's `request` that waits for it ends at
-status 3 behind its whole wait, `record` gives no record, as above, and `export` ends at status 1.
+status 3 behind its whole wait, `record` gives no record, as above, and `export` ends as `record`
+does, but at status 1 by a build ahead of the change of issue 153's unit (c).
 One course holds: the update ends, its workflow closed, under the build that started it, whose
 workers stay on the queue alone until then; one of them beside the other build's assures nothing,
 since a task goes to whichever polls first. Where the update crossed already, each worker of the
@@ -141,6 +142,23 @@ Over a pair with this break whose two builds poll one queue, that case prints on
 the break and passes over its two crossings. No such pair stands at this tree: each build ahead of
 that merge, v0.1.0 among them, stands ahead of the change of the engine's names as well, so the case
 fails there first, as "What the replay's stage shows for a pair" has it for v0.1.0.
+
+A closed duty of one kind that a build of `main` between the merge
+`001f6c3f5c76d08f38bcf258dbd121326386b292` (pull request 178, issue 52) and this change ended does
+not replay on this build: a duty whose request holds `tell`, that a resume took up, and that ended
+with no result and no reply, since the target refused the install behind the resume or since the
+request's deadline, or a cancel request, which a build that holds pull request 259 takes as that
+deadline, came with none returned. This is a declared break of replay, one way. The
+earlier build sends the closing tell and ends the workflow in one task, in which the engine drops
+that tell; this build ends it in the next task, behind the tell's outcome. So at that task this
+build's worker finds no command for the end that the history holds: `record` and `export` of such a
+duty end at status 1 with the engine's line on a history that does not replay, at each repeat, and
+its workflow stays closed as it was. A worker of the build that ended the duty reads it out, so the
+factory takes that read-out ahead of the move. Such a duty that is open ahead of its closing tell
+crosses either way, and ends as the build whose worker takes that task ends it; one that this
+build ended reads out under the earlier build as well. No build ahead of that merge holds such an
+end, v0.1.0 among them, since none resumes a duty. No case runs this across two builds, and no run
+shows one left open between its closing tell under this build and its end.
 
 Two further updates of an earlier build do not replay on this one. One whose address v0.1.0
 resolved from a holders file to a name of over 200 bytes: this build holds the resolved pair to

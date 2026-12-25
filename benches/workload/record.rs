@@ -89,15 +89,22 @@ impl Kind {
     }
 }
 
-/// A run as the driver saw it. `figures` holds those the driver read itself: in `load` each
+/// A run as the driver saw it. `example` is the digest of the copy of the example that its worker
+/// ran on, by `drive::example_digest`. `figures` holds those the driver read itself: in `load` each
 /// group's CPU time from 50 ms ahead of the first arrival to the run's sight of the last result,
-/// `<group>_cpu_ms`, which the line divides by the completed updates, and its peak memory.
+/// `<group>_cpu_ms`, which the line divides by the completed updates, and its peak memory; and
+/// [`WORKER_OWN_CPU_MS`], which the line states for each completed update alone.
 pub struct Run {
+    pub example: String,
     pub parameters: Value,
     pub kind: Kind,
     pub updates: Vec<Update>,
     pub figures: Map<String, Value>,
 }
+
+/// The name under which `load` hands the line the part of `worker_cpu_ms` that the worker process
+/// itself took; the rest is its commands'.
+pub const WORKER_OWN_CPU_MS: &str = "worker_own_cpu_ms";
 
 /// An update's times as the line reads them, its reply recorded, with its result's appearance.
 struct Read<'a> {
@@ -279,14 +286,16 @@ pub fn line(run: &Run) -> Result<String, Fault> {
                 }
             }
             figures.insert("verified_per_second".into(), verified(window)?);
-            for group in GROUPS {
-                let cpu = run
-                    .figures
-                    .get(&format!("{group}_cpu_ms"))
-                    .and_then(Value::as_f64);
+            let cpu = |name: &str| run.figures.get(name).and_then(Value::as_f64);
+            let own = cpu(WORKER_OWN_CPU_MS);
+            let commands = cpu("worker_cpu_ms").zip(own).map(|(all, own)| all - own);
+            figures.remove(WORKER_OWN_CPU_MS);
+            let groups = GROUPS.map(|group| (group, cpu(&format!("{group}_cpu_ms"))));
+            let parts = [("worker_own", own), ("worker_commands", commands)];
+            for (of, cpu) in groups.into_iter().chain(parts) {
                 if let Some(cpu) = cpu {
                     let each = (completed > 0).then(|| cpu / completed as f64);
-                    figures.insert(format!("{group}_cpu_per_completion_ms"), json!(each));
+                    figures.insert(format!("{of}_cpu_per_completion_ms"), json!(each));
                 }
             }
         }
@@ -336,6 +345,7 @@ pub fn line(run: &Run) -> Result<String, Fault> {
         "workload": WORKLOAD,
         "scenario": run.kind.name(),
         "parameters": run.parameters,
+        "example": run.example,
         "counts": counts,
         "figures": figures,
     });

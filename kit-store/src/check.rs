@@ -4,6 +4,7 @@
 use crate::attach::Laid;
 use crate::channel::{make_key, Channel, Shipment};
 use crate::files::{self, At, Res};
+use crate::head::Plan;
 use crate::host::{remove, setup, Config, Top, HOST};
 use crate::pass::{pass, State};
 use factory_runtime::deployment::{self, bundle, Subscription};
@@ -33,6 +34,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
     }
     let Subscription { campaign, kit } = &asked.subscription;
     let own = top.checks(campaign, kit).join("own");
+    let back: Option<u64> = files::optional(&top.checks(campaign, kit).join("back"))?;
     let scratch = top.at("tmp").join(format!("check-{}", std::process::id()));
     let home = std::env::var_os("HOME").unwrap_or_default();
     // A release that lacks a program which the campaign starts from it would send each start back to
@@ -54,6 +56,10 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             .into_iter()
             .filter(|test| test.is_file())
             .collect();
+        if tests.is_empty() && back == Some(asked.generation) {
+            // The stopped release brought this check, and the tree that ran ahead of it knows none.
+            return Ok(());
+        }
         if tests.is_empty() {
             return Err(format!(
                 "check {name}: neither the campaign nor the release has a test"
@@ -111,13 +117,16 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         source: dir.join("channel").to_string_lossy().into_owned(),
         aws: Vec::new(),
         key: make_key(&key)?,
+        least: None,
     };
     let top = Top::new(&dir.join("made"))?;
     let config = Config {
         host: "made".into(),
         channel: channel.clone(),
+        least: 0,
         keep_hours: 0,
         keep: 0,
+        most: 0,
         units: false,
         archive: None,
     };
@@ -169,7 +178,9 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
             from: "self-test",
             holds: BTreeSet::new(),
         };
-        channel.ship(&key, wanted, &scratch).map(|_| ())
+        channel
+            .ship(&key, wanted, &Plan::default(), &scratch)
+            .map(|_| ())
     };
     ship(1, "#!/bin/sh\necho release 1 $1\n")?;
     pass(&top)?;

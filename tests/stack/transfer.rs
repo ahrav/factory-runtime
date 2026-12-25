@@ -1103,9 +1103,10 @@ async fn beside_the_applications_end(id: &str, first: First) {
         case.said("kai")
     );
     let laid = format!(
-        "request {id}: version 2, moving to kai; the record reads moving until the install has \
-         returned, and then an instruction is laid for kai at assignments/kai/{id}.md beside the \
-         result\n"
+        "request {id}: version 2, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and then an instruction is laid for kai at \
+         assignments/kai/{id}.md beside the result\n",
+        case.namespace
     );
     assert_eq!(case.out("transfer-kai"), laid);
     let status = request.wait(until).await;

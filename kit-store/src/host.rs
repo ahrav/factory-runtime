@@ -3,7 +3,7 @@
 use crate::attach::{self, Laid};
 use crate::channel::Channel;
 use crate::files::{self, At, Res};
-use factory_runtime::deployment::Subscription;
+use factory_runtime::deployment::{Keep, Subscription};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -21,14 +21,36 @@ pub const SELF: &str = "kit-store";
 pub struct Config {
     pub host: String,
     pub channel: Channel,
+    /// The least serial of a head that this host takes, from its setup.
+    #[serde(default)]
+    pub least: u64,
     /// How long an unneeded release stays, and how many of the newest stay beyond that.
     pub keep_hours: u64,
     pub keep: usize,
+    /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
+    /// ahead of its time.
+    #[serde(default = "most")]
+    pub most: usize,
     /// False in a made store that changes nothing of the login.
     pub units: bool,
     /// Where the records of a join that ended stay. None keeps none.
     #[serde(default)]
     pub archive: Option<PathBuf>,
+}
+
+fn most() -> usize {
+    MOST
+}
+pub const MOST: usize = 8;
+
+impl Config {
+    pub fn keep(&self) -> Keep {
+        Keep {
+            after: Duration::from_secs(self.keep_hours * 3600),
+            newest: self.keep,
+            most: self.most,
+        }
+    }
 }
 
 /// One campaign's use of one kit, as its file states it.
@@ -63,9 +85,22 @@ pub struct Join {
     /// The campaign's changes in `tree` become its own revision once they have rested this long.
     #[serde(default)]
     pub revise_after_minutes: Option<u64>,
+    /// Files of the release that follow from its others, such as a list of digests, and the campaign's
+    /// program that writes them anew in a tree that joins a release with the campaign's own changes.
+    #[serde(default)]
+    pub renewed: BTreeSet<String>,
+    #[serde(default)]
+    pub renew: Option<PathBuf>,
+    /// The campaign's program that counts the ordinary jobs which ended well on a release since SINCE. It
+    /// judges a release on trial in place of the store's own count of starts.
+    #[serde(default)]
+    pub used: Option<PathBuf>,
 }
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 14] = [
+    "used",
+    "renewed",
+    "renew",
     "ready",
     "revise_after_minutes",
     "campaign",
@@ -85,6 +120,8 @@ struct Asked {
     tests: BTreeMap<String, Vec<u8>>,
     after: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
+    renew: Option<Vec<u8>>,
+    used: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -154,18 +191,29 @@ impl Asked {
                     file.display()
                 ));
             }
-            let real = fs::canonicalize(dir).at(dir.display())?;
-            if real != *dir || !dir.is_dir() {
+            // The join makes the directory of a new kit where the one above it stands.
+            let there = match dir.symlink_metadata() {
+                Err(_) => dir.parent().unwrap_or(dir),
+                Ok(_) => dir,
+            };
+            let real = fs::canonicalize(there).at(there.display())?;
+            if real != *there || !there.is_dir() {
                 return Err(format!(
                     "{}: expected a directory without links",
-                    dir.display()
+                    there.display()
                 ));
             }
         } else if join.after.is_some()
             || join.ready.is_some()
             || join.revise_after_minutes.is_some()
+            || join.renew.is_some()
         {
-            return Err("`ready`, `after` and `revise_after_minutes` need a `tree`".into());
+            return Err(
+                "`ready`, `after`, `renew` and `revise_after_minutes` need a `tree`".into(),
+            );
+        }
+        if join.renew.is_some() == join.renewed.is_empty() {
+            return Err("`renew` and `renewed` stand together".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
@@ -178,11 +226,15 @@ impl Asked {
         }
         let after = join.after.as_ref().map(read).transpose()?;
         let ready = join.ready.as_ref().map(read).transpose()?;
+        let renew = join.renew.as_ref().map(read).transpose()?;
+        let used = join.used.as_ref().map(read).transpose()?;
         Ok(Asked {
             join,
             tests,
             after,
             ready,
+            renew,
+            used,
         })
     }
 }
@@ -370,7 +422,12 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     }
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
-    for (name, text) in [("after", &asked.after), ("ready", &asked.ready)] {
+    for (name, text) in [
+        ("after", &asked.after),
+        ("ready", &asked.ready),
+        ("renew", &asked.renew),
+        ("used", &asked.used),
+    ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;
         }
@@ -424,7 +481,11 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
     laid.join = Some(join.clone());
     let done = files::save(&record, &laid)
         .and_then(|()| attach::attach(top, &config, join, &mut laid))
-        .and_then(|()| subscribe(top, &asked));
+        .and_then(|()| subscribe(top, &asked))
+        .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
+            Some(dir) => fs::create_dir(dir).at(dir.display()),
+            None => Ok(()),
+        });
     let Err(why) = done else {
         return Ok(asked.join);
     };
@@ -502,7 +563,7 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     files::remove(&top.checks(campaign, kit))?;
     let _ = fs::remove_dir(top.at("checks").join(campaign));
     files::remove(&record)?;
-    retire(top, campaign, kit, keep(&config))?;
+    retire(top, campaign, kit, config.keep())?;
     Ok(said)
 }
 
@@ -510,12 +571,15 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
 /// no trace of the release, so the trees stay for the configured time.
 const LINKED: &str = "linked";
 
-pub fn keep(config: &Config) -> Duration {
-    Duration::from_secs(config.keep_hours * 3600)
-}
+/// What a store without a join keeps beyond the trees in use.
+const NOTHING: Keep = Keep {
+    after: Duration::ZERO,
+    newest: 0,
+    most: 0,
+};
 
 // The trees go once no job runs from them. A store that keeps one waits for the next cleanup.
-fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMap<String, String>> {
+fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<String, String>> {
     let store = top.store(campaign, kit);
     if !store.exists() {
         return Ok(BTreeMap::new());
@@ -530,13 +594,19 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMa
         }
     }
     files::directory(&store.join("subscriptions"))?;
-    let after = if store.join(LINKED).exists() {
-        linked
+    let keep = if store.join(LINKED).exists() {
+        // None stays beyond its time, since no later release follows. None goes ahead of it, since a
+        // job that a link started may still read there.
+        Keep {
+            newest: 0,
+            most: usize::MAX,
+            ..linked
+        }
     } else {
-        Duration::ZERO
+        NOTHING
     };
-    let cleaned = factory_runtime::deployment::clean(&store, &BTreeSet::new(), after, 0)
-        .at(store.display())?;
+    let cleaned =
+        factory_runtime::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
     if cleaned.kept.is_empty() {
         files::remove(&store)?;
     }
@@ -545,7 +615,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Duration) -> Res<BTreeMa
 
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
 /// is the time for a join that had links.
-pub fn retired(top: &Top, linked: Duration) -> Res<BTreeMap<String, String>> {
+pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
     let mut kept = BTreeMap::new();
     for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -616,18 +686,30 @@ fn starts(program: &Path) -> bool {
 /// ends with the timer running.
 pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
     config.channel.check()?;
-    // A directory with other contents is someone's own.
-    let strange = fs::read_dir(top.path()).ok().and_then(|mut all| {
-        all.find_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
-    });
-    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
-    if let (None, Some(name)) = (&standing, strange) {
-        if name != "pass.lock" {
-            return Err(format!(
-                "{}: it is no store and holds {name}; name another place",
-                top.path().display()
-            ));
+    // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
+    // work makes its lock first, so what it has laid by then is judged behind that lock.
+    let strange = || {
+        let all = fs::read_dir(top.path()).ok()?;
+        all.flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|name| name != "pass.lock")
+    };
+    let foreign = |name: String| {
+        Err(format!(
+            "{}: it is no store and holds {name}; name another place",
+            top.path().display()
+        ))
+    };
+    if let Some(name) = strange() {
+        if !top.at("pass.lock").exists() && !top.at("config.json").exists() {
+            return foreign(name);
         }
+    }
+    files::directory(top.path())?;
+    let _turn = top.turn()?;
+    let standing: Option<Config> = files::optional(&top.at("config.json"))?;
+    if let (None, Some(name)) = (&standing, strange()) {
+        return foreign(name);
     }
     if standing.is_some_and(|c| c.units != config.units) {
         return Err("the store that stands has the other choice on units; remove it first".into());
@@ -641,8 +723,6 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
             ));
         }
     }
-    files::directory(top.path())?;
-    let _turn = top.turn()?;
     for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
     }
@@ -745,7 +825,7 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
         }
         systemctl(&["daemon-reload"])?;
     }
-    let kept = retired(top, Duration::ZERO)?;
+    let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         return Err(format!(
