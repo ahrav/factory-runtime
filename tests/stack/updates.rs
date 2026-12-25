@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 /// assignment. The deadlines that no state waits for lie hours ahead.
 const FIXTURE: [(&str, usize, u64, u64); 9] = [
     ("idle", 22, 14_400, 28_800),
-    ("late", 8, 3, 28_800),
+    ("late", 8, 10, 28_800),
     ("moved", 6, 14_400, 28_800),
     ("wrong", 4, 14_400, 28_800),
     ("spent", 4, 14_400, 28_800),

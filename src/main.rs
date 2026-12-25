@@ -32,7 +32,7 @@ use factory_runtime::update::{
 use factory_runtime::update::{shown, umask};
 use factory_runtime::workflow::{
     self, Activities, Allocation, Change, Input, TargetUpdate, Transfer, Transferred,
-    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, HEARTBEAT_INTERVAL, TASK_QUEUE,
+    ACTIVITY_TIMEOUT, ALLOCATION_QUEUE, CARRIED, HEARTBEAT_INTERVAL, TASK_QUEUE,
 };
 use futures::{stream, FutureExt, Stream, StreamExt, TryFutureExt, TryStreamExt};
 use temporalio_client::errors::{
@@ -46,6 +46,7 @@ use temporalio_client::{
     WorkflowExecutionDescription, WorkflowExecutionStatus, WorkflowGetResultOptions,
     WorkflowHandle, WorkflowQueryOptions,
 };
+use temporalio_common::data_converters::RawValue;
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
 use temporalio_common::protos::temporal::api::enums::v1::{
@@ -141,8 +142,10 @@ and of answer go in either order, ahead of the optional one.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
-heartbeat each second and a heartbeat timeout, counted from the last heartbeat that the engine
-recorded, of 30 seconds for an application and of 3 for an install or a read,
+heartbeat each second, the first one interval behind the hand-over of the attempt's work, or at
+once where more has passed, and a heartbeat timeout, counted from the last
+heartbeat that the engine recorded or, with none recorded, from the attempt's start,
+of 30 seconds for an application and of 3 for an install or a read,
 each run for up to 60 seconds; the
 worker sends SIGKILL to the process group of a run that reaches its 60 seconds, less what earlier
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
@@ -1326,10 +1329,25 @@ async fn both_by<A, B>(
     (first.ok(), second.ok())
 }
 
-/// The result's path that the update of `id` named in its own request: the first event of its
-/// history holds what it was started from, the request's file or, for a duty that a resume took
-/// up, the record that carries it. `None` where the server gives no such event.
+/// The result's path that the update of `id` named in its own request: the input of its workflow
+/// run holds the request's file or, for a duty that a resume took up, the record that carries it.
+/// `None` where the server gives no such input.
 async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
+    let input = input_of(client, target, id).await?;
+    started_from(&input.payloads.first()?.data, id)
+}
+
+/// Whether the workflow run of the update of `id` started from a carried record, by the server's
+/// word ahead of `by`, read as the worker reads a start; with no word of it, it did not.
+async fn carried(client: &Client, target: &Target, id: &str, by: tokio::time::Instant) -> bool {
+    let input = tokio::time::timeout_at(by, input_of(client, target, id)).await;
+    let input = input.ok().flatten().map(|input| Input::of(&input));
+    matches!(input, Some(Ok(Input::Carried)))
+}
+
+/// What the workflow run of the update of `id` started from, which the first event of its history
+/// holds. `None` where the server gives no such event.
+async fn input_of(client: &Client, target: &Target, id: &str) -> Option<RawValue> {
     let asked = GetWorkflowExecutionHistoryRequest {
         namespace: target.namespace.clone(),
         execution: Some(WorkflowExecution {
@@ -1347,7 +1365,7 @@ async fn named(client: &Client, target: &Target, id: &str) -> Option<PathBuf> {
     let first = answered.into_inner().history?.events.into_iter().next()?;
     match first.attributes? {
         Attributes::WorkflowExecutionStartedEventAttributes(started) => {
-            started_from(&started.input?.payloads.first()?.data, id)
+            Some(RawValue::new(started.input?.payloads))
         }
         _ => None,
     }
@@ -1671,6 +1689,7 @@ impl Answered<'_> {
                  pushed its entry out, so its verdict cannot be told from theirs: {record} shows the \
                  entries under `answers`"
             )),
+            Err(Unread::Carried) => unread(format!("no record came: {CARRIED}")),
             Err(Unread::Refused(why)) => unread(format!(
                 "no record came: {why}: {record} is refused alike and shows no verdict"
             )),
@@ -2505,26 +2524,37 @@ fn engine_ended(how: &str, at: Option<SystemTime>) -> String {
     format!("the engine ended this update with no reply ({how}{at})")
 }
 
-/// Why no record came of the query of `record` or `export`: the update refused the read or its
-/// size did, the namespace holds no update of the id, or nothing came, with why.
+/// Why no record came of the query of `record` or `export`: the update's workflow run started from
+/// a carried record, the update refused the read or its size did, the namespace holds no update of
+/// the id, or nothing came, with why.
 #[derive(Debug)]
 enum Unread {
+    Carried,
     Refused(String),
     Absent,
     Nothing(String),
 }
 
+/// Whether the failed query says that the update's workflow run started from a carried record: the
+/// update's refusal of it in the words of [`CARRIED`].
+fn says_carried(failed: &WorkflowQueryError) -> bool {
+    matches!(failed, WorkflowQueryError::Rpc(failed)
+        if failed.code() == Code::InvalidArgument && failed.message() == CARRIED)
+}
+
 /// What the query's `answer` brought, `None` where none came in `RECORD_TIMEOUT`. A failed query
 /// reaches the client as an invalid argument with the handler's message, which the server's own
 /// refusal of a query's arguments shares; either is the update's refusal, its control characters
-/// alone escaped. A read-out is held to the workflow's `READ_OUT_CAP` by its size, as a worker of
-/// an earlier build does not hold it, so either route's refusal by size has one spelling.
+/// alone escaped, but for the one that [`says_carried`] tells. A read-out is held to the workflow's
+/// `READ_OUT_CAP` by its size, as a worker of an earlier build does not hold it, so either route's
+/// refusal by size has one spelling.
 fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Unread> {
     match answer {
         None => Err(Unread::Nothing(format!(
             "no worker gave the record in {RECORD_TIMEOUT:?}"
         ))),
         Some(Ok(text)) => workflow::capped(text).map_err(Unread::Refused),
+        Some(Err(failed)) if says_carried(&failed) => Err(Unread::Carried),
         Some(Err(WorkflowQueryError::NotFound(_))) => Err(Unread::Absent),
         Some(Err(WorkflowQueryError::Rpc(failed))) if failed.code() == Code::InvalidArgument => {
             Err(Unread::Refused(shown(said(&failed))))
@@ -2547,7 +2577,9 @@ fn came(answer: Option<Result<String, WorkflowQueryError>>) -> Result<String, Un
 /// completed, by its reply or, as a resumed duty with no install returned, with none; at 1,
 /// by [`ended_by_engine`], where the engine ended it with no reply, since the record names as open
 /// what nothing waits for any longer; and at 3 where the engine gave no word of the update.
-/// Where no record came it writes nothing: at 1 where the update refused the read, as its
+/// Where no record came it writes nothing: at 3, with the line of [`CARRIED`], where the update's
+/// workflow run started from a carried record, by the refusal's words or else by the engine's word
+/// inside what the two calls left of their bounds; at 1 where the update refused the read, as its
 /// reader's refusal of the request's file or its record's answer above the workflow's
 /// `READ_OUT_CAP`, and where the namespace holds no update of the id; and at 3 where no connection
 /// was made or, but for a not-found, the question for the namespace failed, where no worker
@@ -2586,13 +2618,19 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
     if let Err(why) = held(&target, asked) {
         return Ok(finish((if missing { 1 } else { 3 }, Some(why))));
     }
+    let by = tokio::time::Instant::now() + 2 * RECORD_TIMEOUT;
     let (answer, standing) = in_turn(record_query(&client, id), || {
         ask_standing(&client, id, RECORD_TIMEOUT)
     })
     .await;
     let text = match came(answer) {
         Ok(text) => text,
-        Err(unread) => return Ok(finish(no_record(id, &target.namespace, unread, &standing))),
+        Err(unread) => {
+            let known = matches!(unread, Unread::Carried);
+            let carried = known || carried(&client, &target, id, by).await;
+            let unread = if carried { Unread::Carried } else { unread };
+            return Ok(finish(no_record(id, &target.namespace, unread, &standing)));
+        }
     };
     let request = checked(id, &text)?;
     let place = match name {
@@ -2719,9 +2757,9 @@ fn ended_by_engine(id: &str, place: &str, standing: &UpdateStanding) -> (u8, Opt
     }
 }
 
-/// The status of `record` where no record came, and its line: 1 where the update refused the
-/// read or the namespace holds no update of the id, and 3 where no record came otherwise, with
-/// the engine's end where it ended the update.
+/// The status of `record` where no record came, and its line: 3 for a workflow run from a carried
+/// record, 1 where the update refused the read or the namespace holds no update of the id, and 3
+/// where no record came otherwise; at 3 with the engine's end where it ended the update.
 fn no_record(
     id: &str,
     namespace: &str,
@@ -2733,6 +2771,7 @@ fn no_record(
         _ => String::new(),
     };
     match (unread, standing) {
+        (Unread::Carried, _) => (3, Some(format!("request {id}: {CARRIED}{ended}"))),
         (Unread::Refused(why), _) => {
             let end = End::new(
                 Word::Invalid,
@@ -2915,9 +2954,12 @@ async fn record_query(client: &Client, id: &str) -> Option<Result<String, Workfl
 
 /// The status and the line of `export` where its query brought no record of the request `id`: 3
 /// where none came, as `record` ends, and 1 where the update refused the read or `namespace` holds
-/// none of the id, in the words that this command keeps.
+/// none of the id, in the words that this command keeps. It is 3 as well, as `record`'s, for a
+/// workflow run from a carried record, also where the update refused the query: the same command can
+/// bring the record once a worker of the later build serves the namespace.
 fn unexported(id: &str, namespace: &str, unread: Unread) -> (u8, String) {
     match unread {
+        Unread::Carried => (3, format!("request {id}: {CARRIED}")),
         Unread::Refused(why) => (1, format!("no record of request {id}: {why}")),
         Unread::Absent => {
             let why = format!("the namespace {namespace} holds no update of this id");
@@ -2947,7 +2989,9 @@ fn asked(id: &str, text: String) -> Result<String, String> {
 /// status 0 with one line that names the namespace of the two reads and, last, `to`, and above it
 /// with one line, where nothing new stands at `to` unless the line says that the set stands there:
 /// at 3 where a read brought no record, by [`unexported`], and else at 1. Every path of the export
-/// is derived from `to` resolved once, first.
+/// is derived from `to` resolved once, first. Behind a read that brought no record it takes the
+/// update's workflow run for one from a carried record by the refusal's words, or else by the
+/// engine's word inside a further `RECORD_TIMEOUT`.
 async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
     let resolved = checkpoint::resolved(to)?;
     let staging = checkpoint::staging(&resolved)?;
@@ -2957,12 +3001,17 @@ async fn export(id: &str, to: &Path) -> Result<ExitCode, String> {
             connected = Some(connect().await?);
         }
         let (target, client) = connected.as_ref().expect("a connection");
-        let text = came(record_query(client, id).await).map_err(|unread| {
-            let (ends, line) = unexported(id, &target.namespace, unread);
-            status = ends;
-            line
-        })?;
-        asked(id, text)
+        let unread = match came(record_query(client, id).await) {
+            Ok(text) => return asked(id, text),
+            Err(unread) => unread,
+        };
+        let by = tokio::time::Instant::now() + RECORD_TIMEOUT;
+        let known = matches!(unread, Unread::Carried);
+        let carried = known || carried(client, target, id, by).await;
+        let unread = if carried { Unread::Carried } else { unread };
+        let (ends, line) = unexported(id, &target.namespace, unread);
+        status = ends;
+        Err(line)
     };
     if let Err(line) = checkpoint::export(&resolved, &staging, read, |_| false).await {
         return Ok(finish((status, Some(line))));
@@ -4189,7 +4238,8 @@ mod tests {
     /// `record`'s ends where no record came: 1 for the update's refusal, escaped, and for an id
     /// the namespace does not hold, by the query's not-found also where the engine gave no word,
     /// and by the engine's where no record came; 3 where none came in the bound, with the
-    /// engine's end where it ended the update. Rejects a read of an update the engine ended with
+    /// engine's end where it ended the update, and so for a workflow run from a carried record, by
+    /// the ticket's line. Rejects a read of an update the engine ended with
     /// no worker told as a settled refusal, a line at status 1 that ends in the engine's words,
     /// and a not-found of the query read as a record that has not come yet.
     #[test]
@@ -4207,6 +4257,19 @@ mod tests {
             no_record("u-1", "ns", none, &ended),
             (3, Some(line.to_owned()))
         );
+        let line = "request u-1: a later build started this update's run from a carried record, \
+                    which this build does not read; a worker of that build carries it on";
+        let words = line.strip_prefix("request u-1: ").expect("the refusal");
+        let failed = tonic::Status::new(Code::InvalidArgument, words);
+        let refused = came(Some(Err(WorkflowQueryError::Rpc(failed)))).unwrap_err();
+        let told = no_record("u-1", "ns", refused, &UpdateStanding::Open);
+        assert_eq!(told, (3, Some(line.to_owned())));
+        let line = format!(
+            "{line}; the engine ended this update with no reply (timed out at \
+             2026-12-21T10:00:00.123Z)"
+        );
+        let told = no_record("u-1", "ns", Unread::Carried, &ended);
+        assert_eq!(told, (3, Some(line)));
         let none = came(None).unwrap_err();
         let line = "request u-1: no worker gave the record in 15s; a running worker of the \
                     namespace ns returns the record, of an ended update as well";
@@ -4756,7 +4819,8 @@ mod tests {
     /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
     /// update; a read-out under a made cap that keeps no entry; an entry at another moment
     /// alone, as where two tasks were taken as one; more answers at the task's time than it read, which
-    /// can have pushed the own entry out; and a query that gave no value. Rejects a wait
+    /// can have pushed the own entry out; and a query that gave no value, or that the update refused,
+    /// as one whose run a later build started from a carried record. Rejects a wait
     /// that never ends, `refused` for an answer that can have counted, and a line that offers the
     /// same command as the read of the verdict.
     #[tokio::test]
@@ -4836,6 +4900,14 @@ mod tests {
                 format!(
                     "{judged} no record came: no form: {record} is refused alike and shows no \
                      verdict"
+                ),
+            ),
+            (
+                read(sent(at(2)), Err(Unread::Carried)),
+                format!(
+                    "{judged} no record came: a later build started this update's run from a \
+                     carried record, which this build does not read; a worker of that build carries \
+                     it on"
                 ),
             ),
         ];

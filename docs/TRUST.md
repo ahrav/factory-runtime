@@ -23,8 +23,11 @@ bits only while that file holds the accepted request's bytes, a file its read an
 owner read and no execute bit, a directory with owner `rwx` and with search where read stands,
 narrowed by the creating thread's umask, or by 077 where the thread reports none; where the file at
 the request's path cannot be read or holds other bytes, the entry is its owner's alone. An
-instruction laid in the place of a lower version's takes only the bits that both the mode it would
-take as a new file and the instruction that stood there hold, and the group that the file system gives it at its creation, a set-group-id parent's included, and not a copy of the standing one's group. A mode short of owner `rwx` for a directory the worker creates
+instruction laid in the place of a lower version's, and a notice laid in the place of a former
+holder's instruction, each take only the bits that both the mode it would take as a new file, for
+a notice the request's bits as they read at the notice's making, and the instruction that stood
+there hold, and the group that the file system gives it at its creation, a set-group-id parent's
+included, and not a copy of the standing one's group. A mode short of owner `rwx` for a directory the worker creates
 in, or of owner read for a file it reads back, is refused ahead of that entry. A parent's default
 ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
 the request file's group, its access lists or the rights to traverse its path, and a shared `runs`
@@ -32,7 +35,8 @@ or `assignments` directory that was created narrower can still restrict a later 
 A request file that carries an access list, or whose list cannot be asked for, lends its owner's
 bits alone, so a reader whom the owner named by a list on the request file does not read what the
 runtime creates, and on a host where the list cannot be asked for every entry of a request is its
-owner's alone; an instruction laid in the place of one whose list stands or cannot be asked for
+owner's alone; an instruction or a notice laid in the place of an instruction whose list stands or
+cannot be asked for
 takes only the bits that its mode as a new file and that one's owner bits both hold. Where the
 directory in which the entry is made, or the deepest above it that stands, holds a default list, the
 file's mode is lent as it reads, and that list names who else reads the entry: so a request file
@@ -218,12 +222,14 @@ these rules, and `tests/workflows.rs` fails where a workflow breaks one of the f
   another event.
 
 **A green check says that the head, merged into its base as the base stood when the run began, passed the
-checks in that same merge.** Two things follow:
+checks in that same merge.** Three things follow:
 
 - A pull request that changes `.github/`, `check.sh` or a test also changes what green means. It can even add
   a job that reports under the name `checks`. A reader of such a change reads those files first.
 - `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run
   on `main` then shows it.
+- A pull request runs each check on arm64 alone. The run on `main` behind the merge runs them on amd64 as well,
+  and shows a fault that amd64 alone has.
 
 **Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
 push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh` keeps an

@@ -114,13 +114,14 @@ for at in 0 1; do
         tar -x -m -C "$scratch/$build"
     # A path of both the commit and the laid tree stands twice in the sorted list. A path whose name
     # is line feeds alone passes this compare, and the test of the bytes behind it ends the script at
-    # 2 for every commit that holds a line feed in a path's name.
+    # 2 where the laid tree lacks such a path of the commit. That test names each path as git quotes
+    # it, which is how `hash-object --stdin-paths` reads a line that begins with a double quote.
     differs=$({ git -C "$repo" ls-tree -r -z --name-only "$commit" &&
         find "$scratch/$build" ! -type d -printf '%P\0'; } |
         LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\0' '\n')
     [ -z "$differs" ] ||
         { echo "the $build tree is not the commit's at the path ${differs%%$'\n'*}" >&2; exit 2; }
-    laid=$(git -C "$repo" ls-tree -r -z --name-only "$commit" | tr '\0' '\n' |
+    laid=$(git -C "$repo" ls-tree -r --name-only "$commit" |
         git -C "$scratch/$build" --git-dir="$git" hash-object --no-filters --stdin-paths) &&
         [ "$laid" = "$(git -C "$repo" ls-tree -r "$commit" | awk '{ print $3 }')" ] ||
         { echo "the $build tree holds other bytes than the commit's" >&2; exit 2; }
@@ -130,7 +131,9 @@ for at in 0 1; do
     # Both of the package's units are built from this tree: a unit that cargo kept, as behind a clock
     # that stepped back, would be another tree's.
     program=$(cd "$repo" && CARGO_TARGET_DIR="$target" CARGO_BUILD_BUILD_DIR="$target" \
-        CARGO_TERM_COLOR=never cargo build --locked --manifest-path "$scratch/$build/Cargo.toml" \
+        CARGO_TERM_COLOR=never cargo build --locked \
+        --config profile.dev.package.factory-runtime.opt-level=2 \
+        --manifest-path "$scratch/$build/Cargo.toml" \
         --bin replay_walk --message-format=json-render-diagnostics 2>"$log" {lock}>&- |
         jq -r --arg manifest "$scratch/$build/Cargo.toml" 'select(
                 .reason == "compiler-artifact" and .manifest_path == $manifest) |
