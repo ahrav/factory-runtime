@@ -2156,6 +2156,14 @@ release build of it under `bench/<commit>/` of the cache directory, and keeps th
 the 3 commits compared against last, and an older one while another comparison runs; removing
 `bench/` clears them, and the next comparison lays and builds its own again.
 
+The runtime relies on no value of the server's dynamic configuration key
+`history.shardIOConcurrency`, by which the server writes to a history shard one write at a time at
+its default. The local stack runs the server at that default, since `stack/dynamic.yaml` does not
+set the key, with 4 history shards (`numHistoryShards` in `stack/temporal.yaml`). The count of
+shards is fixed at a cluster's first start; the key is not, and can change on a cluster that holds
+data. What such a cluster kept up with on one host stands, with its runs, in
+[a comment on issue 14](https://github.com/ahrav/factory-runtime/issues/14#issuecomment-8048461864).
+
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release artifacts hold 0

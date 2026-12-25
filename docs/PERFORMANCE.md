@@ -309,6 +309,14 @@ The baseline's procedure for the stack's limit: the reference rate, then 4 updat
 and each doubling, one run a rung (`--rate R --runs 1`), up to the first rung where verified
 completions a second fall under 0.9 of the rate or the queue delay's p95 passes one second.
 
+A baseline runs on the stack's settings as the tree has them, `stack/temporal.yaml` and
+`stack/dynamic.yaml`: 4 history shards, and the server's default of one write to a shard at a time,
+since the stack does not set `history.shardIOConcurrency`, so that every baseline stays
+comparable. The limit that the ladder finds is the stack's and not that of the runtime's code: the
+stack is held at its last rung by how many commits one sync of the database's log carries, and the
+runtime's own syncs hold no rung, as a reading by measurement states with its runs and figures in
+[a comment on issue 14](https://github.com/ahrav/factory-runtime/issues/14#issuecomment-8048461864).
+
 ## The records
 
 - The first baseline is the report in the body of the pull request that landed the harness, at
