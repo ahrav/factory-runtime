@@ -391,17 +391,23 @@ parameters, the example's digest, the counts and each figure by name. Arms are c
 the identifier, the scenario, its parameters and the count of started updates are equal: two
 revisions whose schedules round otherwise can start another count at one rate.
 
+`--example` names one directory and both arms run it, so with it the command compares two revisions
+on one example and never two examples, as long as that directory stands unchanged. Two examples are
+compared only as a change of the tree's own `examples/dashboard-update` between the two revisions,
+and `--examples-differ`, which takes no value, is the word for that case. The head's tree must pass
+its checks with that change first, since the plain checks of `./check.sh` stand ahead of every run,
+and cases of theirs run the shipped example's scripts and hold what they write and how they end.
+
 Arms whose examples' digests differ are refused at the first line that shows it, behind the refusal
-of another workload and ahead of any figure, at status 1. With no `--example` the two trees' shipped
-examples differ, and the command prints both digests, as the head's and the base's. With `--example`
-both arms were handed one directory, which changed under the command: the refusal names the directory
-and two runs by their numbers, each with the digest it read, and says to leave the directory as it
-is while the command runs. `--examples-differ`, which takes no value, is the word for two trees whose
-shipped examples differ and for arms that the caller knows to differ: with it the command compares
-them, and the report says that the arms ran two examples, with both digests. The word waives the
-equality of the two arms' digests and nothing else, changes nothing where they are equal, and is
-handed to no arm's run. A cached tree stands as its commit's also where a file's mode differs, so
-one whose script lost its execute bit reads another digest, and the refusal names both.
+of another workload and ahead of any figure, at status 1. With no `--example` the command prints
+both digests, as the head's and the base's. With `--example` the one directory changed under the
+command: the refusal names the directory and two runs by their numbers, each with the digest it
+read, and says to leave the directory as it is while the command runs. With `--examples-differ` the
+command compares the arms, and the report says that they ran two examples, with both digests. The
+word waives the equality of the two arms' digests and nothing else, so under `--example` it lets a
+directory that changed between the arms pass as well; it changes nothing where the digests are
+equal, and is handed to no arm's run. A cached tree stands as its commit's also where a file's mode
+differs, so one whose script lost its execute bit reads another digest, and the refusal names both.
 
 A comparison judges the two delays by their medians and their p95, the CPU time for each
 verified completion, with the worker's two parts of it, and over the idle window, the peak memory
