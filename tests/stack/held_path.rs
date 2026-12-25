@@ -19,10 +19,10 @@ fn own(name: &str) -> String {
 
 /// Writes the request of `id` beside the case's own, on the same result path, and returns the
 /// path of its file.
-fn beside(case: &Case, id: &str) -> String {
+fn beside(case: &Case, id: &str, (duty, deadline): (u64, u64)) -> String {
     let file = case
         .dir
-        .write(&format!("request-{id}.json"), &request(id, 20, 60));
+        .write(&format!("request-{id}.json"), &request(id, duty, deadline));
     file.to_str().expect("a UTF-8 path").to_owned()
 }
 
@@ -82,7 +82,7 @@ async fn left_nothing(case: &Case, id: &str) {
 async fn a_second_request_on_an_open_updates_path_starts_nothing_and_names_the_holder() {
     let (first, second) = (&*own("first-holder"), &*own("second-comer"));
     let case = Case::new(Some(&request(first, 20, 60)), None).await;
-    let file = beside(&case, second);
+    let file = beside(&case, second, (20, 60));
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -156,7 +156,7 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
     let applier = laid_first(COUNTING_APPLIER.trim_start_matches("#!/bin/sh\n"));
     let mut case = Case::without_worker(Some(&request(north, 15, 20)), Some(&applier)).await;
     case.dir.write("applications.log", "");
-    let file = beside(&case, south);
+    let file = beside(&case, south, (15, 20));
     let (_, deadline) = case.deadlines();
     let (mut first, started, _) = case.request();
     let mut second = case.start("request-south", &["request", &file]);
@@ -281,7 +281,7 @@ async fn an_update_that_another_requests_hold_excludes_installs_its_version_at_t
 async fn a_hold_that_an_ended_update_left_is_named_until_it_is_removed() {
     let (first, second) = (&*own("ended-holder"), &*own("after-the-end"));
     let case = Case::new(Some(&request(first, 20, 60)), None).await;
-    let file = beside(&case, second);
+    let file = beside(&case, second, (20, 60));
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
