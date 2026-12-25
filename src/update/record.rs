@@ -761,8 +761,8 @@ pub struct Record {
     ends: Vec<(Stage, SystemTime)>,
     /// The end of each laying and the failed resolution, in the order of those ends: a laying
     /// that laid its file or ended with none, and a resolution that found no holder. A laying
-    /// whose end reaches the record behind the task that stopped naming it is left to run as an
-    /// action the record no longer names, and stands in no entry.
+    /// whose end reaches the record behind the task that stopped naming it, which the workflow
+    /// cancels, stands in no entry.
     instructions: Vec<Instruction>,
     /// Each answer that counted and the last [`KEPT`] refused ones of each group, in the order of
     /// their reading.

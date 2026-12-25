@@ -327,7 +327,7 @@ async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_
     let mut dirs = std::env::split_paths(&path);
     let sh = dirs.find_map(|dir| Some(dir.join("sh")).filter(|sh| sh.is_file()));
     let until = Instant::now() + Duration::from_secs(20);
-    case.start_held("/^faccessat", &sh.expect("sh on the PATH"), "30s");
+    case.start_held("/^faccessat", Some(&sh.expect("sh on the PATH")), "30s");
     let _request = case.request();
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
@@ -368,7 +368,7 @@ const STOPPED: Duration = Duration::from_secs(120);
 async fn a_worker_whose_last_line_is_written_late_ends_behind_it() {
     let mut case = Case::without_worker(Some(&request("late-line", 60, 120)), None).await;
     let until = Instant::now() + STOPPED;
-    case.start_held_at("write", &case.path("worker.log"), "500ms", 3);
+    case.start_held_at("write", Some(&case.path("worker.log")), "500ms", 3);
     while of_worker(case.log("worker")) != serves(&case) {
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;

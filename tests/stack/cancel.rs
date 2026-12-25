@@ -1,7 +1,9 @@
 //! A cancel request on the stack (issue 185): a client of the server asks the engine to cancel an
 //! update, which the runtime takes as the request's deadline. Each case ends with one result
-//! file, a completed workflow and no activity cancelled; the results come from the request's
-//! deadline as D5, D6 and E2 have it, and the activities from the workflow's history.
+//! file, a completed workflow and no activity cancelled, since each waits for the end of the
+//! laying it starts ahead of what follows; the results come from the request's
+//! deadline as D5, D6 and E2 have it, and the activities from the workflow's history. The cancel of
+//! a laying that is open at the request stands in `tests/cancelled_laying.rs`.
 
 use super::checkpoint::SLOW_INSTALL;
 use super::*;
@@ -97,6 +99,7 @@ async fn a_cancel_request_over_an_open_assignment_ends_with_a_failed_result() {
     let (request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
+    driver::at_rest(&case, id, until).await;
     case.cancel(id).await;
     let run = named(&["assign", "reply"]);
     let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
@@ -119,6 +122,7 @@ async fn a_cancel_request_over_an_open_application_closes_and_states_the_effect(
     let (request, started, _) = case.request();
     let until = started + deadline;
     case.instruction(id, "ada", until).await;
+    driver::at_rest(&case, id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applying", until).await;
     case.cancel(id).await;
@@ -243,6 +247,7 @@ async fn a_cancel_request_ahead_of_an_answer_over_the_requests_deadline_leaves_t
     // `request` waits 12 seconds behind the deadline.
     let until = started + deadline + Duration::from_secs(12);
     case.instruction(id, "ada", until).await;
+    driver::at_rest(&case, id, until).await;
     assert!(case.answer(id, "ada", until).await.success());
     case.wait_for("applying", until).await;
     drop(case.worker.take());

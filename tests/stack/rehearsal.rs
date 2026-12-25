@@ -124,9 +124,12 @@ async fn run(id: &str, first: &Path, second: &Path) {
     let mut request = start(first, "request", &["request", file]);
     let until = started + deadline;
 
-    // 2. Its `answer` to the owner's instruction, under version 1.
+    // 2. Its `answer` to the owner's instruction, under version 1, behind the task that took the
+    // end of its laying: an answer over an open laying commands a cancel that a build ahead of
+    // issue 260 does not give.
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
+    bounded(id, 2, until, driver::at_rest(&case, id, until)).await;
     let args = ["answer", "--request", id, "--as", "ada", "--authority", "1"];
     let status = start(first, "answer-ada", &args).wait(until).await;
     assert!(
@@ -386,6 +389,7 @@ async fn closed(id: &str, earlier: &Path, head: &Path) {
     let mut request = start(earlier, "request", &["request", "request.json"]);
     let laid = format!("assignments/ada/{id}.md");
     case.wait_for(&laid, until).await;
+    bounded(id, 12, until, driver::at_rest(&case, id, until)).await;
     answer(&case, earlier, id, "ada", until).await;
     request.wait(until).await;
     let first = recorded(&case, earlier, id, "earlier.json", until).await;
