@@ -1260,8 +1260,10 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
         said.contains("camp holds release 1") && !said.contains("changed"),
         "{said}"
     );
-    // The next release lays the file anew, and the laid file has the mode as shipped.
+    // The next release lays the file anew. The laid file has the mode of the one that stood, and not
+    // that of the shipped one, which its owner can start as well.
     fs::write(tree.join("LEAD.md"), "read two\n").unwrap();
+    fs::set_permissions(tree.join("LEAD.md"), Permissions::from_mode(0o754)).unwrap();
     ship();
     let said = pass();
     assert!(said.contains("camp holds release 2"), "{said}");
