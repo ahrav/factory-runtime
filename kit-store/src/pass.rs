@@ -227,6 +227,7 @@ fn furnish(
     if join.tree.is_none() {
         return Ok(());
     }
+    lay::sweep(top, join)?;
     let held = lay::record(top, join)?.unwrap_or_default();
     let (Some(generation), Some(digest)) = (seen.exercised, &seen.exercised_digest) else {
         return Ok(());
@@ -999,7 +1000,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let own = own.collect();
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
-        let most = if join.links.is_empty() {
+        // The same holds for a join that was left with links and stands again without them, for the
+        // configured time behind that leave.
+        let most = if join.links.is_empty() && !crate::host::linked(&store, keep.after) {
             keep.most
         } else {
             usize::MAX
@@ -1048,7 +1051,7 @@ pub fn pass(top: &Top) -> Res<()> {
     // A part missing from `parts` keeps its `sent`, `judged`, `before`, and `trials` entries while its laid file exists.
     let stands = |part: &String| {
         let names = part.split_once('/');
-        names.is_some_and(|(campaign, kit)| top.laid(campaign, kit).exists())
+        names.is_some_and(|(campaign, kit)| files::stands(&top.laid(campaign, kit)))
     };
     state.held.retain(|part, _| parts.contains(part));
     state.sent.retain(|part, _| stands(part));

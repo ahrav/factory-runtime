@@ -35,7 +35,8 @@ pub struct Config {
     pub keep_hours: u64,
     pub keep: usize,
     /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
-    /// ahead of its time.
+    /// ahead of its time. It binds no join with links, and none that was left with links, for `keep_hours`
+    /// behind that leave: the store sees no job that a link started.
     #[serde(default = "most")]
     pub most: usize,
     /// False in a made store that changes nothing of the login.
@@ -570,9 +571,13 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         let stamp = rfc3339(SystemTime::now());
         dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
     });
-    let said = attach::give_back(top, &config, &laid, kept.as_deref())?;
+    let mut said = attach::give_back(top, &config, &laid, kept.as_deref())?;
     if let Some(join) = &laid.join {
-        crate::lay::forget(top, join)?;
+        let left = crate::lay::forget(top, join)?;
+        said.extend(
+            left.iter()
+                .map(|name| format!("{name} stays: its directory is closed")),
+        );
     }
     let subscription = top.subscription(campaign, kit);
     for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {
@@ -597,6 +602,18 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
 /// no trace of the release, so the trees stay for the configured time.
 const LINKED: &str = "linked";
 
+/// Whether the mark stands in STORE and is younger than AFTER. A join that stands again without the links
+/// does not take it away: a job that a link started may still read a tree there. Only an absent mark says
+/// that no link stood, so one that does not read keeps the trees.
+pub fn linked(store: &Path, after: Duration) -> bool {
+    let mark = store.join(LINKED);
+    let seen = mark.symlink_metadata().ok().filter(fs::Metadata::is_file);
+    match seen.and_then(|seen| seen.modified().ok()) {
+        Some(at) => at.elapsed().unwrap_or_default() < after,
+        None => files::stands(&mark),
+    }
+}
+
 /// What a store without a join keeps beyond the trees in use.
 const NOTHING: Keep = Keep {
     after: Duration::ZERO,
@@ -620,7 +637,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
         }
     }
     files::directory(&store.join("subscriptions"))?;
-    let keep = if store.join(LINKED).exists() {
+    let keep = if files::stands(&store.join(LINKED)) {
         // None stays beyond its time, since no later release follows. None goes ahead of it, since a
         // job that a link started may still read there.
         Keep {
@@ -648,7 +665,7 @@ pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
         let Some((campaign, kit)) = name.split_once('.') else {
             continue;
         };
-        if !top.laid(campaign, kit).exists() {
+        if !files::stands(&top.laid(campaign, kit)) {
             kept.extend(retire(top, campaign, kit, linked)?);
         }
     }

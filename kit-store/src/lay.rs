@@ -5,7 +5,8 @@
 //!
 //! A directory that holds no file at any depth is no state. It gives way to a release's file of its name,
 //! whether an earlier release left it or the campaign made it. It stands aside under another name until the
-//! release stands, so a lay that goes back brings the same directory back by one rename.
+//! release stands. A lay that goes back renames it back where its name is free or an empty directory has it.
+//! A file, a link or a directory with an entry in that name stays, and the one that stood aside is removed.
 //!
 //! The campaign's jobs go on during a lay and can put a link in the place of a file or a directory. The lay
 //! and its way back follow none: such a link is an entry of the campaign and stays.
@@ -167,6 +168,7 @@ struct Places {
     record: PathBuf,
     journal: PathBuf,
     back: PathBuf,
+    left: PathBuf,
 }
 
 fn places(top: &Top, join: &Join) -> Places {
@@ -178,6 +180,7 @@ fn places(top: &Top, join: &Join) -> Places {
         record: with(".json"),
         journal: with(".journal"),
         back: with(".back"),
+        left: with(".left"),
     }
 }
 
@@ -438,8 +441,10 @@ fn staged(path: &str, digest: &str) -> String {
 
 // The name of the directory that gives way to the file at PATH.
 fn aside(path: &str, digest: &str) -> String {
-    staged(path, digest) + "-was"
+    staged(path, digest) + ASIDE
 }
+
+const ASIDE: &str = "-was";
 
 // The new file keeps the mode of the one it replaces, but for the bits that make it a program.
 fn stage(
@@ -490,6 +495,62 @@ fn settle(dir: &Path, steps: &[Step]) -> Res<()> {
     Ok(())
 }
 
+/// Each path that a lay changed with a name beside it that a closed directory kept back.
+type Left = BTreeSet<(String, String)>;
+
+/// Removes NAME, which a lay made beside a file: a copy, or a directory that gave way. Such a directory with a file in
+/// it is the campaign's and stays. One that cannot be looked into is an error, since nothing says whose it is.
+fn discard(spot: &Spot, name: &str) -> Result<(), Errno> {
+    let removed = match name.ends_with(ASIDE) {
+        true => clear(&spot.held, name),
+        false => spot.remove(name),
+    };
+    let gone = || matches!(spot.kind(name), Err(Errno::NOENT | Errno::NAMETOOLONG));
+    match removed {
+        // An entry of the other type has the name, or a file lies in the directory.
+        Err(Errno::ISDIR | Errno::NOTDIR) => Ok(()),
+        Err(_) if gone() => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Tries again each name that a lay left.
+pub fn sweep(top: &Top, join: &Join) -> Res<()> {
+    let places = places(top, join);
+    let left = files::optional::<Left>(&places.left)?;
+    let (Some(dir), Some(left)) = (&join.tree, left) else {
+        return Ok(());
+    };
+    let stays = |(path, name): &&(String, String)| match Spot::of(dir, path, false) {
+        Err(Errno::NOENT | Errno::NOTDIR) => !dir.is_dir(),
+        spot => spot.and_then(|spot| discard(&spot, name)).is_err(),
+    };
+    let still: Left = left.iter().filter(stays).cloned().collect();
+    if still.is_empty() {
+        return files::remove(&places.left);
+    }
+    match still == left {
+        true => Ok(()),
+        false => files::save(&places.left, &still),
+    }
+}
+
+fn keep(places: &Places, new: Left) -> Res<()> {
+    if new.is_empty() {
+        return Ok(());
+    }
+    let mut all: Left = files::optional(&places.left)?.unwrap_or_default();
+    all.extend(new);
+    files::save(&places.left, &all)
+}
+
+fn left(places: &Places) -> Res<Vec<String>> {
+    let left: Left = files::optional(&places.left)?.unwrap_or_default();
+    let beside = |(path, name): &(String, String)| Path::new(path).with_file_name(name);
+    let shown = left.iter().map(beside);
+    Ok(shown.map(|path| path.display().to_string()).collect())
+}
+
 fn undo(dir: &Path, places: &Places) -> Res<()> {
     let Some(journal) = files::optional::<Journal>(&places.journal)? else {
         return Ok(());
@@ -498,9 +559,9 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     if held.digest == journal.digest {
         return finish(dir, places, &journal);
     }
-    let mut stuck = Vec::new();
+    let (mut stuck, mut left) = (Vec::new(), Left::new());
     for step in journal.steps.iter().rev() {
-        if let Err(why) = take_back(dir, places, step, &journal.digest) {
+        if let Err(why) = take_back(dir, places, step, &journal.digest, &mut left) {
             stuck.push(why);
         }
     }
@@ -509,12 +570,13 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     }
     // The way back stays until what it restored is on disk.
     settle(dir, &journal.steps)?;
+    keep(places, left)?;
     files::remove(&places.journal)?;
     files::remove(&places.back)
 }
 
 /// Takes one step of a lay back. A way back that was cut off does it again and goes on from what stands.
-fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> {
+fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str, left: &mut Left) -> Res<()> {
     let path = &step.path;
     let spot = match Spot::of(dir, path, step.from.is_some()) {
         // The new file went with its directory, or a link has that directory's place.
@@ -522,7 +584,9 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
         spot => spot.at(path)?,
     };
     let (staged, aside) = (staged(path, digest), aside(path, digest));
-    let _ = spot.remove(&staged);
+    if discard(&spot, &staged).is_err() {
+        left.insert((path.clone(), staged.clone()));
+    }
     let now = spot.seen(step.known());
     let Some(Entry(_, program)) = &step.from else {
         if now.is_some() && now == step.to {
@@ -532,7 +596,9 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
             match spot.rename(&aside, spot.name) {
                 // What has arrived in its place is the campaign's and stays.
                 Err(Errno::NOTDIR | Errno::NOTEMPTY | Errno::EXIST) => {
-                    let _ = clear(&spot.held, &aside);
+                    if discard(&spot, &aside).is_err() {
+                        left.insert((path.clone(), aside));
+                    }
                 }
                 done => done.at(path)?,
             }
@@ -583,11 +649,17 @@ fn refill(dir: &Path, cleared: &[(String, u32)]) -> Result<(), Errno> {
 
 /// Ends a lay whose record stands. The directories that gave way go, and then the way back.
 fn finish(dir: &Path, places: &Places, journal: &Journal) -> Res<()> {
+    let mut left = Left::new();
     for step in journal.steps.iter().filter(|step| step.vacant) {
         let aside = aside(&step.path, &journal.digest);
-        // A file that has arrived in one since the lay's last look stays there.
-        let _ = Spot::of(dir, &step.path, false).and_then(|spot| clear(&spot.held, &aside));
+        match Spot::of(dir, &step.path, false).and_then(|spot| discard(&spot, &aside)) {
+            Ok(()) | Err(Errno::NOENT | Errno::NOTDIR) => {}
+            Err(_) => {
+                left.insert((step.path.clone(), aside));
+            }
+        }
     }
+    keep(places, left)?;
     files::remove(&places.journal)?;
     files::remove(&places.back)
 }
@@ -1243,13 +1315,18 @@ pub fn gone(top: &Top, join: &Join) -> Res<Vec<String>> {
     Ok(gone.map(|(path, _)| path).collect())
 }
 
-/// Forgets the lay. The files stay as they are and are the campaign's own from then on.
-pub fn forget(top: &Top, join: &Join) -> Res<()> {
+/// Forgets the lay. The files stay as they are and are the campaign's own from then on. The answer names what a closed
+/// directory kept back.
+pub fn forget(top: &Top, join: &Join) -> Res<Vec<String>> {
     let places = places(top, join);
     if let Some(dir) = &join.tree {
         undo(dir, &places)?;
+        sweep(top, join)?;
     }
-    files::remove(&places.record)
+    let left = left(&places)?;
+    files::remove(&places.left)?;
+    files::remove(&places.record)?;
+    Ok(left)
 }
 
 /// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.
@@ -1257,10 +1334,12 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     join.tree.as_ref()?;
     let held = record(top, join).ok()?.unwrap_or_default();
     let changed: Vec<_> = held.changed.keys().collect();
+    // Null says that the list does not read.
+    let left = left(&places(top, join)).ok();
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "digest": held.digest, "changed": changed,
-        "refusal": held.refusal}),
+        "refusal": held.refusal, "left": left}),
     )
 }
 
@@ -1298,6 +1377,14 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             refusal.since,
             refusal.why.replace('\n', " | ")
         );
+    }
+    match left(&places(top, join)) {
+        Ok(left) if left.is_empty() => {}
+        Ok(left) => {
+            let left = list(&left);
+            said += &format!(". A closed directory keeps what a lay could not remove: {left}");
+        }
+        Err(why) => said += &format!(". What a lay left does not read: {why}"),
     }
     Some(said)
 }
