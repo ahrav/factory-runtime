@@ -5,11 +5,12 @@
 
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Staged, ALL};
+use crate::pass::QUIET;
 use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::{self, bundle};
-use factory_runtime::update::{check_id, rfc3339};
+use factory_runtime::update::{check_id, parse_rfc3339, rfc3339};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -681,6 +682,42 @@ impl Channel {
     pub fn report(&self, host: &str, file: &Path) -> Res<()> {
         self.put(file, &format!("hosts/{host}.json"), When::Always)
             .map(|_| ())
+    }
+
+    /// Puts a mark in the place of the last report of HOST. None says that no report of it stands here.
+    pub fn forget(&self, key: &Path, host: &str, why: &str, scratch: &Path) -> Res<Option<String>> {
+        self.pair(key)?;
+        let name = format!("{host}.json");
+        if !self.names("hosts", "")?.contains(&name) {
+            return Ok(None);
+        }
+        let (object, file) = (format!("hosts/{name}"), scratch.join("forget.json"));
+        let Some(version) = self.get(&object, &file, MAX_REPORT)? else {
+            return Ok(None);
+        };
+        let last: serde_json::Value = files::read(&file).unwrap_or_default();
+        if let Some(at) = last["removed"].as_str() {
+            return Ok(Some(format!("{host} is gone since {at}")));
+        }
+        let recent = |at: &&str| {
+            // A host whose clock is ahead writes a time that is still to come.
+            let apart = |at: SystemTime| at.elapsed().unwrap_or_else(|ahead| ahead.duration());
+            parse_rfc3339(at).is_some_and(|at| apart(at) < QUIET)
+        };
+        if let Some(at) = last["at"].as_str().filter(recent) {
+            return Err(format!(
+                "{host} still reports, last at {at}. `remove` its store there, or call again once no report came for \
+                 {} minutes",
+                QUIET.as_secs() / 60
+            ));
+        }
+        let now = rfc3339(SystemTime::now());
+        let mark = serde_json::json!({"host": host, "at": now, "removed": now, "forgotten": why});
+        files::save(&file, &mark)?;
+        match self.put(&file, &object, When::Still(version))? {
+            true => Ok(Some(format!("{host} is forgotten"))),
+            false => Err(format!("{host} has reported meanwhile")),
+        }
     }
 
     pub fn names(&self, place: &str, after: &str) -> Res<Vec<String>> {

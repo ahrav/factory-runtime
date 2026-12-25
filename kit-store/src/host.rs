@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -882,7 +882,9 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     }
     // No pass follows, so the host's last report says that. A channel that does not answer keeps no store.
     if let Err(why) = part(top, &config) {
-        said.push(format!("its report stays in the channel: {why}"));
+        said.push(format!(
+            "its report stays in the channel, where `forget` takes it out: {why}"
+        ));
     }
     let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {

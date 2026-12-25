@@ -54,6 +54,7 @@ At the publisher:
                                                  --stolen vouches for nothing, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json                   what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
+  kit-store forget CHANNEL.json KEY HOST WHY     count a host no more that reports no more; its next report undoes it
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
 Each of these takes several channels as one word, with a comma between their files.
 The words --top DIR and --host NAME ahead of a command set another store and this host's name. The
@@ -234,7 +235,10 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         let text = |name: &str| report[name].as_str().unwrap_or("none").to_owned();
         if report["removed"].is_string() {
             let (host, at) = (text("host"), text("removed"));
-            say(&shown(&format!("{host}: its store was removed at {at}")));
+            say(&shown(&match report["forgotten"].as_str() {
+                Some(why) => format!("{host}: the publisher forgot it at {at}: {why}"),
+                None => format!("{host}: its store was removed at {at}"),
+            }));
             continue;
         }
         let program = text("program").chars().take(12).collect::<String>();
@@ -392,6 +396,12 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let channels = channels(files)?;
             each(within(|scratch| {
                 head::stop(&channels, Path::new(key), kit, why, scratch)
+            })?)?;
+        }
+        ["forget", files, key, host, why] => {
+            let channels = channels(files)?;
+            each(within(|scratch| {
+                head::forget(&channels, Path::new(key), host, why, scratch)
             })?)?;
         }
         ["serial", file] => {

@@ -23,7 +23,12 @@ file or one of its scripts changed, what the earlier form refused is tried again
 under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
-the channel then says that its store was removed, and no stage waits for it.
+the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
+as it was, so call `remove` there with a later program.
+
+A host that is gone without a `remove` still counts for the publisher. `kit-store forget CHANNEL.json KEY HOST WHY` puts a
+mark with the reason in the place of its report. It refuses a host whose last report is younger than 20 minutes. The next
+report of a host that comes back takes the place of the mark, and the host counts again.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
