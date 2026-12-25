@@ -52,6 +52,14 @@ pub struct Release {
     pub checks: BTreeSet<String>,
 }
 
+impl Release {
+    pub fn same_shipment(&self, other: &Release) -> bool {
+        self.digest == other.digest
+            && self.contract == other.contract
+            && self.checks == other.checks
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Parcel {
     pub release: Release,
