@@ -52,6 +52,8 @@
 //! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
 //! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
 //! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
+//! The cases of `stack/hung.rs` hold 100 commands past the 60 seconds of an attempt's limit, and
+//! their file names their made delays and bounds.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -99,6 +101,8 @@ mod failed_room;
 mod healed_link;
 #[path = "stack/held_path.rs"]
 mod held_path;
+#[path = "stack/hung.rs"]
+mod hung;
 #[path = "stack/interval.rs"]
 mod interval;
 #[path = "stack/joined_tasks.rs"]
