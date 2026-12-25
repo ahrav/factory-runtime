@@ -27,8 +27,9 @@ the channel then says that its store was removed, and no stage waits for it. The
 as it was, so call `remove` there with a later program.
 
 A host that is gone without a `remove` still counts for the publisher. `kit-store forget CHANNEL.json KEY HOST WHY` puts a
-mark with the reason in the place of its report. It refuses a host whose last report is younger than 20 minutes. The next
-report of a host that comes back takes the place of the mark, and the host counts again.
+mark with the reason in the place of its report. It refuses a host whose last report is younger than 20 minutes, and one
+whose next report arrives during the call. The next report of a host that comes back takes the place of the mark, and the
+host counts again.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven

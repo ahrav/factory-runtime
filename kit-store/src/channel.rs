@@ -252,9 +252,10 @@ impl Channel {
                 }
                 Err(e) => return Err(format!("{}: {e}", from.display())),
             };
+            let version = files::version(&file.metadata().at(from.display())?);
             let mut out = File::create(to).at(to.display())?;
             std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
-            return Ok(Some(String::new()));
+            return Ok(Some(version));
         };
         let key = format!("{prefix}/{name}");
         let range = format!("bytes=0-{limit}");
@@ -286,11 +287,15 @@ impl Channel {
             let to = Path::new(&self.source).join(name);
             fs::metadata(&self.source).at(&self.source)?;
             files::directory(to.parent().unwrap_or(Path::new("/")))?;
-            // The call itself writes a directory, under the publisher's lock, so no version is asked.
+            // The publisher's lock keeps every other writer off its own files, so no version is asked there. A host
+            // writes its report at any time.
             if matches!(when, When::Absent) && to.symlink_metadata().is_ok() {
                 return Ok(false);
             }
             let bytes = fs::read(from).at(from.display())?;
+            if let (When::Still(seen), true) = (&when, name.starts_with("hosts/")) {
+                return files::swap(&to, seen, &bytes);
+            }
             return files::write(&to, &bytes, 0o600).map(|()| true);
         };
         let key = format!("{prefix}/{name}");

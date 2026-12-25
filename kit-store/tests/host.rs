@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -5475,6 +5475,9 @@ fn a_publisher_forgets_a_host_that_reports_no_more_until_it_reports_again() {
     let out = fleet.host.command().args(words).output().unwrap();
     assert!(text(&out.stderr).contains("it is not the key"), "{out:?}");
     assert!(fleet.publish("forget", &word).contains("h5 is forgotten"));
+    let names = fs::read_dir(place.parent().unwrap()).unwrap();
+    let hidden = |entry: &fs::DirEntry| entry.file_name().to_string_lossy().starts_with('.');
+    assert_eq!(names.map(Result::unwrap).filter(hidden).count(), 0);
     assert!(fleet.publish("forget", &word).contains("h5 is gone since "));
     let said = fleet.says();
     assert!(said.contains("h5: the publisher forgot it at "), "{said}");
@@ -5521,6 +5524,47 @@ fn a_report_that_arrives_while_its_host_is_forgotten_stays() {
     let out = forget("none");
     assert!(out.status.success(), "{out:?}");
     assert_eq!(json_at(&report)["forgotten"], "gone");
+}
+
+/// The report that the publisher reads is a pipe, so its call stands between the read and the write until the test has
+/// laid the next report.
+#[test]
+fn a_report_that_arrives_in_a_directory_while_its_host_is_forgotten_stays() {
+    let host = Host::bare();
+    let hosts = host.dir.join("channel/hosts");
+    fs::create_dir_all(&hosts).unwrap();
+    let (report, next) = (hosts.join("h.json"), host.dir.join("next"));
+    let pipe = Command::new("mkfifo").arg(&report).status().unwrap();
+    assert!(pipe.success());
+    fs::write(&next, json!({"host": "h", "at": ago(0)}).to_string()).unwrap();
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let mut call = host.command();
+    call.args(["forget", &channel, &key, "h", "gone"]);
+    let call = call.stderr(Stdio::piped()).spawn().unwrap();
+    // The pipe opens for writing once the call reads it.
+    let flags = rustix::fs::OFlags::NONBLOCK.bits() as i32;
+    let mut stale = None;
+    for _ in 0..2000 {
+        let opened = fs::File::options()
+            .write(true)
+            .custom_flags(flags)
+            .open(&report);
+        stale = opened.ok();
+        if stale.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let old = json!({"host": "h", "at": ago(30)}).to_string();
+    let mut stale = stale.expect("the call reads the report");
+    stale.write_all(old.as_bytes()).unwrap();
+    fs::rename(&next, &report).unwrap();
+    drop(stale);
+    let out = call.wait_with_output().unwrap();
+    let said = text(&out.stderr);
+    assert!(said.contains("h has reported meanwhile"), "{out:?}");
+    assert!(json_at(&report)["forgotten"].is_null());
+    assert_eq!(fs::read_dir(&hosts).unwrap().count(), 1);
 }
 
 /// The wrapper runs `body` first. If `body` returns, the wrapper executes the original program with the caller's arguments.

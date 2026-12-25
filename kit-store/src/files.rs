@@ -1,8 +1,9 @@
 //! Files of the store's directory: replaced whole, and synced ahead of the rename.
 
-use std::fs::{self, DirBuilder, File};
+use rustix::fs::{renameat_with, RenameFlags, CWD};
+use std::fs::{self, DirBuilder, File, Metadata};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub type Res<T> = Result<T, String>;
@@ -62,6 +63,30 @@ pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Res<()> {
         let _ = fs::remove_file(&new);
     }
     written.at(path.display())
+}
+
+/// Names one written file. Each write of this module makes a new one.
+pub fn version(seen: &Metadata) -> String {
+    format!("{}.{}.{}", seen.ino(), seen.mtime(), seen.mtime_nsec())
+}
+
+/// Puts BYTES in the place of the file PATH where that is still the version SEEN. The answer is false where it is not, and
+/// the later file then stands there again. The two files change places in one step, so another writer's file that arrives
+/// behind the caller's read is found here and not lost.
+pub fn swap(path: &Path, seen: &str, bytes: &[u8]) -> Res<bool> {
+    let other = beside(path).with_extension("swap");
+    write(&other, bytes, 0o600)?;
+    if let Err(error) = renameat_with(CWD, &other, CWD, path, RenameFlags::EXCHANGE) {
+        let _ = fs::remove_file(&other);
+        return Err(error).at(path.display());
+    }
+    let same = (other.symlink_metadata()).is_ok_and(|stood| version(&stood) == seen);
+    let done = match same {
+        true => fs::remove_file(&other),
+        false => fs::rename(&other, path),
+    };
+    let synced = done.and_then(|()| File::open(directory_of(path))?.sync_all());
+    synced.at(path.display()).map(|()| same)
 }
 
 /// Points LINK at TO in one step: a reader sees the earlier target or this one.
