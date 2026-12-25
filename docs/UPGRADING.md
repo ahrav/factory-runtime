@@ -386,8 +386,9 @@ contract.
 ## From v0.1.0 to v0.2.0 and back
 
 `v0.2.0` stands behind every merge that this document and [REPLAY-BREAKS.md](REPLAY-BREAKS.md) name,
-save each that this document places behind the tag `v0.2.0`,
-so "a later build" and "this build" read as `v0.2.0` here. No update crosses between the two
+so "a later build" and "this build" read as `v0.2.0` here. Behind `v0.2.0` these changes landed, which
+this document or REPLAY-BREAKS.md names and which `v0.2.0` does not hold: issue 297, the worker's new
+lines. No update crosses between the two
 releases, in either direction. A worker of `v0.2.0` takes no update that `v0.1.0` started, and a
 worker of `v0.1.0` none that `v0.2.0` started, since the two poll different queues. An update that
 is left open across the move waits past its deadlines until a worker of its own release runs again.
