@@ -601,8 +601,8 @@ name, is tried until its holder's deadline and no further. A reply's system erro
 not cure keeps the update open until it is ended from outside. While a result waits for its
 disk the duty is outside a safe pause. An update that v0.1.0 resolved from a holders file to a
 name of over 200 bytes does not replay on this build ("The order of a move" in
-[docs/UPGRADING.md](docs/UPGRADING.md) says what "v0.1.0", "this build" and "a later build" name,
-and that no command prints these names): the record holds a resolved pair to the
+[docs/UPGRADING.md](docs/UPGRADING.md) says what "v0.1.0", "this build" and "a later build"
+name): the record holds a resolved pair to the
 holders' rules, and fails the assignment where v0.1.0 laid an instruction or installed the
 successor's version, so a worker of v0.1.0
 carries that update on; this build's
