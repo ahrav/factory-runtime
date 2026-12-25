@@ -3474,6 +3474,14 @@ fn reported(head: &Path, args: &[&str]) -> Result<String, String> {
     program::reported(head, &[None, None], &options)
 }
 
+/// The digest of the tree's own example, read from a copy made as a run makes it.
+fn trees_digest() -> String {
+    let copy = TempDir::new();
+    let copy = copy.path().join("example");
+    drive::copy_for_run(&common::example(""), &copy).expect("a run's copy");
+    drive::example_digest(&copy).expect("a digest")
+}
+
 /// The words of the report's row of the figure `name`.
 fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
     let row = report.lines().find(|line| line.starts_with(name));
@@ -3481,9 +3489,12 @@ fn row<'a>(report: &'a str, name: &str) -> Vec<&'a str> {
 }
 
 /// A report gives each count and figure with its least, median and greatest over its runs, of
-/// 30, 10 and 20 ms the row `10 / 20 / 30`, states its runs' digest of the example, and hands each
-/// run its scenario and the caller's values. Of the tree it names a commit and of the host its architecture, cores and memory:
-/// rejects a report that holds a path, as the tree's or a program's, or a host's name.
+/// 30, 10 and 20 ms the row `10 / 20 / 30`, states its runs' digest of the example, here a
+/// caller's, beside the tree's own, and hands each run its scenario and the caller's values. Of the
+/// tree it names a commit and its example's place in it, and of the host its architecture, cores and
+/// memory: rejects a report that holds another path, as the tree's or a program's, or a host's name,
+/// one that says "the tree's" of a caller's directory, and one that names the caller's digest as the
+/// tree's.
 #[test]
 fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     let dir = TempDir::new();
@@ -3506,7 +3517,11 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     );
     let p95 = ["latency_p95_ms", "10", "/", "20", "/", "30"];
     assert_eq!(row(&report, "latency_p95_ms"), p95);
-    let stated = format!("The example's digest is {EXAMPLE}.");
+    let tree = trees_digest();
+    let stated = format!(
+        "The example's digest is {EXAMPLE}, a directory of the caller's; the tree's \
+         examples/dashboard-update reads {tree}."
+    );
     assert_eq!(report.lines().nth(2), Some(stated.as_str()));
     let calls = fs::read_to_string(dir.path().join("calls")).expect("the calls");
     let call = "head run --scenario load --rate 2 --seconds 7 --example copy\n";
@@ -3535,7 +3550,7 @@ fn a_report_gives_each_figure_over_its_runs_and_of_the_host_its_shape_alone() {
     assert_eq!(host, shape);
     let path = report
         .split_whitespace()
-        .find(|word| *word != "/" && word.contains('/'));
+        .find(|word| !["/", "examples/dashboard-update"].contains(word) && word.contains('/'));
     assert_eq!(path, None, "the report holds a path");
 }
 
@@ -3889,11 +3904,17 @@ fn starts(dir: &TempDir) -> Vec<String> {
 /// run behind it, also where that line's figure is out of its form; with `--examples-differ` it
 /// judges the arms, its head says that they ran two examples with both digests, and no arm is
 /// handed the word, which stands ahead of the command's other words and takes none of them as a
-/// value. Over one digest its head states that digest, and the word changes nothing. One
-/// arm whose runs state two digests ends the command at the second, with the word as without it, in
-/// a comparison as in a report of one arm. Rejects a comparison that drops the digests, one that
-/// reads the figures first, one that starts every run ahead of the look, a word that is handed to
-/// an arm's `run`, one that takes a value, and a word that waives an arm's own two digests.
+/// value. Over one digest its head states that digest, and the word changes nothing. One arm whose
+/// runs state two digests ends the command at the second, with the word as without it, in a
+/// comparison as in a report of one arm. With `--example` the head states the tree's digest beside a
+/// caller's one or two, and both refusals say that the directory changed and name the two runs by
+/// their numbers in the command, by hand runs 1 and 2 across the arms, 2 and 3 of the base, 1 and 4
+/// of the head and 1 and 2 of a report's one arm. Rejects a comparison that drops the digests, one
+/// that reads the figures first, one that starts every run ahead of the look, a word that is handed
+/// to an arm's `run`, one that takes a value, a word that waives an arm's own two digests, a head
+/// that says nothing of the tree's example where a caller's arms differ, a refusal that offers the
+/// word over a directory that changed, one that says so where no `--example` was given, and one that
+/// names the arms and not the runs.
 #[test]
 fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
     const OTHER: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
@@ -3915,8 +3936,20 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
         (reported(&head, &args), starts(&dir))
     };
     let word = &["--examples-differ"][..];
+    let example = &["--example", "copy"][..];
+    let tree = trees_digest();
     let start = |arm: &str| format!("{arm} run --scenario load");
     let turns = ["head", "base", "base", "head"].map(start);
+    let handed = turns
+        .each_ref()
+        .map(|start| format!("{start} --example copy"));
+    let changed = |earlier: u32, later: u32| {
+        format!(
+            "the example's directory copy changed under the command: run {earlier} read {EXAMPLE}, \
+             run {later} read {OTHER}; no figure is printed; leave the directory as it is while the \
+             command runs"
+        )
+    };
     for latency in [100, -100] {
         let refused = compared([EXAMPLE; 5], [OTHER; 5], latency, &[]);
         let why = format!(
@@ -3924,21 +3957,36 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
              --examples-differ compares them"
         );
         assert_eq!(refused, (Err(why), turns[..2].to_vec()));
+        let refused = compared([EXAMPLE; 5], [OTHER; 5], latency, example);
+        assert_eq!(refused, (Err(changed(1, 2)), handed[..2].to_vec()));
     }
     let (told, ran) = compared([EXAMPLE; 5], [OTHER; 5], 100, word);
     let told = told.expect("a comparison of two examples");
-    let stated =
-        format!("the arms ran two examples: the head's digest is {EXAMPLE}, the base's {OTHER}.");
-    assert!(told.contains(&stated), "{told}");
+    let stated = |tree: &str| {
+        format!(
+            "\nBy --examples-differ, the arms ran two examples: the head's digest is {EXAMPLE}, the \
+             base's {OTHER}.{tree}\n"
+        )
+    };
+    assert!(told.contains(&stated("")), "{told}");
     assert_eq!(row(&told, "latency_p95_ms").last(), Some(&"slower"));
     assert_eq!(ran.len(), 10);
     for ran in ran {
         assert!(turns.contains(&ran), "an arm was started by {ran}");
     }
+    let both = &[example, word].concat()[..];
+    let (told, _) = compared([EXAMPLE; 5], [OTHER; 5], 100, both);
+    let told = told.expect("a comparison of two examples with --example");
+    let read = format!(" The tree's examples/dashboard-update reads {tree}.");
+    assert!(told.contains(&stated(&read)), "{told}");
     let (one, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, &[]);
     let (with, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, word);
     assert_eq!(with, one, "the word over one digest");
-    let stated = format!("\nThe example's digest is {EXAMPLE} in both arms.\n");
+    let (one, _) = compared([EXAMPLE; 5], [EXAMPLE; 5], 100, example);
+    let stated = format!(
+        "\nThe example's digest is {EXAMPLE} in both arms, a directory of the caller's; the tree's \
+         examples/dashboard-update reads {tree}.\n"
+    );
     let one = one.expect("a comparison of one example");
     assert!(one.contains(&stated), "{one}");
     let two = |arm: &str| {
@@ -3954,12 +4002,46 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
         let refused = compared(turned, [EXAMPLE; 5], 100, more);
         assert_eq!(refused, (Err(two("head")), turns.to_vec()));
     }
+    for more in [example, both] {
+        let refused = compared([EXAMPLE; 5], turned, 100, more);
+        assert_eq!(refused, (Err(changed(2, 3)), handed[..3].to_vec()));
+        let refused = compared(turned, [EXAMPLE; 5], 100, more);
+        assert_eq!(refused, (Err(changed(1, 4)), handed.to_vec()));
+    }
     let dir = TempDir::new();
     let mut other = run_line(1.0, json!({})).expect("a line");
     other["example"] = json!(OTHER);
     let head = arm(&dir, "head", &[run_line(1.0, json!({})), Some(other)]);
     assert_eq!(reported(&head, &[]), Err(two("head")));
     assert_eq!(starts(&dir), [start("head"), start("head")]);
+    fs::remove_file(dir.path().join("calls")).expect("the calls");
+    assert_eq!(reported(&head, example), Err(changed(1, 2)));
+}
+
+/// The third line of a report on the tree's own example says that the digest is the tree's, in a
+/// report of one arm and in a comparison: with `--example` where the runs state the digest of the
+/// tree's example, and with none whatever digest they state, here a made one, since they copied that
+/// directory. Rejects a line that says "a directory of the caller's" wherever `--example` was given,
+/// and one that asks the digests where it was not.
+#[test]
+fn a_report_on_the_trees_example_says_so() {
+    let tree = &trees_digest()[..];
+    for (digest, example) in [(tree, &["--example", "copy"][..]), (EXAMPLE, &[])] {
+        let mut line = run_line(1.0, json!({})).expect("a line");
+        line["example"] = json!(digest);
+        let dir = TempDir::new();
+        let lines = vec![Some(line); 2];
+        let (head, base) = (arm(&dir, "head", &lines), arm(&dir, "base", &lines));
+        let base = base.to_str().expect("a path");
+        let compared = &["--base", "0abc", "--base-run", base][..];
+        for (arms, of) in [(&[][..], ""), (compared, " in both arms")] {
+            let report = reported(&head, &[&["--runs", "1"], arms, example].concat());
+            let stated = format!(
+                "The example's digest is {digest}{of}, the tree's examples/dashboard-update."
+            );
+            assert_eq!(report.expect("a report").lines().nth(2), Some(&stated[..]));
+        }
+    }
 }
 
 /// A comparison judges the worker's CPU time for each completion, whole and as its commands' part,
@@ -3975,10 +4057,7 @@ fn a_comparison_holds_its_arms_to_one_example_unless_told_that_they_differ() {
 #[test]
 fn a_comparison_judges_the_commands_cpu_time_over_the_shipped_example_alone() {
     const CALLERS: &str = "bb771b15a3ae044ec7b904da0d1428be30606f92421039b24263bd3747af7059";
-    let copy = TempDir::new();
-    let copy = copy.path().join("example");
-    drive::copy_for_run(&common::example(""), &copy).expect("a run's copy");
-    let shipped = &drive::example_digest(&copy).expect("a digest");
+    let shipped = &trees_digest();
     let compared = |head: &str, base: &str, more: &[&str]| {
         let dir = TempDir::new();
         let lines = |example: &str, [all, commands, own]: [u32; 3]| {

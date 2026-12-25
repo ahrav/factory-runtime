@@ -25,7 +25,9 @@ comparison builds the base's tree ahead of them all. A tree that fails a check m
 The runs follow one by one, each over one window, with its warm update ahead of the window and the
 wait for its results behind it: at the values below a report of `load` or of `idle` holds 5 windows
 of 60 seconds, a report of `recovery` 5 windows of 10 seconds, and a comparison the windows of both
-arms, 10.
+arms, 10. The plain tests of the whole tree are the greater part of a command's time ahead of its
+first run, and on a host of the budget's shape they take longer than the windows of a report at these
+values, so a command is planned by more than its windows.
 
 The harness runs in the tree it was built in. Where cargo names another tree, or another program of
 the worker, at the report's run than the build held, as in a tree copied with its build directory,
@@ -36,9 +38,9 @@ two names of one directory or file are one place. A base arm's runs make no such
 
 The workload's identifier is `dashboard-update-3`. Each run's line carries it; a change of
 the workload these definitions state changes it. Beside it the line carries `example`, the digest
-of the run's copy of the example's directory as laid for its worker, read once, ahead of the first
-worker's start: the SHA-256, in lower-case hex, of one record for each entry below the directory,
-sorted by their whole relative paths in byte order. A record is
+of the run's copy of the example's directory as laid for its worker, read once a run, ahead of its
+first worker's start: the SHA-256, in lower-case hex, of one record for each entry below the
+directory, sorted by their whole relative paths in byte order. A record is
 `<kind> <length> <path> <length> <body>` and a newline. The kind is `d` for a directory, `l` for a
 symbolic link, `x` for a file with any execute bit set and `f` for any other file, and an entry of
 another kind is a fault that ends the run; a length is in bytes, in ASCII decimal with no leading
@@ -59,7 +61,10 @@ shipped request's 20 and 120 seconds), and the run's parameters name them, so ar
 deadlines differ compare as differing workloads. The worker runs on a copy of the example's
 whole directory in the run's directory, its scripts by the paths `example/apply.sh` and
 `example/verify.sh`, so a script finds the files beside it by its own path, as it does in the
-example's directory. The worker starts with the harness's environment but for two variables:
+example's directory. Each run copies the directory anew and states its copy's digest, so one that
+`--example` names is to stand unchanged from the command's start to its last run: where two runs read
+two digests, the command ends with no figure, but for two arms that `--examples-differ` compares, as
+"A comparison" says. The worker starts with the harness's environment but for two variables:
 `TEMPORAL_NAMESPACE` names the run's own namespace, and `LD_LIBRARY_PATH` is taken out, a caller's
 own value as well, since cargo sets one for the harness that the loader of each program that a
 script starts would search. A scripted owner answers each update by the signal that `answer`
@@ -263,7 +268,13 @@ its group's, the group's time less the worker's own, which shows a change of the
 the worker hands its commands. A process whose parent ignores the signal of a child's end is reaped
 by the kernel with no wait of the parent, and its time goes into no record: where an applier or a
 verifier of a caller's own starts programs so, the group's time and the commands' part leave out
-those that have ended, and read low. The shipped scripts start none so.
+those that have ended, and read low. The shipped scripts start none so. A program is handed an
+ignored signal by the process that starts it, and can set its own handling anew, as bash does for the
+end of its children, or keep the ignoring, as GNU `awk` does. So the line `trap '' CHLD` in a script
+does not by itself say that its shell ignores the signal, and a script with no such line can lose
+time where a program between the worker and the work was handed the ignored signal and keeps it. What
+tells is `SigIgn` in `/proc/<pid>/status` of each process of the command that has children: its bit
+of signal 17, `0x10000`, is set in one that ignores the signal.
 A comparison therefore does not judge `worker_cpu_per_completion_ms` and
 `worker_commands_cpu_per_completion_ms` for an example that is not the shipped one: it prints both
 as `not judged`. `worker_own_cpu_per_completion_ms` stays judged for any example, since the worker's
@@ -297,8 +308,14 @@ hold one, as `(2 of 3)`. It names the scenario with its parameters, the workload
 the digest of the example that each arm ran on, the commit of the harness with whether its tracked
 files stand as committed, or that git names no commit, and the host's architecture, cores and
 memory, and no name or path of the host. The digest, `example` in a run's line, stands on the
-report's third line. A figure holds for the host shape its report states and
-is no claim of capacity.
+report's third line, which says whose it is: the tree's `examples/dashboard-update`, or a directory
+of the caller's with the digest of the tree's own example behind it, in a comparison as in a report
+of one arm. Where `--examples-differ` compared two digests the line states both, and with `--example`
+the tree's as well. The tree is the head's, and its example's digest is read ahead of the first run
+where `--example` names a directory: where that example does not read, the command starts no run and
+ends at status 1. A copy of the tree's example, equal by its digest, reads as the tree's, and so does
+every report with no `--example`, whose arms each ran the example of their own tree. A figure holds
+for the host shape its report states and is no claim of capacity.
 
 The rows are these by name, each with the scenarios that hold it; in a report the rows of one group
 stand together. The end of a figure's name is its unit, `ms` for milliseconds, `s` for seconds and
@@ -348,7 +365,7 @@ The identifier, the scenario and the parameters of a line are read first and hel
 line's, since what else a line holds is its identifier's to say: a line of an earlier identifier is
 refused as another workload's, and no digest is stated for it. The runs of one arm state one
 digest: at the first line that states a second the command names both, prints no figure and ends
-at status 1.
+at status 1, with `--example` by the refusal of a directory that changed, in "A comparison".
 
 ## A comparison
 
@@ -374,12 +391,16 @@ the identifier, the scenario, its parameters and the count of started updates ar
 revisions whose schedules round otherwise can start another count at one rate.
 
 Arms whose examples' digests differ are refused at the first line that shows it, behind the refusal
-of another workload and ahead of any figure: the command prints both digests, as the head's and the
-base's, and ends at status 1. With `--examples-differ`, which takes no value, it compares them,
-and the report says that the arms ran two examples, with both digests. The word waives the equality of
-the two arms' digests and nothing else, changes nothing where they are equal, and is handed to no
-arm's run. A cached tree stands as its commit's also where a file's mode differs, so one whose
-script lost its execute bit reads another digest, and the refusal names both.
+of another workload and ahead of any figure, at status 1. With no `--example` the two trees' shipped
+examples differ, and the command prints both digests, as the head's and the base's. With `--example`
+both arms were handed one directory, which changed under the command: the refusal names the directory
+and two runs by their numbers, each with the digest it read, and says to leave the directory as it
+is while the command runs. `--examples-differ`, which takes no value, is the word for two trees whose
+shipped examples differ and for arms that the caller knows to differ: with it the command compares
+them, and the report says that the arms ran two examples, with both digests. The word waives the
+equality of the two arms' digests and nothing else, changes nothing where they are equal, and is
+handed to no arm's run. A cached tree stands as its commit's also where a file's mode differs, so
+one whose script lost its execute bit reads another digest, and the refusal names both.
 
 A comparison judges the two delays by their medians and their p95, the CPU time for each
 verified completion, with the worker's two parts of it, and over the idle window, the peak memory
@@ -387,8 +408,9 @@ and the two recovery times, where the greater is the worse, and verified complet
 the smaller is the worse. It
 prints the counts for both arms and judges none. For an example that is not the shipped one it
 judges neither the worker's CPU time for each verified completion nor the commands' part of it,
-which can read low there, as "What a run reads" says: it prints both, with `--examples-differ` as
-without it, and still judges the worker's own part. With no `--example` each arm runs the shipped
+which can read low there, as "What a run reads" says beside what tells whether the programs of a
+caller's own do so: it prints both, with `--examples-differ` as without it, and still judges the
+worker's own part. With no `--example` each arm runs the shipped
 example of its own tree. A directory that `--example` names is the shipped one where the digest that
 each line states is that of the shipped example in the head's tree, so a copy of it loses no row.
 Where the arms' ranges of a judged figure do not
@@ -412,7 +434,8 @@ difference between arms whose ranges overlap. A row that is not judged reads `no
 ## The budget
 
 The budget is text: a report prints figures and judges none against it. It holds for the
-reference workload on a host of 16 cores, as working values.
+reference workload, so for a report whose third line gives the digest as that of the tree's example,
+on a host of 16 cores, as working values.
 
 - End-to-end latency, p95, the row `latency_p95_ms`: 250 ms. Queue delay, p95, the row
   `queue_delay_p95_ms`: 10 ms.
