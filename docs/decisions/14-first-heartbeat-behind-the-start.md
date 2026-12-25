@@ -1,8 +1,9 @@
-## 2026-12-25: An activity's first heartbeat comes one interval behind its start
+## 2026-12-25: An activity's first heartbeat comes one interval behind its entry
 
 **Decision:** an activity that heartbeats (an install, an application, a read, the laying of an
-instruction and the reply) records its first heartbeat one interval, 1 second, behind the start of
-the work that its heartbeats cover, and one each second behind that until the work ends. It
+instruction and the reply) records its first heartbeat one interval, 1 second, behind the
+attempt's entry, where its code starts on the worker, or at once where its work ahead of its
+heartbeats took longer, and one each second behind that until the work that they cover ends. It
 records none at its start, so work that ends inside a second sends no heartbeat. For a laying and
 a reply that work is the whole write with the admission of the request; for an install, an
 application and a read it stands behind the admission and holds the makings of the attempt's
@@ -12,7 +13,7 @@ carries and every command of the workflow stand. This changes one sentence of th
 and a reply heartbeat, so a killed worker holds neither for its 60 seconds"
 (`183-heartbeat-for-a-laying-and-a-reply.md`): where it says that the laying of an instruction and
 the reply "heartbeat each second, from ahead of the look-ups of the request's paths until their
-write ends", they heartbeat each second from one second behind the start of their work, which
+write ends", they heartbeat each second from one second behind their entry, which
 stands ahead of those look-ups, until their write ends. The price that entry names, "a heartbeat
 at the start of each laying and each reply", is paid no more; the entry stays as written on every
 other point.
@@ -23,18 +24,23 @@ it nothing that the start had not told it, and each one cost the engine's databa
 transaction of the update's state: one for each laying, install, application, read and reply of
 each update. A worker that dies with no heartbeat recorded loses its attempt one timeout behind the
 attempt's start, and one that dies later loses it one timeout behind its last heartbeat, as
-before. The change has two prices. The first is a second of the timeout's room at an attempt's
-start. What stands between the start that the engine records and the first heartbeat that it
-records had at most the timeout and has at most the timeout less one second: the task's way to the
+before. The change has one price. A second of the timeout's room at an attempt's start is not
+one, as it would be with a first wait counted from the start of the thread that heartbeats: that
+leaves the look-ups of an install and of a read 2 of their 3 seconds and loses a living worker an
+attempt that it kept. The wait counts from the entry, so a first heartbeat whose moment has
+passed when that thread starts is recorded at once, as each was ahead of this change, and the
+timeout stands for what it stood for: the task's way to the
 worker, the start of the thread that heartbeats, the heartbeat's way back and, for an install, an
 application and a read, the admission of the request with the look-ups of its paths, which a slow
 file system can hold. Work of a living worker that is still open when the engine reads the timeout
-with no heartbeat recorded loses the attempt; work that has ended by then does not. The second is
+with no heartbeat recorded loses the attempt; work that has ended by then does not. What is left
+of that second: where the work ahead of the thread takes under a second, the task's way to the
+worker and the heartbeat's way back have the timeout less a second between them. The price is
 the engine's early word. An attempt learns that the engine let it go from a heartbeat's answer,
 and the answer to the heartbeat at the start could come inside the first second, by no promise: to
 the check at an application's command behind a take of its hold that took time, and to the checks
 around a first making that was refused. Those checks now read no answer ahead of the first
-heartbeat's, which is sent a second behind the start of the work and answered later.
+heartbeat's, which is sent a second behind the entry or later and answered later.
 
 **What would change it:** an engine that counts the timeout of an attempt with no heartbeat from
 elsewhere than the attempt's start; the stack's case of a worker killed ahead of its laying's first

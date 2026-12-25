@@ -342,7 +342,8 @@ line takes its place. A read whose evidence the worker cannot open or read to it
 ### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second, the first a second behind the start of its work, and a heartbeat timeout,
+each second, the first one interval behind the attempt's entry, or at once where its work ahead of
+them took longer, and a heartbeat timeout,
 30 seconds for an application and 3 for an install and a
 read, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read under each
@@ -373,8 +374,8 @@ fails among them; a further try of it writes the hold's own line again and syncs
 no line that stood behind a failed sync as made. A fault beside an entry that stands at the
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
-that its last heartbeat's answer brought, one heartbeat a second from a second behind the start of
-the attempt's work, with no word ahead of the first answer. At the stage's entry and ahead of
+that its last heartbeat's answer brought, one heartbeat a second behind the first, with no word
+ahead of the first answer. At the stage's entry and ahead of
 each further making or take it also looks for an entry at the result's path, by name with no link
 followed, and once one stands there, the update's own result or another's entry, the attempt starts
 no command and fails. So a command starts behind its update's end only where its making had passed
@@ -1972,7 +1973,7 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker stopped over an open application;
 - a worker killed over the owner's laying, the successor's and the reply, a second worker beside
   it;
-- a laying whose paths take longer to look up than the heartbeat timeout;
+- a read that looks its paths up for past two seconds and stands open past its heartbeat timeout;
 - a laying that ends inside a second, with no heartbeat, one that takes past two seconds, with a
   heartbeat inside each second behind its first, and a worker killed ahead of its laying's first
   heartbeat;
