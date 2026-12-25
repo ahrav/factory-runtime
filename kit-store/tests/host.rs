@@ -826,11 +826,18 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     newest += 1;
     host.ship(&format!("echo release {newest} \"$@\""));
     // Where the record names a release as active and not yet exercised, a pass takes that release
-    // ahead of newer work, and the newest takes one pass more. No pass behind the kills names a fault.
-    let data = host.ok(&["status", "--json", &host.path("store")]);
-    let data: Value = serde_json::from_str(&data).unwrap();
-    let seen = &data["campaigns"][0];
-    let provisional = seen["active"].as_u64().unwrap() != seen["exercised"].as_u64().unwrap();
+    // ahead of newer work, and the newest takes one pass more. A release that three kills cut gives
+    // way to the newest at once. No pass behind the kills names a fault.
+    let status = || {
+        let data = host.ok(&["status", "--json", &host.path("store")]);
+        serde_json::from_str::<Value>(&data).unwrap()["campaigns"][0].take()
+    };
+    let seen = status();
+    let (cut, failure) = (&seen["active"], &seen["failure"]);
+    let spent = failure["interrupted"] == true
+        && failure["generation"] == *cut
+        && failure["attempts"].as_u64() >= Some(3);
+    let provisional = *cut != seen["exercised"] && !spent;
     let whole = || {
         let said = host.pass();
         assert!(
@@ -841,15 +848,25 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     };
     let mut said = whole();
     if provisional {
+        // The pass repeated the cut exercise, and a start is on that release and not on the newest.
+        assert_eq!(status()["exercised"], *cut, "{said}");
+        let number = cut.as_u64().unwrap() / 1000;
+        assert_eq!(host.start(), format!("release {number} x"), "{said}");
         said = whole();
     }
     assert_eq!(host.start(), format!("release {newest} x"), "{said}");
-    // A kill inside the copy of a release leaves that copy unfinished beside the releases, and a
-    // cleanup removes it once it is more than a day old. Each one gets that day here.
-    let releases = host.dir.join("store/store/made.tool/releases");
+    // A kill inside the copy of a release leaves that copy unfinished beside the releases or beside the
+    // registry's copies, and a cleanup removes it once it is more than a day old. Each one gets that day
+    // here, and one more stands in each place, so that every run has such a copy.
+    let store = host.dir.join("store/store/made.tool");
+    let places = ["releases", "registry/tool"].map(|place| store.join(place));
+    for place in &places {
+        fs::create_dir(place.join(format!(".{}.export-7-8-9", "5".repeat(64)))).unwrap();
+    }
     let unfinished = || {
-        let entries = fs::read_dir(&releases).unwrap().map(|e| e.unwrap().path());
-        entries
+        let entries = places.iter().flat_map(|place| fs::read_dir(place).unwrap());
+        let paths = entries.map(|entry| entry.unwrap().path());
+        paths
             .filter(|path| path.file_name().unwrap().len() != 64)
             .collect::<Vec<_>>()
     };
@@ -1314,8 +1331,10 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
         said.contains("camp holds release 1") && !said.contains("changed"),
         "{said}"
     );
-    // The release's next bytes of that file take its mode in the campaign.
+    // The release's next bytes of that file keep the mode that stands in the campaign, and not that of the
+    // shipped file, which its owner can start as well.
     fs::write(tree.join("LEAD.md"), "read that\n").unwrap();
+    fs::set_permissions(tree.join("LEAD.md"), Permissions::from_mode(0o754)).unwrap();
     whole.ship_tree(&tree, &[]);
     whole.host.pass();
     let mode = whole.at("LEAD.md").metadata().unwrap().permissions().mode();
@@ -2629,12 +2648,7 @@ fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first
     assert_eq!(config["most"], 8);
     host.most(3);
     // The bound is for a join without links.
-    host.top(&["leave", "made", "tool"], 0);
-    let file = host.dir.join("made.json");
-    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    join["links"] = json!([]);
-    fs::write(&file, join.to_string()).unwrap();
-    host.top(&["join", &host.path("made.json")], 0);
+    without_links(&host);
     host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
@@ -3287,6 +3301,81 @@ fn no_tree_of_a_join_with_links_goes_ahead_of_its_time() {
     host.config(0, 1);
     host.pass();
     assert_eq!(host.releases(), 3);
+}
+
+/// Leaves the made campaign's join and joins again with no link.
+fn without_links(host: &Host) {
+    host.top(&["leave", "made", "tool"], 0);
+    let file = host.dir.join("made.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["links"] = json!([]);
+    fs::write(&file, join.to_string()).unwrap();
+    host.top(&["join", &host.path("made.json")], 0);
+}
+
+#[test]
+fn the_trees_of_a_join_that_was_left_with_links_keep_their_time_when_it_stands_without() {
+    let host = Host::new();
+    host.most(1);
+    for n in 1..6 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    without_links(&host);
+    // The newest is in use again. A job that the old link started may read any of the other four.
+    host.pass();
+    assert_eq!(host.releases(), 5);
+    // A mark that does not read keeps them too.
+    let (mark, aside) = (
+        host.dir.join("store/store/made.tool/linked"),
+        host.dir.join("mark"),
+    );
+    fs::rename(&mark, &aside).unwrap();
+    for to in [&mark, &host.dir.join("absent")] {
+        std::os::unix::fs::symlink(to, &mark).unwrap();
+        host.pass();
+        assert_eq!(host.releases(), 5, "{to:?}");
+        fs::remove_file(&mark).unwrap();
+    }
+    fs::rename(&aside, &mark).unwrap();
+    // Behind the configured time of that leave, the count binds them: the newest two stay beyond it.
+    let mark = fs::File::open(&mark).unwrap();
+    let days = Duration::from_secs(8 * 24 * 3600);
+    let aged = mark.set_modified(std::time::SystemTime::now() - days);
+    aged.unwrap();
+    host.pass();
+    assert_eq!(host.releases(), 3);
+}
+
+/// Puts a link that leads nowhere in the place of FILE, runs ACT, and puts the file back.
+fn dangling(host: &Host, file: &str, act: impl FnOnce()) {
+    let (file, aside) = (host.dir.join(file), host.dir.join("kept aside"));
+    fs::rename(&file, &aside).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("absent"), &file).unwrap();
+    act();
+    fs::rename(&aside, &file).unwrap();
+}
+
+#[test]
+fn a_mark_or_a_join_that_is_a_link_to_nothing_lets_the_cleanup_remove_no_tree() {
+    let host = Host::new();
+    for n in 1..4 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    // For a standing join, `pass` must preserve all three releases when the join record is a dangling link.
+    dangling(&host, "store/joins/made.tool.json", || {
+        let said = host.pass();
+        assert_eq!(host.releases(), 3, "{said}");
+    });
+    assert_eq!(host.start(), "release 3 x");
+    // The mark of a join that was left with links.
+    host.top(&["leave", "made", "tool"], 0);
+    assert_eq!(host.releases(), 3);
+    dangling(&host, "store/store/made.tool/linked", || {
+        let said = host.pass();
+        assert_eq!(host.releases(), 3, "{said}");
+    });
 }
 
 #[test]
@@ -6848,6 +6937,7 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
     whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
     assert_eq!(whole.read("config"), "theirs\n", "{said}");
+    assert!(!said.contains("closed directory"), "{said}");
     let strays = whole.strays();
     let was = strays.trim();
     assert!(was.ends_with("-was"), "{strays}");
@@ -6860,6 +6950,162 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
         assert!(Path::new(was).join(hollow).is_dir(), "{said}");
     }
     assert!(Path::new(was).join("deep/late").is_file(), "{said}");
+}
+
+#[test]
+fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("box/config/deep")).unwrap();
+    whole.close("box/config", 0o510);
+    // A job closes the directory that holds the one which stands aside.
+    whole.test("after", "chmod 500 box");
+    whole.ship(&[lead, tick, ("box/config", "2")]);
+    let left = "A closed directory keeps what a lay could not remove: box/.config.kit-store-";
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && said.contains(left),
+        "{said}"
+    );
+    let was = whole.strays();
+    let mode = fs::metadata(was.trim()).unwrap().permissions().mode();
+    assert_eq!((was.trim().ends_with("-was"), mode & 0o7777), (true, 0o510));
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/config", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3") && said.contains(left),
+        "{said}"
+    );
+    let row = whole
+        .host
+        .ok(&["status", "--json", &whole.host.path("store")]);
+    let row: Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(
+        row["directories"][0]["left"].as_array().unwrap().len(),
+        1,
+        "{row}"
+    );
+    let list = whole.host.dir.join("store/lays/whole.camp.left");
+    let kept = fs::read(&list).unwrap();
+    fs::write(&list, "{").unwrap();
+    let row = whole
+        .host
+        .ok(&["status", "--json", &whole.host.path("store")]);
+    let row: Value = serde_json::from_str(&row).unwrap();
+    assert!(row["directories"][0]["left"].is_null(), "{row}");
+    fs::write(&list, kept).unwrap();
+    // `pass` must keep the name while the `-was` directory, or one inside it, has mode 000.
+    whole.close("box", 0o700);
+    let was = PathBuf::from(was.trim());
+    let mode = |path: &Path, mode| fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    mode(&was, 0o700);
+    let inner = was.join("late");
+    fs::create_dir(&inner).unwrap();
+    for closed in [&was, &inner] {
+        mode(closed, 0);
+        let said = whole.host.pass();
+        mode(closed, 0o700);
+        assert!(said.contains(left) && was.is_dir(), "{said}");
+    }
+    let (camp, away) = (whole.host.dir.join("camp"), whole.host.dir.join("away"));
+    fs::rename(&camp, &away).unwrap();
+    whole.host.top(&["pass"], 0);
+    fs::rename(&away, &camp).unwrap();
+    assert!(
+        list.exists(),
+        "a pass without the campaign's directory lost the names"
+    );
+    whole.close("box", 0o700);
+    let said = whole.host.pass();
+    assert!(!said.contains("closed directory"), "{said}");
+    assert_eq!([whole.read("box/config"), whole.strays()], ["2", ""]);
+}
+
+#[test]
+fn a_leave_names_what_a_closed_directory_keeps() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("box/config")).unwrap();
+    whole.test("after", "chmod 500 box");
+    whole.ship(&[lead, tick, ("box/config", "2")]);
+    whole.host.pass();
+    let said = whole.host.top(&["leave", "whole", "camp"], 0);
+    assert!(
+        said.contains("-was stays: its directory is closed"),
+        "{said}"
+    );
+    assert!(!whole.host.dir.join("store/lays/whole.camp.left").exists());
+    whole.close("box", 0o700);
+}
+
+#[test]
+fn a_copy_that_the_way_back_could_not_remove_goes_later_and_holds_up_no_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // The journal and the copy as a kill between that copy and its rename leaves them. A job has closed the
+    // copy's directory since.
+    let cut = |digest: &str| {
+        let copy = format!("box/.new.kit-store-{}", &digest[..digest.len().min(12)]);
+        fs::write(whole.at(&copy), "2").unwrap();
+        let step = json!({"path": "box/new", "from": null, "to": ["0", false]});
+        let cut = json!({"digest": digest, "steps": [step]});
+        let journal = whole.host.dir.join("store/lays/whole.camp.journal");
+        fs::write(journal, cut.to_string()).unwrap();
+        whole.close("box", 0o500);
+    };
+    fs::create_dir(whole.at("box")).unwrap();
+    cut("cut");
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    let left = "could not remove: box/.new.kit-store-cut";
+    assert!(
+        said.contains("camp holds release 2") && said.contains(left),
+        "{said}"
+    );
+    whole.close("box", 0o700);
+    whole.host.pass();
+    assert_eq!(whole.strays(), "");
+    // The copy of the very release that comes again.
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/new", "2")]);
+    let latest = body(&whole.host.dir.join("channel/camp/latest.json"));
+    cut(latest["release"]["digest"].as_str().unwrap());
+    let said = whole.host.pass();
+    assert!(said.contains("release 3 were not laid"), "{said}");
+    whole.close("box", 0o700);
+    whole.test("after", "exit 0");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 3"), "{said}");
+    assert_eq!([whole.read("box/new"), whole.strays()], ["2", ""]);
+}
+
+#[test]
+fn a_name_too_long_for_its_staged_copy_holds_up_no_later_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // The file's own name fits, and the name of its copy beside it does not.
+    let long = "n".repeat(240);
+    whole.ship(&[("LEAD.md", "read two\n"), tick, (&long, "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("release 2 were not laid"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    // The way back has ended, so the next release goes on.
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3")
+            && !said.contains("not laid")
+            && !said.contains("closed directory"),
+        "{said}"
+    );
+    assert_eq!(whole.strays(), "");
 }
 
 #[test]
@@ -7601,11 +7847,15 @@ fn one_pass_with_an_unread_join_loses_neither_the_way_back_nor_a_failed_trial() 
     fs::write(whole.at("ops/state/failed"), "").unwrap();
     assert!(whole.host.pass().contains("failed its trial here"));
     fs::remove_file(whole.at("ops/state/failed")).unwrap();
-    let record = whole.host.dir.join("store/joins/whole.camp.json");
+    let file = "store/joins/whole.camp.json";
+    let record = whole.host.dir.join(file);
     let kept = fs::read(&record).unwrap();
     fs::write(&record, "{").unwrap();
     whole.host.top(&["pass"], 0);
     fs::write(&record, kept).unwrap();
+    dangling(&whole.host, file, || {
+        whole.host.top(&["pass"], 0);
+    });
     assert!(whole.host.pass().contains("failed its trial here"));
     assert!(whole
         .publish(&["advance"])
