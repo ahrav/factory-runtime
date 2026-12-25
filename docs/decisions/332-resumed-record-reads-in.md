@@ -7,9 +7,10 @@ only where an answer counted under a version at or below the entry's, which the 
 carried; an answer behind the resume counts under the raised version or a later one, behind that
 read. Where such an answer counts and the duty ends ahead of the application's start, by a cancel
 request in the answer's own task or by the request's deadline behind a transfer in that task, the
-reader rebuilds the writer's result, `failed` at `application` in that answer's name with the
-effect that the resume's read stated, whether the reply wrote it, ended with no result or is open,
-and `export` writes the closed duty's set. The writer and the read-out's form stay as they were.
+reader rebuilds the writer's result, `failed` at `application` in that answer's name, whether the
+reply wrote it, ended with no result or is open: with the effect that the resume's read stated
+where the duty ends with no close, and else with the close's. `export` writes the set once the
+reply has ended. The writer and the read-out's form stay as they were.
 
 Of the landed entries, this one narrows a sentence of "A cancel request is taken as the request's
 deadline" (issue 185), which stays as written: where an answer of the request's own task counted
@@ -24,10 +25,12 @@ duty too.
 **Reason:** the reader took the resume's read for the read that completed the update once any
 answer had counted, whenever it counted. It rebuilt `completed` for a duty whose record and result
 file state the failed application and refused the closed record at `result`, so `export` ended at
-status 1 with no set (issue 332); with no result written, the record read in held `completed`
-unseen. The versions give the order where the moments cannot: one millisecond can hold the read
+status 1 with no set (issue 332); where the reply had ended with no result, the record read in
+held `completed`, and `next` printed `none completed` for its set. The versions give the order
+where the moments cannot: one millisecond can hold the read
 and the answer. Weighed and set aside: a writer that fails such a duty at the assignment, whose
 result would be silent on a change that the record's own read found.
 
-**What would change it:** a reader that takes the entries in one pass and in their order (issue
-326), which places an answer behind a read with no version.
+**What would change it:** a read-out that states the order of a counted answer and a read across
+its two lists, inside one millisecond too. The reader's rewrite to one pass (issue 326) carries
+this rule as it is.
