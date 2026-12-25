@@ -5,7 +5,7 @@ use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{key_of, observed, older, part_of, releases, State, STEP};
+use crate::pass::{base_in, bases, key_of, observed, older, part_of, State, STEP};
 use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -107,14 +107,20 @@ impl Look<'_> {
     /// The generation and the digest of RELEASE as the campaign runs it with no fault.
     fn in_use(&self, join: &Join, release: u64) -> Result<(u64, String), Short> {
         let (part, key) = (part_of(join), key_of(join));
-        let of = releases(self.top, &key);
-        let mine = |generation: u64| of(generation) == release;
+        let bases = bases(self.top, &key).map_err(waits)?;
+        let mine = |generation: u64| base_in(&bases, generation) == release;
         let seen = observed(self.top, &key).map_err(waits)?;
-        let Some(seen) = seen.filter(|seen| mine(seen.desired)) else {
+        let Some(seen) = seen.filter(|seen| seen.desired / STEP == release) else {
             let fault = self.state.faults.get(&format!("channel for {part}"));
             let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
             return Err(waits(why.map_or("it has not arrived", String::as_str)));
         };
+        if !mine(seen.desired) {
+            return Err(waits(format!(
+                "the campaign runs its own revision of release {}",
+                base_in(&bases, seen.desired)
+            )));
+        }
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
@@ -149,6 +155,10 @@ impl Look<'_> {
             seen.exercised.filter(|generation| mine(*generation)),
             seen.exercised_digest,
         ) {
+            // A pass that ended ahead of the lay leaves the files of the release before.
+            (Some(_), Some(digest)) if join.tree.is_some() && held.digest != digest => {
+                Err(waits("its files are not laid"))
+            }
             (Some(generation), Some(digest)) => Ok((generation, digest)),
             _ => Err(waits("its checks have not ended")),
         }
