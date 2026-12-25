@@ -4096,7 +4096,11 @@ fn one_call_takes_a_release_through_the_hosts_of_two_channels() {
     fleet.round();
     assert_eq!(fleet.work(1, 1), "release 2");
     let said = host.ok(&["fleet", &both]);
-    assert_eq!(said.matches("was stopped at").count(), 3, "{said}");
+    assert_eq!(said.matches("was stopped at").count(), 4, "{said}");
+    assert!(
+        said.contains("Release 9 gave way to release 10. Release 10 was stopped at"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -5632,6 +5636,146 @@ fn a_host_follows_a_change_of_the_key_with_a_field_of_a_later_build() {
     host.top(&["pass"], 0);
     let config = json_at(&host.dir.join("store/config.json"));
     assert_eq!(config["channel"]["key"], new);
+}
+
+/// The campaign waits to lay a release until `go` exists in the host directory.
+fn driven() -> Whole {
+    let whole = Whole::new();
+    let go = whole.host.path("go");
+    let ready = format!("[ -e {go} ] || {{ echo the driver has given no word; exit 1; }}");
+    whole.test("ready", &ready);
+    whole
+}
+
+impl Whole {
+    fn go(&self) -> String {
+        fs::write(self.host.dir.join("go"), "").unwrap();
+        let said = self.host.pass();
+        fs::remove_file(self.host.dir.join("go")).unwrap();
+        said
+    }
+}
+
+#[test]
+fn a_release_stopped_ahead_of_its_lay_is_laid_at_no_word_of_the_driver() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.publish(&["sign"]);
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", "1")]);
+    ship("1");
+    assert!(whole.go().contains("camp holds release 1"));
+    ship("2");
+    assert!(whole.host.pass().contains("the driver has given no word"));
+    whole.publish(&["stop", "camp", "it holds a served page"]);
+    let stopped = |said: &str| {
+        assert!(
+            said.contains("Release 2 was stopped at ")
+                && said.contains(": it holds a served page")
+                && !said.contains("no word")
+                && said.contains("camp holds release 1"),
+            "{said}"
+        );
+        assert_eq!(whole.read("a"), "1");
+    };
+    stopped(&whole.host.pass());
+    stopped(&whole.go());
+    let (here, away) = (whole.host.dir.join("channel"), whole.host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    stopped(&whole.go());
+    fs::rename(&away, &here).unwrap();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    let said = whole.host.pass();
+    assert!(said.contains("It is a revision of release 1"), "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["1", "mine"], "{said}");
+    ship("3");
+    let said = whole.go();
+    assert_eq!([whole.read("a"), whole.read("b")], ["3", "mine"], "{said}");
+}
+
+#[test]
+fn a_stop_lets_a_campaign_that_still_waits_have_the_release_that_stood() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n)]);
+    ship("1");
+    assert!(whole.host.pass().contains("the driver has given no word"));
+    whole.publish(&["sign", "camp"]);
+    ship("2");
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.go();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    assert_eq!(whole.read("a"), "1");
+}
+
+#[test]
+fn the_cleanup_leaves_a_waiting_campaign_the_release_that_its_directory_holds() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let ship = |n: &str| whole.ship(&[lead, tick, ("a", n), ("b", "1")]);
+    whole.publish(&["sign"]);
+    ship("1");
+    whole.go();
+    whole.host.config(0, 1);
+    for n in ["2", "3", "4"] {
+        ship(n);
+        whole.host.pass();
+    }
+    whole.publish(&["stop", "camp", "a doubt"]);
+    whole.host.pass();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["1", "mine"]);
+}
+
+#[test]
+fn a_stopped_release_stays_out_where_the_way_back_fails_its_checks_or_a_later_one_was_stopped_too()
+{
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    for stood in [true, false] {
+        let whole = driven();
+        let ship = |n: &str| whole.ship(&[lead, tick, ("a", n)]);
+        if !stood {
+            whole.publish(&["sign"]);
+        }
+        ship("1");
+        whole.go();
+        if stood {
+            whole.publish(&["sign", "camp"]);
+        }
+        ship("2");
+        assert!(whole.host.pass().contains("the driver has given no word"));
+        if stood {
+            let own = whole.host.dir.join("store/checks/whole/camp/own/reads");
+            script(&own, "echo no way back; exit 1");
+        } else {
+            whole.publish(&["stop", "camp", "a doubt"]);
+            ship("3");
+        }
+        whole.publish(&["stop", "camp", "one more"]);
+        for said in [whole.host.pass(), whole.go()] {
+            assert!(said.contains("was stopped at"), "{said}");
+            assert_eq!(whole.read("a"), "1", "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_release_stopped_ahead_of_its_checks_starts_no_job() {
+    let fleet = Fleet { host: Host::bare() };
+    fleet.add(1, "channel.json");
+    fleet.publish("sign", &[]);
+    script(&fleet.host.dir.join("says"), "exit 1");
+    fleet.add(1, "channel.json");
+    fleet.ship(1, "h1");
+    assert!(fleet.pass(1).contains("release 1 failed once"));
+    fleet.publish("stop", &["tool", "a doubt"]);
+    script(&fleet.host.dir.join("says"), "exit 0");
+    fleet.add(1, "channel.json");
+    let said = fleet.pass(1);
+    assert!(said.contains("Release 1 was stopped at"), "{said}");
+    assert_eq!(fleet.work(1, 1), "own x");
 }
 
 impl Whole {

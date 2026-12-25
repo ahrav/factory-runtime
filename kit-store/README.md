@@ -115,6 +115,11 @@ the trial then goes on by itself. Behind it the release stays stopped, and the s
 number. A kit's first release has nothing behind it, so its hosts keep it until the next one
 or a `leave`.
 
+No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
+either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
+it. Each host keeps the last stop that it read, so it holds without the channel too. A lay that a kill cut is taken
+back. A revision that the campaign makes then is one of the release that its directory holds.
+
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
 `after` passed, the files stand, and no fault came for the time that the publisher names. It says nothing on whether
 anyone read them, and `fleet` says so too. A stage is a host with every campaign on it, and each of them has to pass.

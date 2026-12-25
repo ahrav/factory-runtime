@@ -181,6 +181,30 @@ pub struct Back {
     pub why: String,
 }
 
+/// The releases that the last stop keeps back: each one above `above`, up to `of`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Stopped {
+    above: u64,
+    of: u64,
+    at: String,
+    why: String,
+}
+
+impl Stopped {
+    pub fn covers(&self, release: u64) -> bool {
+        self.above < release && release <= self.of
+    }
+
+    fn sentence(&self, has: u64) -> String {
+        let Stopped { of, at, why, .. } = self;
+        let earlier = match self.covers(has) && has < *of {
+            true => format!("Release {has} gave way to release {of}. "),
+            false => String::new(),
+        };
+        format!("{earlier}Release {of} was stopped at {at}: {why}")
+    }
+}
+
 /// What a host takes now. BACK is the stopped release that it leaves.
 pub struct Want {
     pub release: Named,
@@ -252,16 +276,20 @@ impl Row {
         })
     }
 
+    pub fn stopped(&self) -> Option<Stopped> {
+        self.back.as_ref().map(|back| Stopped {
+            above: self.stands_at(),
+            of: back.of,
+            at: back.at.clone(),
+            why: back.why.clone(),
+        })
+    }
+
     /// Why a host with release HAS has another one than the head names for every host.
     pub fn sentence(&self, has: u64) -> Option<String> {
-        let back = self.back.as_ref()?;
-        let known = (back.of..=back.generation).contains(&has);
-        known.then(|| {
-            format!(
-                "Release {} was stopped at {}: {}",
-                back.of, back.at, back.why
-            )
-        })
+        let (back, stopped) = (self.back.as_ref()?, self.stopped()?);
+        let known = stopped.covers(has) || (back.of..=back.generation).contains(&has);
+        known.then(|| stopped.sentence(has))
     }
 }
 

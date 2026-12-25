@@ -5,12 +5,12 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::head::{self, Force, Frozen, Row};
+use crate::head::{self, Force, Frozen, Row, Stopped};
 use crate::host::{retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay};
 use crate::rotate;
 use crate::trial::{Look, Trial, Verdict};
-use factory_runtime::deployment::{self, bundle, Keep, Observation, Subscription};
+use factory_runtime::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,8 +134,9 @@ fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
         })
 }
 
-/// Revisions of the release that `from` is, or is a revision of, always qualify. For other releases, `back` sets the minimum target
-/// generation when present. A freeze covering `key.kit` permits only `to == back` among those targets.
+/// Revisions of `from`’s base release always qualify. For other releases, a stop covering `to`’s base disqualifies `to`,
+/// and `back` sets the minimum target generation when present. A freeze covering `key.kit` permits only `to == back`
+/// among those targets.
 fn goes(
     top: &Top,
     key: &Subscription,
@@ -148,10 +149,34 @@ fn goes(
     let own = from.is_some() && from == base(to);
     let back = top.checks(&key.campaign, &key.kit).join("back");
     let back = files::optional::<u64>(&back).ok().flatten();
-    own || match back {
-        Some(back) if to <= back => to == back,
-        _ => !frozen.is_some_and(|frozen| frozen.covers(&key.kit)),
+    own || !is_stopped(top, key, to)
+        && match back {
+            Some(back) if to <= back => to == back,
+            _ => !frozen.is_some_and(|frozen| frozen.covers(&key.kit)),
+        }
+}
+
+fn stop_file(top: &Top, key: &Subscription) -> PathBuf {
+    top.checks(&key.campaign, &key.kit).join("stopped")
+}
+
+// The file keeps the last stop for a pass that reads no head.
+fn note_stop(top: &Top, join: &Join, row: Option<&Row>) -> Res<()> {
+    let file = stop_file(top, &key_of(join));
+    let stopped = row.and_then(Row::stopped);
+    match &stopped {
+        None => files::remove(&file),
+        _ if files::optional(&file).is_ok_and(|last| last == stopped) => Ok(()),
+        Some(stopped) => files::save(&file, stopped),
     }
+}
+
+fn is_stopped(top: &Top, key: &Subscription, generation: u64) -> bool {
+    let stopped = files::optional::<Stopped>(&stop_file(top, key))
+        .ok()
+        .flatten();
+    let base = base_of(top, key, generation).unwrap_or(generation / STEP);
+    stopped.is_some_and(|stopped| stopped.covers(base))
 }
 
 /// Each host counts upward, so a revision of an earlier release can get a number behind a later release. `bases` maps
@@ -202,6 +227,12 @@ fn furnish(
     if read && held.generation > 0 {
         lay::look(top, join)?;
     }
+    let (key, from) = (key_of(join), Some(held.generation));
+    let goes = goes(top, &key, frozen, from, generation);
+    if !goes && is_stopped(top, &key, generation) {
+        lay::take_back_cut(top, join)?;
+        return lay::waive(top, join);
+    }
     let waits = held.refusal.as_ref().is_some_and(|refusal| {
         refusal.generation == generation
             && !refusal.waits
@@ -211,8 +242,7 @@ fn furnish(
     if waits || (held.generation == generation && held.refusal.is_none()) {
         return Ok(());
     }
-    let from = Some(held.generation);
-    if !goes(top, &key_of(join), frozen, from, generation) {
+    if !goes {
         return lay::take_back_cut(top, join);
     }
     let laid = lay::lay(top, join, tree, generation, digest).unwrap_or_else(Lay::Fails);
@@ -266,10 +296,24 @@ struct Wanted {
     stopped: Option<u64>,
 }
 
-/// The generation in use with its digest.
+/// `in_use` returns the last generation that passed, with its digest. Where a stop covers it and the directory holds
+/// another release, `in_use` returns the one in the directory.
 fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
-    let seen = observed(top, &key_of(join))?;
-    Ok(seen.and_then(|seen| Some((seen.exercised?, seen.exercised_digest?))))
+    let key = key_of(join);
+    let seen = observed(top, &key)?;
+    let Some((generation, digest)) =
+        seen.and_then(|seen| Some((seen.exercised?, seen.exercised_digest?)))
+    else {
+        return Ok(None);
+    };
+    if join.tree.is_some() && is_stopped(top, &key, generation) {
+        let held = lay::record(top, join)?.unwrap_or_default();
+        let other = base_of(top, &key, held.generation)? != base_of(top, &key, generation)?;
+        if held.generation > 0 && other {
+            return Ok(Some((held.generation, held.digest)));
+        }
+    }
+    Ok(Some((generation, digest)))
 }
 
 // While a revision of an earlier release awaits its checks, `has` returns `target / STEP`, the later release whose range
@@ -607,7 +651,14 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let key = key_of(join);
     let store = top.store(&join.campaign, &join.kit);
     let seen = observed(top, &key)?.ok_or("no release has arrived to revise")?;
-    let base = deployment::pin(&store, &key).at("the release in use")?;
+    let mut base = deployment::pin(&store, &key).at("the release in use")?;
+    if let Some((generation, digest)) = in_use(top, join)?.filter(|(_, d)| *d != base.digest) {
+        base = PinnedRelease {
+            tree: store.join("releases").join(&digest),
+            generation,
+            digest,
+        };
+    }
     let made = top.scratch().join("revision");
     files::remove(&made)?;
     let tree = match tree {
@@ -854,7 +905,8 @@ fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<(
     let due = !current && (seen.misfit.is_none() || cut.is_some());
     if due {
         let verifier = top.verifier(&key.campaign, &key.kit);
-        let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(join, &seen, to);
+        let from = in_use(top, join)?.map(|(generation, _)| generation);
+        let may = |to| goes(top, key, frozen, from, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         if let Err(error) = deployment::reconcile_within(&store, &verifier, key, &join.since, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
@@ -902,6 +954,8 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let own = programs.iter().filter_map(|p| digest_of(p));
         let own = own.chain(state.before.values().cloned());
         let own = own.chain(state.ran.values().map(|(_, digest)| digest.clone()));
+        let laid = lay::record(top, join).ok().flatten();
+        let own = own.chain(laid.map(|held| held.digest));
         let own = own.collect();
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
@@ -972,6 +1026,13 @@ pub fn pass(top: &Top) -> Res<()> {
     let force = Force::of(top, &config);
     let frozen = force.frozen.as_ref();
     let mut newest = Newest::new();
+    if let Ok(head) = &force.head {
+        for join in joins.iter().flat_map(|laid| &laid.join) {
+            let row = head.as_ref().and_then(|head| head.kits.get(&join.kit));
+            let part = format!("stop of {}", part_of(join));
+            state.note(&part, note_stop(top, join, row));
+        }
+    }
     let read = older(&state.read_at, READ_EVERY);
     if read {
         state.read_at = rfc3339(SystemTime::now());
