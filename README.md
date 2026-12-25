@@ -1626,8 +1626,8 @@ the new version fences and what a result says.
      tries with the line that no worker gave the record in 15 seconds; the end of either line, which
      names a running worker, does not help here, since a worker runs. The worker's log can hold lines
      of the update's last commands; it holds no line of the stop. For an update of the earlier names
-     the same signs are read with that build's own commands and at the engine; v0.1.0 has no
-     `updates`, its `request` waits with no limit, and its `record` ends at status 1.
+     the same signs are read with that build's own commands and at the engine, but that its `answer`
+     ends at status 0, since the server took the answer; v0.1.0 has no `updates`, its `request` waits with no limit, and its `record` ends at status 1.
    - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
      with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
      local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
