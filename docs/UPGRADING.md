@@ -431,7 +431,8 @@ From the present build to the next one:
 1. The factory starts no further update on the present build: it holds back each `request` it
    would send, and each other client that starts updates on the workflow's queue in the
    namespace holds back its own, until step 5 has passed. Ahead of step 3's stop, while the workers
-   still run, the factory reads in the namespace's description at the server whether the server
+   still run, the factory reads in the namespace's description at the server, by the call that the
+   README gives for it ("Operating a worker", item 7), whether the server
    holds the key that step 4 names, so that it knows whether step 4 starts the server again. Callers
    of an earlier build's `allocate` stop here as well, also where no allocation stands: by a build
    that holds the allocation and gives it no queue of its own, a first change starts one on the
@@ -460,8 +461,9 @@ From the present build to the next one:
 
    It prints one line for each open update of the namespace and a last line with their count, from
    the engine alone, with no worker and without the allocation. v0.1.0 and the first builds behind
-   it have no such command: there the read is the engine's own list of that build's open updates, by
-   the names that "Two builds in one namespace" gives. One update that `updates` no longer lists is
+   it have no such command: there the read is the engine's own list of that build's open updates,
+   the workflows that run, by the call that item 7 of the README's "Operating a worker" gives and
+   by the names that "Two builds in one namespace" gives. One update that `updates` no longer lists is
    read by its id at the engine under any build (README, "Operating a worker", item 7).
 
    `updates` finds work and proves no drain. A run of it with no last line is no whole look, and a
@@ -503,7 +505,9 @@ From the present build to the next one:
    its id as closed. The move waits for the end of every worker of the present build, seen at its
    process, with its restart held, and waits on where the factory cannot tell the end of one. The
    engine's list of the queue's pollers finds a worker that the factory did not count. It is read
-   over every part of the queue, as the engine's own command-line tool reads it: the factory
+   over every part of the queue and for both types of task, by the pinned server's call that item 7
+   of the README's "Operating a worker" gives for it,
+   as the engine's own command-line tool reads it: the factory
    waits until that list is empty, or finds each entry's process among those it stopped. It is a
    cross-check and no proof of the stop: the engine drops an entry by its age, and a process id with
    a host name can come twice, as behind a restart in a container that keeps its host name. Where
@@ -537,14 +541,38 @@ From the present build to the next one:
    database: `stack/temporal.yaml` of this tree names the file under `dynamicConfigClient`, and
    `stack/dynamic.yaml` holds the key; the factory reads there that an update it knows still
    stands, one inside the retention, by the engine's description of it by its id (README,
-   "Operating a worker", item 7), which shows it ended. Steps 2 and 3 ended every update, so an
+   "Operating a worker", item 7), which shows it ended. This tree's template reads three variables
+   that the template of v0.1.0 did not, so the restart hands them to the server beside those of
+   its first start: `STACK_DATABASE` and `STACK_VISIBILITY_DATABASE` hold the names of the server's
+   two databases, which v0.1.0 wrote into its template as `temporal` and `temporal_visibility`,
+   and `STACK_DYNAMIC_CONFIG` holds the path of the dynamic configuration file,
+   `stack/dynamic.yaml` of this tree. A start that lacks one of them ends at status 1, and neither
+   of the server's two lines names a variable: without the two names it says
+   `Unable to load configuration: Persistence.DataStores[postgres-visibility](value).SQL.DatabaseName: zero value, Persistence.DataStores[postgres-default](value).SQL.DatabaseName: zero value.`,
+   and with them and without the path
+   `unable to create dynamic config client: unable to validate dynamic config: dynamic config: : stat : no such file or directory`.
+   The pinned major of PostgreSQL moved from 17 to 19 between v0.1.0 and this tree
+   ([docs/VERSIONS.md](VERSIONS.md)). This tree's `./check.sh` and `./check.sh stack` refuse the
+   programs of 17, with the line `check.sh: initdb is of PostgreSQL 17, where the pin is 19`. A
+   cluster that the programs of 17 made does not start under those of 19: `pg_ctl` ends at status 1
+   with `pg_ctl: control file appears to be corrupt`, and its log holds
+   `The data directory was initialized by PostgreSQL version 17, which is not compatible with this version 19.0.`
+   What this tree's
+   checks hold is 19, on a cluster that `./check.sh` makes for one run. What one walk of this move
+   from v0.1.0 held beside them: the next build's worker ran against the pinned server, the same
+   archive in both trees, on a cluster that 17.12 had made and that stayed, and two duties
+   completed under it, one on each of two installations; and one open duty was carried from that
+   cluster to a fresh installation on 19.0 by the four steps of "The rule" in
+   [docs/MIGRATION.md](MIGRATION.md), an export and a resume. No record of this tree was made on
+   17, and no run brought a cluster from 17 to 19 in place. Steps 2 and 3 ended every update, so an
    empty list of `updates` shows nothing of the database. The stack that `./check.sh stack` serves
    is removed at its stop with
    every history, and the stack of the next build's tree starts with an empty namespace. The
    allocation goes with the histories, so each caller of `allocate` and `allocation` stops ahead of
    that stop, as the README's "The allocation" states for a new one, and step 5 sends its first
    change. The
-   namespace's description at the server shows the key as the capability
+   namespace's description at the server (README, "Operating a worker", item 7, with its call)
+   shows the key as the capability
    `workerPollCompleteOnShutdown`, which the factory reads again behind this step, ahead of the next
    workers' start; a worker says nothing of a server that lacks it.
 5. The next build's program is chosen ahead of its first worker. Both builds answer to the name
@@ -554,7 +582,13 @@ From the present build to the next one:
    build has it, and the worker's line at its start give the commit where the build was given one;
    two builds of one version with no commit print the same word, so the word alone proves no change
    of build. In each launcher's and caller's own environment the factory compares the file that the
-   name resolves to with the next build's program. Then the workers of the next build start, as the
+   name resolves to with the next build's program: the first command prints that file's path, and
+   the second prints nothing and ends at status 0 where the two files hold the same bytes.
+
+       command -v factory-runtime
+       cmp <the path that it printed> <the next build's program>
+
+   Then the workers of the next build start, as the
    README starts one:
 
        factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh"
@@ -571,9 +605,14 @@ From the present build to the next one:
    promises nothing from one release to the next (README, "Releases"), so a client of one build
    can refuse a result that a worker of the other writes. Between v0.1.0 and a later build a
    `completed` result and one that failed at `assignment` read alike; one that failed at
-   `application` or `verification` does not. v0.1.0's reader refuses the later build's at its
+   `application` or `verification` does not. Where the later build stands ahead of the change of
+   the engine's names, so that a `request` of v0.1.0 can wait for its update, v0.1.0's reader
+   refuses the later build's at its
    `evidence` or its `effect`, and its `request` ends at status 1 with a line that names that
-   field and no outcome. A later build's reader refuses v0.1.0's, which states no `effect`, and
+   field and no outcome. Over a failed result of a build behind that change, this tree's among
+   them, no `request` of v0.1.0 waits: its `request` of the same file ends at status 1 with the
+   line `factory-runtime: <path>: a file stands at the result's path`, which says that the file
+   stands and reads none of its text. A later build's reader refuses v0.1.0's, which states no `effect`, and
    its `request` ends at status 3 and says that the update ended with no result of its own. So
    the factory reads a failed result of the build it leaves by the `request` of that build that
    started the update, or as a file.
@@ -582,9 +621,12 @@ From the present build to the next one:
    taken by the later build's worker, ends at status 1 with a line that names the field `token`,
    and moves nothing; the later build's, judged by a worker of v0.1.0, ends at status 3 with a line
    that names the same field and says that no outcome came, at each repeat, whether the duty moved
-   or not, so there the factory reads the version in the record. `answer`, `record` and the start
-   of a `request` cross both ways, where both builds read the request and the worker replays the
-   update.
+   or not, so there the factory reads the version in the record. `answer` and `record` cross both
+   ways, where both builds read the request and the worker replays the
+   update. The start of a `request` crosses between two builds of one group of names alone:
+   between v0.1.0 and a build behind the change of the engine's names, an update that the
+   `request` of one build starts waits on that build's own queue with its first task taken by
+   nobody while only workers of the other run, and lays nothing.
 
    A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
    whose entries of `instructions` state an `outcome` and one whose entries state none, `record`
@@ -616,7 +658,9 @@ From the present build to the next one:
 
 The rollback is the same order with the two builds' parts exchanged: no update that the next
 build started stands open ahead of the earlier build's first poll, and behind it the first
-update that the earlier build carries is read the same way. A worker that was killed, or that
+update that the earlier build carries is read the same way. On the way back to v0.1.0 step 4 meets
+the mirror of its PostgreSQL: the tag's `./check.sh stack` on a host with the programs of 19 ends
+with `check.sh: initdb is of PostgreSQL 19, where the pin is 17`. A worker that was killed, or that
 ended by another cause, leaves its updates open until a worker of the namespace runs: a worker of
 the build that started them starts again and carries them to their end ahead of the move. A read can
 be such a cause. On the updates' queue, the first `record` or `export` whose question reaches this
@@ -636,7 +680,9 @@ factory sees that no script and no process that a script left still runs. A scri
 behind a killed worker leads its process group; a process that a script left keeps that group,
 whose leader has ended; each has the worker's working directory, unless it or its script changed
 it, and its parent is that script, the host's first process or the nearest reaper. The factory
-lists its user's processes with their parent, group and working directory and accounts for those
+lists its user's processes with their parent, group and working directory, by
+`ps -o pid,ppid,pgid,args -u <user>` and, for each process id of that list,
+`readlink /proc/<pid>/cwd`, and accounts for those
 of both kinds; one that changed both shows as neither, so where the factory cannot account for
 every script that a worker started, the move waits.
 
