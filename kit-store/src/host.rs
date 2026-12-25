@@ -21,6 +21,9 @@ pub const SELF: &str = "kit-store";
 pub struct Config {
     pub host: String,
     pub channel: Channel,
+    /// The least serial of a head that this host takes, from its setup.
+    #[serde(default)]
+    pub least: u64,
     /// How long an unneeded release stays, and how many of the newest stay beyond that.
     pub keep_hours: u64,
     pub keep: usize,
@@ -82,9 +85,22 @@ pub struct Join {
     /// The campaign's changes in `tree` become its own revision once they have rested this long.
     #[serde(default)]
     pub revise_after_minutes: Option<u64>,
+    /// Files of the release that follow from its others, such as a list of digests, and the campaign's
+    /// program that writes them anew in a tree that joins a release with the campaign's own changes.
+    #[serde(default)]
+    pub renewed: BTreeSet<String>,
+    #[serde(default)]
+    pub renew: Option<PathBuf>,
+    /// The campaign's program that counts the ordinary jobs which ended well on a release since SINCE. It
+    /// judges a release on trial in place of the store's own count of starts.
+    #[serde(default)]
+    pub used: Option<PathBuf>,
 }
 
-const FIELDS: [&str; 11] = [
+const FIELDS: [&str; 14] = [
+    "used",
+    "renewed",
+    "renew",
     "ready",
     "revise_after_minutes",
     "campaign",
@@ -104,6 +120,8 @@ struct Asked {
     tests: BTreeMap<String, Vec<u8>>,
     after: Option<Vec<u8>>,
     ready: Option<Vec<u8>>,
+    renew: Option<Vec<u8>>,
+    used: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -173,18 +191,29 @@ impl Asked {
                     file.display()
                 ));
             }
-            let real = fs::canonicalize(dir).at(dir.display())?;
-            if real != *dir || !dir.is_dir() {
+            // The join makes the directory of a new kit where the one above it stands.
+            let there = match dir.symlink_metadata() {
+                Err(_) => dir.parent().unwrap_or(dir),
+                Ok(_) => dir,
+            };
+            let real = fs::canonicalize(there).at(there.display())?;
+            if real != *there || !there.is_dir() {
                 return Err(format!(
                     "{}: expected a directory without links",
-                    dir.display()
+                    there.display()
                 ));
             }
         } else if join.after.is_some()
             || join.ready.is_some()
             || join.revise_after_minutes.is_some()
+            || join.renew.is_some()
         {
-            return Err("`ready`, `after` and `revise_after_minutes` need a `tree`".into());
+            return Err(
+                "`ready`, `after`, `renew` and `revise_after_minutes` need a `tree`".into(),
+            );
+        }
+        if join.renew.is_some() == join.renewed.is_empty() {
+            return Err("`renew` and `renewed` stand together".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
@@ -197,11 +226,15 @@ impl Asked {
         }
         let after = join.after.as_ref().map(read).transpose()?;
         let ready = join.ready.as_ref().map(read).transpose()?;
+        let renew = join.renew.as_ref().map(read).transpose()?;
+        let used = join.used.as_ref().map(read).transpose()?;
         Ok(Asked {
             join,
             tests,
             after,
             ready,
+            renew,
+            used,
         })
     }
 }
@@ -389,7 +422,12 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     }
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
-    for (name, text) in [("after", &asked.after), ("ready", &asked.ready)] {
+    for (name, text) in [
+        ("after", &asked.after),
+        ("ready", &asked.ready),
+        ("renew", &asked.renew),
+        ("used", &asked.used),
+    ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;
         }
@@ -443,7 +481,11 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
     laid.join = Some(join.clone());
     let done = files::save(&record, &laid)
         .and_then(|()| attach::attach(top, &config, join, &mut laid))
-        .and_then(|()| subscribe(top, &asked));
+        .and_then(|()| subscribe(top, &asked))
+        .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
+            Some(dir) => fs::create_dir(dir).at(dir.display()),
+            None => Ok(()),
+        });
     let Err(why) = done else {
         return Ok(asked.join);
     };

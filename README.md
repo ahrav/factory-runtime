@@ -82,6 +82,10 @@ them:
     while kill -0 $request 2>/dev/null; do kill -0 $worker; sleep 1; done
     wait $request
 
+A second example, [examples/planned-job](examples/planned-job/README.md), holds a duty that outlasts
+any application: the driver of a plan, which starts agents and campaigns for hours, runs until the
+plan has ended.
+
 ### The worker and its stop
 
 The worker runs the workflow and its activities until it is stopped; it creates no namespace, and
@@ -1894,6 +1898,17 @@ INT, so such a script stops it with a TERM. The three plain checks run alone wit
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
     cargo test --workspace --all-features --locked
 
+Hosted CI runs all of this on each pull request and on each commit of `main`
+(`.github/workflows/checks.yml`). The three checks and `./check.sh cases` are together what
+`./check.sh` runs, and the workflow runs them as separate jobs at the same time. With the one word
+`cases` the command passes over the three plain checks and does the rest. The job `checks` passes only
+where every other job passed. `.github/merge.sh NUMBER` merges a pull request where that job and every
+other check on its exact head are green at that moment, and refuses any other.
+
+A new version of a crate waits seven days from its publication (`.github/crate-age.sh`), and
+`Cargo.lock` is held to the RustSec advisories each day and at each change of it
+(`.github/advisories.sh`).
+
 Among the plain tests, the walk of the update's two functions holds the model of the two
 transitions at every delivery, with its counts ("The two transitions" in
 [docs/VERIFICATION.md](docs/VERIFICATION.md)).
@@ -2093,8 +2108,8 @@ uses:
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
 
-The platforms: Linux on arm64 or amd64; no run of the checks stands on amd64, as the notes and
-[docs/VERSIONS.md](docs/VERSIONS.md) have it.
+The platforms: Linux on arm64 or amd64. Hosted CI runs `./check.sh cases` on both and the three plain
+checks on arm64. The release v0.1.0 had no run on amd64, as its notes say.
 
 ## Releases
 
