@@ -80,7 +80,8 @@ holds each entry to the others, and refuses a text by the field where one does n
   once and at or behind that deadline, in the first task at or behind it that found the duty
   held, so that no entry of a later millisecond than the deadline's stands ahead of it, but for
   those of the time in which the version a resume raised waited for its install's return
-  (`a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`,
+  (that version's cause is `resume`, `deadline` or `close`, by the rule of `actions` below;
+  `a_handoff_stands_behind_no_task_that_read_the_duty_deadline_ahead_of_it`,
   `resume::the_duty_deadlines_handoff_waits_for_the_return_of_an_install_behind_the_resume`), and no transfer
   ahead of it in the line of versions stands at a later millisecond, though it ties the
   handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
@@ -170,7 +171,10 @@ holds each entry to the others, and refuses a text by the field where one does n
   attempt and stands under no answer: the one a resume enters for the installation that the duty
   left, `unknown` for the reason `the installation that the duty left may have run it`, which
   ends at its own start, the resumed workflow's, and is followed by the install of the next
-  version. That start is no task's, so no rule on the deadlines reads it. A read behind it that
+  version, which that workflow's first task took by the cause `resume`, `deadline` or `close`;
+  a text that marks an application so ahead of a version by another cause is refused at this field
+  (`a_resumes_mark_ahead_of_a_transfers_version_is_refused` of `tests/transitions.rs`).
+  That start is no task's, so no rule on the deadlines reads it. A read behind it that
   found the change present, with no answer counted, lets an application start all the same,
   which finds the change standing (`resume::the_read_in_holds_what_a_resume_writes`,
   `resume::each_record_a_resume_builds_is_the_one_written_by_hand`,
