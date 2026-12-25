@@ -7,17 +7,6 @@ decides each one.
 
 ## Two builds serve one queue
 
-Every worker of a namespace polls the one task queue of the workflow, and the worker names its
-build to the engine by the package's version, with the commit behind a `+` where the build was
-given one, and with no worker versioning, so the engine hands a
-task to whichever worker polls first, of either build. A worker of a build that holds the
-allocation polls a second task queue for it alone; a worker of a build that holds none, as
-v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
-then take a task
-of an update that a worker of the other build started, and it replays that update's history
-written by the other build. An update crosses between two builds only where each build replays
-the other's histories, and the commands and the payloads that an open update has met decide that.
-
 So the rule of every move: **every open update ends under the build that started it, ahead of
 the other build's first poll**, in the move and again in its rollback. A worker of the next
 build starts only once no update that a worker of the present build started stands open, and a
@@ -63,6 +52,32 @@ first, stops it for good: it serves nothing more, writes nothing and does not en
 needs a kill, which loses nothing where it runs no script. While such a worker polls, a client of a
 later build may send both commands where the run stands on its own queue or none stands, and
 neither where it stands on the updates' queue of the earlier name; it sends no request with `tell`.
+
+A worker reads a closed duty out by a replay of its history, and it is handed the read where it
+polls the queue of the duty's own names alone, so no worker of a build behind the change of the
+engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
+change, none of them a release, reads them in part: its worker reads out and exports those that
+completed or failed at the assignment, one that the duty's deadline handed to the successor at its
+assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
+completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
+application or verification; one whose address v0.1.0 resolved from a holders file to a name of
+over 200 bytes; one whose application an earlier build started on an answer that gives its name or
+its version twice; and one whose request the later build's reader refuses, as it
+refuses a result's path of more than one line. For these `record` and `export` end
+at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
+those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
+move.
+
+Every worker of a namespace polls the one task queue of the workflow, and the worker names its
+build to the engine by the package's version, with the commit behind a `+` where the build was
+given one, and with no worker versioning, so the engine hands a
+task to whichever worker polls first, of either build. A worker of a build that holds the
+allocation polls a second task queue for it alone; a worker of a build that holds none, as
+v0.1.0's, takes no task of an allocation on that queue and serves its duties on. A worker of one build can
+then take a task
+of an update that a worker of the other build started, and it replays that update's history
+written by the other build. An update crosses between two builds only where each build replays
+the other's histories, and the commands and the payloads that an open update has met decide that.
 
 An update that v0.1.0 moved by a transfer, at its assignment as over an open application or an
 open verification, and that then crossed against the rule, does not replay on a later build: a
@@ -263,21 +278,6 @@ worker answers, and `export` refuses that duty as a record that changed between 
 where each build answers one of them; a duty held ahead of its answer reads in two texts as
 well, since a later build writes the `outcome` of each entry of `instructions` and the `reason`
 of an action that ended `unknown`, and v0.1.0 writes neither.
-
-A worker reads a closed duty out by a replay of its history, and it is handed the read where it
-polls the queue of the duty's own names alone, so no worker of a build behind the change of the
-engine's names reads out or exports any closed duty of v0.1.0. A later build of `main` ahead of that
-change, none of them a release, reads them in part: its worker reads out and exports those that
-completed or failed at the assignment, one that the duty's deadline handed to the successor at its
-assignment among them, and none of these: one that v0.1.0 moved by a transfer, at whichever stage,
-completed or failed; one moved whose install failed at each of its attempts; one closed at a failed
-application or verification; one whose address v0.1.0 resolved from a holders file to a name of
-over 200 bytes; one whose application an earlier build started on an answer that gives its name or
-its version twice; and one whose request the later build's reader refuses, as it
-refuses a result's path of more than one line. For these `record` and `export` end
-at status 1 with the engine's line on a history that does not replay. A worker of v0.1.0 reads
-those out, so the factory takes its read-outs under the build that ran the duties, ahead of the
-move.
 
 Of a closed duty that an earlier build ran, a worker of this build reads out more than that build
 did: each entry of `instructions` states its `outcome`, and a duty that closed behind a failed
