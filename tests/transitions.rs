@@ -6231,7 +6231,9 @@ const SEEDED_LINES: u64 = 16;
 /// of its texts, the count refused and the SHA-256 of their verdicts ([`verdict`]) in their order.
 /// The lines were made as the walk's were, by the read-in that walked a list for each entry of
 /// another: from what this case prints over `src/update/record.rs` of the commit that added the
-/// file. A line's seeds make its texts again in any process, and `READ_IN_VERDICTS` writes them
+/// file. The change of issue 355 wrote ten of them again, since it refuses a transfer's version
+/// behind the mark of a resume.
+/// A line's seeds make its texts again in any process, and `READ_IN_VERDICTS` writes them
 /// with their verdicts as the walk's case does. Rejects a read-in that takes an answer in a name
 /// that its version did not hold; one that searches the stated moments out of their order; one
 /// that holds a version to wait at the moment of its own step or of its install's return; one

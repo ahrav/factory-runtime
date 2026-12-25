@@ -1286,6 +1286,7 @@ impl Record {
         // ahead of the handoff's; one of the handoff's own millisecond may stand ahead of it, but
         // no transfer ahead of it in the line of versions, whose task read the deadline first.
         // While the version a resume raised waits for its install's return, no deadline is read.
+        // The mark alone tells that version here: its cause is held in the walk of the actions below.
         let held_from = record.versions.first().map_or(accepted_at, |v| v.at.0);
         let resumed: HashSet<u64> = (actions.iter().filter(|a| a.left()))
             .filter_map(|a| a.version.checked_add(1))
@@ -1499,11 +1500,14 @@ impl Record {
                         && (first && v.at == start || !first && retry)
                 }),
                 // A resume's application is no attempt: it ends as it starts, and the install of
-                // the version that its first task took follows it.
+                // the version that its first task took, by a cause of `Record::reckon`, follows it.
                 "apply" if action.left() => {
                     let raised = action.version.checked_add(1);
                     let follows = |p: &Action| p.kind == "install" && Some(p.version) == raised;
-                    action.ended_at == Some(start) && actions.get(n + 1).is_some_and(follows)
+                    let by = |v: &Version| matches!(v.cause, "resume" | "deadline" | "close");
+                    action.ended_at == Some(start)
+                        && actions.get(n + 1).is_some_and(follows)
+                        && raised.and_then(version_of).is_some_and(by)
                 }
                 "apply" => answer_under.get(&action.version).is_some_and(|a| {
                     let absent = behind("verify", &["failed"])
