@@ -326,9 +326,10 @@ const STOPPED: Duration = Duration::from_secs(120);
 /// The call is held for a second longer than [`STOPPED`], so that no line inside that bound stands
 /// behind the call's end, and no longer, since the case lasts as long: `strace` keeps the held
 /// thread, and with it the worker's status, until it lets the call go. By that the case tells that
-/// a call was held. It does not show when a worker's process ends whose look still stands, which
-/// runs over a suspended block device and over a FUSE server that had read the look-up showed held
-/// behind the last line until the mount answered (issue 400).
+/// a call was held. Lines read at that bound or behind it pass only while `strace` still runs, which
+/// the held call keeps from its end. It does not show when a worker's process ends whose look still
+/// stands, which runs over a suspended block device and over a FUSE server that had read the look-up
+/// showed held behind the last line until the mount answered (issue 400).
 /// Rejects a worker that waits for the look ahead of its first poll or its last line, and a
 /// pattern that holds no call.
 #[tokio::test]
@@ -356,6 +357,13 @@ async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_
     while of_worker(case.log("worker")) != said {
         assert!(Instant::now() < until, "{}", case.log("worker"));
         tokio::time::sleep(POLL).await;
+    }
+    if Instant::now() >= until {
+        let ended = recorder.child.try_wait().expect("look at the recorder");
+        assert!(
+            ended.is_none(),
+            "the last line was read behind the bound, and the recorder had ended: {ended:?}"
+        );
     }
     let ended = recorder.wait(until + Duration::from_secs(30)).await;
     assert!(started.elapsed() >= held, "strace held no call of the look");
