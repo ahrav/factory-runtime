@@ -1619,7 +1619,9 @@ the new version fences and what a result says.
    an install or an application, and its report have no bound. An
    open update waits for the next worker of the namespace, which replays its history: its
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
-   effect in that worker's first task on it. A worker that is killed loses the outcome of the
+   effect in that worker's first task on it, ahead of each such answer: an answer that the server
+   took inside a duty whose deadline passed with no worker counts for nothing, and the duty goes
+   to the successor. A worker that is killed loses the outcome of the
    scripts it ran, which run on with no bound: the open application ends `unknown`, and no
    application starts behind it ahead of a read of the target. The worker started again runs in
    the directory and with the commands of the worker it takes the place of. Commands that do not start
@@ -1661,7 +1663,10 @@ the new version fences and what a result says.
    proof: look up each id that was sent, also one whose start the server did not confirm, and go on
    once each has ended. Then stop every worker of the namespace, keep each from being started again,
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
-   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
+   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. Two builds of which a section of that
+   document says that an open update crosses between them need no such wait: read that section,
+   start the next build's worker beside the present one, as item 4 has it, and then stop the
+   present one (item 2), so that a worker runs at each moment. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
    holds one ("The allocation"), but for the two cases that "Two builds in one namespace" there names:
    a workflow run on a queue that they do not poll, as the duties' queue of the earlier name, and a

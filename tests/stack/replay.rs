@@ -3,7 +3,8 @@
 //! `./check.sh` hands the cases a copy of the earlier build's program in
 //! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs of a case are each build alone and the two
 //! crossings, in which the first worker, `request` and each command ahead of the stop are one
-//! build's and the second worker and its answer the other's. With none the head runs alone.
+//! build's and the second worker and its answer the other's. With none the head runs alone. A
+//! third case stops no worker: a worker of each build polls one namespace's queue at once.
 
 use super::*;
 use driver::history;
@@ -525,6 +526,140 @@ fn equal(ran: &[Ran]) {
             other.list, one.list,
             "the lists of {} and {}; the rows of {}:\n{:#?}\nthe rows of {}:\n{:#?}",
             one.id, other.id, one.id, one.rows, other.id, other.rows
+        );
+    }
+}
+
+/// How many updates the case of two builds beside each other carries.
+const BESIDE: usize = 4;
+/// The most answers in the third name that each of those updates takes ahead of its owner's.
+const STRANGERS: usize = 40;
+
+/// The request of the `n`th update of the case of two builds beside each other: the shipped one
+/// under an id and a result's name of its own, with a duty of 60 seconds, inside which the
+/// answers in the third name and the owner's are given.
+fn beside_request(n: usize) -> String {
+    let shipped = fs::read_to_string(example("request.json")).expect("read the shipped request");
+    let text = shipped
+        .replace("\"dashboard-update-1\"", &format!("\"beside-{n}\""))
+        .replace("\"result.json\"", &format!("\"result-{n}.json\""))
+        .replace(
+            "\"duty_deadline_seconds\": 20",
+            "\"duty_deadline_seconds\": 60",
+        );
+    let changed = shipped.lines().zip(text.lines()).filter(|(a, b)| a != b);
+    assert_eq!(
+        (text.lines().count(), changed.count()),
+        (shipped.lines().count(), 3),
+        "the shipped request has another id, result or duty"
+    );
+    text
+}
+
+/// The `n`th update of the case of two builds beside each other, while a worker of each build
+/// polls: `first`'s `request` starts it; answers in the third name follow, by the two programs in
+/// turns and each read in a task of its own, until the workers `ids` have each completed a
+/// workflow task of this update; then `second` sends the owner's answer, and `request` ends at
+/// status 0 on a completed result in the owner's name. Returns the workers of the update's
+/// completed workflow tasks, in their order. Fails at the first failed or timed-out workflow
+/// task, and where [`STRANGERS`] such answers leave every task of the update with one worker.
+async fn beside(case: &Case, n: usize, first: &Path, second: &Path, ids: &[String; 2]) -> String {
+    let id = format!("beside-{n}");
+    let file = match n {
+        0 => "request.json".to_owned(),
+        n => format!("request-{n}.json"),
+    };
+    let name = format!("request-{n}");
+    let dir = case.dir.path();
+    let started = Instant::now();
+    let mut request = Process::start(first, &name, dir, &case.namespace, &["request", &file]);
+    let until = started + Duration::from_secs(60);
+    case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
+        .await;
+    let mut events = watch(case, &id, "the task behind the laying's end", until, laid).await;
+    let both = |events: &[HistoryEvent]| {
+        let workers = completed_by(events);
+        ids.iter().all(|id| workers.contains(&id.as_str()))
+    };
+    for sent in 1..=STRANGERS {
+        if both(&events) {
+            break;
+        }
+        answer(case, [first, second][sent % 2], &id, STRANGER, until).await;
+        let read = |events: &[HistoryEvent]| {
+            taken(events) && driver::count(events, EventType::WorkflowExecutionSignaled) == sent
+        };
+        let what = "a completed task behind an answer in the third name";
+        events = watch(case, &id, what, until, read).await;
+    }
+    assert!(
+        both(&events),
+        "{id}: {STRANGERS} answers in the third name, each read in a task of its own, and the \
+         workers {ids:?} did not each complete a workflow task of it: {:?}",
+        completed_by(&events)
+    );
+    answer(case, second, &id, OWNER, until).await;
+    let status = request.wait(until).await;
+    let events = checked(case, &id).await;
+    assert!(
+        status.success(),
+        "{id}: request ended with {status}; the rows:\n{:#?}",
+        list::rows(&events)
+    );
+    let path = case.path(&format!("result-{n}.json"));
+    let result = UpdateResult::read(&path).unwrap_or_else(|e| panic!("{id}: {e}"));
+    assert_eq!(result.outcome, Outcome::Completed, "{id}");
+    assert_eq!(result.answered_by.as_deref(), Some(OWNER), "{id}");
+    completed_by(&events).join(" ")
+}
+
+/// Two builds beside each other, the course of a move that stops no worker ahead of the next
+/// one's start: in one namespace and one directory a worker of the earlier build and a worker of
+/// the head poll the one queue at once, and [`BESIDE`] updates run side by side from `request` to
+/// their results, as [`beside`] carries each. Holds that no workflow task of any of them failed
+/// or timed out, that each update holds completed workflow tasks of both workers, so that it
+/// crossed from the one build to the other between two tasks, and that each completed behind its
+/// owner's answer with its line once on the target. With no earlier build both workers are the
+/// head's. Rejects a pair of builds of which one does not replay what the other wrote in a task
+/// of these schedules, whose task fails; and a pair of which one worker takes no task of an
+/// update, as v0.1.0 beside a build of the present names, which polls another queue, so that
+/// nothing crosses.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn updates_end_under_two_builds_that_poll_beside_each_other() {
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let earlier = std::env::var_os(EARLIER).map(PathBuf::from);
+    let first = earlier.as_deref().unwrap_or(head);
+    println!(
+        "beside: a worker, each request and each even answer in the third name of {}; a worker, \
+         each odd answer in the third name and each owner's answer of {}",
+        first.display(),
+        head.display()
+    );
+    let case = Case::without_worker(Some(&beside_request(0)), None).await;
+    for n in 1..BESIDE {
+        case.dir
+            .write(&format!("request-{n}.json"), &beside_request(n));
+    }
+    let start = |program: &Path, name: &str| {
+        Process::start(program, name, case.dir.path(), &case.namespace, &WORKER)
+    };
+    let workers = [start(first, "worker-1"), start(head, "worker-2")];
+    let ids = workers
+        .each_ref()
+        .map(|worker| worker.child.id().to_string());
+    let runs = (0..BESIDE).map(|n| beside(&case, n, first, head, &ids));
+    let ran = futures::future::join_all(runs).await;
+    for (n, workers) in ran.iter().enumerate() {
+        println!("beside-{n}: the workers of its completed workflow tasks: {workers}");
+    }
+    let dashboard = case.dashboard();
+    for n in 0..BESIDE {
+        let added = line(&format!("beside-{n}"));
+        let stands = dashboard.lines().filter(|l| *l == added).count();
+        assert_eq!(
+            stands, 1,
+            "beside-{n}: its line on the target:\n{dashboard}"
         );
     }
 }

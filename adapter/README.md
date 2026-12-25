@@ -53,7 +53,8 @@ one release.
 **A move to another release.** While the profile's `release` differs from the pin, every command but
 `version` ends at status 3: `deliver` and `bring` stop, and no update's deadline does. A factory
 therefore moves its adapter, its profile's `release` and `sha256`, its binary and its worker
-together, with no update open, by the rule of a move in [docs/UPGRADING.md](../docs/UPGRADING.md).
+together, by the rule of a move in [docs/UPGRADING.md](../docs/UPGRADING.md): with no update open,
+but between two releases of which a section there says that an open update crosses.
 
 ## 3. The profile, the table and the holders' file
 
