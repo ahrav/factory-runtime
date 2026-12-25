@@ -198,9 +198,11 @@ With a notice that names no one version `deliver` refuses the `<id>` at status 3
 notice the same way for its line of an answer (below). A laid file that states no one authority
 stops no answer and counts for nothing: the line of an answer is held to the highest version that
 the other laid files state.
-`deliver` carries nothing and ends at status 0 with no line also where the highest version is laid
-for a third holder (part 6), and where it is laid behind the run's copies of the instructions and
-ahead of its listing of them; the next `deliver` carries the second, to the owner or the successor.
+`deliver` also carries nothing and ends at status 0 with no line in two courses. One is a highest
+version laid for a third holder (part 6): each later run ends so too while that version is the
+highest. The other is a file of a higher version laid behind the run's copies of the instructions
+and ahead of its listing of them: the next `deliver` carries it only where it is the owner's or the
+successor's instruction.
 
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
