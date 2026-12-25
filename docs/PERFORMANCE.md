@@ -9,6 +9,7 @@ the review host, and in no file of the tree: a release's notes and its records u
 
     ./bench.sh [--against REVISION] [--scenario load|idle|recovery] [--rate PER_SECOND]
                [--seconds SECONDS] [--runs RUNS] [--example DIRECTORY]
+               [--examples-differ]
 
 `./bench.sh` hands `cargo bench --locked --bench workload` with its arguments to `./check.sh`,
 which runs it on the local stack in place of the ignored tests, with the server's address, the
@@ -17,10 +18,36 @@ Cargo's bench profile, which takes the release profile's settings, with the bina
 The command needs the prerequisites of `./check.sh` and nothing more, and it ends above status
 0 where a run has no line, with no figure printed.
 
+Ahead of its first run the command takes the steps of `./check.sh` up to the stack: the pins, the
+prerequisites and the ports, the three plain checks in the head's tree, which build it where it is
+not built and run its plain tests, and the stack's start. Then cargo builds the bench target. A
+comparison builds the base's tree ahead of them all. A tree that fails a check measures nothing.
+The runs follow one by one, each over one window, with its warm update ahead of the window and the
+wait for its results behind it: at the values below a report of `load` or of `idle` holds 5 windows
+of 60 seconds, a report of `recovery` 5 windows of 10 seconds, and a comparison the windows of both
+arms, 10.
+
+The harness runs in the tree it was built in. Where cargo names another tree, or another program of
+the worker, at the report's run than the build held, as in a tree copied with its build directory,
+the command prints both values, says to build the harness anew, starts no run and ends at status 1;
+two names of one directory or file are one place. A base arm's runs make no such check.
+
 ## The workload
 
-The workload's identifier is `dashboard-update-2`. Each run's line carries it; a change of
-the workload these definitions state changes it. It covers no script of the example.
+The workload's identifier is `dashboard-update-3`. Each run's line carries it; a change of
+the workload these definitions state changes it. Beside it the line carries `example`, the digest
+of the run's copy of the example's directory as laid for its worker, read once, ahead of the first
+worker's start: the SHA-256, in lower-case hex, of one record for each entry below the directory,
+sorted by their whole relative paths in byte order. A record is
+`<kind> <length> <path> <length> <body>` and a newline. The kind is `d` for a directory, `l` for a
+symbolic link, `x` for a file with any execute bit set and `f` for any other file, and an entry of
+another kind is a fault that ends the run; a length is in bytes, in ASCII decimal with no leading
+zero; paths and link targets are raw bytes; and the body is a file's bytes, a link's target, which
+is not followed, or empty for a directory. Equal digests state equal recorded content and no more:
+times, owners and the other mode bits stay out, and so do the worker's binary, the scenario and what
+a link's target outside the directory holds, but for the request's text, which the copy holds as a
+file. What is written into the copy later stays out as well. A relative link whose target's own steps climb above the example is laid with the whole
+path of its place, so its record holds that path; any other target is laid as it reads.
 
 Each run has a namespace and a worker of its own: the release build's `worker` subcommand as
 a child process on the example's applier and verifier, ended by its process id. `--example`
@@ -32,7 +59,10 @@ shipped request's 20 and 120 seconds), and the run's parameters name them, so ar
 deadlines differ compare as differing workloads. The worker runs on a copy of the example's
 whole directory in the run's directory, its scripts by the paths `example/apply.sh` and
 `example/verify.sh`, so a script finds the files beside it by its own path, as it does in the
-example's directory. A scripted owner answers each update by the signal that `answer`
+example's directory. The worker starts with the harness's environment but for two variables:
+`TEMPORAL_NAMESPACE` names the run's own namespace, and `LD_LIBRARY_PATH` is taken out, a caller's
+own value as well, since cargo sets one for the harness that the loader of each program that a
+script starts would search. A scripted owner answers each update by the signal that `answer`
 sends, a stated time behind its instruction file's appearance, read as the moment the runtime
 linked it into place (the file's change time), in the owner's name and, behind a handoff, in
 the successor's. The notice that the runtime puts in the place of a former holder's instruction
@@ -77,7 +107,7 @@ or sets another.
   offers on arm64 and amd64. A file's change time is the kernel's coarse clock, which moves by whole
   ticks alone and so stands under two ticks ahead of the clock itself. The run's work directory
   stands on a file system whose change times hold that clock; on one that rounds them further a
-  recovery can be refused, and no figure is wrong.
+  recovery can be refused, and a recovery's time can read too small by up to the rounding.
 - The kill's bound: 1 ms, on the monotonic clock, between the readings of the clocks on either
   side of the recovery's kill.
 - The meter's bound: 50 ms, the most that the first reading of a window's CPU time takes, and the
@@ -87,7 +117,7 @@ or sets another.
 - The recovery's window, `--seconds` of `recovery`: 10 seconds.
 - The owner's answer in `recovery`: 1000 ms behind its instruction's appearance.
 - The threshold of a comparison: 0.1 of the base arm's median.
-- The workload's identifier: `dashboard-update-2`.
+- The workload's identifier: `dashboard-update-3`.
 
 ## The scenarios
 
@@ -154,7 +184,8 @@ or sets another.
 
 The two delays are figures of `load` alone, and verified completions a second one of `load` and
 of `recovery`. `load` reads each group's CPU time over its arrivals and for each verified
-completion, `idle` each group's CPU time over its window, and both each group's peak memory; the
+completion, the worker's for each verified completion also in its two parts, `idle` each group's
+CPU time over its window, and both each group's peak memory; the
 two recovery times and the count of updates open at the kill are `recovery`'s, which reads no CPU
 time and no memory.
 
@@ -206,6 +237,14 @@ that fires or an activity scheduled inside the idle window, as a duty deadline s
 instruction's latency gives, makes the run invalid; the owner's assignment, which laid the
 instruction, is ahead of the window whatever its stamp reads, where it has one, since a file's
 change time is the kernel's coarse clock and can stand ahead of the server's stamp of it.
+The worker's CPU time for each verified completion, `worker_cpu_per_completion_ms`, has two parts
+that add up to it. `worker_own_cpu_per_completion_ms` is the worker process's own user and system
+time, which a change of the runtime moves; `worker_commands_cpu_per_completion_ms` is the rest of
+its group's, the group's time less the worker's own, which shows a change of the example or of what
+the worker hands its commands. A process whose parent ignores the signal of a child's end is reaped
+by the kernel with no wait of the parent, and its time goes into no record: where an applier or a
+verifier of a caller's own starts programs so, the group's time and the commands' part leave out
+those that have ended, and read low. The shipped scripts start none so.
 A process that a script of the run left behind, or one of a command that the worker stopped at its
 limit, is no descendant of the worker once its command has ended, so no group's readings hold it,
 and one that is the run's own child at a window's end makes the run invalid.
@@ -232,19 +271,60 @@ serves every run of a command, so a report states the order of its runs.
 A report gives each count and each figure with its least, median and greatest over its runs,
 5 by default, and where a run holds no value of a figure the row says how many of the arm's runs
 hold one, as `(2 of 3)`. It names the scenario with its parameters, the workload's identifier,
-the commit of the harness with whether its tracked files stand as committed, or that git names no
-commit, and the host's architecture, cores and
-memory, and no name or path of the host. A figure holds for the host shape its report states and
+the digest of the example that each arm ran on, the commit of the harness with whether its tracked
+files stand as committed, or that git names no commit, and the host's architecture, cores and
+memory, and no name or path of the host. The digest, `example` in a run's line, stands on the
+report's third line. A figure holds for the host shape its report states and
 is no claim of capacity.
 
+The rows are these by name, each with the scenarios that hold it; in a report the rows of one group
+stand together. The end of a figure's name is its unit, `ms` for milliseconds, `s` for seconds and
+`mib` for mebibytes; `verified_per_second` is in completions a second, and a count has no unit.
+
+- `started`, `completed`, `failed`, `timed_out`: the counts of updates, in each scenario.
+- `open_at_kill`: the count of updates open at the kill, in `recovery`.
+- `queue_delay_median_ms`, `queue_delay_p95_ms`: the queue delay, in `load`.
+- `latency_median_ms`, `latency_p95_ms`: the end-to-end latency, in `load`.
+- `verified_per_second`: verified completions a second, in `load` and in `recovery`.
+- `recovery_first_task_s`: the time from the kill to the start of the first workflow task behind it
+  that a worker completed, in `recovery`.
+- `recovery_last_result_s`: the time from the kill to the last result of the updates open at it, in
+  `recovery`.
+- `worker_cpu_ms`, `server_cpu_ms`, `database_cpu_ms`: each group's CPU time over the arrivals, in
+  `load`.
+- `worker_cpu_per_completion_ms`, `server_cpu_per_completion_ms`,
+  `database_cpu_per_completion_ms`: that time for each verified completion, in `load`.
+- `worker_own_cpu_per_completion_ms`, `worker_commands_cpu_per_completion_ms`: the two parts of the
+  worker's, the worker process's own and its commands', in `load`.
+- `worker_idle_cpu_s`, `server_idle_cpu_s`, `database_idle_cpu_s`: each group's CPU time over the
+  idle window, in `idle`.
+- `worker_peak_mib`, `server_peak_mib`, `database_peak_mib`: each group's peak memory, in `load` and
+  in `idle`.
+
+A comparison judges each of these rows but the counts and the three groups' CPU time over the
+arrivals, which it prints as `not judged`.
+
+The parameters of the report's first line are values of the run by these names: `rate` and
+`seconds`, `answer_ms` for the owner's answer, `late_ms` for the bound on a late send, `grace_s` for
+the grace, and `deadline_s` and `duty_deadline_s` for the `deadline_seconds` and
+`duty_deadline_seconds` of the run's requests, which in `idle` stand the window behind the
+example's. `idle` has no `rate`, no `answer_ms` and no `late_ms`.
+
 A run's last line is its line only where it is whole: the identifier and the scenario are text,
-the parameters an object, each count a whole number of 0 or more, `started`, `completed`,
-`failed` and `timed_out` among them, and each figure empty or a finite number of 0 or more, with
+the parameters an object, `example` a digest of 64 lower-case hex digits, each count a whole number
+of 0 or more, `started`, `completed`, `failed` and `timed_out` among them, and each figure empty or
+a finite number of 0 or more, with
 the counts and the figures that the command's first line names and no other. Any other line is
 no line of a run: the command names the run and the reason, prints no figure and ends above
 status 0. An attempt of the command with a run that is invalid, or that gives no line for another
 cause, ends the same way at that run: no later run starts, and no figure of the runs ahead of it
 is printed.
+
+The identifier, the scenario and the parameters of a line are read first and held to the first
+line's, since what else a line holds is its identifier's to say: a line of an earlier identifier is
+refused as another workload's, and no digest is stated for it. The runs of one arm state one
+digest: at the first line that states a second the command names both, prints no figure and ends
+at status 1.
 
 ## A comparison
 
@@ -272,13 +352,22 @@ comparison is refused. A revision with no workload
 is refused by name. The two arms run by turns on one stack, and the arm that goes first changes
 from pair to pair. Each arm runs on its own revision's harness, and one line of JSON for each
 run is all that passes between them: the workload's identifier, the scenario with its
-parameters, the counts and each figure by name. Arms are compared only where the identifier,
-the scenario, its parameters and the count of started updates are equal: two revisions whose
-schedules round otherwise can start another count at one rate.
+parameters, the example's digest, the counts and each figure by name. Arms are compared only where
+the identifier, the scenario, its parameters and the count of started updates are equal: two
+revisions whose schedules round otherwise can start another count at one rate.
+
+Arms whose examples' digests differ are refused at the first line that shows it, behind the refusal
+of another workload and ahead of any figure: the command prints both digests, as the head's and the
+base's, and ends at status 1. With `--examples-differ`, which takes no value, it judges them, and the
+report says that the arms ran two examples, with both digests. The word waives the equality of the
+two arms' digests and nothing else, changes nothing where they are equal, and is handed to no
+arm's run. A cached tree stands as its commit's also where a file's mode differs, so one whose
+script lost its execute bit reads another digest, and the refusal names both.
 
 A comparison judges the two delays by their medians and their p95, the CPU time for each
-verified completion and over the idle window, the peak memory and the two recovery times, where
-the greater is the worse, and verified completions a second, where the smaller is the worse. It
+verified completion, with the worker's two parts of it, and over the idle window, the peak memory
+and the two recovery times, where the greater is the worse, and verified completions a second, where
+the smaller is the worse. It
 prints the counts for both arms and judges none. Where the arms' ranges of a judged figure do not
 overlap and their medians differ by more than the threshold, the figure reads `slower` if the
 head's median stands on the worse side and `faster` otherwise. Else it reads `inconclusive`, as
@@ -292,23 +381,30 @@ It is a working value held against the spread of the head compared with itself:
 the first baseline keeps it where that comparison reads `inconclusive` in every judged figure,
 and sets a greater one where it reads a difference.
 
+A reading speaks of the head: `slower` says that the head is the worse in that figure, `faster` that
+it is the better, by this rule. `inconclusive` says that the runs do not tell the arms apart by this
+rule, and not that the arms are equal: a difference at or under the threshold reads so, as does any
+difference between arms whose ranges overlap. A row that is not judged reads `not judged`.
+
 ## The budget
 
 The budget is text: a report prints figures and judges none against it. It holds for the
 reference workload on a host of 16 cores, as working values.
 
-- End-to-end latency, p95: 250 ms. Queue delay, p95: 10 ms.
-- Updates `failed`: 0. Updates `timed out`: 0.
-- CPU time for each verified completion: 60 ms for the worker, 120 ms for the server, 30 ms for
-  the database.
-- Peak memory: 64 MiB for the worker, 1,024 MiB for the server, 512 MiB for the database.
-- CPU time over the idle window of 60 seconds: 0.1 s for the worker, 2 s for the server, 0.5 s
-  for the database.
-- Recovery: 15 seconds to the first workflow task behind the kill that a worker completed, 20
-  seconds to the last result.
+- End-to-end latency, p95, the row `latency_p95_ms`: 250 ms. Queue delay, p95, the row
+  `queue_delay_p95_ms`: 10 ms.
+- Updates `failed`, the row `failed`: 0. Updates `timed out`, the row `timed_out`: 0.
+- CPU time for each verified completion: 60 ms for the worker, the row
+  `worker_cpu_per_completion_ms`, 120 ms for the server, `server_cpu_per_completion_ms`, 30 ms for
+  the database, `database_cpu_per_completion_ms`.
+- Peak memory: 64 MiB for the worker, the row `worker_peak_mib`, 1,024 MiB for the server,
+  `server_peak_mib`, 512 MiB for the database, `database_peak_mib`.
+- CPU time over the idle window of 60 seconds: 0.1 s for the worker, the row `worker_idle_cpu_s`,
+  2 s for the server, `server_idle_cpu_s`, 0.5 s for the database, `database_idle_cpu_s`.
+- Recovery: 15 seconds to the first workflow task behind the kill that a worker completed, the row
+  `recovery_first_task_s`, 20 seconds to the last result, the row `recovery_last_result_s`.
 
-The worker's CPU time counts the programs that the example's commands start and, under
-`./bench.sh`, the loader's search of the library path that cargo hands the worker.
+The worker's CPU time counts the programs that the example's commands start.
 
 ## The ladder
 
@@ -321,24 +417,28 @@ completions a second fall under 0.9 of the rate or the queue delay's p95 passes 
 - The first baseline is the report in the body of the pull request that landed the harness, at
   that pull request's head, taken by a session other than its author and other than the author
   of the measured code, on an idle host, by the command alone.
+- An identifier's first baseline is the first report under it taken as the first one was, added to
+  the body of the pull request that changed the identifier.
 - A pull request that changes a file under `src/`, `benches/` or `stack/`, a command of the
   example, or `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` states in its body its
   comparison against the commit it is based on, where that commit holds the workload; a change of
-  documents, tests or decision files alone owes none. A release publishes its own.
-- Every `./bench.sh` runs the prerequisites and the three plain checks of `./check.sh` in the head's
-  tree ahead of the workload, so a tree that fails one of them measures nothing. A comparison is two
-  release builds, those checks and the runs of both arms.
+  documents, tests or decision files alone owes none. A change of the example is compared with
+  `--examples-differ`. One that changes the workload's identifier says so in the comparison's place,
+  since the command refuses it. A release publishes its own.
 - A change of what the harness calls or reads changes the harness in the same pull request.
 - `./check.sh` with no argument runs the workload's cases on the stack among the ignored tests and
   prints no report. The short form, 5 updates at once on one worker through the harness's code,
   is read for correctness and for what the run leaves behind, and for no figure. It holds each
   revision's harness to its own runtime, which a comparison rests on. Beside it a request that
   names no pair ends its run, `idle` over 2 seconds gives its six figures, `load` and `idle` over a
-  process that a script left are refused, and `recovery` runs in three cases: at the definitions'
-  values, on the shipped applier and on one 1.6 s slower, which must move the last result, and twice
+  process that a script left are refused, a `load` of one arrival states its copy's digest and the
+  worker's two parts, and `recovery` runs in three cases: at the definitions' values, on the shipped
+  applier and on one slower by a planted delay whose half stands above what a
+  neighbour's load adds to a recovery, which must move the last result, and twice
   with two updates open, where a command that the killed worker left refuses the run and an ended
   child of a completed activity does not. Each runs under the workload's bounds that its scenario
   reads, of those on a late start, on the clocks, on the meter's readings, on the kill and on the
   grace, so a host that stalls past one can fail its case with the bound named. A recovery that the
-  kill's bound refuses, and a run of the cases of `idle` and of the process left that is invalid by
-  a bound, is run again, three runs in all at the most.
+  kill's bound refuses, and a run of the cases of `idle`, of the process left and of the `load` of
+  one arrival that is invalid by a bound, is made again, since a busy host can make it so, up to the
+  count of runs that the cases set.
