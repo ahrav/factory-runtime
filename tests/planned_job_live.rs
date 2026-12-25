@@ -17,7 +17,7 @@ use std::process::{Command, Output};
 const CLIENT: &str = r#"#!/bin/sh
 top=$(dirname "$0")
 echo "$*" >>"$top/asked"
-while [ "$1" != --session-dir ]; do shift; done
+while [ "$1" != --session-dir ]; do shift || exit 2; done
 end=$(sed -n 1p "$top/script"); sed -i 1d "$top/script"
 case $end in fine | dear) error=null ;; *) error="\"$end\"" ;; esac
 [ "$end" = dear ] && usd=5 || usd=0.5
@@ -26,9 +26,11 @@ printf '{"type":"message","message":{"role":"assistant","errorMessage":%s,"usage
 [ "$end" != dear ] || sleep 60
 "#;
 
-/// The hold: it runs its command. The reader of ends takes the last line that is not blank as the word.
+/// The hold: it runs its command. The reader of ends takes the last line that is not blank as the word, up
+/// to its first colon.
 const HOLD: &str = "#!/bin/sh\nshift 2\nexec \"$@\"\n";
-const ENDED: &str = "#!/bin/sh\nfor log; do :; done\ngrep -v '^$' \"$log\" | tail -n 1\n";
+const ENDED: &str =
+    "#!/bin/sh\nfor log; do :; done\ngrep -v '^$' \"$log\" | tail -n 1 | sed 's/:.*//'\n";
 
 struct Job {
     _dir: TempDir,
@@ -53,7 +55,8 @@ impl Job {
             "settings",
             &format!(
                 "LIMIT_USD=10\nRESERVE_USD=2\nCLIENT={at}/client-program\nHOLD={at}/hold\nENDED={at}/ended\nPROVIDER=made\n\
-                 AGENT='fa ma high'\nWORKER='fa mw high'\nPAUSE_SECONDS=0\n"
+                 AGENT='fa ma high'\nWORKER='fa mw high'\nPAUSE_SECONDS=0\n\
+                 NO_CREDENTIALS='no credentials'\nOUTAGE_SECONDS=600\n"
             ),
         );
         job.write("brief.md", "Do it.\n");
@@ -172,6 +175,108 @@ fn a_busy_provider_is_asked_again_in_the_same_session_and_a_stop_is_not() {
     assert!(String::from_utf8_lossy(&done.stdout).ends_with("\nstop\n"));
     assert_eq!(job.read("asked").lines().count(), 1);
     assert_eq!(job.end()["error"], "stop");
+}
+
+/// A host that gives no credentials is waited for in the same session, longer than a busy provider is, and
+/// the log holds where the outage began and ended. Rejects a start that fails its step at the first such call, and one
+/// that counts the outage among the four waits for a busy provider.
+#[test]
+fn a_call_without_credentials_waits_and_goes_on_in_the_same_session() {
+    let job = Job::new();
+    job.write(
+        "script",
+        &("other: no credentials\n".repeat(6) + "transient\nfine\n"),
+    );
+    let done = job.run("agent.sh", &["step"]);
+    assert!(done.status.success(), "{done:?}");
+    let asked = job.read("asked");
+    let asked: Vec<&str> = asked.lines().collect();
+    assert_eq!(asked.len(), 8);
+    assert!(asked[1..7]
+        .iter()
+        .all(|line| line.contains("--continue") && line.contains("no credentials for the model")));
+    assert!(asked[7].contains("The provider was busy."));
+    let end = job.end();
+    assert_eq!((&end["status"], &end["waits"]), (&0.into(), &7.into()));
+    assert!(end["without_credentials"].is_u64(), "{end}");
+    let log = job.read("outages.log");
+    let log: Vec<&str> = log.lines().collect();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].ends_with(": no credentials for the model: other: no credentials"));
+    assert!(log[1].contains(": the model answers again; there were no credentials from 20"));
+}
+
+/// An outage has an end: behind OUTAGE_SECONDS the session ends at its own status, with the outage's minutes as the
+/// last line, which the driver takes into the stop. Rejects a session that waits for ever.
+#[test]
+fn an_outage_past_its_time_ends_the_session() {
+    let job = Job::new();
+    job.write("script", &"other: no credentials\n".repeat(50));
+    let settings = job.read("settings") + "OUTAGE_SECONDS=2\nPAUSE_SECONDS=1\n";
+    job.write("settings", &settings);
+    let done = job.run("agent.sh", &["step"]);
+    assert_eq!(done.status.code(), Some(69));
+    let said = String::from_utf8_lossy(&done.stdout).to_string();
+    let said = said.lines().last().expect("a last line");
+    assert!(
+        said.starts_with("agent.sh: no credentials for the model from 20")
+            && said.ends_with(", so this session ends: other: no credentials"),
+        "{said}"
+    );
+    assert!((2..=3).contains(&job.read("asked").lines().count()));
+    assert_eq!(job.read("outages.log").lines().count(), 2);
+    let end = job.end();
+    assert_eq!(end["status"], 69);
+    assert!(end["without_credentials"].as_u64() >= Some(2), "{end}");
+}
+
+/// A stop of a provider stays a stop where its text also speaks of credentials, and another failure is no outage.
+/// Rejects a start that asks again on the client's words alone.
+#[test]
+fn a_stop_that_speaks_of_credentials_is_never_asked_again() {
+    for end in ["stop: no credentials", "other: the disk is full"] {
+        let job = Job::new();
+        job.write("script", &format!("{end}\nfine\n"));
+        assert_eq!(job.run("agent.sh", &["step"]).status.code(), Some(1));
+        assert_eq!(job.read("asked").lines().count(), 1, "{end}");
+        assert_eq!(job.read("outages.log"), "", "{end}");
+    }
+}
+
+/// A box binds each path of WRITE, and a rename onto a bound file fails. A credential helper that replaces its cache
+/// then fails once the cache is old, so no job is laid with a file there.
+#[test]
+fn no_job_is_laid_with_a_file_to_write() {
+    let job = Job::new();
+    let at = job.top.display();
+    let settings = |write: &str, step: u32| {
+        job.read("settings")
+            + &format!(
+                "REQUEST={at}/brief.md\nMODELS={at}/brief.md\nPANEL=\nSTEP_SECONDS={step}\nWRITE='{write}'\n"
+            )
+    };
+    let lay = |write: &str, step: u32| {
+        job.write("new-settings", &settings(write, step));
+        let done = Command::new("sh")
+            .arg(tree().join("examples/planned-job/live/lay.sh"))
+            .args([job.top.join("new-settings"), job.top.join("laid")])
+            .output()
+            .expect("the script starts");
+        assert!(!done.status.success());
+        String::from_utf8_lossy(&done.stderr).to_string()
+    };
+    let said = lay(&format!("{at}/sessions {at}/brief.md"), 900);
+    assert!(
+        said.contains(&format!("WRITE names the file {at}/brief.md")),
+        "{said}"
+    );
+    // A directory passes, and the next rule refuses the wait: it is no shorter than the session.
+    let said = lay(&format!("{at}/sessions"), 600);
+    assert!(
+        said.contains("OUTAGE_SECONDS 600 is not below STEP_SECONDS 600"),
+        "{said}"
+    );
+    assert!(!job.top.join("laid").exists());
 }
 
 /// No session starts once the spend with its reserve reaches the limit: 8 USD spent and 2 in reserve
@@ -322,4 +427,27 @@ fn a_tickets_session_ends_once_the_spend_reaches_the_limit() {
         .read("tickets/7-2/build.log")
         .ends_with("the session was ended: the spend reached the limit or cannot be read\n"));
     assert!(!job.top.join("tickets/7-2/ready").exists());
+}
+
+/// An outage that outlasts its time is a stop of the ticket's piece at once, with the outage in its reason.
+/// Rejects a second session that waits again, and a failed result, which would count as a fault of the work.
+#[test]
+fn a_ticket_without_credentials_becomes_a_stop_of_its_piece() {
+    let job = Job::with_ticket();
+    job.write("script", "other: no credentials\nfine\n");
+    let settings = job.read("settings") + "OUTAGE_SECONDS=0\n";
+    job.write("settings", &settings);
+    job.ticket();
+    let event = read_json(&job.top.join("applied"));
+    assert_eq!(
+        (&event["type"], &event["node"]),
+        (&"stopped".into(), &"piece".into())
+    );
+    let reason = event["reason"].as_str().expect("a reason");
+    assert!(
+        reason.starts_with("agent.sh: no credentials for the model from 20"),
+        "{reason}"
+    );
+    assert_eq!(job.read("asked").lines().count(), 1);
+    assert!(job.top.join("tickets/7-2/returned").exists());
 }

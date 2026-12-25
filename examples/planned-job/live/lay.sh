@@ -24,6 +24,10 @@ for file in "$REQUEST" "$HOLD" "$ENDED" "$CLIENT" "$MODELS"; do
 done
 awk -v l="$LIMIT_USD" -v r="$RESERVE_USD" 'BEGIN { exit !(l > r && r > 0) }' ||
     fail "LIMIT_USD $LIMIT_USD is not above RESERVE_USD $RESERVE_USD, or the reserve is not above 0"
+for path in $WRITE; do
+    [ ! -f "$path" ] || fail "WRITE names the file $path; a program that replaces it by a rename fails on it in the box, so name its directory"
+done
+[ "$OUTAGE_SECONDS" -lt "$STEP_SECONDS" ] || fail "OUTAGE_SECONDS $OUTAGE_SECONDS is not below STEP_SECONDS $STEP_SECONDS"
 
 # shellcheck disable=SC2086 # Each value is a list of words.
 family() { set -- $1; echo "$1"; }

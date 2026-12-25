@@ -40,7 +40,9 @@ STEP_SECONDS=14400
 
 # What the agents reach: the PATH, the variables they get beside it, and the files and directories
 # of the login's home and of /run/user that stand in their box. Everything else there is empty, and so
-# is each directory of HIDE, such as the tree of another job on the host.
+# is each directory of HIDE, such as the tree of another job on the host. WRITE takes directories alone:
+# a rename onto a bound file fails, so a credential helper that replaces its cache would fail once the cache
+# is old. Leave the cache out where the helper makes its own.
 AGENT_PATH=/tools/bin:/usr/bin:/bin
 AGENT_ENV='LANG=C.UTF-8'
 READ='/tools /home/me/.rustup'
@@ -52,6 +54,11 @@ HIDE=''
 LANDS_ON=main
 LANDED_CHECK='cargo test --offline --locked'
 LANDING_SECONDS=86400
+
+# An outage of the model's credentials: the client's errors that say so, as an extended regular expression, and
+# how long one session waits for them. It stands below STEP_SECONDS, which counts the wait as well.
+NO_CREDENTIALS='Could not load credentials|security token included in the request is (expired|invalid)'
+OUTAGE_SECONDS=7200
 
 # The clock and the duty: seconds between two asks, and the two names that hold the duty.
 INTERVAL=300

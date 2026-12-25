@@ -24,7 +24,7 @@
 # A head that lands by a squash reads as not landed: the file `landed` beside `ready` can then name
 # the commit by hand. A failed check returns a failed result, and so does a second session that
 # leaves nothing committed: the piece then comes back to the plan. A session that its provider ended
-# is recorded as a stop of the piece.
+# is recorded as a stop of the piece, and so is one that had no credentials for OUTAGE_SECONDS.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 job=$(cd "$1" && pwd -P)
@@ -92,6 +92,12 @@ build() {
     head=$(git -C "$dir/repo" rev-parse "campaign/ticket-$2-$4")
     if [ "$code" -eq 77 ]; then
         fields=$(jq -n --arg reason "$(tail -n 1 "$dir/build.log")" '{reason: $reason, needs: "Change the work, and remove its hold."}')
+        unlanded "$1" "$2" "$4" stopped "$fields"
+        return
+    fi
+    if [ "$code" -eq 69 ]; then
+        fields=$(jq -n --arg reason "$(tail -n 1 "$dir/build.log")" \
+            '{reason: $reason, needs: "Give the host its credentials again, and set the piece again with a refined event."}')
         unlanded "$1" "$2" "$4" stopped "$fields"
         return
     fi

@@ -46,6 +46,11 @@ the `campaign` program built, and a program that says how a session ended.
 - **A stop of a provider.** The plugin's `hold.sh` stands in front of every agent. The work of a
   session that its provider ended is held for every later session, seat and model. Only an end that
   the settings' `ENDED` calls `transient` goes on, in the same session.
+- **An outage of the credentials.** A session that the host gives no credentials for the model waits and
+  tries again, up to `OUTAGE_SECONDS`, and `outages.log` holds when that began and ended. Nobody is asked.
+  Behind that time the session ends at status 69. The driver tries the step in one more session and then
+  records a stop of its piece alone, and a ticket's piece becomes a stop at once. Such a stop goes back by a
+  `refined` event that sets the piece's state again, with the outage in its `note`.
 - **The box.** An agent sees an empty home and no credential of the code host. It can write the
   job's directory but for the settings, the authority, the request, the meter and the runtime's
   records. It reaches the network, since its model is there. `HIDE` empties further directories.

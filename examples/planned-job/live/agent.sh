@@ -13,6 +13,11 @@
 # sees no other work of the host; the job's authority, settings, programs and meter are read-only. Its record is the directory sessions/<time>-<role>-<pid>: what it was
 # asked (start.json), the client's record of each reply (*.jsonl), and how it ended (end.json). The
 # client's own error stands at the end of the output, where hold.sh reads it.
+#
+# A call that the host gave no credentials is no answer of a provider. The same session waits and goes on,
+# for OUTAGE_SECONDS at most, and outages.log holds each outage. Behind that time the session ends at
+# status 69: the driver records a stop of the step's piece behind a second such session, and ticket.sh
+# one of the ticket's piece at once.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 held=
@@ -84,24 +89,56 @@ last() {
       | {stop: (.stopReason // null), error: (.errorMessage // null)}'
 }
 
+# How many replies the session holds that are no error.
+replies() {
+    find "$dir" -name '*.jsonl' -type f -exec awk 1 {} + | jq -nR '
+      [inputs | fromjson? | select(.type == "message") | .message | select(.role == "assistant" and .errorMessage == null)] | length'
+}
+
+stamp() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+outage() { echo "$(stamp "$(date +%s)") $(basename "$dir"): $1" >>"$job/outages.log"; }
+
 # A busy provider is no answer: the same session goes on behind a pause, up to four times. ENDED tells
-# it from a stop, by the output of the session so far, and only its word `transient` goes on. The output of each run is
-# printed as the run ends, so that hold.sh finds it also where this script is killed in a pause.
-tries=0
+# it from a stop, by the output of the session so far, and only its word `transient` goes on. A want of
+# credentials takes its word `other` and the client's own error, so a stop is never asked again. The output of
+# each run is printed as the run ends, so that hold.sh finds it also where this script is killed in a pause.
+tries=0 busy=0 since='' heard=0 without=0
 set -- -- "$prompt"
 while :; do
-    code=0
+    code=0 begun=$(date +%s)
     client "$@" >"$dir/run.log" 2>&1 || code=$?
     error=$(last | jq -r '.error // empty')
     [ -z "$error" ] || { [ "$code" -ne 0 ] || code=1; printf '\n%s\n' "$error" >>"$dir/run.log"; }
     tee -a "$dir/output.log" <"$dir/run.log"
-    [ "$code" -ne 0 ] && [ "$tries" -lt 4 ] || break
-    [ "$("$ENDED" end --root "$job/holds" "$dir/output.log")" = transient ] || break
+    count=$(replies)
+    if [ -n "$since" ] && [ "$count" -gt "$heard" ]; then
+        outage "the model answers again; there were no credentials from $(stamp "$since") to $(stamp "$begun")"
+        without=$((without + begun - since)) since=''
+    fi
+    heard=$count
+    [ "$code" -ne 0 ] || break
+    word=$("$ENDED" end --root "$job/holds" "$dir/output.log") || break
+    if [ "$word" = transient ] && [ "$busy" -lt 4 ]; then
+        busy=$((busy + 1)) pause=$busy cause='The provider was busy.'
+    elif [ "$word" = other ] && [ -n "${NO_CREDENTIALS:-}" ] && printf '%s\n' "$error" | grep -Eq -- "$NO_CREDENTIALS"; then
+        at=$(date +%s)
+        [ -n "$since" ] || { since=$at lacked=0; outage "no credentials for the model: $error"; }
+        if [ $((at - since)) -ge "$OUTAGE_SECONDS" ]; then
+            code=69 without=$((without + at - since))
+            said="no credentials for the model from $(stamp "$since") to $(stamp "$at"), so this session ends: $error"
+            outage "$said"
+            echo "agent.sh: $said" | tee -a "$dir/output.log"
+            break
+        fi
+        lacked=$((lacked + 1)) pause=$((lacked < 5 ? lacked : 5)) cause='The host had no credentials for the model.'
+    else
+        break
+    fi
     tries=$((tries + 1))
-    sleep $((tries * ${PAUSE_SECONDS:-60}))
-    set -- --continue -- "The provider was busy. Go on from where you stopped."
+    sleep $((pause * ${PAUSE_SECONDS:-60}))
+    set -- --continue -- "$cause Go on from where you stopped."
 done
 rm "$dir/run.log"
 jq -n --argjson last "$(last)" --arg ended "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson status "$code" --argjson tries "$tries" \
-    '{ended: $ended, status: $status, waits: $tries} + $last' >"$dir/end.json"
+    --argjson without "$without" '{ended: $ended, status: $status, waits: $tries, without_credentials: $without} + $last' >"$dir/end.json"
 exit "$code"
