@@ -35,10 +35,10 @@ jobs:
           cargo clippy --workspace --all-targets --all-features --locked
           -- -D warnings
 
-  tests:
+  tests-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    steps:
+    steps: &tests
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -53,14 +53,24 @@ jobs:
             --lib --bins --examples "${rest[@]/#/--test=}"
       - run: cargo test --workspace --all-features --locked --doc
 
-  walks:
+  tests-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps: *tests
+
+  walks-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    steps:
+    steps: &walks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: cargo test --workspace --all-features --locked --test transitions
+
+  walks-amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps: *walks
 
   stack-arm64:
     runs-on: ubuntu-24.04-arm
@@ -115,7 +125,15 @@ jobs:
   checks:
     # A cancelled run skips this job, and a skipped one is no pass.
     if: ${{ !cancelled() }}
-    needs: [lint, tests, walks, stack-arm64, stack-amd64, crates]
+    needs:
+      - lint
+      - tests-arm64
+      - tests-amd64
+      - walks-arm64
+      - walks-amd64
+      - stack-arm64
+      - stack-amd64
+      - crates
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
