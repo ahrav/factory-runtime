@@ -182,9 +182,9 @@ impl World {
     /// each shell, holds each run to `status`, and returns what each printed on its two streams.
     /// The caller's zone is nine hours ahead of UTC, and no instant of the check follows it. The
     /// caller also has git read each path by each of three other rules, and no path follows one.
-    /// It exports the names that the two scripts give a file's text, and no program is handed that
-    /// text: the system bounds one string of an environment below the bound of a file. In one run of
-    /// three the shell exports each name that the script sets as well.
+    /// It exports the names that the two scripts give a file's text or a part of it, and no program
+    /// is handed that: the system bounds one string of an environment below the bound of a file. In
+    /// one run of three the shell exports each name that the script sets as well.
     /// A run that has not ended at 60 seconds, as one that waits at a FIFO, ends at 124.
     fn script(
         &self,
@@ -197,12 +197,14 @@ impl World {
         let stands = |name: &str| std::env::split_paths(&dirs).any(|dir| dir.join(name).is_file());
         let shells = SHELLS.iter().filter(|(shell, _)| stands(shell));
         let paths = ["LITERAL", "GLOB", "ICASE"];
+        let names = "text main table records record found failures issues limits state skip file \
+                     stated_commit made_at made_on stated_failure";
         let mut printed = Vec::new();
         for ((shell, options), path) in shells.flat_map(|shell| paths.map(|path| (shell, path))) {
             println!("under {shell}, {path}: {arguments:?}");
             let output = command("timeout", &self.dir.path().join(dir))
                 .env("TZ", "JST-9")
-                .envs(["text", "main", "record"].map(|name| (name, "exported")))
+                .envs(names.split(' ').map(|name| (name, "exported")))
                 .env(format!("GIT_{path}_PATHSPECS"), "1")
                 .args(["-k", "1", "60", shell])
                 .args(*options)
@@ -1411,6 +1413,36 @@ fn a_file_above_the_bound_ends_at_status_2_and_is_not_read() {
         }
         let end = (Some(2), due);
         assert_eq!(read(), ([end.clone(), end], false), "{file}");
+    }
+}
+
+/// A cell of a row is a part of a file, up to the file's bound, and the system bounds one string of
+/// an environment at 131072 bytes on Linux. By hand, for a cell of 200000 bytes in the place of a
+/// row's issues, of a record's platform, commit and file: the first two state no fault, the others
+/// name no commit and no record of the kind, and the check of the next kind goes on. No program is
+/// handed the cell, though the caller exports each name that holds it.
+#[test]
+fn a_long_cell_of_a_row_keeps_no_program_from_its_start() {
+    let long = "7".repeat(200_000);
+    let world = World::new();
+    let (pin, current) = (world.pin.as_str(), world.current());
+    world.table(&[world.release("current", &long)], ANYONE);
+    world.holds("issues", &[], &["local checks"], 0, &current);
+    let sound = format!("local checks\t0.1.0\t{pin}\tLinux aarch64\tchecks.md");
+    let platform = sound.replace("Linux aarch64", &long);
+    let commit = sound.replace(pin, &long);
+    let file = format!("recovery\t0.1.0\t{pin}\tLinux aarch64\t{long}\n{sound}");
+    let kinds = ["recovery", "local checks"];
+    let missing = "result: missing. It grants no use.";
+    for (case, rows, kinds, status, result) in [
+        ("platform", platform, &kinds[1..], 0, current.as_str()),
+        ("commit", commit, &kinds[1..], 1, missing),
+        ("file", file, &kinds[..], 1, missing),
+    ] {
+        let records = format!("{RECORDS}\n{rows}\n");
+        world.write("release/evidence/v0.1.0/records.tsv", &records);
+        world.land(ANYONE);
+        world.holds(case, &[], kinds, status, result);
     }
 }
 
