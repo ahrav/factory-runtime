@@ -1688,6 +1688,41 @@ the new version fences and what a result says.
    another disk: this server has one database and no second host, so a lost disk loses each open
    update behind the last dump. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+10. **Why a duty passed to its successor.** A duty passes at its deadline or by a `transfer`.
+    - **That it passed.** Beside a result that reads `completed` and whose `answered_by` is
+      another name than the request's `owner`, `request` writes one line more on its standard
+      error, at the end of its wait and where a later `request` of the file finds the result:
+      ``factory-runtime: request <id>: <name>'s answer counted, and the request's owner is
+      <owner>, so the duty moved on; `factory-runtime record --request <id> --out -` shows each
+      version with its cause``. No other line of `request` holds `the duty moved on`, so
+      `grep -c 'the duty moved on'` over the standard error of many requests counts them. A
+      failed result gets no such line, nor does a request that names no `owner`. In the files,
+      the successor's instruction stands at `assignments/<successor>/<id>.md`, and the former
+      holder's file `assignments/<owner>/<id>.md`, where one was laid, is a notice that opens
+      `# Assignment moved on`.
+    - **Why.** `factory-runtime record --request <id> --out -` lists each version under
+      `versions`. The version behind the first reads its `cause`, `deadline` for a duty that
+      fell due and `transfer` for one that was handed on, and its `at`, when the record took it.
+      Under `answers`, an answer of the former holder that a task read behind that moment has
+      the `verdict` `refused` and the `reason` `the duty is <successor>'s`.
+    - **A holder that answered late, or an answer in time that a task read late.** The record
+      reads alike for both: an answer's `at` is the time of the task that read it, behind the
+      deadline in each. The duty fell due at `accepted_at` plus the request's
+      `duty_deadline_seconds`, and `versions[1].at` less that moment is how late the task that
+      handed the duty on came. The moment at which the server took an answer stands in the
+      update's history (item 7, `GET .../workflows/<id>/history`): it is the `eventTime` of the
+      event whose `eventType` is `EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED` and whose
+      `workflowExecutionSignaledEventAttributes` hold the `signalName` `answer` and an `input`
+      with the name in its first item, as `[{"name":"ada"}]`. An
+      `eventTime` behind the due moment is a holder that answered late. One ahead of it, on an
+      answer that reads `refused`, is an answer in time that the worker read late: its task came
+      late where the worker was stopped, since a deadline that passed meanwhile takes effect in
+      the next worker's first task on the update (item 2), or where its rooms were full, since
+      the tasks of other updates then wait on the server for a free room ("The record").
+    - **What the runtime does not give.** No read lists the updates that have ended: `updates`
+      lists the open ones alone, so what passed among ended updates is that count over the lines
+      of their requests, or a `record` of each id. No line of the worker tells a handoff: it
+      writes one for a failed attempt alone (item 1).
 
 ## The allocation
 
