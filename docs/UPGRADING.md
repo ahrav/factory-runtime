@@ -322,6 +322,22 @@ not, with `answers` or `refused` named, as the row of issue 233 there states, an
 resumed duty takes its input from the build that resumed it. A resumed duty whose own laying is open
 at the crossing is as any other here.
 
+Between a build that cancels a laying which its update left behind (part 4 of
+[the contract's document](contract/v0.md), issue 260), the first of which is a build of `main` behind
+the tag `v0.2.1` and in no release, and a build ahead of it, `v0.2.0` and `v0.2.1` among them, no
+history replays, in either direction, in which the record stopped naming a laying that was still
+open: a transfer, the handoff, an answer that counted, the request's deadline, a cancel request or a
+read that ended the update came
+over the owner's or a later holder's laying ahead of its end, as where that holder's directory
+refused its file for some seconds. The later build's history holds the laying's cancel at that task
+and lays for the next holder behind its end; the earlier build's holds no cancel and lays at the
+install's return. Each task of such an update fails on the other build's worker, open or closed, so
+the rule above holds for it: it ends under the build that started it, and its read-outs are taken
+there. A history in which each laying ended ahead of what moved the update on, or in the task of it,
+replays on both as far as this change goes, and so does one whose first task started a laying and
+moved past it, where that laying ended ahead of the next task or in it. The row of issue 260 in
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) states it.
+
 v0.1.0 holds a request's paths to `assignments` and `runs` alone, and a later build to `holds` as
 well: where an update that v0.1.0 took has `holds` as its result's name or its result's
 directory, or its target in the `holds` beside its result, a later build's worker refuses each
@@ -508,7 +524,7 @@ round of the adapter over an open update takes the profile of the release whose 
 
 Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md names and which
 `v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
-entry told under another spelling (issue 186).
+entry told under another spelling (issue 186); a laying left behind cancelled (issue 260).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.

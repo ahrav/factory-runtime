@@ -228,8 +228,8 @@ checks in that same merge.** Three things follow:
   a job that reports under the name `checks`. A reader of such a change reads those files first.
 - `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run
   on `main` then shows it.
-- A pull request runs on arm64 alone, and only the parts that `.github/reach.sh` says its change can reach. The
-  run on `main` behind the merge runs each part on arm64 and amd64, and shows what the other left out.
+- A pull request runs each check on arm64 alone. The run on `main` behind the merge runs them on amd64 as well,
+  and shows a fault that amd64 alone has.
 
 **Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
 push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh` keeps an

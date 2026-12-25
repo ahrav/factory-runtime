@@ -21,7 +21,7 @@ use temporalio_common::protos::temporal::api::enums::v1::{PendingActivityState, 
 const PAST_THE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Whether the kernel lists the process `pid` as one that waits for a lock of `flock`.
-fn waits_for_a_lock(pid: &str) -> bool {
+pub(super) fn waits_for_a_lock(pid: &str) -> bool {
     let locks = fs::read_to_string("/proc/locks").expect("read the kernel's locks");
     locks.lines().any(|lock| {
         let fields: Vec<&str> = lock.split_whitespace().collect();
