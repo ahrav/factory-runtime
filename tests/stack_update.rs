@@ -53,6 +53,7 @@
 //! polls again; its second its waits by 60 from its request's start, that `request` by 215 and
 //! its record by 30; its third its waits by 30 and, once the polls are taken again, by 60; each
 //! bounds its worker's end at a SIGTERM by 30, the fourth, whose polls are refused then, by 80.
+//! Each case of `stack/namespace_check.rs` bounds its worker's end by 30 seconds from its start.
 //! The export's
 //! case holds its applier until it has refused an export over the running application, and ends
 //! with one export that waits out the record's call timeout with its worker stopped, beside a
@@ -110,6 +111,8 @@ mod load;
 mod memory;
 #[path = "stack/moves.rs"]
 mod moves;
+#[path = "stack/namespace_check.rs"]
+mod namespace_check;
 #[path = "stack/outage.rs"]
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
