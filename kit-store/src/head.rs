@@ -508,6 +508,15 @@ pub fn plan(
     let runs = format!("{kit} runs on {}{unread}", with.join(", "));
     let urgent = urgent.map(str::to_owned);
     if without.len() == channels.len() && stages.is_none() {
+        for channel in channels.iter().filter(|_| several && urgent.is_none()) {
+            if channel.newest(kit, scratch)?.is_some() {
+                return Err(format!(
+                    "{runs}, and {} has no head, so each of them would take this one at once. `sign` makes the \
+                     head, or send it so and log it with --urgent \"WHY\"",
+                    channel.source
+                ));
+            }
+        }
         return Ok(Plan {
             urgent,
             ..Plan::default()
@@ -520,7 +529,7 @@ pub fn plan(
         ));
     }
     let named = stages.is_some();
-    let stages: Vec<BTreeSet<String>> = (stages.unwrap_or(ALL).split('/'))
+    let mut stages: Vec<BTreeSet<String>> = (stages.unwrap_or(ALL).split('/'))
         .map(|stage| stage.split_whitespace().map(str::to_owned).collect())
         .collect();
     let strange = |host: &&String| *host != ALL && !known.contains(host.as_str());
@@ -530,11 +539,23 @@ pub fn plan(
     if stages.iter().any(BTreeSet::is_empty) {
         return Err("--stages: a stage names no host".into());
     }
-    if urgent.is_none() && several && !named {
-        return Err(format!(
-                "{runs}. Name its stages, such as --stages \"HOST / {ALL}\", or send it to every host at once and log it with \
+    if urgent.is_none() {
+        let first = &mut stages[0];
+        // The first stage names the sole host because `*` would also match hosts that join during the trial.
+        if let (true, false, [host]) = (first.contains(ALL), several, &with[..]) {
+            *first = BTreeSet::from([(*host).to_owned()]);
+        }
+        let hosts = with.iter().filter(|host| first.contains(**host)).count();
+        if several && (first.len() != 1 || first.contains(ALL) || hosts > 1) {
+            let what = match named {
+                true => "Begin at one host",
+                false => "Name its stages",
+            };
+            return Err(format!(
+                "{runs}. {what}, such as --stages \"HOST / {ALL}\", or send it to every host at once and log it with \
                  --urgent \"WHY\""
             ));
+        }
     }
     // A store that does not know a rest refuses the whole head, and with it every kit.
     let old = |report: &&Value| {

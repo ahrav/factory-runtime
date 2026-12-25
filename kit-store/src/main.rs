@@ -20,6 +20,7 @@ use pass::State;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -138,9 +139,10 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let stages = option(&mut words, "--stages")?;
     let uses = option(&mut words, "--uses")?;
-    let uses = uses.map(|n| n.parse().at("--uses")).transpose()?;
+    let number = |text: &str, name| text.parse().map(NonZeroU64::get).at(name);
+    let uses = uses.map(|n| number(n, "--uses")).transpose()?;
     let rest = option(&mut words, "--rest")?;
-    let rest = rest.map(|n| n.parse().at("--rest")).transpose()?;
+    let rest = rest.map(|n| number(n, "--rest")).transpose()?;
     let urgent = option(&mut words, "--urgent")?;
     if urgent.is_some_and(|why| why.trim().is_empty()) {
         return Err("--urgent: it needs the reason".into());
