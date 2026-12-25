@@ -212,7 +212,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
 /// A made applier that appends the request's line with no look at the target, once the case wrote the
 /// file `second` behind the second answer, which so meets an open update however long its command
 /// takes, or 20 seconds behind its start, and writes its evidence.
-const BLIND_APPLIER: &str = "#!/bin/sh
+pub(super) const BLIND_APPLIER: &str = "#!/bin/sh
 n=0
 while [ ! -e second ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n + 1)); done
 field() { sed -n \"s/^- $1: //p\" \"$2\" | head -n 1; }
