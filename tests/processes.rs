@@ -8,7 +8,7 @@ use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
     Failure, Request, RunError, Terms, UpdateResult,
 };
-use rustix::process::{Pid, Signal};
+use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -2219,60 +2219,83 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
 /// The bytes of an entry that a party other than the runner lays in an attempt's directory.
 const LAID: &str = "laid by another party\n";
 
-/// One run of a program that does not stand in a fresh directory, with a thread that lays an
-/// entry holding [`LAID`] at `name` of the run's attempt directory as soon as that directory
-/// stands. The directory and the run's end where the entry came ahead of the runner's creation
-/// of `name`; none where the runner's came first.
-fn laid_ahead(name: &str) -> Option<(TempDir, Result<PathBuf, RunError>)> {
-    use std::io::Write;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let dir = TempDir::new();
-    let entry = dir.path().join("attempt-1").join(name);
-    let missing = dir.path().join("no-such-program");
-    let ended = AtomicBool::new(false);
-    let (ran, laid) = std::thread::scope(|scope| {
-        let layer = scope.spawn(|| loop {
-            let opened = fs::File::options()
-                .write(true)
-                .create_new(true)
-                .open(&entry);
-            match opened {
-                Ok(mut file) => break file.write_all(LAID.as_bytes()).is_ok(),
-                // The attempt's directory does not stand yet.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    if ended.load(Ordering::Acquire) {
-                        break false;
-                    }
-                }
-                // The runner's own entry stands there.
-                Err(_) => break false,
-            }
-        });
-        let ran = run(&[missing.as_os_str()], "# Nothing\n", dir.path());
-        ended.store(true, Ordering::Release);
-        (ran, layer.join().expect("the layer does not panic"))
-    });
-    laid.then_some((dir, ran))
+/// Tells this test binary, run again as a child, the directory of the one run that it makes.
+const MADE_STOPPED: &str = "FACTORY_RUNTIME_TEST_MADE_STOPPED";
+
+/// Has the kernel stop this process behind the next making of an entry in `dir` by this thread,
+/// ahead of the thread's next step: a directory's notification (`F_NOTIFY`) is a signal that the
+/// kernel sends within the call that makes the entry, here SIGSTOP (`F_SETSIG`) to this thread
+/// (`F_SETOWN_EX`), which takes it at that call's return. It holds for one making, and for as
+/// long as the handle it returns stays open.
+fn stopped_behind_a_making(dir: &Path) -> fs::File {
+    extern "C" {
+        // The declaration of the C library.
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    // The numbers of Linux's `fcntl.h`, on arm64 and amd64 alike.
+    const F_SETSIG: i32 = 10;
+    const F_SETOWN_EX: i32 = 15;
+    const F_NOTIFY: i32 = 1026;
+    const DN_CREATE: i32 = 4;
+    let watched = fs::File::open(dir).expect("open the run's directory");
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&watched);
+    // An owner (`f_owner_ex`): its kind, 0 for a thread, and that thread's id.
+    let thread = [0, Pid::as_raw(Some(rustix::thread::gettid()))];
+    // SAFETY: `fd` is open, and `thread`, which the second call reads, outlives the calls.
+    let set = unsafe {
+        fcntl(fd, F_SETSIG, Signal::STOP.as_raw()) == 0
+            && fcntl(fd, F_SETOWN_EX, thread.as_ptr()) == 0
+            && fcntl(fd, F_NOTIFY, DN_CREATE) == 0
+    };
+    let error = std::io::Error::last_os_error();
+    assert!(set, "the directory's notification: {error}");
+    watched
 }
 
 /// An entry that the runner did not make, laid at `output.log` or at `instruction.md` of an
 /// attempt's directory between the runner's making of that directory and its own creation of
 /// that name, stands behind the refused run with its bytes, and the directory with it: the
-/// runner removes the names it made alone. A trial in which the runner's creation came first
-/// is made again in a fresh directory. Rejects a runner that removes both names and the
-/// directory behind each refused creation, as `unmake` did ahead of this case.
+/// runner removes the names it made alone. The run is a child's, which the kernel stops behind
+/// its making of the directory, and the entry is laid while it is stopped. Rejects a runner
+/// that removes both names and the directory behind each refused creation, as `unmake` did
+/// ahead of this case.
 #[test]
 fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
-    for name in ["output.log", "instruction.md"] {
-        let (dir, ran) = (0..2000).find_map(|_| laid_ahead(name)).unwrap_or_else(|| {
-            panic!("no entry at {name} came ahead of the runner's in 2000 runs")
-        });
-        match ran {
+    if let Some(dir) = std::env::var_os(MADE_STOPPED) {
+        let dir = Path::new(&dir);
+        let _watched = stopped_behind_a_making(dir);
+        match run(&[dir.join("no-such-program")], "# Nothing\n", dir) {
             Err(RunError::Io(error)) => {
-                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
             }
-            other => panic!("{name}: expected a refused making, found {other:?}"),
+            other => panic!("expected a refused making, found {other:?}"),
         }
+        return;
+    }
+    for name in ["output.log", "instruction.md"] {
+        use std::io::Write;
+        let dir = TempDir::new();
+        let child = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([
+                "--exact",
+                "an_entry_the_runner_did_not_make_stands_behind_its_refused_making",
+            ])
+            .env(MADE_STOPPED, dir.path())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("run this test again as a child");
+        let pid = Pid::from_child(&child);
+        // The child's stop, or its end where it made no directory: neither reads its status.
+        let halts = WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+        let stopped = matches!(waitid(WaitId::Pid(pid), halts), Ok(Some(halt)) if halt.stopped());
+        // No name of the runner's stands yet, so each creation here comes ahead of its own.
+        let laid = fs::File::create_new(dir.path().join("attempt-1").join(name))
+            .and_then(|mut entry| entry.write_all(LAID.as_bytes()));
+        kill_process(pid, Signal::CONT).expect("continue the child");
+        let child = child.wait_with_output().expect("wait for the child");
+        assert!(stopped, "{name}: no making stopped the child: {child:?}");
+        laid.unwrap_or_else(|error| panic!("{name}: lay the entry: {error}"));
+        assert!(child.status.success(), "{name}: the child's run: {child:?}");
         let attempt = dir.path().join("attempt-1");
         let left: Vec<_> = fs::read_dir(&attempt)
             .unwrap_or_else(|error| panic!("{name}: the attempt's directory: {error}"))
