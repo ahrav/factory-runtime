@@ -12,7 +12,11 @@
 //! description of the update and of its namespace.
 //!
 //! The made delays and bounds of these cases: the gate of case 9's applier, which the case opens
-//! once it has read the worker's line at the signal; the gates of the ended applier's first child
+//! once it has read the worker's line at the signal; the gates of the install and of the read of
+//! the case of a stop over each, which it opens so as well; the turn of the owner's layings in
+//! the case of a stop over an open laying, which it drops two seconds behind the worker's line at
+//! the signal; the gates of the ended applier's
+//! first child
 //! and of the leaving applier's
 //! member, which the cases open behind the reply; each gate opens by itself after ten
 //! seconds; the two seconds in which a killed process of a group may still end behind the reply;
@@ -20,6 +24,8 @@
 //! task holds its worker; and, behind a workflow task lost at a stop, the server's 10 seconds of
 //! that task's timeout and 5 more, inside which the update's next task starts.
 
+use super::effect::entries;
+use super::record::read_out;
 use super::*;
 
 use driver::at_rest;
@@ -310,6 +316,236 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
         "the namespace does not report worker_poll_complete_on_shutdown: the stack's server \
          does not set frontend.enableCancelWorkerPollsOnShutdown"
     );
+}
+
+/// A worker whose look at its commands' program does not end, as at a mount that does not answer:
+/// `strace` holds the look's call on `sh`, the program of both commands, for 30 seconds. The worker
+/// writes the line of its start and none of the look, takes the laying of an update, and at a
+/// SIGTERM writes its two last lines, all inside 20 seconds, a working value; its status, which
+/// `strace` gives once it lets the held thread go, is 0.
+/// Rejects a worker that waits for the look ahead of its line, its first poll or its stop.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_stop() {
+    let id = "held-look";
+    let mut case = Case::without_worker(Some(&request(id, 60, 120)), None).await;
+    let path = std::env::var_os("PATH").expect("the case's PATH");
+    let mut dirs = std::env::split_paths(&path);
+    let sh = dirs.find_map(|dir| Some(dir.join("sh")).filter(|sh| sh.is_file()));
+    let until = Instant::now() + Duration::from_secs(20);
+    case.start_held("/^faccessat", Some(&sh.expect("sh on the PATH")), "30s");
+    let _request = case.request();
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
+        .await;
+    let mut recorder = case.worker.take().expect("the worker");
+    let (worker, _) = super::power::worker(&recorder);
+    let worker = Pid::from_raw(worker).expect("a pid");
+    kill_process(worker, Signal::TERM).expect("signal the worker");
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    while of_worker(case.log("worker")) != said {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let ended = recorder.wait(until + Duration::from_secs(30)).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    assert_eq!(of_worker(case.log("worker")), said);
+}
+
+/// The lines of a worker in the log of one that ran under `strace`, which writes lines of its own
+/// there, as where `sh` is a link.
+fn of_worker(log: String) -> String {
+    let lines = log.split_inclusive('\n');
+    lines.filter(|line| !line.starts_with("strace: ")).collect()
+}
+
+/// How long the cases below give a stopped worker to end, a working value: a poll that the server
+/// did not end at the stop stands for up to a minute (README, "Operating a worker", item 7), and
+/// a minute more.
+const STOPPED: Duration = Duration::from_secs(120);
+
+/// A worker whose last line reaches its log late: `strace` holds back for half a second the third
+/// write to that log of the thread that writes the lines, the last line's, behind the start's and
+/// the stop's, inside the one second for which the worker's end waits for its last line. Stopped
+/// by SIGTERM with no update open, the worker ends at status 0, which `strace` gives, and its log
+/// holds its three lines. Rejects a worker that ends with no wait for its last line, whose write
+/// the end of the process cuts off.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_whose_last_line_is_written_late_ends_behind_it() {
+    let mut case = Case::without_worker(Some(&request("late-line", 60, 120)), None).await;
+    let until = Instant::now() + STOPPED;
+    case.start_held_at("write", Some(&case.path("worker.log")), "500ms", 3);
+    while of_worker(case.log("worker")) != serves(&case) {
+        assert!(Instant::now() < until, "{}", case.log("worker"));
+        tokio::time::sleep(POLL).await;
+    }
+    let mut recorder = case.worker.take().expect("the worker");
+    let (worker, _) = super::power::worker(&recorder);
+    let worker = Pid::from_raw(worker).expect("a pid");
+    kill_process(worker, Signal::TERM).expect("signal the worker");
+    let ended = recorder.wait(until).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(of_worker(case.log("worker")), said);
+}
+
+/// A made applier whose install, an instruction that states no change, records its start and
+/// waits for the case's gate `gate-install`, ten seconds at most; an application waits for none.
+/// Each then goes on as the shipped applier does.
+const GATED_INSTALL: &str = "#!/bin/sh
+if ! grep -q '^- change: ' \"$1\"; then
+    echo started >> installs.log
+    i=0; while [ ! -e gate-install ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+fi
+exec sh apply.sh \"$1\" \"$2\"
+";
+
+/// A made verifier: it records its start, waits for the case's gate `gate-read`, ten seconds at
+/// most, and then reads as the shipped verifier does, which the case keeps beside it.
+const GATED_VERIFIER: &str = "#!/bin/sh
+echo started >> reads.log
+i=0; while [ ! -e gate-read ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+exec sh shipped-verify.sh \"$1\" \"$2\"
+";
+
+/// Stops the case's worker by SIGTERM once the command that records its start in `begun` runs.
+/// While that command waits at `gate`, the worker's log holds `said`, the lines of the workers
+/// ahead of it, then the line of its start and the stop's form over a running command, and the
+/// worker has not ended; behind the gate's opening it ends at status 0 with its last line. It
+/// returns the log.
+async fn stopped_over(
+    case: &mut Case,
+    begun: &str,
+    gate: &str,
+    said: String,
+    until: Instant,
+) -> String {
+    case.wait_for(begun, until).await;
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let said = format!("{said}{}{STOPS}", serves(case));
+    let lines = said.matches('\n').count();
+    assert_eq!(case.worker_log(lines, until).await, said, "over {begun}");
+    let ended = worker.child.try_wait().expect("look at the worker");
+    assert!(ended.is_none(), "the worker ended ahead of its command");
+    case.dir.write(gate, "");
+    let ended = worker.wait(until).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    let said = said + HAS_ENDED;
+    assert_eq!(case.log("worker"), said);
+    said
+}
+
+/// A stop of the worker over an open install, and a stop of the next worker over an open read: a
+/// transfer's install waits at its gate while SIGTERM reaches the first worker, and the read
+/// behind the new holder's application waits at its gate while SIGTERM reaches the second. Each
+/// worker says at the signal, ahead of the gate's opening, that it waits for the commands it runs,
+/// ends at status 0 behind its command and leaves three lines, by hand from the contract's part 6;
+/// a third worker completes the update. Rejects a count that an install or a read holds no part
+/// of, under which the worker says over either that it runs no command now.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_stop_over_an_open_install_and_one_over_an_open_read_each_say_that_the_worker_waits() {
+    let id = "stopped-over-each";
+    let mut case = Case::without_worker(Some(&request(id, 300, 600)), Some(GATED_INSTALL)).await;
+    fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
+    case.dir.write("verify.sh", GATED_VERIFIER);
+    case.start_worker();
+    let (mut request, ..) = case.request();
+    let until = Instant::now() + 2 * STOPPED;
+    case.instruction(id, "ada", until).await;
+    let moved = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(moved.success(), "the transfer ended with {moved}");
+    let said = stopped_over(
+        &mut case,
+        "installs.log",
+        "gate-install",
+        String::new(),
+        until,
+    )
+    .await;
+
+    case.start_worker();
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 2, until).await;
+    stopped_over(&mut case, "reads.log", "gate-read", said, until).await;
+
+    case.start_worker();
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some("kai"));
+}
+
+/// A worker that carried an update with a transfer to its end, so that an install, an application
+/// and a read of its own have completed, which the record shows, is stopped by SIGTERM: it says
+/// that it runs no command now, ends at status 0 and leaves three lines, by hand from the
+/// contract's part 6. Rejects a count that a command which has ended still holds a part of, under
+/// which the worker says at its stop that it waits for the commands it runs.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_whose_install_application_and_read_have_ended_runs_no_command_at_its_stop() {
+    let id = "ended-commands";
+    let mut case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.instruction(id, "ada", until).await;
+    let moved = case.transfer(id, "kai", 1).wait(until).await;
+    assert!(moved.success(), "the transfer ended with {moved}");
+    case.instruction(id, "kai", until).await;
+    case.answer_as(id, "kai", 2, until).await;
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    let closed = read_out(&case, id, |out| out["state"] == "closed", until).await;
+    let ran = entries(&closed);
+    for kind in ["install", "apply", "verify"] {
+        let completed = ran.iter().any(|e| e[0] == kind && e[1] == "completed");
+        assert!(completed, "no {kind} of the worker completed: {ran:?}");
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let ended = worker.wait(Instant::now() + STOPPED).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), said);
+}
+
+/// A stop of the worker over an open laying: the laying of the owner's instruction waits for the
+/// turn of the owner's directory, which the case holds, while SIGTERM reaches the worker. No
+/// install, application or read is open, so the worker says that it runs no command now, the
+/// stop's form at a count of 0, which says nothing of the laying (part 6 of the contract). Two
+/// seconds behind that line, a made delay, the worker has not ended; behind the turn's drop it
+/// ends at status 0 with its last line, and the instruction stands: it waited for the laying.
+/// Rejects a count that a laying holds a part of, under which the worker says that it waits for
+/// the commands it runs, and a worker that ends over its open laying, which lays no instruction.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_stop_over_an_open_laying_says_that_no_command_runs_and_waits_for_the_laying() {
+    let id = "stopped-over-laying";
+    let mut case = Case::new(Some(&request(id, 60, 120)), None).await;
+    let turn = super::failed_room::turn(&case, "ada");
+    let _request = case.request();
+    let until = Instant::now() + STOPPED;
+    case.accepted(id, until).await;
+    while laying(&case, id).await != Some((1, true)) {
+        assert!(Instant::now() < until, "no open laying in time");
+        tokio::time::sleep(POLL).await;
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    let said = format!("{}{STOPS_IDLE}", serves(&case));
+    assert_eq!(case.worker_log(2, until).await, said);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ended = worker.child.try_wait().expect("look at the worker");
+    assert!(ended.is_none(), "the worker ended over its open laying");
+    drop(turn);
+    let ended = worker.wait(until).await;
+    assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
+    let laid = case.path(&format!("assignments/ada/{id}.md")).is_file();
+    assert!(laid, "the worker ended over a laying that it did not end");
+    assert_eq!(case.log("worker"), said + HAS_ENDED);
 }
 
 /// A made applier whose leader leaves a member in its group: the member records its start,
