@@ -145,6 +145,14 @@ impl Course {
         events
     }
 
+    /// The history behind the run's end, which the course waits for: no try of the last task is
+    /// under way there, so the reader's wait for one does not pass a run that stays open.
+    async fn ended(&self) -> Vec<HistoryEvent> {
+        let closed = self.case.closed(self.id, self.until).await;
+        assert_eq!(closed, WorkflowExecutionStatus::Completed, "{}", self.id);
+        self.history().await
+    }
+
     /// Waits until the history holds `count` events of `kind` and ends on a completed task, which
     /// so left no command, and returns its length.
     async fn rests(&self, kind: EventType, count: usize) -> usize {
@@ -205,7 +213,7 @@ impl Course {
         self.go("go-apply");
         self.go("go-verify");
         let status = self.request.wait(self.until).await;
-        self.history().await;
+        self.ended().await;
         assert!(status.success(), "request ended with {status}");
         let once = format!("{DASHBOARD}{}\n", line(self.id));
         assert_eq!(self.case.dashboard(), once);
@@ -407,7 +415,7 @@ async fn a_transfer_over_the_requests_deadline_behind_a_read_of_absent_is_refuse
         .await;
     joined(&course.history().await, ahead);
     let ended = course.request.wait(course.until).await;
-    course.history().await;
+    course.ended().await;
     let closed = said.contains("refused at version 2: the duty is closed");
     assert!(status == Some(1) && closed, "{status:?}: {said}");
     assert_eq!(ended.code(), Some(1));
@@ -571,7 +579,7 @@ fn kinds(events: &[HistoryEvent]) -> Vec<EventType> {
 /// workflow's function then returns in the task behind the reply's end, and the hold keeps that
 /// task in the worker's hands, its completion unsent. The server takes `meets` while it waits for
 /// that completion, and the case opens the hold, or with `again` lets that task alone pass and
-/// waits for its next try at the hold. Returns the course, the history as it stood at
+/// waits for its next try at the hold. Returns the course, the history's length at
 /// the hold, what the read-out's answers were ahead of the read's end, and the transfer that waits.
 async fn the_last_task_meets(id: &'static str, meets: Meets, again: bool) -> Met {
     let hold = Arc::new(Hold::default());
@@ -614,6 +622,8 @@ async fn the_last_task_meets(id: &'static str, meets: Meets, again: bool) -> Met
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
+        // No task judges the answer while the hold is shut, and the closed duty then refuses
+        // it, where the command would wait for that verdict and end at 1: it is sent alone.
         Meets::Answer => course.case.send_answer(id, "kai", Some(2)).await,
         Meets::Transfer => transfer = Some(admitted(&course, "noor", 2).await),
         Meets::Cancel => {
@@ -794,7 +804,7 @@ async fn an_end_left_to_run_that_meets_the_last_task_fails_no_task() {
 /// The same moment, with what stands behind it: the server refuses the last task once, with the
 /// start and the end of the first application, the one that the owner's answer opened, behind
 /// the refusal, and the update completes at the next try with nothing lost and nothing twice.
-/// The record reads as it read ahead of the read's end.
+/// The holder and the answers read as they read ahead of the read's end.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run() {
@@ -816,6 +826,18 @@ async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run(
     assert_eq!(ended, first, "the activity that ended behind the refusal");
 }
 
+/// Holds that the closed record keeps `kai`'s late answer: behind the answers that stood ahead
+/// of the read's end, whole, stands one more, which the closed duty refused under version 2.
+fn kept_refused(out: &Value, ahead: &Value) {
+    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
+    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
+    assert_eq!(answers(out), by_hand, "{out}");
+    let (first, second, late) = (&out["answers"][0], &out["answers"][1], &out["answers"][2]);
+    assert_eq!((first, second), (&ahead[0], &ahead[1]), "{out}");
+    let read = (&late["version"], &late["reason"]);
+    assert_eq!(read, (&2.into(), &"the duty is closed".into()), "{out}");
+}
+
 /// An answer that reaches the server while the last task is in a worker's hands has that task
 /// refused once; the next try reads it, and the closed duty refuses it and keeps it, behind the
 /// reply and ahead of the run's end.
@@ -824,9 +846,7 @@ async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run(
 async fn an_answer_that_meets_the_last_task_is_kept_refused_by_the_closed_duty() {
     let mut met = the_last_task_meets("joined-answer", Meets::Answer, false).await;
     let out = completes_behind_the_hold(&mut met, &[&[WorkflowExecutionSignaled]]).await;
-    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
-    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
-    assert_eq!(answers(&out), by_hand, "{out}");
+    kept_refused(&out, &met.answers);
     println!("joined-answer: the answers read out: {}", out["answers"]);
 }
 
@@ -887,9 +907,7 @@ async fn an_answer_at_the_next_try_of_a_refused_last_task_is_refused_by_the_serv
     assert_eq!(told, (tonic::Code::ResourceExhausted, closing));
     met.hold.open();
     let out = completes_behind_the_hold(&mut met, &[&[WorkflowExecutionSignaled]]).await;
-    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
-    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
-    assert_eq!(answers(&out), by_hand, "{out}");
+    kept_refused(&out, &met.answers);
 }
 
 /// The duty's deadline comes while the last task is in a worker's hands, and its two timers
@@ -944,7 +962,5 @@ async fn an_update_completes_behind_two_refused_tries_of_its_last_task() {
     let ended = [EventType::ActivityTaskStarted, ActivityTaskFailed];
     let tries: [&[EventType]; 2] = [&[WorkflowExecutionSignaled], &ended];
     let out = completes_behind_the_hold(&mut met, &tries).await;
-    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
-    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
-    assert_eq!(answers(&out), by_hand, "{out}");
+    kept_refused(&out, &met.answers);
 }

@@ -202,6 +202,8 @@ async fn run(id: &str, first: &Path, second: &Path) {
         );
         tokio::time::sleep(POLL).await;
     };
+    // The run has ended, so no try of its last task is under way at this read.
+    bounded(id, 6, until, case.closed(id, until)).await;
     let events = bounded(id, 6, until, checked(&case, id, until)).await;
     let rows = list::rows(&events);
     assert!(

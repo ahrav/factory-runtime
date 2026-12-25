@@ -114,9 +114,10 @@ fn a_failed_workflow_task_is_counted_by_its_events_kind() {
 /// whose completion ended the run. `Ok` holds, for each try so passed over, the kinds of what
 /// came for the run between it and the next try. Every other task fails the case, and `Err`
 /// holds the first that tells so, as [`failed_task`] words it: a task that failed by another
-/// cause; a refused try behind which a task completed and ended no run, or whose run is still
-/// open at `until`, the case's bound, ahead of which a later read tells; and a task that timed
-/// out, with `timed_out` or behind a refused try.
+/// cause, or whose event's kind and attributes disagree; a refused try behind which a task
+/// completed and ended no run, or whose run another end closed, or is still open at `until`,
+/// the case's bound, ahead of which a later read tells; and a task that timed out, with
+/// `timed_out` or behind a refused try.
 pub(super) fn failed_tasks(
     events: &[HistoryEvent],
     timed_out: bool,
@@ -137,6 +138,7 @@ pub(super) fn failed_tasks(
     let ended = |event: Option<&HistoryEvent>| {
         event.is_some_and(|event| ends.contains(&event.event_type()))
     };
+    let unhandled = WorkflowTaskFailedCause::UnhandledCommand;
     // The first refused try in its words, and what came behind each refused try.
     let mut first: Option<String> = None;
     let mut tries: Vec<Vec<EventType>> = Vec::new();
@@ -147,15 +149,17 @@ pub(super) fn failed_tasks(
                 return Err(refused + "; a try behind it completed and ended no run");
             }
         }
+        // A failed task's cause, where the event carries a failed task's attributes.
+        let cause = match &event.attributes {
+            Some(Attributes::WorkflowTaskFailedEventAttributes(task)) => Some(task.cause()),
+            _ => None,
+        };
+        let refused = kind == WorkflowTaskFailed && cause == Some(unhandled);
+        let passes = kind == WorkflowTaskTimedOut && cause.is_none() && !timed_out;
         match failed_task(std::slice::from_ref(event)) {
-            Some(_) if kind == WorkflowTaskTimedOut && !timed_out && first.is_none() => {}
+            Some(_) if passes && first.is_none() => {}
+            Some(failed) if !refused => return Err(failed),
             Some(failed) => {
-                let unhandled = WorkflowTaskFailedCause::UnhandledCommand;
-                match &event.attributes {
-                    Some(Attributes::WorkflowTaskFailedEventAttributes(task))
-                        if task.cause() == unhandled => {}
-                    _ => return Err(failed),
-                }
                 first.get_or_insert(failed);
                 tries.push(Vec::new());
             }
@@ -167,12 +171,17 @@ pub(super) fn failed_tasks(
             }
         }
     }
+    // A run that another end closed behind a refused try is no open run.
+    let closed = [WorkflowExecutionTerminated, WorkflowExecutionTimedOut];
+    let closed = events
+        .last()
+        .is_some_and(|last| closed.contains(&last.event_type()));
     match first {
         Some(refused) if !ended(events.last()) => {
-            if Instant::now() < until {
+            if !closed && Instant::now() < until {
                 return Ok(Vec::new());
             }
-            Err(refused + "; the run is still open behind it")
+            Err(refused + "; no task behind it has ended the run")
         }
         _ => Ok(tries),
     }
@@ -181,8 +190,9 @@ pub(super) fn failed_tasks(
 /// The reader's rule on histories written by hand, each a first task and what stands behind it,
 /// with whether a timed-out task fails and whether the case's bound has come. Rejects a reader
 /// that passes over a refused try whatever stands behind it, one that passes over one refused
-/// try and fails on the next, one that waits for a next try past the case's bound or not up to
-/// it, and one that reads a timed-out task against its caller's word.
+/// try and fails on the next, one that reads the history's last failed task or its last four
+/// events alone, one that waits for a next try past the case's bound or not up to it, and one
+/// that reads a timed-out task against its caller's word.
 #[test]
 fn a_refused_try_is_passed_over_where_the_task_behind_the_tries_ended_the_run() {
     use EventType::*;
@@ -239,6 +249,32 @@ fn a_refused_try_is_passed_over_where_the_task_behind_the_tries_ended_the_run() 
     assert_eq!(read(&late, false, true), Ok(vec![]));
     assert!(read(&late, true, false).is_err());
     assert!(read(&[&once[..5], &[timed]].concat(), false, false).is_err());
+    // An event whose kind and attributes disagree: a failed task's attributes on a schedule, and
+    // on a timed-out task that its caller would pass.
+    let odd = |kind| [started, (kind, Some(UnhandledCommand)), timer];
+    assert!(read(
+        &[&odd(WorkflowTaskScheduled), &once[3..]].concat(),
+        false,
+        false
+    )
+    .is_err());
+    assert!(read(
+        &[&odd(WorkflowTaskTimedOut), &once[3..]].concat(),
+        false,
+        false
+    )
+    .is_err());
+    // A run that another end closed behind a refused try, ahead of the bound.
+    let terminated = (WorkflowExecutionTerminated, None);
+    assert!(read(&[&once[..5], &[terminated]].concat(), false, false).is_err());
+    // Another cause ahead of a refused try that the run's end follows: the first is named.
+    let first = read(&[&alone[..6], &[command], &once[..]].concat(), false, false);
+    assert!(first.is_err_and(|failed| failed.contains("event 2 failed")));
+    // A try that ended no run, ahead of a later task that ended it.
+    let later = [&once[..6], &[command], &once[3..]].concat();
+    assert!(read(&later, false, false).is_err());
+    // A next try that is scheduled and not yet started, ahead of the bound.
+    assert_eq!(read(&once[..4], false, false), Ok(vec![]));
 }
 
 /// Reads the update's history once, and fails the run at the first workflow task that
@@ -493,6 +529,8 @@ async fn ended(
         tokio::time::sleep(POLL).await;
     };
 
+    // The run has ended, so no try of its last task is under way at this read.
+    case.closed(id, until).await;
     let events = checked(case, id, until).await;
     let rows = list::rows(&events);
     assert!(
