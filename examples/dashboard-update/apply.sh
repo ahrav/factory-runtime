@@ -25,13 +25,15 @@
 # A replaced dashboard keeps its mode bits, and no access list, owner or group: where the old one
 # had an access list, the new one's group bits are that list's mask, which can give the owning
 # group more than the list gave it. The stored version is read from a plain file of at most 19
-# bytes, as the shell gives it, with no NUL byte and no line end behind the number.
+# bytes that holds one to eighteen digits and one line feed, as an applier writes them, byte for
+# byte: the read keeps the last byte, and `cat -v` writes a NUL byte as text that is no digit.
 #
 # An instruction that names no request, target or version, a request id outside ASCII letters,
 # digits, - and _, a version that is no whole number of at most 18 digits, a target with no
 # dashboard.md or with one that is a symbolic link, or an application over a dashboard.md that
 # holds a NUL byte or cannot be read ends it at status 2
-# with no evidence, and a stored version that is no whole number or stands in
+# with no evidence, and a stored version that is no whole number, is not one line with its line
+# feed, as one that was cut short, or stands in
 # no plain file of at most 19 bytes, a link among them, a failed read of it or listing of the
 # target, or a listing that names it where its path names none, ends it at status 1 with nothing
 # written. It calls no model and reaches no network. A marker immediately before a
@@ -111,7 +113,18 @@ if [ -e "$store_file" ] || [ -L "$store_file" ]; then
         echo "apply.sh: the stored version at $store_file is no plain file of at most 19 bytes" >&2
         exit 1
     fi
-    stored=$(cat -- "$store_file") || exit 1
+    # The dot keeps the line feeds that the shell drops at the end of a command's output, and
+    # `cat -v` writes a NUL byte, which the shell drops as well, as text that is no digit: a
+    # store that is not one line with its line feed, as one cut inside its number, is refused.
+    stored=$(cat -v -- "$store_file" && echo .) || exit 1
+    lf='
+'
+    case ${stored%"$lf."} in "$stored" | *"$lf"*)
+        echo "apply.sh: the stored version at $store_file is not one line with its line feed" >&2
+        exit 1
+        ;;
+    esac
+    stored=${stored%"$lf."}
 else
     names=$(LC_ALL=C ls -A -b -- "$target") || exit 1
     case "

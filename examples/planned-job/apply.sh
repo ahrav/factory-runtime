@@ -15,7 +15,9 @@
 # <id>.authority (none reads as 0), and takes an exclusive flock of job.lock for its whole run.
 # Under that lock a lower version than the stored one ends it at status 3 and starts nothing. A
 # version above 0 is written to a file of its own, synced and renamed onto <id>.authority, and an
-# install ends there.
+# install ends there. A stored file holds one to eighteen digits and one line feed, as an applier
+# writes them, byte for byte: any other content, as that of a file that was cut short or one with
+# a NUL byte, ends the applier at status 1 with nothing written and nothing started.
 #
 # An application starts nothing where a driver holds driver.lock or the plan has ended. Else it
 # starts `driver` in a session of its own, so that the runtime's signal to the applier's process
@@ -74,7 +76,18 @@ flock 8
 
 store_file=$target/$id.authority
 if [ -e "$store_file" ] || [ -L "$store_file" ]; then
-    stored=$(cat -- "$store_file") || exit 1
+    # The dot keeps the line feeds that the shell drops at the end of a command's output, and
+    # `cat -v` writes a NUL byte, which the shell drops as well, as text that is no digit: a
+    # store that is not one line with its line feed, as one cut inside its number, is refused.
+    stored=$(cat -v -- "$store_file" && echo .) || exit 1
+    lf='
+'
+    case ${stored%"$lf."} in "$stored" | *"$lf"*)
+        echo "apply.sh: the stored version at $store_file is not one line with its line feed" >&2
+        exit 1
+        ;;
+    esac
+    stored=${stored%"$lf."}
 else
     stored=0
 fi

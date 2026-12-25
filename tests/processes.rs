@@ -1261,6 +1261,54 @@ fn a_version_that_is_no_whole_number_admits_nothing() {
     }
 }
 
+/// A stored version that is not one to eighteen digits and one line feed, byte for byte, admits
+/// nothing (issue 413). The store `1234` and its line feed is cut at each of its five proper
+/// prefixes, the one that lacks only the line feed and the empty one among them; beside them
+/// stand that line with a second line behind it and with a NUL byte inside it. Over each, an
+/// application and an install under 1233, which is above `1`, `12` and `123` and below the whole
+/// number, end at status 1 with no evidence and one line that names the store, and the store's
+/// bytes, the dashboard and the target's names stand as they were but for the lock. The control
+/// is the whole line: 1233 is refused at status 3, and 1234 and 1235 are admitted. Rejects a read
+/// that drops the store's last byte, as a command substitution does, which takes the cut `1`,
+/// `12` and `123` for versions below 1233, makes the change and stores 1233 over a target that
+/// admitted 1234, and a read that drops a NUL byte, which takes `12`, NUL, `34` for 1234.
+#[test]
+fn a_stored_version_that_was_cut_short_admits_nothing() {
+    let whole = "1234\n";
+    let name = "dashboard-update-1.authority";
+    let cut = [1, 2, 3, 4, 0].map(|end| (&whole[..end], "is not one line with its line feed"));
+    let odd = [
+        ("1234\n5\n", "is not one line with its line feed"),
+        ("12\034\n", "is no whole number: 12^@34"),
+    ];
+    for (held, line) in cut.into_iter().chain(odd) {
+        let (dir, request) = shipped_request();
+        let store = dir.write(&format!("dashboard/{name}"), held);
+        let said = format!("apply.sh: the stored version at {} {line}", store.display());
+        for instruction in [
+            applier_instruction(&request, 1233),
+            install_instruction(&request, 1233),
+        ] {
+            let refused = failure(act(&dir, &instruction, "cut"));
+            assert_eq!(refused.status.code(), Some(1), "{held:?}");
+            assert!(!refused.evidence.exists(), "{held:?}");
+            assert_eq!(refused.output, said, "{held:?}");
+            assert_eq!(stored(&dir, request.id()).as_deref(), Some(held));
+            assert_eq!(dashboard(&dir), DASHBOARD, "{held:?}");
+            assert_eq!(target_names(&dir), [name, "dashboard.lock", "dashboard.md"]);
+        }
+    }
+    let (dir, request) = shipped_request();
+    dir.write(&format!("dashboard/{name}"), whole);
+    let lower = failure(act(&dir, &install_instruction(&request, 1233), "lower"));
+    assert_eq!(lower.status.code(), Some(3));
+    assert_eq!(stored(&dir, request.id()).as_deref(), Some(whole));
+    for (version, stage) in [(1234, "equal"), (1235, "higher")] {
+        act(&dir, &install_instruction(&request, version), stage).expect("the install passes");
+        assert_eq!(stored(&dir, request.id()), Some(format!("{version}\n")));
+    }
+}
+
 /// The stored version is read by its file's own path, and a listing of the target only holds that
 /// none stands (the second review round, C1 and C2). A stored file that the path finds while the
 /// listing leaves its spelling out, as a target that folds case lists another spelling, is read,

@@ -7,7 +7,7 @@ mod common;
 
 use common::planned_job::Job;
 use common::{signal_started, start_of};
-use factory_runtime::update::{install_instruction, Failure, RunError};
+use factory_runtime::update::{applier_instruction, install_instruction, Failure, RunError};
 use rustix::process::Signal;
 use std::fs;
 use std::time::Duration;
@@ -156,6 +156,70 @@ fn an_application_under_an_older_version_is_refused_and_starts_nothing() {
         evidence.contains("- stated: 1\n- stored: 2\n"),
         "{evidence}"
     );
+    assert_eq!(job.starts(), 0);
+}
+
+/// A stored version that is not one to eighteen digits and one line feed, byte for byte, admits
+/// nothing and starts nothing (issue 413). The store `1234` and its line feed is cut at each of
+/// its five proper prefixes, the one that lacks only the line feed and the empty one among them;
+/// beside them stand that line with a second line behind it and with a NUL byte inside it. Over
+/// each, an application and an install under 1233, which is above `1`, `12` and `123` and below
+/// the whole number, end at status 1 with no evidence and one line that names the store, and the
+/// store's bytes and the job's names stand as they were but for the lock, with no driver started.
+/// The control is the whole line: 1233 is refused at status 3, and 1234 and 1235 are admitted.
+/// Rejects a read that drops the store's last byte, as a command substitution does, which takes
+/// the cut `1`, `12` and `123` for versions below 1233, starts a driver and stores 1233 over a
+/// job that admitted 1234, and a read that drops a NUL byte, which takes `12`, NUL, `34` for 1234.
+#[test]
+fn a_stored_version_that_was_cut_short_admits_nothing_and_starts_nothing() {
+    let whole = "1234\n";
+    let name = "planned-job-1.authority";
+    let cut = [1, 2, 3, 4, 0].map(|end| (&whole[..end], "is not one line with its line feed"));
+    let odd = [
+        ("1234\n5\n", "is not one line with its line feed"),
+        ("12\034\n", "is no whole number: 12^@34"),
+    ];
+    for (held, line) in cut.into_iter().chain(odd) {
+        let job = Job::new();
+        job.write(name, held);
+        let store = job.job.join(name);
+        let said = format!("apply.sh: the stored version at {} {line}", store.display());
+        for instruction in [
+            applier_instruction(&job.request, 1233),
+            install_instruction(&job.request, 1233),
+        ] {
+            let refused = match job.run("apply.sh", &instruction) {
+                Err(RunError::Failed(failure)) => failure,
+                other => panic!("expected a failed run over {held:?}, found {other:?}"),
+            };
+            assert_eq!(refused.status.code(), Some(1), "{held:?}");
+            assert!(!refused.evidence.exists(), "{held:?}");
+            assert_eq!(refused.output, said, "{held:?}");
+            assert_eq!(fs::read(&store).ok().as_deref(), Some(held.as_bytes()));
+            let mut names: Vec<_> = fs::read_dir(&job.job)
+                .expect("list the job")
+                .map(|entry| entry.expect("an entry").file_name())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["action", "driver", "job.lock", name, "state"]);
+            assert_eq!(job.starts(), 0, "{held:?}");
+        }
+    }
+    let job = Job::new();
+    job.write(name, whole);
+    let (status, evidence) = failed(job.run("apply.sh", &install_instruction(&job.request, 1233)));
+    assert_eq!(status, Some(3));
+    assert!(
+        evidence.contains("- stated: 1233\n- stored: 1234\n"),
+        "{evidence}"
+    );
+    assert_eq!(job.read(name), whole);
+    for version in [1234, 1235] {
+        let installed = job.run("apply.sh", &install_instruction(&job.request, version));
+        let said = format!("holds version {version}");
+        assert!(installed.expect("the install passes").contains(&said));
+        assert_eq!(job.read(name), format!("{version}\n"));
+    }
     assert_eq!(job.starts(), 0);
 }
 
