@@ -32,9 +32,9 @@ export LC_ALL
 unset CDPATH
 
 # The pin: the release's tag, which never moves, and its contract's version; and the adapter's own.
-RELEASE=v0.2.0
+RELEASE=v0.2.1
 CONTRACT=0
-VERSION=0.2.0
+VERSION=0.2.1
 # Working values: how long one call of `answer` may take, since the pinned release's commands set
 # no bound of their own, and the longest answer file that is read as one.
 ANSWER_SECONDS=30

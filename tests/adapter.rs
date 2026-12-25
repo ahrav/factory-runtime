@@ -2,7 +2,7 @@
 //! stand-in for the runtime, a script that records each call, and run it under `sh` and under each
 //! shell of another family that stands on the `PATH`; the two cases marked `#[ignore]` hand it the
 //! build under test, on the stack that `./check.sh` starts. Each expectation is written by hand
-//! from the contract of the release `v0.2.0`, `docs/contract/v0.md` at that tag, and from the
+//! from the contract of the release `v0.2.1`, `docs/contract/v0.md` at that tag, and from the
 //! statuses that the script's head states.
 
 mod common;
@@ -100,7 +100,7 @@ impl Shop {
     /// Lays a stand-in for the pinned release that records its words and then runs `behavior`, and
     /// the profile that names it.
     fn stand_in(&self, behavior: &str) {
-        self.stand_in_named("echo 'factory-runtime 0.2.0'", behavior);
+        self.stand_in_named("echo 'factory-runtime 0.2.1'", behavior);
     }
 
     /// The same, whose answer to `--version` is what `word` does. The question is recorded in a file
@@ -142,7 +142,7 @@ impl Shop {
         let mut profile = json!({
             "profile": 0,
             "runtime": {
-                "binary": "runtime", "release": "v0.2.0", "sha256": sum(&self.path("runtime"))
+                "binary": "runtime", "release": "v0.2.1", "sha256": sum(&self.path("runtime"))
             },
             "table": {
                 "file": "duties.tsv", "responsibility": "owed", "role": "holder",
@@ -366,7 +366,7 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
             shop.run(&["version"]),
             (
                 0,
-                "workshop.sh: version 0.2.0, pinned to the release v0.2.0 with its contract's \
+                "workshop.sh: version 0.2.1, pinned to the release v0.2.1 with its contract's \
                  version 0\n"
                     .to_owned(),
                 String::new()
@@ -375,10 +375,10 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
         let stated = "1".repeat(64);
         let held = sum(&shop.path("runtime"));
         let faults: [(&str, &str, [&str; 2]); 4] = [
-            ("release", "v0.1.0", ["v0.1.0", "v0.2.0"]),
-            ("release", "v0.2.01", ["v0.2.01", "to v0.2.0\n"]),
+            ("release", "v0.2.0", ["v0.2.0", "v0.2.1"]),
+            ("release", "v0.2.11", ["v0.2.11", "to v0.2.1\n"]),
             ("sha256", &stated, [&stated, &held]),
-            ("release", "v0.2.0\n", ["`runtime.release`", "no text"]),
+            ("release", "v0.2.1\n", ["`runtime.release`", "no text"]),
         ];
         for (field, value, words) in faults {
             // Also a profile that holds an unknown field.
@@ -430,13 +430,13 @@ fn no_command_acts_on_a_runtime_that_is_not_the_pins() {
 #[test]
 fn no_command_acts_on_a_binary_whose_own_word_is_not_the_pins() {
     under_each_shell(|shop| {
-        let wanted = "wants `factory-runtime 0.2.0`";
+        let wanted = "wants `factory-runtime 0.2.1`";
         for (word, found) in [
             ("echo factory-runtime 0.1.0", "`factory-runtime 0.1.0`"),
-            ("echo factory-runtime 0.2.01", "`factory-runtime 0.2.01`"),
-            ("echo a factory-runtime 0.2.0", "`a factory-runtime 0.2.0`"),
-            ("echo; echo factory-runtime 0.2.0", "``"),
-            ("echo factory-runtime 0.2.0; exit 1", "``"),
+            ("echo factory-runtime 0.2.11", "`factory-runtime 0.2.11`"),
+            ("echo a factory-runtime 0.2.1", "`a factory-runtime 0.2.1`"),
+            ("echo; echo factory-runtime 0.2.1", "``"),
+            ("echo factory-runtime 0.2.1; exit 1", "``"),
             (":", "``"),
         ] {
             shop.stand_in_named(word, "");
@@ -447,8 +447,8 @@ fn no_command_acts_on_a_binary_whose_own_word_is_not_the_pins() {
             }
         }
         for word in [
-            "echo factory-runtime 0.2.0",
-            "echo factory-runtime 0.2.0+4cf77529; echo another line",
+            "echo factory-runtime 0.2.1",
+            "echo factory-runtime 0.2.1+4cf77529; echo another line",
         ] {
             shop.stand_in_named(word, "");
             assert_eq!(shop.start().0, 0, "{word}");
