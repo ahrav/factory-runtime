@@ -481,8 +481,11 @@ for pin in \
     "linux_amd64 \`$TEMPORAL_SHA256_LINUX_AMD64\`"; do
     grep -qF -- "$pin" docs/VERSIONS.md || fail "the pin $pin is not in docs/VERSIONS.md"
 done
-"$RUSTC" --version | grep -qF "rustc $rust_channel " ||
-    fail "the toolchain in use is $("$RUSTC" --version), where the pin is $rust_channel"
+# The compiler's output is read whole and held to the pin in the shell: piped into grep -q under
+# pipefail, a compiler that writes a further line behind the one that matched may be ended by the
+# closed pipe, and the pipe then fails though the pin matched.
+toolchain=$("$RUSTC" --version) && [[ $toolchain == *"rustc $rust_channel "* ]] ||
+    fail "the toolchain in use is ${toolchain-}, where the pin is $rust_channel"
 
 # 2. The prerequisites, those of the README's list that step 1 did not check. They come ahead of
 # the three checks, so a host that lacks one learns it ahead of every build. find, head and
