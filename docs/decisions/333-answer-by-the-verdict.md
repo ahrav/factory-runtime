@@ -18,11 +18,16 @@ changes nothing that the next would meet otherwise. Where fewer refused entries
 stand than the task read, those that stand are the last ones. Where more stand,
 the further ones came behind the task: a read can show an answer that no task
 has judged yet at the time of the task before. The own entry then stays ahead of
-theirs, but where three or more refused ones stand there they can have pushed it
-out, and the end is 3. Two limits stay. Where eight or more answers meet inside
-the task and the read behind it, those that the task read hide those that came
-behind it. And two tasks that start in one millisecond would share a moment; the
-engine writes the first one's end ahead of the second one's start.
+theirs, but where three or more refused ones of its own group stand there they
+can have pushed it out, and the end is 3: a refusal drops the earliest entry of
+its own group and of no other. The command tells the groups from the read-out's
+versions and request by the record's own rule. Where those do not tell them, as
+where the cap left versions out, and where the cap left answers out, of which
+the own one can be, every refused entry there counts. Two limits stay. Where
+eight or more answers meet inside the task and the read behind it, those that
+the task read hide those that came behind it. And two tasks that start in one
+millisecond would share a moment; the engine writes the first one's end ahead of
+the second one's start.
 
 Three ends the ticket left to the change:
 

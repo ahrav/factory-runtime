@@ -2332,20 +2332,10 @@ impl Record {
         }
     }
 
-    /// Whether a refused answer in `name` at `at` is of its name's own group: a version that names
-    /// it stands at an earlier millisecond, or is the first of the request's pair, which stands
-    /// ahead of every task. The rule reads milliseconds, the form's own, so the read-in, which has
-    /// no finer moment and no order of two tasks in one, gives every answer the group that the step
-    /// gave it, and no version taken later changes it.
+    /// Whether a refused answer in `name` at `at` is of its name's own group, by [`grouped`].
     fn own(&self, name: Option<&str>, at: Moment) -> bool {
-        let millis = |Moment(at): Moment| {
-            let since = at.duration_since(SystemTime::UNIX_EPOCH);
-            since.map_or(0, |since| since.as_millis())
-        };
         let paired = self.request.pair().is_some();
-        let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
-        let names = |v: &Version| v.holder.as_deref() == name;
-        name.is_some() && self.versions.iter().any(|v| names(v) && ahead(v))
+        grouped(&self.versions, paired, name, at)
     }
 
     /// Reads an answer in `name` that names `authority` at `at`, and keeps it with its verdict.
@@ -2831,6 +2821,22 @@ pub fn overlong(name: &str) -> Option<String> {
         .then(|| format!("a name of {bytes} bytes: expected at most {MAX_NAME_BYTES}"))
 }
 
+/// Whether a refused answer in `name` at `at` is of its name's own group, over the `versions` of a
+/// record whose request names a pair where `paired`: a version that names it stands at an earlier
+/// millisecond, or is the first of the request's pair, which stands ahead of every task. The rule
+/// reads milliseconds, the form's own, so a reader of the read-out, which has no finer moment and no
+/// order of two tasks in one, gives every answer the group that the step gave it, and no version
+/// taken later changes it.
+fn grouped(versions: &[Version], paired: bool, name: Option<&str>, at: Moment) -> bool {
+    let millis = |Moment(at): Moment| {
+        let since = at.duration_since(SystemTime::UNIX_EPOCH);
+        since.map_or(0, |since| since.as_millis())
+    };
+    let ahead = |v: &Version| paired && v.version == FIRST || millis(v.at) < millis(at);
+    let names = |v: &Version| v.holder.as_deref() == name;
+    name.is_some() && versions.iter().any(|v| names(v) && ahead(v))
+}
+
 /// The versions that stood at `at`: each one taken at or ahead of it whose next one, where it has
 /// one, was taken at or behind it. Two stand at the moment of a step that took the second.
 fn stood(versions: &[Version], at: SystemTime) -> impl Iterator<Item = &Version> {
@@ -2934,20 +2940,23 @@ pub enum Verdict {
     LeftOut,
     /// No entry stands at the task's time, and none was dropped or left out that can be this one.
     Elsewhere,
-    /// More entries stand at the task's time than answers that it read, and enough refused ones to
-    /// have dropped this answer's.
+    /// More entries stand at the task's time than answers that it read, and enough refused ones, of
+    /// this answer's group where the read-out tells it whole, to have dropped this one's.
     Crowded,
 }
 
 /// The verdict of the answer `judged` by the read-out `text`, whose `version` is held to this
-/// build's ahead of every other member, and whose members beside the lists of answers are passed over.
-/// An entry names no signal, so the answer's own is the one at its place among those of its name
-/// and version at its task's time, to the millisecond. A task's first such answer alone can count:
-/// a refused one changes nothing that a second of the same words would meet otherwise. The record
-/// drops and the cap leaves out the earliest entries, a counted one by the cap alone, so where
-/// fewer refused ones stand than the task read, those of the last answers do. A read can show answers
-/// that came behind the task at its time, judged behind its ends (issue 122): the own entry stays
-/// ahead of theirs, but for one that so many refusals of theirs dropped.
+/// build's ahead of every other member. Beside the lists of answers it reads the versions and the
+/// request alone, neither of which refuses the verdict by a fault. An entry names no signal, so the
+/// answer's own is the one at its place among those of its name and version at its task's time, to
+/// the millisecond. A task's first such answer alone can count: a refused one changes nothing that a
+/// second of the same words would meet otherwise. The record drops and the cap leaves out the
+/// earliest entries, a counted one by the cap alone, so where fewer refused ones stand than the task
+/// read, those of the last answers do. A read can show answers that came behind the task at its time,
+/// judged behind its ends (issue 122): the own entry stays ahead of theirs, but for one that [`KEPT`]
+/// or more refusals of its own group dropped. The group is told by [`grouped`]. Where the read-out
+/// does not tell it, as where its cap left versions out, and where the cap left answers out, of which
+/// this one can be, every refused entry at that time counts.
 pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let mut fields = Fields::parse(text.as_bytes())?;
     let left_out: BTreeMap<String, u64> = fields.take("left_out")?.unwrap_or_default();
@@ -2956,8 +2965,20 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
     let at = rfc3339(judged.at);
     let shown = || answers.iter().filter(|a| rfc3339(a.at.0) == at);
-    let refused = shown().filter(|a| a.verdict == "refused").count();
-    if shown().count() > judged.read && refused as u64 >= KEPT {
+    // Neither member's fault refuses the verdict: where the groups are not told, each reads as none.
+    let whole = |list: &str| !left_out.contains_key(list);
+    let versions: Option<Vec<Version>> = listed(&mut fields, "versions").ok();
+    let versions = versions.filter(|_| whole("versions") && whole("answers"));
+    let request = request_of(text).ok();
+    let told = versions.zip(request.map(|request| request.pair().is_some()));
+    let group = |name: Option<&str>| {
+        let (versions, paired) = told.as_ref()?;
+        let held = grouped(versions, *paired, name, Moment(judged.at));
+        name.filter(|_| held).map(str::to_owned)
+    };
+    let own = group(Some(&judged.name));
+    let refused = |a: &&Answer| a.verdict == "refused" && group(a.name.as_deref()) == own;
+    if shown().count() > judged.read && shown().filter(refused).count() as u64 >= KEPT {
         return Ok(Verdict::Crowded);
     }
     let same = answers.iter().filter(same);

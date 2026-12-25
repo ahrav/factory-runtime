@@ -381,4 +381,63 @@ mod tests {
         assert!(!text.contains(moves), "the own entry is dropped: {text}");
         assert_eq!(verdict_of(&text, &judged).unwrap(), Verdict::Crowded);
     }
+
+    /// Behind a task that read one answer, three refused ones at its time leave the verdict unknown
+    /// where they are of its own group alone. Ada holds the duty again behind kai, so a counted answer
+    /// of hers stays counted beside three of kai's and beside three of names that never held it; one
+    /// of such a name is pushed out by three others'. A read-out that does not tell the groups, its
+    /// cap having left versions out, its versions in a later build's word or its request in no form,
+    /// or whose cap left answers out, still gives a verdict, and there each refused entry counts. This
+    /// case and the one ahead of it reject three wrong builds: refused entries counted in every group,
+    /// which fails the first two rows; those of the answer's name and version alone, which fails the
+    /// third; and no such count, which fails the third and the case ahead.
+    #[test]
+    fn only_refusals_of_the_answers_own_group_can_have_pushed_it_out() {
+        let answer = |name: &str| Event::Answer {
+            name: Ok(name.to_owned()),
+            authority: Some(3),
+        };
+        let installed = |number| {
+            let ended = record::Acted::Completed("/r/evidence.md".into());
+            vec![Event::Installed { number, ended }]
+        };
+        let (mut record, _) = read_out(1, &[]);
+        record.transfer("kai", 1, at(2)).unwrap();
+        let mut record = record::task(record, installed(1), at(3));
+        record.transfer("ada", 2, at(4)).unwrap();
+        let record = record::task(record, installed(2), at(5));
+        let judged = |name: &str| Sent {
+            name: name.to_owned(),
+            version: Some(3),
+            at: at(6),
+            read: 1,
+            of: 1,
+            ahead: 0,
+        };
+        let shown = |own: &str, behind: [&str; 3]| {
+            let read = record::task(record.clone(), vec![answer(own)], at(6));
+            record::task(read, behind.map(answer).to_vec(), at(6)).read_out()
+        };
+        for (own, behind, expected) in [
+            ("ada", ["kai", "kai", "kai"], Verdict::Counted),
+            ("ada", ["rue", "sol", "tia"], Verdict::Counted),
+            ("rue", ["sol", "tia", "uma"], Verdict::Crowded),
+        ] {
+            let told = verdict_of(&shown(own, behind), &judged(own)).unwrap();
+            assert_eq!(told, expected, "{own}'s, with {behind:?} behind it");
+        }
+        let text = shown("ada", ["kai", "kai", "kai"]);
+        let versions = "\"versions\": [";
+        for (member, other) in [
+            (versions, "\"left_out\": {\"versions\": 1}, \"versions\": ["),
+            (versions, "\"left_out\": {\"answers\": 1}, \"versions\": ["),
+            ("\"cause\": \"accepted\"", "\"cause\": \"later\""),
+            ("\"request\": {", "\"request\": {\"later\": 0,"),
+        ] {
+            let untold = text.replacen(member, other, 1);
+            assert_ne!(untold, text);
+            let told = verdict_of(&untold, &judged("ada")).unwrap();
+            assert_eq!(told, Verdict::Crowded, "{other}");
+        }
+    }
 }

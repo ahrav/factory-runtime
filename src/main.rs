@@ -4463,8 +4463,9 @@ mod tests {
     /// An answer that counted ends at 0 with one line on the standard output, by hand: the verdict,
     /// the name, the version, or the first that it held where it named none, and the installation. One
     /// that the record refused ends at 1 on the standard error, with the reason's word ahead and its
-    /// next step behind. Each read-out is the record's own. Rejects a status 0 of an answer that the
-    /// server took and the record refused.
+    /// next step behind. One that counted ends at 0 also where three refused answers of a former holder
+    /// came behind its task and stand at its time. Each read-out is the record's own. Rejects a status 0
+    /// of an answer that the server took and the record refused, and a status 3 for another's refusals.
     #[test]
     fn an_answer_ends_at_0_where_it_counted_and_at_1_where_it_was_refused() {
         let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
@@ -4491,6 +4492,21 @@ mod tests {
             };
             assert_eq!(told, counted);
         }
+        let installed = |number| {
+            let ended = record::Acted::Completed(PathBuf::from("/r/evidence.md"));
+            vec![record::Event::Installed { number, ended }]
+        };
+        let mut back = record::task(moved_to_kai(0).1, installed(1), at(3));
+        back.transfer("ada", 2, at(4)).unwrap();
+        let back = record::task(back, installed(2), at(5));
+        let read = record::task(back, vec![answers("ada", Some(3))], at(6));
+        let shown = record::task(read, vec![answers("kai", None); 3], at(6));
+        let judged = Sent {
+            version: Some(3),
+            ..sent(at(6))
+        };
+        let told = by_ada(Some(3), |t| t.judged(&judged, Ok(shown.read_out())));
+        assert_eq!((told.status, told.out), (0, true), "{}", told.line);
         let closed = record::task(held, vec![], at(121));
         let closed = record::task(closed, vec![answers("ada", None)], at(122));
         let told = by_ada(None, |t| t.judged(&sent(at(122)), Ok(closed.read_out())));
