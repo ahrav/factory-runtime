@@ -27,6 +27,18 @@ applier that releases its lock behind the store is stated with its placement,
 moments a fixed step apart, which this script does not use. The documents say
 that a pass of the two cases is no proof.
 
+The issue asked that the applier less its lock fail cases 6, 7 and 8 by name. A
+hosted run showed case 6 `ok` for it, with cases 7 and 8 failed: beside a load
+that begins behind the measured run, each moment comes ahead of that applier's
+comparison, and it then refuses as a right one does. So
+`an_applier_with_no_lock_fails_both_cases_of_eight_commands_at_once` asks cases
+7 and 8 of it, and of case 6 nothing. What holds case 6 is
+`each_case_names_the_pair_that_breaks_its_sentence`: two appliers whose lock and
+stored version stand in the command's directory fail its comparison, since the
+first moment waits no time and comes ahead of their change at every load. No
+test holds the later moments of case 6 any more: a script that stops each
+application at once passes the tree's tests.
+
 The script signals no process that has a command's number and, by `/proc`,
 another start. The shell reads a command's end as soon as it ends, and case 6 holds
 an ended application's number across an install and a read, so the kernel can

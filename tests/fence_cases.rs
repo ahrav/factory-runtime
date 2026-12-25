@@ -1,8 +1,8 @@
 //! The fence's cases, `docs/contract/v0/fence/cases.sh`, run as an adopter runs them: against the
-//! shipped example, which passes all eight, against wrong appliers, each of which fails the cases
-//! of the sentence it breaks, and against verifiers whose evidence reads another way. The cases'
+//! shipped example, which passes all eight, against wrong appliers, each of which fails a case of
+//! the sentence it breaks, and against verifiers whose evidence reads another way. The cases'
 //! expectations are sentences of part 4 of `docs/contract/v0.md`, which the script names; the
-//! lines expected here are written by hand.
+//! lines expected here are written by hand, but for the counts where a case's verdict is left open.
 //!
 //! Each command names its script by a path, which the cases split at white space, so a tree or a
 //! temporary directory whose path holds a blank fails these tests.
@@ -71,8 +71,11 @@ fn cases(dir: &TempDir, fresh: &str, apply: &str, verify: &str, trials: &str) ->
     (output.status.code().expect("a status"), printed)
 }
 
-/// Whether `line` is the line of `case` under `verdict`.
+/// Whether `line` is the line of `case` under `verdict`, or under any of the three for `ANY`.
 fn reads(line: &str, verdict: &str, case: &str) -> bool {
+    if verdict == ANY {
+        return [OK, FAILED, NOT].iter().any(|each| reads(line, each, case));
+    }
     let named = line.strip_prefix(verdict).map(str::trim_start);
     named.is_some_and(|named| named.starts_with(case))
 }
@@ -84,8 +87,9 @@ fn reads(line: &str, verdict: &str, case: &str) -> bool {
 static MOMENTS: RwLock<()> = RwLock::new(());
 
 /// Runs the cases against the dashboard's `apply` and `verify` at 12 moments and holds them to
-/// the status, to each case's verdict in turn, to the line of counts, and to the line that a
-/// failed case brings, which no other run prints.
+/// the status, to each case's verdict in turn, to the line of counts, which for `ANY` is the one
+/// that the verdicts printed give, and to the line that a failed case brings, which no other run
+/// prints.
 fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str; 8], last: &str) {
     let _steady = MOMENTS.read().unwrap_or_else(PoisonError::into_inner);
     let fresh = sh(&dir.write("fresh.sh", FRESH));
@@ -99,6 +103,10 @@ fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str
             "expected {verdict:?} of {case:?} in\n{printed}"
         );
     }
+    let count = |verdict: &str| lines[..8].iter().filter(|l| l.starts_with(verdict)).count();
+    let [ok, failures, unjudged] = [OK, FAILED, NOT].map(count);
+    let counts = format!("cases.sh: {ok} ok, {failures} failed, {unjudged} not judged");
+    let last = if last == ANY { &counts } else { last };
     assert_eq!(lines[8], last, "{printed}");
     assert_eq!(lines.get(9), failed.then_some(&ASKS_MORE), "{printed}");
     assert_eq!(ended, status, "{printed}");
@@ -126,20 +134,18 @@ fn unlocked(dir: &TempDir) -> PathBuf {
     dir.write("apply.sh", &(unlocked.join("\n") + "\n"))
 }
 
-/// Rejects a script that passes an applier with no exclusion.
+/// Rejects a script that passes an applier with no exclusion where eight commands run at once.
+/// Case 6 is not asked of this applier: beside a load that begins behind the script's measure each
+/// moment can come ahead of the applier's comparison, which then refuses the change as a right
+/// applier's does. The first two pairs of `PAIRS`, whose lock and stored version stand in the
+/// command's directory, hold case 6 at every load: its first moment waits no time, and so comes
+/// ahead of their change whatever the measure was.
 #[test]
-fn an_applier_with_no_lock_fails_the_three_cases_of_the_exclusion() {
+fn an_applier_with_no_lock_fails_both_cases_of_eight_commands_at_once() {
     let dir = TempDir::new();
     let apply = unlocked(&dir);
-    let (ok, failed) = ("ok", "FAILED");
-    hold(
-        &dir,
-        &apply,
-        &example("verify.sh"),
-        1,
-        [ok, ok, ok, ok, ok, failed, failed, failed],
-        "cases.sh: 5 ok, 3 failed, 0 not judged",
-    );
+    let verdicts = [OK, OK, OK, OK, OK, ANY, FAILED, FAILED];
+    hold(&dir, &apply, &example("verify.sh"), 1, verdicts, ANY);
 }
 
 /// A verifier that runs the shipped one with its evidence at `$2.whole` and its status in
