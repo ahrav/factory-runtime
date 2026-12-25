@@ -516,6 +516,11 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let mut checks = seen.exercised_checks;
     checks.extend(last.checks);
     checks.extend(join.checks.keys().cloned());
+    let tests = base.tree.join(".kit/checks");
+    let tested = |name: &String| join.checks.contains_key(name) || tests.join(name).is_file();
+    let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
+    let place = top.checks(&join.campaign, &join.kit).join("spared");
+    files::save(&place, &(generation, spared))?;
     let description = Release {
         kit: join.kit.clone(),
         contract: join.contract.clone(),

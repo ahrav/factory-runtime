@@ -5988,3 +5988,63 @@ fn a_stop_keeps_a_change_that_the_campaign_took_back_during_the_trial() {
     let all = ["a", "b", "c"].map(|path| whole.read(path));
     assert_eq!(all, ["1", "1", "mine too"], "{said}");
 }
+
+/// The first release has the check `reads` alone, and the second one brings the check `more`.
+#[test]
+fn a_revision_leaves_out_a_check_that_its_own_base_has_no_test_for() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let brings = |n: u32, more: &str| {
+        let tree = whole.host.dir.join(format!("more-{n}"));
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        script(&tree.join(".kit/checks/more"), more);
+        script(&tree.join("ops/tick"), TICK);
+        for (path, body) in [lead, ("a", "1"), ("b", &n.to_string())] {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        whole.publish(&["ship", "camp", "v1", tree.to_str().unwrap(), "reads,more"]);
+        whole.host.pass()
+    };
+    let edit = |a: &str, revision: &str| {
+        fs::write(whole.at("a"), a).unwrap();
+        let said = whole.host.top(&["revise", "whole", "camp"], 0);
+        assert!(said.contains(revision), "{revision}: {said}");
+        assert_eq!(whole.read("a"), a);
+    };
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    // The release that brings the check is refused here, and the campaign goes on with the first one.
+    assert!(brings(2, "exit 4").contains("release 2 failed once"));
+    edit(
+        "one",
+        "camp holds release 2 in this campaign's own revision 1",
+    );
+    // The same behind a stop, for each revision that follows.
+    whole.publish(&["stop", "camp", "a doubt"]);
+    whole.host.pass();
+    assert!(brings(4, "true").contains("camp holds release 4 in this"));
+    whole.publish(&["stop", "camp", "a doubt"]);
+    assert!(whole.host.pass().contains("camp holds release 5 in this"));
+    edit(
+        "two",
+        "camp holds release 5 in this campaign's own revision 2",
+    );
+    edit(
+        "three",
+        "camp holds release 5 in this campaign's own revision 3",
+    );
+    // A revision that takes the script of a check away answers for that check.
+    let tree = whole.host.dir.join("without");
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "four"), ("b", "1")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+    let said = whole.host.top(&words, 0);
+    assert!(
+        said.contains("check reads: neither the campaign nor the release has a test"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "three");
+}
