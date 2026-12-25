@@ -1051,10 +1051,12 @@ The fence spares the target and not the duty. Where a worker of the installation
 still runs, against step 2 of "The rule", an answer that it counts behind the resume fails that
 update at `application`, by the target's refusal, and its failed result takes the result's path,
 which both installations address. The resumed duty then applies nothing, since an entry stands at
-the result's path, and ends with no result of its own and no reply, also behind an answer that
-counted there. So a break of step 2 costs the duty where it spares the target: the result that
-stands is the left update's and says nothing of the resumed duty, the target holds no line of the
-request, and the way on is the change under a new `id` (no case shows it).
+the result's path: behind an answer that counts there it fails at `application` in that answer's
+name, and its reply writes no file where another stands, so the engine ends it with no reply. So a
+break of step 2 costs the duty where it spares the target: the result that stands at the path is
+the left update's and says nothing of the resumed duty, whose own end is read from its record at
+the new installation; the target holds no line of the request, and the way on is the change under
+a new `id` (no case shows it).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A
