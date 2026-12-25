@@ -18,7 +18,7 @@ job=$1
 # shellcheck disable=SC1091 # The job's own settings.
 . "$job/settings"
 last=0
-[ ! -s "$job/meter/log" ] || last=$(awk '$2 > most { most = $2 } END { print most + 0 }' "$job/meter/log")
+[ ! -s "$job/meter/log" ] || last=$(awk '$2 + 0 > most + 0 { most = $2 } END { print most == "" ? 0 : most }' "$job/meter/log")
 sum=$(for place in "$job/sessions" "$job/client/sessions"; do
     [ ! -d "$place" ] || find "$place" -ignore_readdir_race -name '*.jsonl' -type f -exec awk 1 {} + || echo unread
 done | jq -nR '

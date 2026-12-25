@@ -222,6 +222,16 @@ fn the_meter_fails_on_a_reply_without_a_price_and_on_a_record_that_is_gone() {
     assert!(!job.spent().0);
 }
 
+/// The meter compares its earlier sum in the digits that its log holds. Rejects one that rounds it, by which a second
+/// reading of the same records calls one of them gone.
+#[test]
+fn a_second_reading_of_the_same_records_is_no_lost_record() {
+    let job = Job::new();
+    job.session("a", &reply("12.3456789"));
+    assert_eq!(job.spent(), (true, "14.3457".to_string()));
+    assert_eq!(job.spent(), (true, "14.3457".to_string()));
+}
+
 /// Two calls of the meter overlap: another reply comes and a second call keeps its higher sum, while the first is at the
 /// records. Rejects a meter that then calls a record gone, one that forgets the higher sum behind a slower
 /// call's lower one, and one that passes the records that it could read.
