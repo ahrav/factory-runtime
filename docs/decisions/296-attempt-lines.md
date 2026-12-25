@@ -23,14 +23,14 @@ keeps, and that message names more: the evidence file beside the output log,
 the program that cannot start with its log, the limit in seconds to one
 decimal place, and the path at which the system refused a making of the
 attempt's directory or files, where several directories could not be made the
-first level that does not stand when the runner looks behind the refusal. A
-path stands ahead of the system's words and the error keeps its kind, which
-decides whether the making is made again. The tail `; the attempt left no
-directory` is the line's own. Of a program's name the message holds the first
-1,024 bytes, the bound that the record sets a failure's reason, and the
-attempt's log holds it whole where that write succeeds: the worker is given
-that word with no bound of its own, and each failed attempt adds its message
-to the history.
+first level that the runner cannot see standing when it looks behind the
+refusal. A path stands ahead of the system's words and the error keeps its
+kind, which decides whether the making is made again. The tail `; the attempt
+left no directory` is the line's own. Of a program's name the message holds
+the first 1,024 bytes, the bound that the record sets a failure's reason, and
+the attempt's log holds it whole where that write succeeds: the worker is
+given that word with no bound of its own, and each failed attempt adds its
+message to the history.
 
 Three of these texts are built in one function each, which the commands of the
 binary can call: `refused_at_target` of `factory_runtime::workflow`, and

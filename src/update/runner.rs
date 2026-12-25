@@ -56,8 +56,11 @@ pub enum RunError {
     /// the start; and as `PermissionDenied` where a handed mode
     /// lacks an owner bit the runner needs, behind the check of the command's words and the
     /// making of `dir`'s absolute path, ahead of the first directory, file and process. The
-    /// error names the path that the step met: the directory of a creation, the first that could
-    /// not be made where that one lies above `dir`, or the file of a creation or a write.
+    /// error names the path that the step met: the directory of a creation, or the file of a
+    /// creation or a write. For a refused creation above `dir` that directory is the first on the
+    /// way that a look behind the refusal cannot see standing, which is not always the one that the
+    /// system refused: behind a path longer than the system takes, or under a directory that cannot
+    /// be searched, it is one that was not tried or one that stands.
     /// Each comes ahead of the start, so no command
     /// started, and the runner removed the files it had made and the attempt's directory where it
     /// had made one and nothing else stands in it: an entry that stood at the instruction's or the
@@ -568,8 +571,11 @@ fn unmake(attempt: &Path, made: &[&str]) -> bool {
     fs::remove_dir(attempt).is_ok()
 }
 
-/// The error of a refused creation of `dir` and the directories above it, with the path of the one
-/// that could not be made: the first on the way to `dir` that stands as no directory.
+/// The error of a refused creation of `dir` and the directories above it, with the path of the
+/// first on the way to `dir` that a look behind the refusal cannot see standing as a directory.
+/// That is the one that could not be made, except behind a path longer than the system takes or
+/// under a directory that cannot be searched, where it is one that was not tried or one that
+/// stands.
 fn unmade_directory(dir: &Path, error: io::Error) -> io::Error {
     let stood = deepest_standing(dir);
     let unmade = dir.ancestors().take_while(|at| *at != stood).last();
