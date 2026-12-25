@@ -248,8 +248,12 @@ release whose number is above yours. `remove` the store there, clean the host, a
 Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
 names that directory. A lay ends with every file of the release or with none. It never touches a file that
 the release does not hold. A directory that holds no file at any depth gives way to a file of the release that
-has its name, whoever made it, and a lay that goes back brings it back as it was. No file is laid through a
-link. One that a job puts in the place of a file or a directory during a lay stays, also where the lay goes back.
+has its name, whoever made it. A lay that goes back renames it back as it was where its name is free. A file or a link that
+a job has put in that name stays, and the directory is then removed. No file is laid through a link. One that a job puts in
+the place of a file or a directory during a lay stays, also where the lay goes back.
+
+A job can close a directory to its owner's writing while a lay has a copy or such an emptied directory in it. That name
+then stays, `status` shows it, and each pass tries again. No release waits for it.
 
 **A lay takes a moment, and the campaign's jobs go on through it.** It renames one finished copy behind the
 other, the programs last. A job that starts between two renames can read files of both releases. Where a

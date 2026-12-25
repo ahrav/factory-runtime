@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -570,9 +570,13 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         let stamp = rfc3339(SystemTime::now());
         dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
     });
-    let said = attach::give_back(top, &config, &laid, kept.as_deref())?;
+    let mut said = attach::give_back(top, &config, &laid, kept.as_deref())?;
     if let Some(join) = &laid.join {
-        crate::lay::forget(top, join)?;
+        let left = crate::lay::forget(top, join)?;
+        said.extend(
+            left.iter()
+                .map(|name| format!("{name} stays: its directory is closed")),
+        );
     }
     let subscription = top.subscription(campaign, kit);
     for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {

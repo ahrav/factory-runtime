@@ -6895,6 +6895,7 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
     whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
     assert_eq!(whole.read("config"), "theirs\n", "{said}");
+    assert!(!said.contains("closed directory"), "{said}");
     let strays = whole.strays();
     let was = strays.trim();
     assert!(was.ends_with("-was"), "{strays}");
@@ -6907,6 +6908,132 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
         assert!(Path::new(was).join(hollow).is_dir(), "{said}");
     }
     assert!(Path::new(was).join("deep/late").is_file(), "{said}");
+}
+
+#[test]
+fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("box/config/deep")).unwrap();
+    whole.close("box/config", 0o510);
+    // A job closes the directory that holds the one which stands aside.
+    whole.test("after", "chmod 500 box");
+    whole.ship(&[lead, tick, ("box/config", "2")]);
+    let left = "A closed directory keeps what a lay could not remove: box/.config.kit-store-";
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 2") && said.contains(left),
+        "{said}"
+    );
+    let was = whole.strays();
+    let mode = fs::metadata(was.trim()).unwrap().permissions().mode();
+    assert_eq!((was.trim().ends_with("-was"), mode & 0o7777), (true, 0o510));
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/config", "2")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3") && said.contains(left),
+        "{said}"
+    );
+    let row = whole
+        .host
+        .ok(&["status", "--json", &whole.host.path("store")]);
+    let row: Value = serde_json::from_str(&row).unwrap();
+    assert_eq!(
+        row["directories"][0]["left"].as_array().unwrap().len(),
+        1,
+        "{row}"
+    );
+    whole.close("box", 0o700);
+    let said = whole.host.pass();
+    assert!(!said.contains("closed directory"), "{said}");
+    assert_eq!([whole.read("box/config"), whole.strays()], ["2", ""]);
+}
+
+#[test]
+fn a_leave_names_what_a_closed_directory_keeps() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("box/config")).unwrap();
+    whole.test("after", "chmod 500 box");
+    whole.ship(&[lead, tick, ("box/config", "2")]);
+    whole.host.pass();
+    let said = whole.host.top(&["leave", "whole", "camp"], 0);
+    assert!(
+        said.contains("-was stays: its directory is closed"),
+        "{said}"
+    );
+    assert!(!whole.host.dir.join("store/lays/whole.camp.left").exists());
+    whole.close("box", 0o700);
+}
+
+#[test]
+fn a_copy_that_the_way_back_could_not_remove_goes_later_and_holds_up_no_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // The journal and the copy as a kill between that copy and its rename leaves them. A job has closed the
+    // copy's directory since.
+    let cut = |digest: &str| {
+        let copy = format!("box/.new.kit-store-{}", &digest[..digest.len().min(12)]);
+        fs::write(whole.at(&copy), "2").unwrap();
+        let step = json!({"path": "box/new", "from": null, "to": ["0", false]});
+        let cut = json!({"digest": digest, "steps": [step]});
+        let journal = whole.host.dir.join("store/lays/whole.camp.journal");
+        fs::write(journal, cut.to_string()).unwrap();
+        whole.close("box", 0o500);
+    };
+    fs::create_dir(whole.at("box")).unwrap();
+    cut("cut");
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    let said = whole.host.pass();
+    let left = "could not remove: box/.new.kit-store-cut";
+    assert!(
+        said.contains("camp holds release 2") && said.contains(left),
+        "{said}"
+    );
+    whole.close("box", 0o700);
+    whole.host.pass();
+    assert_eq!(whole.strays(), "");
+    // The copy of the very release that comes again.
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/new", "2")]);
+    let latest = body(&whole.host.dir.join("channel/camp/latest.json"));
+    cut(latest["release"]["digest"].as_str().unwrap());
+    let said = whole.host.pass();
+    assert!(said.contains("release 3 were not laid"), "{said}");
+    whole.close("box", 0o700);
+    whole.test("after", "exit 0");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 3"), "{said}");
+    assert_eq!([whole.read("box/new"), whole.strays()], ["2", ""]);
+}
+
+#[test]
+fn a_name_too_long_for_its_staged_copy_holds_up_no_later_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    // The file's own name fits, and the name of its copy beside it does not.
+    let long = "n".repeat(240);
+    whole.ship(&[("LEAD.md", "read two\n"), tick, (&long, "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("release 2 were not laid"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    // The way back has ended, so the next release goes on.
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp holds release 3")
+            && !said.contains("not laid")
+            && !said.contains("closed directory"),
+        "{said}"
+    );
+    assert_eq!(whole.strays(), "");
 }
 
 #[test]

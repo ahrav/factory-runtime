@@ -226,6 +226,7 @@ fn furnish(
     if join.tree.is_none() {
         return Ok(());
     }
+    lay::sweep(top, join)?;
     let held = lay::record(top, join)?.unwrap_or_default();
     let (Some(generation), Some(digest)) = (seen.exercised, &seen.exercised_digest) else {
         return Ok(());
