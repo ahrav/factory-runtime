@@ -1,14 +1,15 @@
 ## 2026-12-24: A result of more than one link is told under every spelling that finds it, but for a second name the directory lists
 
-**Decision:** this entry changes one sentence of "`record` refuses an output at
-the result of the request it reads", "A file of more links is another entry",
-which stays as written. Where a look at the destination and one at the result,
-no link followed, find one file and the result holds more than one link, the
-destination is the result's entry, unless the listing of that directory holds
-the result's final name and the destination's, each byte for byte. A listing
-that fails is the comparison's error, so `record` writes nothing. A result of
-one link is told as before, and its count is read at the result's own look
-alone. `Request::one_name` keeps its rule, and no staging name is removed.
+**Decision:** this entry changes one sentence of the entry of 2026-12-21,
+"`record` refuses an output at the result of the request it reads": "A file
+of more links is another entry". That entry stays as written. Where a look at
+the destination and one at the result, no link followed, find one file and
+the result holds more than one link, the destination is the result's entry,
+unless the listing of that directory holds the result's final name and the
+destination's, each byte for byte. A listing that fails is the comparison's
+error, so `record` writes nothing. A result of one link is told as before, and
+its count is read at the result's own look alone. `Request::one_name` keeps its
+rule, and no staging name is removed.
 
 **Reason:** issue 186. The result is published by a link from its staging name,
 and that name stays where its removal is refused or the writer is killed ahead
