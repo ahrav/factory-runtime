@@ -819,7 +819,8 @@ shows a break of it). In order:
 4. Resume on an installation that knows no update of the duty's id, with a worker there.
 5. Give each holder of the duty the new installation's `TEMPORAL_ADDRESS` and
    `TEMPORAL_NAMESPACE`. An answer counts under those two alone: one sent to the installation that
-   was left is taken by its server at status 0, with a line of `answer` that names that server and
+   was left, while its update stands open there, is taken by its server at status 0, with a line
+   of `answer` that names that server and
    its namespace, and read by no worker while the rule is kept. The
    instruction that the resume lays names neither value, so a holder reads them from the operator,
    or from the line that the worker that laid the file wrote at its start, which names the
@@ -861,10 +862,13 @@ counts it, a further `request` of the same file ends at status 3 and says that t
 id is open, and a later move of that installation meets it at step 2 of "The order of a move" in
 [docs/UPGRADING.md](UPGRADING.md). So where the server that was left stands on, the operator ends
 the left update there by a termination (README, "Operating a worker", item 7) once `resume` has
-ended at status 0. A `request` that still waits there then ends at status 3. Where the resumed
+ended at status 0. The call names the address and the namespace of the installation that was left:
+the resumed duty bears the same id, and the same call at the new installation ends that duty. A
+`request` that still waits at the installation that was left then ends at status 3. Where the
+resumed
 duty's result stands, its line is
-``request <id>: ended, and the result of this id at <result> is not taken as this run's; the engine ended this update with no reply (terminated); a result need not stand there, and `factory-runtime record --request <id> --out <file>` shows what the update did``;
-where none stands yet, the line begins `request <id>: ended with no result: nothing stands at <result>`
+``factory-runtime: request <id>: ended, and the result of this id at <result> is not taken as this run's; the engine ended this update with no reply (terminated); a result need not stand there, and `factory-runtime record --request <id> --out <file>` shows what the update did``;
+where none stands yet, the line begins `factory-runtime: request <id>: ended with no result: nothing stands at <result>`
 and goes on alike. The `record` that the line names needs a worker at the installation that was
 left, which the rule keeps stopped, so the record is read at the new installation (no case shows
 it).
@@ -1050,16 +1054,17 @@ is tried again (`three_duties_move_between_two_installations`).
 The fence spares the target and not the duty. Where a worker of the installation that was left
 still runs, against step 2 of "The rule", an answer that it counts behind the resume fails that
 update at `application`, by the target's refusal, and its failed result takes the result's path,
-which both installations address. The resumed duty then applies nothing and reads the target no
+which both installations address, where none stands there yet. The resumed duty then applies nothing and reads the target no
 more, since an entry stands at the result's path: behind an answer that counts there it fails at
 `application` in that answer's name, and it writes no result of its own. Its reply takes the file
 that stands for written where the two read alike, as where one name answered at both
 installations, and the update then ends by its reply; where they differ the reply fails, and the
 engine ends the update with no reply. So a break of step 2 costs the duty where it spares the
 target: the result that stands at the path is the left update's, whose application the target
-refused, and the resumed duty's own end is read from its record at the new installation; the
-target holds no line of the request, and the way on is the change under a new `id` (no case shows
-it).
+refused, and the resumed duty's own end is read from its record at the new installation. Neither
+says what the target holds, since an application of the resumed duty can have run ahead of that
+result: the operator reads the target once no applier of either update can write, and the way on
+is then the change under a new `id` and a result's path of its own (no case shows it).
 
 Until one install behind the resume has returned, nothing shows that the target admits the
 resumed duty, so the duty takes no further version, writes no result and makes no reply. A

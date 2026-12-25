@@ -45,6 +45,7 @@ update lays.
 **What would change it:** a record of this tree's checks on 17, or a run that
 brings a cluster from one major to the next in place, which would let the
 documents state a supported path; an `export` that ends the duty where it
-leaves, or a `resume` that takes an id whose earlier update has ended, either
-of which replaces the termination and opens the way back; a version of the
-contract whose instruction names its installation.
+leaves, which would take the termination's place; a `resume` that takes an id
+whose earlier update has ended, which beside an ended left update would open
+the way back; a version of the contract whose instruction names its
+installation.

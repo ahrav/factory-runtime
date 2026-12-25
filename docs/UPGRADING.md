@@ -13,7 +13,7 @@ engine's names (`docs/decisions/general-update-name.md`), this tree among them, 
 of it, v0.1.0 among them, name two task queues for an update: "Two builds that name two queues"
 is for that pair, and holds the rule of every move, the names, the allocation and the read-outs
 of a closed duty. No task and no read of one build's update reaches a worker of the other there,
-so nothing under "Two builds that share one queue" comes about between v0.1.0 and this tree. Two
+so no crossing under "Two builds that share one queue" comes about between v0.1.0 and this tree. Two
 builds on one side of that change name one queue: v0.1.0 and each build of `main` ahead of the
 change, or two builds behind it. The rule holds for such a pair as well, and "Two builds that
 share one queue" says what a crossing against it meets.
@@ -96,8 +96,10 @@ build's form, as the paragraph below on a duty read out in two texts says.
 
 This part is for two builds that name one task queue for an update, and v0.1.0 and this tree are no
 such pair. Each crossing that a paragraph below states between v0.1.0 and "a later build", "this
-build", "this one" or a build that it names by a change is a crossing between v0.1.0 and a build
-of `main` ahead of the change of the engine's names, none of them a release: a build behind that
+build", "this one" or a build that it names by a change comes about only with a build
+of `main` ahead of the change of the engine's names, none of them a release, and with no build
+where its cause came to `main` behind that change, as with the two updates of issue 182 below: a
+build behind that
 change takes no task of an update of v0.1.0, and v0.1.0 none of its updates, so none of these
 crossings comes about between the two.
 
@@ -455,7 +457,11 @@ From the present build to the next one:
    stays open past its deadline until the error is cured or the update is ended from outside, and
    the move waits for it. An update that has stopped, as the README has it ("Operating a worker",
    item 8), ends by no answer and no deadline: a termination ends it (item 6 there), with no
-   result, and the move goes on once the engine lists it no more.
+   result, and the move goes on once the engine lists it no more. So does the update that a duty
+   left open here, once a resume has installed the duty's raised version on another installation
+   ([docs/MIGRATION.md](MIGRATION.md), "The rule"): no worker of this installation carries it on,
+   and a termination ends it. The engine's list does not tell such an update from another: the
+   operator knows it from the migration.
 
    An operator who is not the caller, and so waits for no `request`, reads the open updates,
    where the present build has the command:
@@ -528,7 +534,8 @@ From the present build to the next one:
    workflow task that one part's list holds, or `null`. It names no worker and no build, and a
    worker can stand in another part's list, so a `null` is a sign and no proof. Where the factory
    cannot read both the executions and the pollers, the move waits. Where the read finds an update
-   open, the move goes back to step 2: one that has stopped is terminated there, and for any other a
+   open, the move goes back to step 2: one that has stopped, or that a duty left behind a resume
+   on another installation, is terminated there, and for any other a
    worker of the
    present build starts once more, the one exception to the hold above, and carries the update
    to its end, and this step is taken anew. Behind the next build's first poll the same act
@@ -550,9 +557,10 @@ From the present build to the next one:
    two databases, which v0.1.0 wrote into its template as `temporal` and `temporal_visibility`,
    and `STACK_DYNAMIC_CONFIG` holds the path of the dynamic configuration file,
    `stack/dynamic.yaml` of this tree. A start that lacks one of them ends at status 1, and neither
-   of the server's two lines names a variable: without the two names it says
+   of the server's two lines names a variable: without the two names it says, with the two stores
+   in either order,
    `Unable to load configuration: Persistence.DataStores[postgres-visibility](value).SQL.DatabaseName: zero value, Persistence.DataStores[postgres-default](value).SQL.DatabaseName: zero value.`,
-   and with them and without the path
+   and with them and without the path its line holds
    `unable to create dynamic config client: unable to validate dynamic config: dynamic config: : stat : no such file or directory`.
    The pinned major of PostgreSQL moved from 17 to 19 between v0.1.0 and this tree
    ([docs/VERSIONS.md](VERSIONS.md)). This tree's `./check.sh` and `./check.sh stack` refuse the
