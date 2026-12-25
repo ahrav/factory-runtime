@@ -6,9 +6,10 @@ below, or where nothing was taken, and at 3 where no
 verdict was read. It sends the answer under a signal request id of its own
 making, waits up to 15 seconds for the first completed workflow task that
 started behind that signal in the update's history, and then reads the record by
-the query of `record`, for up to 15 seconds more. This is a declared change:
-status 0 said until here that the server took the answer. No message, command,
-timer or kept text of the workflow changes.
+the query of `record`, for up to 15 seconds more. This is a declared change,
+which stands on `main` behind the tag `v0.2.0` and in no release: by `v0.2.0` and
+each build ahead of it status 0 says that the server took the answer. No message,
+command, timer or kept text of the workflow changes.
 
 An entry of the record names no signal and gets no such field, so the command
 ties its answer to an entry by the task's time, to the millisecond, by the name
@@ -68,10 +69,10 @@ This entry changes a sentence of three. Of 2026-12-23, "What a laid file tells
 its holder, and the notice a former holder is left": the line of `answer` and
 its usage say that status 0 is the server's taking. Of 2026-12-24, "A line at
 status 1 opens with one of six words, and the first word is the contract's": two
-lines at status 1 take none of the words, now three. Of 2026-12-22, "What
-`record` and `transfer` say of an update that the engine ended or the server
-does not hold": `transfer` asks the engine once and says of each completed
-update that it ended by its reply.
+lines at status 1 take none of the words, and by this change three take none. Of
+2026-12-22, "What `record` and `transfer` say of an update that the engine ended
+or the server does not hold": `transfer` asks the engine once and says of each
+completed update that it ended by its reply.
 
 **Reason:** issue 333. A script that read status 0 went on as if the duty had
 its answer where the record had refused it, and had to read `record` behind each

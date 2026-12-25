@@ -33,8 +33,10 @@ builds, in both directions, and the rule above is the whole way across it. A wor
 group polls its own queue alone, so an update that is left open across the move waits, with no
 failed task and past its deadlines, until a worker of its own group runs again and ends it. A
 command that reads or changes an update through a worker (`record`, `export`, `transfer`) gets no
-answer for an update of the other group, open or closed; an `answer` to an open one ends at status 3
-behind its 15 seconds, while the engine holds it for a worker of that group; and `updates` lists the
+answer for an update of the other group, open or closed; an `answer` to an open one, which the engine
+holds for a worker of that group, ends at status 3 behind its 15 seconds by a build of `main` behind
+the tag `v0.2.0` that holds the change of issue 333, which stands in no release, and at status 0 by
+each build that does not hold it, `v0.2.0` and those ahead of it among them; and `updates` lists the
 open updates of
 its own group alone. So across this change the factory takes each read-out that it needs of any
 closed duty, and reads that no update stands open, by the present build ahead of step 3's stop.
@@ -76,8 +78,10 @@ its assignment does, and one that it moved over such an open stage and whose ins
 ended at the crossing can still cross. Where the update does not replay, each workflow
 task of it fails on the worker that took it, which prints nothing of it, and the update
 stays open with no result, also past its request's deadline. The signs: `answer` ends at status
-3, since no task judges the answer, and by a build ahead of issue 333 at status 0, which there says
-that the server took it; a later build's `request` of the update's file ends at
+3, since no task judges the answer, by a build of `main` behind the tag `v0.2.0` that holds the change
+of issue 333, which stands in no release, and at status 0, which there says that the server took it,
+by each build that does not hold it, `v0.2.0` and those ahead of it among them; a later build's
+`request` of the update's file ends at
 status 3 and says that the update is open and that its result will stand, and v0.1.0's ends at
 status 1 and says neither; `record` gives no record: at status 1 with the engine's line on a
 history that does not replay, or, once a task of the update has failed on that worker, with the
@@ -118,7 +122,9 @@ behind it starts a timer first. v0.1.0 stands ahead of it: v0.1.0 leaves the tri
 or read to the engine, so its own updates hold no such attempt, and one that a later build ran
 does not cross to it. Each task of such an update fails on the other build's worker, which prints
 nothing, and while that worker serves it a later build's `request` that waits for it ends at
-status 3 behind its whole wait, `answer` ends at status 3 as above, `record` gives no record, as above,
+status 3 behind its whole wait, `answer` ends, as above, at status 3 by a build of `main` behind the
+tag `v0.2.0` that holds the change of issue 333 and at status 0 by each build that does not hold it,
+`v0.2.0` and those ahead of it among them, `record` gives no record, as above,
 and `export` ends as `record`
 does, but at status 1 by a build ahead of the change of issue 153's unit (c).
 One course holds: the update ends, its workflow closed, under the build that started it, whose
@@ -600,9 +606,12 @@ From the present build to the next one:
    of a `request` cross both ways, where both builds read the request and the worker replays the
    update.
 
-   **A declared change of `answer`'s statuses** (issue 333). By a build ahead of it, v0.1.0 among them,
+   **A declared change of `answer`'s statuses** (issue 333). It stands on `main` behind the tag
+   `v0.2.0` and in no release. By a build that does not hold it, `v0.2.0` and those ahead of it, v0.1.0
+   among them,
    status 0 of `answer` says that the server took the answer, and `record` tells whether it counted.
-   By this build `answer` ends at 0 only where the answer counted; at 1 where the record refused it,
+   By a build of `main` that holds it `answer` ends at 0 only where the answer counted; at 1 where the
+   record refused it,
    with the reason, or where nothing was taken, as with no connection or no open update; and at 3 where
    no verdict was read, as with no worker (part 6 of the contract states each end). Once the server
    took the answer the command waits up to 15 seconds for the task that judges it and then up to 15 for
@@ -613,15 +622,17 @@ From the present build to the next one:
    command by such a bound does not know whether the server took the answer; one that sends the same
    command
    again behind a 3 sends a second answer. A call that was lost, with no word of whether the server took
-   the answer, ended at 1; it now ends at 3 unless its answer is found in the update's history. The
+   the answer, ends at 1 by a build without the change, and by one with it at 3 unless its answer is
+   found in the update's history. The
    signal's payload is the same, so `answer` of either
-   build reaches a worker of the other, where that worker replays the update, and the later one's reads
-   its verdict from the record that the earlier one's worker gives. Two limits hold there. An update
-   that began under a build ahead of issue 236 can show an answer's entry at another task's time, also
-   under a worker of this build, and `answer` can then end at 3. And across two builds an answer that
+   build reaches a worker of the other, where that worker replays the update, and that of the build with
+   the change reads its verdict from the record that the other's worker gives. Two limits hold there. An
+   update that began under a build ahead of issue 236 can show an answer's entry at another task's time,
+   also under a worker of a build with the change, and `answer` can then end at 3. And across two such
+   builds an answer that
    another client sent with a field stated twice can stand ahead of an equal one in the same task: the
-   later command can then name as counted an answer that the earlier worker refused beside an equal one
-   that it counted.
+   command of the build with the change can then name as counted an answer that the other's worker
+   refused beside an equal one that it counted.
 
    A reader of a read-out or of a checkpoint moves with the workers as well. Between a build
    whose entries of `instructions` state an `outcome` and one whose entries state none, `record`
