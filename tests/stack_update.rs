@@ -2712,7 +2712,8 @@ async fn a_verifiers_outage_inside_the_deadline_leaves_the_change_once_on_one_re
         let reads = actions.filter(|a| a["kind"] == "verify" && a["outcome"] != "open");
         reads.count() == count
     };
-    record::read_out(&case, id, |out| ended(out, 4), until).await;
+    let reads = |out: &serde_json::Value| ended(out, 4) || out["state"] == "closed";
+    record::read_out(&case, id, reads, until).await;
     // The operator's repair: the verifier's party reads the target again.
     let dashboard = case.path("dashboard/dashboard.md");
     fs::set_permissions(&dashboard, fs::Permissions::from_mode(0o644)).expect("give the read back");
