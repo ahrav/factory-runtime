@@ -168,21 +168,17 @@ fn a_case_whose_finding_the_verifier_leaves_out_is_not_judged() {
     hold(&dir, &example("apply.sh"), &verify, 3, verdicts, last);
 }
 
-/// The worker states nothing by a revision that is no UTF-8, so the three cases that compare two
-/// revisions have none. Rejects a script that compares the bytes as they stand.
+/// The worker checks a verifier's evidence whole (part 4), so one byte that is no UTF-8, here in
+/// the revision's line, leaves the read with no finding too, and each case that looks at the target
+/// has none. Rejects a script that reads an item from evidence which the worker takes as none.
 #[test]
-fn a_revision_that_is_no_utf_8_counts_as_none() {
+fn evidence_that_is_no_utf_8_to_its_end_states_no_item() {
     let dir = TempDir::new();
     let verify = behind(&dir, r"sed 's/^- revision: .*/- revision: r1\xff/'");
-    let (ok, not_judged) = ("ok", "not judged");
-    hold(
-        &dir,
-        &example("apply.sh"),
-        &verify,
-        3,
-        [not_judged, not_judged, ok, ok, ok, not_judged, ok, ok],
-        "cases.sh: 5 ok, 0 failed, 3 not judged",
-    );
+    let mut verdicts = ["not judged"; 8];
+    verdicts[7] = "ok";
+    let last = "cases.sh: 1 ok, 0 failed, 7 not judged";
+    hold(&dir, &example("apply.sh"), &verify, 3, verdicts, last);
 }
 
 /// The worker takes a carriage return ahead of a line's end as part of that end. Rejects a script
@@ -229,7 +225,7 @@ const DROP: &str = r#"rmdir "$target/dashboard.held""#;
 /// install fails it, or every moment ahead of the application's change; and cases 7 and 8 where
 /// every run of their commands fails them.
 #[rustfmt::skip]
-const PAIRS: [Pair; 25] = [
+const PAIRS: [Pair; 26] = [
     ("the lock and the stored version stand in the command's directory",
         &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
         [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
@@ -249,6 +245,9 @@ const PAIRS: [Pair; 25] = [
         [FAILED, OK, FAILED, FAILED, FAILED, ANY, FAILED, ANY]),
     ("an application that appended its line leaves its evidence blank",
         &[(r#""$line" >"$evidence""#, r#""$line" BLANK"#)], "", "1",
+        [FAILED, OK, FAILED, FAILED, ANY, ANY, FAILED, FAILED]),
+    ("an application that appended its line leaves evidence that is no UTF-8",
+        &[(r#""$line" >"$evidence""#, r#""$line" >"$evidence"; printf '\377' >>"$evidence""#)], "", "1",
         [FAILED, OK, FAILED, FAILED, ANY, ANY, FAILED, FAILED]),
     ("an application that found its line leaves its evidence blank",
         &[(r#""$dashboard" "$id" >"$evidence""#, r#""$dashboard" "$id" BLANK"#)], "", "1",

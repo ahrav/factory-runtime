@@ -171,22 +171,21 @@ fresh() {
     }
 }
 
-# written tells whether the last command left a file as its evidence, and no link.
+# written tells whether the last command left as its evidence a file, and no link, of UTF-8 text
+# to its end: the worker checks the evidence whole, and takes any other as none.
 written() {
-    [ -f "$ev" ] && [ ! -L "$ev" ]
+    # UTF-16 refuses what lies above the last code point, which iconv lets through as UTF-8.
+    [ -f "$ev" ] && [ ! -L "$ev" ] && iconv -f UTF-8 -t UTF-16 <"$ev" >/dev/null 2>&1
 }
 
 # item <name> prints the value of the evidence's item of that name as the worker reads it: the
 # first line that begins with the name counts, less a carriage return ahead of its line feed, and
-# one above 256 bytes with its end, or one that is no UTF-8, states nothing. Nor does one with a
-# NUL byte, which the shell would drop from the value. The point added behind the evidence marks a
-# last line that has no line feed, whose carriage return belongs to the value.
+# one above 256 bytes with its end states nothing. Nor does one with a NUL byte, which the shell
+# would drop from the value. The point added behind the evidence marks a last line that has no
+# line feed, whose carriage return belongs to the value.
 item() {
-    written || return
-    value=$({ cat -- "$ev" && echo .; } |
-        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;s/^- $1: //p;q;}")
-    # UTF-16 refuses what lies above the last code point, which iconv lets through as UTF-8.
-    printf '%s' "$value" | iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1 && printf '%s' "$value"
+    written && { cat -- "$ev" && echo .; } |
+        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;s/^- $1: //p;q;}"
 }
 
 # look <id> <change> reads the target by the verifier. It leaves in $revision what the read
@@ -226,7 +225,7 @@ ended() {
     if [ "$status" != "$2" ]; then
         bad="$bad; $1 ended at status $status and not at $2"
     elif ! { written && LC_ALL=C grep -q '[^[:space:]]' "$ev"; }; then
-        bad="$bad; $1 left no evidence"
+        bad="$bad; $1 left no evidence, or none that is UTF-8 text"
     fi
 }
 

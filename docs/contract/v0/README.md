@@ -110,6 +110,8 @@ names: part 4 lets a read state no finding and no revision. The pair is then not
 sentences of the cases named. The party has its verifier state the item where its read gives one, or
 holds those sentences by a check of its own. Case 6 reads so as well where no install returned
 within a second beside the stopped application, as at a target whose installs take longer.
+Evidence that is a link, or that is no UTF-8 text to its end, states no item, and an application or
+an install that leaves such evidence left none: the worker takes it as none (parts 4 and 5).
 
 A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
 one and a half times one measured run, and a fault whose window lies between two moments passes; a
@@ -128,7 +130,8 @@ ended when the install returned counts as a moment and probes nothing. The cases
 - a look for the change that takes another request's equal change for its own at a target whose
   verifier tells the two apart: no case makes one change under two request ids at one target;
 - an id's lifetime at a target, and an install at a target that does not stand;
-- the evidence's text, beyond that it is not blank;
+- the evidence's text, beyond that it is UTF-8 and not blank: evidence of characters that show
+  nothing alone, such as a byte order mark, counts here and is none to the worker (part 5);
 - how long an applier waits for its exclusion, but that each command of the cases ends inside the 60
   seconds of part 4;
 - a verifier that states one revision whatever the target holds.
