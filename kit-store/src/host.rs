@@ -606,9 +606,11 @@ const LINKED: &str = "linked";
 /// does not take it away: a job that a link started may still read a tree there. Only an absent mark says
 /// that no link stood, so one that does not read keeps the trees.
 pub fn linked(store: &Path, after: Duration) -> bool {
-    match fs::metadata(store.join(LINKED)).and_then(|mark| mark.modified()) {
-        Ok(at) => at.elapsed().unwrap_or_default() < after,
-        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    let mark = store.join(LINKED);
+    let seen = mark.symlink_metadata().ok().filter(fs::Metadata::is_file);
+    match seen.and_then(|seen| seen.modified().ok()) {
+        Some(at) => at.elapsed().unwrap_or_default() < after,
+        None => files::stands(&mark),
     }
 }
 
@@ -635,7 +637,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
         }
     }
     files::directory(&store.join("subscriptions"))?;
-    let keep = if store.join(LINKED).exists() {
+    let keep = if files::stands(&store.join(LINKED)) {
         // None stays beyond its time, since no later release follows. None goes ahead of it, since a
         // job that a link started may still read there.
         Keep {
@@ -663,7 +665,7 @@ pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
         let Some((campaign, kit)) = name.split_once('.') else {
             continue;
         };
-        if !top.laid(campaign, kit).exists() {
+        if !files::stands(&top.laid(campaign, kit)) {
             kept.extend(retire(top, campaign, kit, linked)?);
         }
     }

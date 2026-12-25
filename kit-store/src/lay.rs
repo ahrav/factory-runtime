@@ -499,17 +499,17 @@ fn settle(dir: &Path, steps: &[Step]) -> Res<()> {
 type Left = BTreeSet<(String, String)>;
 
 /// Removes NAME, which a lay made beside a file: a copy, or a directory that gave way. Such a directory with a file in
-/// it is the campaign's and stays.
+/// it is the campaign's and stays. One that cannot be looked into is an error, since nothing says whose it is.
 fn discard(spot: &Spot, name: &str) -> Result<(), Errno> {
     let removed = match name.ends_with(ASIDE) {
-        true => match clear(&spot.held, name) {
-            Err(why) if vacant(&spot.held, name).is_ok() => Err(why),
-            _ => Ok(()),
-        },
+        true => clear(&spot.held, name),
         false => spot.remove(name),
     };
+    let gone = || matches!(spot.kind(name), Err(Errno::NOENT | Errno::NAMETOOLONG));
     match removed {
-        Err(Errno::NOENT | Errno::NAMETOOLONG | Errno::ISDIR) => Ok(()),
+        // An entry of the other type has the name, or a file lies in the directory.
+        Err(Errno::ISDIR | Errno::NOTDIR) => Ok(()),
+        Err(_) if gone() => Ok(()),
         removed => removed,
     }
 }
@@ -522,7 +522,7 @@ pub fn sweep(top: &Top, join: &Join) -> Res<()> {
         return Ok(());
     };
     let stays = |(path, name): &&(String, String)| match Spot::of(dir, path, false) {
-        Err(Errno::NOENT | Errno::NOTDIR) => false,
+        Err(Errno::NOENT | Errno::NOTDIR) => !dir.is_dir(),
         spot => spot.and_then(|spot| discard(&spot, name)).is_err(),
     };
     let still: Left = left.iter().filter(stays).cloned().collect();
@@ -1334,7 +1334,8 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     join.tree.as_ref()?;
     let held = record(top, join).ok()?.unwrap_or_default();
     let changed: Vec<_> = held.changed.keys().collect();
-    let left = left(&places(top, join)).unwrap_or_default();
+    // Null says that the list does not read.
+    let left = left(&places(top, join)).ok();
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "digest": held.digest, "changed": changed,

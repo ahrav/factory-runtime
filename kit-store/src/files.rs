@@ -27,6 +27,12 @@ pub fn directory_of(path: &Path) -> &Path {
     }
 }
 
+/// Whether an entry stands at PATH. A link whose target is gone is one, and a name that the store cannot look at counts
+/// as one.
+pub fn stands(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
 fn beside(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.new-{}", std::process::id()))

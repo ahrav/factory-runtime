@@ -3331,9 +3331,12 @@ fn the_trees_of_a_join_that_was_left_with_links_keep_their_time_when_it_stands_w
         host.dir.join("mark"),
     );
     fs::rename(&mark, &aside).unwrap();
-    std::os::unix::fs::symlink(&mark, &mark).unwrap();
-    host.pass();
-    assert_eq!(host.releases(), 5);
+    for to in [&mark, &host.dir.join("absent")] {
+        std::os::unix::fs::symlink(to, &mark).unwrap();
+        host.pass();
+        assert_eq!(host.releases(), 5, "{to:?}");
+        fs::remove_file(&mark).unwrap();
+    }
     fs::rename(&aside, &mark).unwrap();
     // Behind the configured time of that leave, the count binds them: the newest two stay beyond it.
     let mark = fs::File::open(&mark).unwrap();
@@ -3342,6 +3345,37 @@ fn the_trees_of_a_join_that_was_left_with_links_keep_their_time_when_it_stands_w
     aged.unwrap();
     host.pass();
     assert_eq!(host.releases(), 3);
+}
+
+/// Puts a link that leads nowhere in the place of FILE, runs ACT, and puts the file back.
+fn dangling(host: &Host, file: &str, act: impl FnOnce()) {
+    let (file, aside) = (host.dir.join(file), host.dir.join("kept aside"));
+    fs::rename(&file, &aside).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("absent"), &file).unwrap();
+    act();
+    fs::rename(&aside, &file).unwrap();
+}
+
+#[test]
+fn a_mark_or_a_join_that_is_a_link_to_nothing_lets_the_cleanup_remove_no_tree() {
+    let host = Host::new();
+    for n in 1..4 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    // For a standing join, `pass` must preserve all three releases when the join record is a dangling link.
+    dangling(&host, "store/joins/made.tool.json", || {
+        let said = host.pass();
+        assert_eq!(host.releases(), 3, "{said}");
+    });
+    assert_eq!(host.start(), "release 3 x");
+    // The mark of a join that was left with links.
+    host.top(&["leave", "made", "tool"], 0);
+    assert_eq!(host.releases(), 3);
+    dangling(&host, "store/store/made.tool/linked", || {
+        let said = host.pass();
+        assert_eq!(host.releases(), 3, "{said}");
+    });
 }
 
 #[test]
@@ -6953,6 +6987,36 @@ fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release()
         1,
         "{row}"
     );
+    let list = whole.host.dir.join("store/lays/whole.camp.left");
+    let kept = fs::read(&list).unwrap();
+    fs::write(&list, "{").unwrap();
+    let row = whole
+        .host
+        .ok(&["status", "--json", &whole.host.path("store")]);
+    let row: Value = serde_json::from_str(&row).unwrap();
+    assert!(row["directories"][0]["left"].is_null(), "{row}");
+    fs::write(&list, kept).unwrap();
+    // `pass` must keep the name while the `-was` directory, or one inside it, has mode 000.
+    whole.close("box", 0o700);
+    let was = PathBuf::from(was.trim());
+    let mode = |path: &Path, mode| fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    mode(&was, 0o700);
+    let inner = was.join("late");
+    fs::create_dir(&inner).unwrap();
+    for closed in [&was, &inner] {
+        mode(closed, 0);
+        let said = whole.host.pass();
+        mode(closed, 0o700);
+        assert!(said.contains(left) && was.is_dir(), "{said}");
+    }
+    let (camp, away) = (whole.host.dir.join("camp"), whole.host.dir.join("away"));
+    fs::rename(&camp, &away).unwrap();
+    whole.host.top(&["pass"], 0);
+    fs::rename(&away, &camp).unwrap();
+    assert!(
+        list.exists(),
+        "a pass without the campaign's directory lost the names"
+    );
     whole.close("box", 0o700);
     let said = whole.host.pass();
     assert!(!said.contains("closed directory"), "{said}");
@@ -7783,11 +7847,15 @@ fn one_pass_with_an_unread_join_loses_neither_the_way_back_nor_a_failed_trial() 
     fs::write(whole.at("ops/state/failed"), "").unwrap();
     assert!(whole.host.pass().contains("failed its trial here"));
     fs::remove_file(whole.at("ops/state/failed")).unwrap();
-    let record = whole.host.dir.join("store/joins/whole.camp.json");
+    let file = "store/joins/whole.camp.json";
+    let record = whole.host.dir.join(file);
     let kept = fs::read(&record).unwrap();
     fs::write(&record, "{").unwrap();
     whole.host.top(&["pass"], 0);
     fs::write(&record, kept).unwrap();
+    dangling(&whole.host, file, || {
+        whole.host.top(&["pass"], 0);
+    });
     assert!(whole.host.pass().contains("failed its trial here"));
     assert!(whole
         .publish(&["advance"])

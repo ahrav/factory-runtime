@@ -1051,7 +1051,7 @@ pub fn pass(top: &Top) -> Res<()> {
     // A part missing from `parts` keeps its `sent`, `judged`, `before`, and `trials` entries while its laid file exists.
     let stands = |part: &String| {
         let names = part.split_once('/');
-        names.is_some_and(|(campaign, kit)| top.laid(campaign, kit).exists())
+        names.is_some_and(|(campaign, kit)| files::stands(&top.laid(campaign, kit)))
     };
     state.held.retain(|part, _| parts.contains(part));
     state.sent.retain(|part, _| stands(part));
