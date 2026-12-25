@@ -696,31 +696,30 @@ async fn admitted(course: &Course, to: &str, expect: u64) -> Process {
 
 /// Holds what stands behind the last task of `met` once the hold is open: the request ends at 0
 /// with the lines of any update that completes behind a move, and the update is completed with
-/// the change once, by `kai`'s answer and one reply. With `refused` the one failed task of its
-/// history is the last task's first try, which the server refused since `refused` had come for a
-/// run that the task's completion would have ended; the worker's library drops its copy of the
-/// run there, and the server's next try of the task, which reads `refused`, ends the run by its
-/// one command. With none the last task ends the run. The closed record holds the versions and
-/// the actions of the course, the owner's application `unknown`. Returns that record's read-out,
-/// taken ahead of the end of an application that the made applier still holds.
-async fn completes_behind_the_hold(met: &mut Met, refused: Option<&[EventType]>) -> Value {
+/// the change once, by `kai`'s answer and one reply. The failed tasks of its history are the
+/// tries of the last task that `refused` lists, in their order, each refused by the server since
+/// what the entry names had come for a run that the try's completion would have ended; the
+/// worker's library drops its copy of the run at each, and the try behind the last of them, which
+/// has read them all, ends the run by its one command. With none listed the last task ends the
+/// run. The closed record holds the versions and the actions of the course, the owner's
+/// application `unknown`. Returns that record's read-out, taken ahead of the end of an
+/// application that the made applier still holds.
+async fn completes_behind_the_hold(met: &mut Met, refused: &[&[EventType]]) -> Value {
     let course = &mut met.course;
     let status = course.request.wait(course.until).await;
     assert!(status.success(), "request ended with {status}");
     let events = course.case.history(course.id).await;
     let rows = list::rows(&events[met.ahead - 3..]);
     println!("{}: from the reply's end on: {rows:#?}", course.id);
-    // The one reader of failed tasks passes over that task alone and names what stands behind it.
+    // The one reader of failed tasks passes over those tries alone, and names what stands
+    // behind each.
     let passed = failed_tasks(&events, true, Instant::now());
-    assert_eq!(
-        passed,
-        Ok(refused.into_iter().map(<[_]>::to_vec).collect()),
-        "{rows:#?}"
-    );
+    let tries: Vec<_> = refused.iter().map(|behind| behind.to_vec()).collect();
+    assert_eq!(passed, Ok(tries), "{rows:#?}");
     let mut by_hand = Vec::new();
-    if let Some(behind) = refused {
+    for behind in refused {
         by_hand.push(EventType::WorkflowTaskFailed);
-        by_hand.extend(behind);
+        by_hand.extend(*behind);
         by_hand.extend([WorkflowTaskScheduled, WorkflowTaskStarted]);
     }
     by_hand.extend([WorkflowTaskCompleted, EventType::WorkflowExecutionCompleted]);
@@ -801,7 +800,7 @@ async fn an_end_left_to_run_that_meets_the_last_task_fails_no_task() {
 async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run() {
     let mut met = the_last_task_meets("joined-refused", Meets::End, false).await;
     let behind = [EventType::ActivityTaskStarted, ActivityTaskFailed];
-    let out = completes_behind_the_hold(&mut met, Some(&behind)).await;
+    let out = completes_behind_the_hold(&mut met, &[&behind]).await;
     assert_eq!(
         (&out["holder"], &out["answers"]),
         (&"kai".into(), &met.answers)
@@ -824,7 +823,7 @@ async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run(
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_answer_that_meets_the_last_task_is_kept_refused_by_the_closed_duty() {
     let mut met = the_last_task_meets("joined-answer", Meets::Answer, false).await;
-    let out = completes_behind_the_hold(&mut met, Some(&[WorkflowExecutionSignaled])).await;
+    let out = completes_behind_the_hold(&mut met, &[&[WorkflowExecutionSignaled]]).await;
     let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
     let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
     assert_eq!(answers(&out), by_hand, "{out}");
@@ -841,7 +840,7 @@ async fn a_transfer_that_meets_the_last_task_is_told_the_updates_end() {
     let mut transfer = met.transfer.take().expect("the transfer");
     let status = transfer.wait(met.course.until).await;
     let said = met.course.case.said("noor");
-    let out = completes_behind_the_hold(&mut met, None).await;
+    let out = completes_behind_the_hold(&mut met, &[]).await;
     assert_eq!(
         (&out["holder"], &out["answers"]),
         (&"kai".into(), &met.answers)
@@ -887,7 +886,7 @@ async fn an_answer_at_the_next_try_of_a_refused_last_task_is_refused_by_the_serv
     let told = (refused.code(), refused.message());
     assert_eq!(told, (tonic::Code::ResourceExhausted, closing));
     met.hold.open();
-    let out = completes_behind_the_hold(&mut met, Some(&[WorkflowExecutionSignaled])).await;
+    let out = completes_behind_the_hold(&mut met, &[&[WorkflowExecutionSignaled]]).await;
     let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
     let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
     assert_eq!(answers(&out), by_hand, "{out}");
@@ -900,7 +899,7 @@ async fn an_answer_at_the_next_try_of_a_refused_last_task_is_refused_by_the_serv
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn timers_that_fire_in_the_last_task_have_it_refused_once() {
     let mut met = the_last_task_meets("joined-timers", Meets::Timers, false).await;
-    let out = completes_behind_the_hold(&mut met, Some(&[TimerFired, TimerFired])).await;
+    let out = completes_behind_the_hold(&mut met, &[&[TimerFired, TimerFired]]).await;
     assert_eq!(
         (&out["holder"], &out["answers"]),
         (&"kai".into(), &met.answers)
@@ -915,11 +914,37 @@ async fn timers_that_fire_in_the_last_task_have_it_refused_once() {
 async fn a_cancel_request_that_meets_the_last_task_changes_nothing() {
     let mut met = the_last_task_meets("joined-cancel", Meets::Cancel, false).await;
     let asked = [EventType::WorkflowExecutionCancelRequested];
-    let out = completes_behind_the_hold(&mut met, Some(&asked)).await;
+    let out = completes_behind_the_hold(&mut met, &[&asked]).await;
     assert_eq!(
         (&out["holder"], &out["answers"]),
         (&"kai".into(), &met.answers)
     );
     let status = met.course.case.status(met.course.id).await;
     assert_eq!(status, WorkflowExecutionStatus::Completed);
+}
+
+/// Two tries of the last task are refused in a row: the first over an answer, and the second
+/// over the end of the first holder's application, which reaches the server while that second
+/// try is in a worker's hands, where the server still takes an activity's end. The third try
+/// ends the run with nothing lost. Rejects a reader of a history's failed tasks that passes over
+/// one refused try of the last task and fails on the next.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_completes_behind_two_refused_tries_of_its_last_task() {
+    let id = "joined-twice";
+    let mut met = the_last_task_meets(id, Meets::Answer, true).await;
+    let apply = ActivityDefinition::name(&Activities::apply);
+    met.course.go("go-first");
+    while attempt(&met.course.case, id, apply).await.is_some() {
+        let late = "the application did not end";
+        assert!(Instant::now() < met.course.until, "{late}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    met.hold.open();
+    let ended = [EventType::ActivityTaskStarted, ActivityTaskFailed];
+    let tries: [&[EventType]; 2] = [&[WorkflowExecutionSignaled], &ended];
+    let out = completes_behind_the_hold(&mut met, &tries).await;
+    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
+    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
+    assert_eq!(answers(&out), by_hand, "{out}");
 }
