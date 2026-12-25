@@ -622,16 +622,9 @@ fn cut(holds: &str) -> String {
 /// printed; a status above 0 or a line on the standard error fails the case.
 fn pasted(case: &Case, lines: &str, id: &str) -> String {
     let program = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
-    let path = std::env::var("PATH").expect("a PATH");
-    let path = format!(
-        "{}:{path}",
-        program.parent().expect("its directory").display()
-    );
-    let http = format!(
-        "{}{}",
-        root(),
-        UNDER.replace("<namespace>", &case.namespace)
-    );
+    let bin = program.parent().expect("its directory").display();
+    let path = format!("{bin}:{}", std::env::var("PATH").expect("a PATH"));
+    let http = root() + &UNDER.replace("<namespace>", &case.namespace);
     let ran = Command::new("sh")
         .args(["-c", lines])
         .current_dir(case.dir.path())
@@ -641,11 +634,7 @@ fn pasted(case: &Case, lines: &str, id: &str) -> String {
         .output()
         .expect("sh runs");
     let said = String::from_utf8_lossy(&ran.stderr);
-    assert!(
-        ran.status.success() && said.is_empty(),
-        "{lines}{}: {said}",
-        ran.status
-    );
+    assert_eq!((ran.status.code(), &*said), (Some(0), ""), "{lines}");
     String::from_utf8(ran.stdout).expect("UTF-8 text")
 }
 
@@ -653,9 +642,9 @@ fn pasted(case: &Case, lines: &str, id: &str) -> String {
 /// of the three duties that left their owner: the failed update's, the open one's and the
 /// completed one's, in the order of their names; and its count of the line of `request` over the
 /// files of standard error, the case's logs, is one sum, 1: of the three, `passed` alone completed
-/// under another name than its owner's. Rejects a `grep` of the instruction's own heading, or one
-/// with no `-x`, each of which lists the instructions that stand as well, and a `grep -c` given the
-/// files, which prints one count a file.
+/// under another name than its owner's. Rejects a `grep` of the instruction's own heading,
+/// `# Assignment`, which lists the instructions that stand and no notice, and a `grep -c` given
+/// the files, which prints one count a file.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_sum_to_one() {
@@ -711,10 +700,8 @@ async fn the_lines_of_item_10_print_the_handoff_and_each_answer_against_the_due_
     };
     let start = events.iter().find(start).expect("the task's start");
     let [at, ran] = [task, start].map(|event| millis(&event[TOOK[6]]));
-    assert!(
-        at < due && due + AWAY.as_millis() <= ran,
-        "{at} {due} {ran}"
-    );
+    let back = due + AWAY.as_millis();
+    assert!(at < due && back <= ran, "{at} {due} {ran}");
 }
 
 /// The lines behind `updates` in "Every open update in one read" print one line, the open
@@ -787,12 +774,7 @@ async fn the_lines_over_the_ended_updates_print_how_each_ended_and_what_moved_it
         tokio::time::sleep(POLL).await;
     }
     let query = "query=WorkflowType=\"TargetUpdate\" AND ExecutionStatus!=\"Running\"";
-    let one = [
-        "--get",
-        "--data-urlencode",
-        query,
-        "--data-urlencode",
-        "pageSize=1",
-    ];
+    let urlencode = "--data-urlencode";
+    let one = ["--get", urlencode, query, urlencode, "pageSize=1"];
     assert!(engine(RUNNING, &case.namespace, "", &one, until)[NEXT].is_string());
 }

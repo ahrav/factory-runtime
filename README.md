@@ -2347,10 +2347,10 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
   stopped worker's next task read late; a plain test holds that item's line, call and words to
   the ones this case reads by;
 - the lines that this README gives an operator of many updates, each cut from it and run as
-  written, a case for each, on two updates answered in time, one that passed while its worker
-  was away, one that passed and failed and one open behind a transfer: the former holders'
-  notices, the handoff and each answer against the due moment, who is asked for each open
-  update, by the record and with no worker by the laid files, and how each ended update ended.
+  written by one of five cases, on two updates answered in time, one that passed while its
+  worker was away, one that passed and failed and one open behind a transfer: the former
+  holders' notices, the handoff and each answer against the due moment, who is asked for each
+  open update, by the record and with no worker by the laid files, and how each ended one ended.
 
 The cases of the authority version:
 
