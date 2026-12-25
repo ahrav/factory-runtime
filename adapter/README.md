@@ -247,8 +247,12 @@ the same words over the same files calls the runtime again, which starts the upd
 started; where one was, the runtime refuses it at status 3 and `start` ends at 1. A request that the
 runtime's reader refused started nothing, but `request.json` stays, so a corrected `start` under
 that `<id>` ends at status 3. The factory takes another id, or first removes `<work>/<id>/` where
-the runtime's line named the request file and a field and the adapter's line reads `the runtime's
-request ended at status 3`. Any other status 1 of `start` is
+that id's one `start` ended so: the runtime's line reads
+`factory-runtime: <the request file>: field` with the field and the cause, and the adapter's line
+reads `the runtime's request ended at status 3`. A line that names another path first, as the
+result's in the line of a second `start` over a result, tells of an update that ran or still runs,
+also where it names the request file and a field, and the directory stays. Any other status 1 of
+`start` is
 no proof that the server took nothing, so the factory keeps that id in its rounds and starts the
 duty under no other id until the end of that update is known.
 
