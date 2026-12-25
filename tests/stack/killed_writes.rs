@@ -6,9 +6,9 @@
 //! The second worker starts once the first has the write, so the kill falls on the write's one
 //! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
 //! application, a read or no activity: they pass a laying and a reply that the engine holds as
-//! started for 60 seconds. Three cases more hold a living worker at its look-ups of the target's
-//! path: each activity's inside the timeout, which a read meets ahead of its heartbeats, and a
-//! laying's inside the first interval of its heartbeats and past two of them. One
+//! started for 60 seconds. Four cases more hold a living worker: a read at its look-up of the
+//! target's path and one at its thread's start, each inside the timeout and ahead of its
+//! heartbeats, and a laying inside the first interval of its heartbeats and past two of them. One
 //! case more kills a worker while its laying waits for its turn, ahead of its first heartbeat.
 
 use super::driver::history;
@@ -36,17 +36,15 @@ impl Case {
     }
 
     /// Starts the worker under `strace`, which holds back for `delay` the first call of `calls` on
-    /// `path` that each of its threads makes.
-    pub(super) fn start_held(&mut self, calls: &str, path: &Path, delay: &str) {
+    /// `path`, or on any where none is given, that each of its threads makes.
+    pub(super) fn start_held(&mut self, calls: &str, path: Option<&Path>, delay: &str) {
         let trace = format!("trace={calls}");
         let inject = format!("inject={calls}:delay_enter={delay}:when=1");
         let mut args = vec!["-f", "-qq", "--kill-on-exit", "--seccomp-bpf"];
-        args.extend([
-            "-o",
-            "/dev/null",
-            "-P",
-            path.to_str().expect("a UTF-8 path"),
-        ]);
+        args.extend(["-o", "/dev/null"]);
+        if let Some(path) = path {
+            args.extend(["-P", path.to_str().expect("a UTF-8 path")]);
+        }
         args.extend(["-e", &trace, "-e", &inject]);
         args.extend([env!("CARGO_BIN_EXE_factory-runtime"), "worker"]);
         args.extend(["--apply", "sh apply.sh", "--verify", "sh verify.sh"]);
@@ -169,7 +167,7 @@ async fn a_worker_killed_over_the_reply_leaves_it_to_the_worker_beside_it() {
     let id = "killed-over-reply";
     let mut case = Case::without_worker(Some(&request(id, 20, 30)), None).await;
     let hold = case.path("holds/result.json");
-    case.start_held("/^unlink", &hold, "60s");
+    case.start_held("/^unlink", Some(&hold), "60s");
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -187,26 +185,23 @@ async fn a_worker_killed_over_the_reply_leaves_it_to_the_worker_beside_it() {
     case.taken_over(id, reply).await;
 }
 
-/// How long each look-up of the target's path is held in the case of a read whose look-up is
-/// slow: past two intervals of a heartbeat, inside the heartbeat timeout of 3 seconds.
+/// How long a call of a living worker is held in the cases of a read that keeps its attempt:
+/// past two intervals of a heartbeat, inside the heartbeat timeout of 3 seconds.
 const INSIDE_THE_TIMEOUT: &str = "2300ms";
 
-/// A living worker keeps a read whose look-up of the target's path, ahead of its heartbeats,
-/// takes [`INSIDE_THE_TIMEOUT`] and whose verifier then waits a second, so that the attempt
-/// stands open past its heartbeat timeout of 3 seconds: the engine's history shows the read's one
-/// attempt started and, 3.3 seconds or longer behind its start, completed, with no timeout of
-/// it, and the update completes. Rejects a first heartbeat one interval behind the start
-/// of the thread that heartbeats, 3.3 seconds behind the read's entry, under which the engine
-/// ends the read at 3 seconds.
-#[tokio::test]
-#[ignore = "needs the stack that ./check.sh starts"]
-async fn a_read_whose_paths_are_slow_to_look_up_keeps_its_attempt() {
-    let id = "slow-look-up";
+/// A living worker keeps the read of the update `id` where `strace` holds the first call of
+/// `calls` that each of its threads makes, on `path` where one is given, for
+/// [`INSIDE_THE_TIMEOUT`], ahead of the read's heartbeats, and the verifier then waits a second,
+/// so that the attempt stands open past its heartbeat timeout of 3 seconds: the engine's history
+/// shows the read's one attempt started and, 3.3 seconds or longer behind its start, completed,
+/// with no timeout of it, and the update completes.
+async fn a_held_read_keeps_its_attempt(id: &str, calls: &str, path: Option<&str>) {
     let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
     fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
     let waiting = "#!/bin/sh\nsleep 1\nexec sh shipped-verify.sh \"$@\"\n";
     case.dir.write("verify.sh", waiting);
-    case.start_held("/^readlink", &case.path("dashboard"), INSIDE_THE_TIMEOUT);
+    let path = path.map(|name| case.path(name));
+    case.start_held(calls, path.as_deref(), INSIDE_THE_TIMEOUT);
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
@@ -239,6 +234,26 @@ async fn a_read_whose_paths_are_slow_to_look_up_keeps_its_attempt() {
     assert!(open >= 3_300_000_000, "the read stood open for {open} ns");
     assert!(status.success(), "request ended with {status}");
     assert_eq!(case.result(id).outcome, Outcome::Completed);
+}
+
+/// A read whose look-up of the target's path takes [`INSIDE_THE_TIMEOUT`], in its admission, by
+/// [`a_held_read_keeps_its_attempt`]. Rejects a first heartbeat one interval behind the start of
+/// the thread that heartbeats, 3.3 seconds behind the hand-over of the read's work, under which
+/// the engine ends the read at 3 seconds.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_read_whose_paths_are_slow_to_look_up_keeps_its_attempt() {
+    a_held_read_keeps_its_attempt("slow-look-up", "/^readlink", Some("dashboard")).await;
+}
+
+/// A read whose thread starts [`INSIDE_THE_TIMEOUT`] behind the hand-over of its work, as on a
+/// worker whose host is busy: the hold falls on the call by which a thread takes its name, ahead
+/// of the activity's first statement. Rejects a first heartbeat one interval behind that
+/// statement, 3.3 seconds behind the hand-over as well.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_read_whose_thread_starts_late_keeps_its_attempt() {
+    a_held_read_keeps_its_attempt("late-thread", "prctl", None).await;
 }
 
 /// How long the look-up of a laying's paths is held in the case of a write that ends inside the
@@ -282,7 +297,7 @@ async fn open_laying(case: &Case, id: &str) -> Option<(i128, Option<Duration>)> 
 /// [`POLL`] until the instruction stands.
 async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duration>> {
     let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
-    case.start_held("/^readlink", &case.path("dashboard"), held);
+    case.start_held("/^readlink", Some(&case.path("dashboard")), held);
     let (duty, _) = case.deadlines();
     let (_request, started, _) = case.request();
     let mut shown = Vec::new();
@@ -297,7 +312,7 @@ async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duratio
 /// A laying whose look-up of the target's path takes [`INSIDE_THE_INTERVAL`] stands open that long
 /// with no heartbeat that the engine recorded, and the instruction is laid: the engine counts the
 /// heartbeat timeout from the attempt's start, so the first heartbeat comes an interval behind
-/// its entry. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
+/// it. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
 /// update's state to its database for each activity that heartbeats and tells it nothing that the
 /// start has not told it.
 #[tokio::test]
