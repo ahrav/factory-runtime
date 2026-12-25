@@ -254,7 +254,7 @@ impl Request {
     /// Where `result` holds a `..`, its path up to and including the last `..` must be a
     /// directory that stands: the file system reads `sub/..` as nothing while `sub` does not
     /// stand, and the runtime's later writes make `sub`, so the checks and the writes of one
-    /// request would read different files.
+    /// request would read different files. A path that [`resolved`] cannot tell is its error.
     pub fn check_paths(&self) -> Result<(), FormatError> {
         self.check_paths_by(folds)
     }
@@ -290,7 +290,8 @@ impl Request {
                 ));
             }
         }
-        let beside = resolved(self.beside());
+        let resolved = |path: &Path| resolved(path).map_err(|e| FormatError::io(path, e));
+        let beside = resolved(self.beside())?;
         let named = |at: &Path, dir: &Path, name: &str| {
             let first = at.strip_prefix(dir).ok().and_then(|at| at.iter().next());
             first.is_some_and(|first| first.eq_ignore_ascii_case(name))
@@ -303,7 +304,7 @@ impl Request {
             ));
         }
         let result = beside.join(self.result.file_name().unwrap_or_default());
-        let held = Self::tree_of(&resolved(&self.target), &beside, folds);
+        let held = Self::tree_of(&resolved(&self.target)?, &beside, folds);
         for name in [ASSIGNMENTS, RUNS, HOLDS] {
             if named(&result, &beside, name) {
                 return Err(refuse(
@@ -390,8 +391,9 @@ impl Request {
     /// each byte for byte; a name that it does not hold found the file by the directory's folding.
     /// A listing that fails is the error. Where the names are one without regard to case a failed
     /// lookup, a parent that is no directory, or a directory whose rule cannot be read is the
-    /// error, but for a result's directory plainly absent. Not told: a pending result under a name
-    /// that `Request::one_name` does not tell.
+    /// error, but for a result's directory plainly absent; under any name a lookup that fails
+    /// otherwise than by [`none_at`] is. Each such error names the directory it is of. Not told:
+    /// a pending result under a name that `Request::one_name` does not tell.
     pub fn is_result(&self, path: &Path) -> io::Result<bool> {
         self.is_result_by(path, |at| fs::symlink_metadata(at), folds)
     }
@@ -405,6 +407,10 @@ impl Request {
         entry: impl Fn(&Path) -> io::Result<fs::Metadata>,
         folds: impl Fn(&Path) -> io::Result<bool>,
     ) -> io::Result<bool> {
+        // Two directories are looked up here and one is listed, so the error says which failed.
+        let of =
+            |dir: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", dir.display()));
+        let id = |dir: &Path| identity(dir).map_err(|e| of(dir, e));
         let at = |path: &Path| entry(path).map(|f| ((f.dev(), f.ino()), f.nlink()));
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
@@ -415,14 +421,19 @@ impl Request {
             (Ok((a, _)), Ok((b, links))) if a == b => links,
             _ => 0,
         };
-        let shared = identity(dir).and_then(|out| match identity(self.beside()) {
+        let shared = id(dir).and_then(|out| match id(self.beside()) {
             Err(e) if e.kind() == io::ErrorKind::NotFound && absent(self.beside()) => Ok(false),
             at => Ok(at? == out),
         });
-        if !shared.or_else(|e| if near { Err(e) } else { Ok(false) })? {
+        let shared = match shared {
+            Err(e) if !near && none_at(&e) => false,
+            shared => shared?,
+        };
+        if !shared {
             return Ok(false);
         }
-        let found = links == 1 || !same && links > 1 && !lists_both(dir, path, &self.result)?;
+        let listed = || lists_both(dir, path, &self.result).map_err(|e| of(dir, e));
+        let found = links == 1 || !same && links > 1 && !listed()?;
         Ok(same || found || near && Self::one_name(path, &self.result, folds(dir)?))
     }
 
@@ -470,13 +481,13 @@ impl Request {
     }
 
     /// Whether `out`, its directory made absolute and resolved, its name as given, is in a tree by
-    /// `Request::tree_of`; an error where its directory has no absolute path, or, outside the
-    /// trees, does not resolve.
+    /// `Request::tree_of`; an error where its directory has no absolute path, where [`resolved`]
+    /// cannot tell it or the result's, or, outside the trees, where it does not resolve.
     pub fn in_trees(&self, out: &Path) -> io::Result<bool> {
         let dir = out.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = std::path::absolute(dir.unwrap_or(Path::new(".")))?;
-        let at = resolved(&dir).join(out.file_name().unwrap_or_default());
-        Self::tree_of(&at, &resolved(self.beside()), folds)
+        let at = resolved(&dir)?.join(out.file_name().unwrap_or_default());
+        Self::tree_of(&at, &resolved(self.beside())?, folds)
             .map_or_else(|| dir.canonicalize().map(|_| false), |_| Ok(true))
     }
 
@@ -760,14 +771,27 @@ pub fn read_text(path: &Path) -> Result<(String, String), FormatError> {
     Ok((name.to_owned(), text))
 }
 
+/// Whether `error`, a lookup's, says that no entry stands at the path: none is found, or a file
+/// stands where the path needs a directory. Any other failure does not tell where the path leads.
+fn none_at(error: &io::Error) -> bool {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(error.kind(), NotFound | NotADirectory)
+}
+
 /// `resolved` canonicalizes the longest prefix for which `canonicalize` succeeds, then appends
 /// the suffix while folding `.` and `..`. If every prefix fails to canonicalize, `resolved`
-/// returns `path` unchanged.
-fn resolved(path: &Path) -> PathBuf {
+/// returns `path` unchanged. A lookup that fails otherwise than by [`none_at`] is the error, but
+/// for one of a prefix too long for the system, which that spelling cannot tell: the parts behind
+/// the longest prefix that the system looks up stay as written, as `Request::tree_of` reads them.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
     let parts: Vec<Component> = path.components().collect();
     for cut in (1..=parts.len()).rev() {
         let head: PathBuf = parts[..cut].iter().collect();
-        if let Ok(mut out) = head.canonicalize() {
+        let stands = match head.canonicalize() {
+            Err(e) if none_at(&e) || e.kind() == io::ErrorKind::InvalidFilename => None,
+            looked => Some(looked?),
+        };
+        if let Some(mut out) = stands {
             for part in &parts[cut..] {
                 match part {
                     Component::ParentDir => {
@@ -777,17 +801,17 @@ fn resolved(path: &Path) -> PathBuf {
                     other => out.push(other),
                 }
             }
-            return out;
+            return Ok(out);
         }
     }
-    path.to_path_buf()
+    Ok(path.to_path_buf())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        folding, folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable, Request,
-        RequestFile,
+        folding, folds, handed, modes, of_a_process, passes_proc, umask, umask_in, usable,
+        FormatError, Request, RequestFile,
     };
     use crate::update::child;
     use std::fs;
@@ -1019,7 +1043,7 @@ mod tests {
             };
             let unread = |_: &Path| Err(Error::from(ErrorKind::Unsupported));
             let told = request.is_result_by(&dir.join(name), joined, unread);
-            told.map_err(|e| e.kind())
+            told.map_err(|e| (e.kind(), e.to_string()))
         };
         let mut told = Vec::new();
         for (n, (stored, second, name, _)) in (1..).zip(rows) {
@@ -1039,10 +1063,59 @@ mod tests {
             assert_eq!(told, Ok(row.3), "row {n}: {row:?}");
         }
         if unlisted {
-            assert_eq!(failed, Err(ErrorKind::PermissionDenied));
+            let (kind, text) = failed.unwrap_err();
+            assert_eq!(kind, ErrorKind::PermissionDenied);
+            assert!(text.starts_with(dir.to_str().unwrap()), "{text}");
         } else {
             eprintln!("this user reads every directory: the failed listing is passed over");
         }
+    }
+
+    /// The result's directory is spelled through `locked/way`, a link to `open`. While `locked`
+    /// gives no search right, no lookup shows that `open/assignments` and `open/runs` are the
+    /// trees beside the result: `Request::is_result` and `Request::in_trees` of a path in the
+    /// first, and `Request::check_paths` over a target in the second, each end with the lookup's
+    /// error. With the right back the path is no result and lies in a tree, and the target is
+    /// refused. Rejects a failed lookup taken for a path outside (pull request 231, round C10).
+    /// The first half passes over itself for a user that searches every directory, as root.
+    #[test]
+    fn a_path_is_not_told_outside_where_the_results_directory_gives_no_search_right() {
+        let base = std::path::absolute(std::env::temp_dir()).unwrap();
+        let dir = base.join(format!("factory-runtime-search-{}", std::process::id()));
+        let (locked, file) = (dir.join("locked"), dir.join("request.json"));
+        fs::create_dir_all(dir.join("open/assignments")).unwrap();
+        fs::create_dir(&locked).unwrap();
+        symlink("../open", locked.join("way")).unwrap();
+        let text = r#"{"version": 0, "id": "update-7", "scope": "reports",
+            "responsibility": "board", "target": "open/runs/board", "change": "Add a row",
+            "duty_deadline_seconds": 5, "deadline_seconds": 30,
+            "result": "locked/way/result.json"}"#;
+        fs::write(&file, text).unwrap();
+        let request = Request::read(&file).unwrap();
+        let out = dir.join("open/assignments/record.json");
+        let told = |mode| {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+            let kind = |told: Result<bool, Error>| told.map_err(|e| e.kind());
+            let paths = request.check_paths().map_err(|e| match e {
+                FormatError::Io { source, .. } => source.kind().to_string(),
+                refused => refused.field().unwrap().to_owned(),
+            });
+            (
+                kind(request.is_result(&out)),
+                kind(request.in_trees(&out)),
+                paths,
+            )
+        };
+        let shut = told(0o600);
+        let searched = fs::metadata(locked.join("way")).is_ok();
+        let open = told(0o700);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(open, (Ok(false), Ok(true), Err("target".into())));
+        if searched {
+            return eprintln!("this user searches every directory: that half passed over");
+        }
+        let denied = ErrorKind::PermissionDenied;
+        assert_eq!(shut, (Err(denied), Err(denied), Err(denied.to_string())));
     }
 
     /// A request at 644 that is reached through a link of a process's own gives 600 and 700, by

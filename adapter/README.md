@@ -169,7 +169,7 @@ and read nothing of it: it proves no end of the update, and the factory lays not
 | 3 | all but `version` | the adapter refused: the `PATH` (part 5), the profile, the binary (part 2), the paths (part 7), an `<id>` that is no name, or a file of its own that it could not write |
 | 3 | `start` | no line or two lines of the table for the responsibility; an empty cell under either role, under `change` or under the holder; a role that the holders' file lacks or gives on two lines; a named column that is missing or doubled; a holder's name of another form or an answer line above 256 bytes (part 3); a `change` that is no UTF-8 text or is too long; a `request.json` of another text under this `<id>` |
 | 3 | `deliver`, `bring` | no request of `<id>` stands; or a holder's place, where the run has a delivery or an answer to look for there, is a link or no directory that opens, and the other holder is still served |
-| 3 | `deliver` | an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
+| 3 | `deliver` | the request of `<id>` cannot be read, or is no one JSON object whose owner and successor are holders' names (part 3), and nothing is delivered; or an instruction laid for `<id>` states no one authority, and nothing is delivered; or in a place the staging name stands or cannot be made, or the copy's name holds another entry or cannot be written, and the other holder is still served |
 | 4 | `bring` | it passed over an entry of a holder's place (part 6), also where it brought another answer or passed over a place, and nothing ended the run at 1 or 3 |
 
 `version` reads no profile and refuses nothing. Each other command refuses in this order: the
@@ -180,6 +180,11 @@ A call of `answer` that fails ends the run of `bring` at 1 at once, and a receip
 written ends it at 3; its other answers wait for the next run. Its line for a
 call that the bound ended reads `the runtime's answer did not end inside its bound, TERM at 30
 seconds and KILL 5 seconds behind it`.
+
+A file at a former holder's name under `run/assignments/` can be the notice that this tree's runtime,
+and not the pinned release, leaves there behind a move of the duty. `deliver` carries it to no place
+and counts the version that it names, so a copy of that holder's earlier instruction is not carried.
+With a notice that names no one version `deliver` refuses the `<id>` at status 3.
 
 A `change` is too long where it passes the system's own bound on one argument, on Linux 32 pages of
 memory with the byte that ends it, 131,072 bytes where a page is 4,096. The adapter's call of `jq`
@@ -204,6 +209,7 @@ in `the table <holders' file> holds 2 lines with <role> under <column>`:
     the table <file> holds nothing under <column> for <text>
     the table <file> has no one column <column>
     no request of <id> stands at <work>/<id>/request.json
+    <work>/<id>/request.json cannot be read, or holds no one JSON object whose owner and successor are names of 1 to 200 ASCII letters, digits, - and _
     the field `<field>`, <path>, lies inside the field `places`, <places>
     the field `places`, <places>, lies inside the field `work`, <work>
 

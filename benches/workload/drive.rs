@@ -7,6 +7,7 @@
 //! The run works in a directory of its own making under the system's temporary directory, which
 //! the caller trusts as `docs/TRUST.md` states, and removes it and its processes on every return.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
@@ -15,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use factory_runtime::checkpoint::sha256;
 use factory_runtime::connection::Target;
 use factory_runtime::update::{read_text, Outcome, Request};
 use factory_runtime::workflow::{self, Activities, TargetUpdate};
@@ -27,9 +29,10 @@ use temporalio_common::protos::temporal::api::history::v1::history_event::Attrib
 use temporalio_common::protos::temporal::api::history::v1::HistoryEvent;
 use temporalio_common::ActivityDefinition;
 
-use crate::meter::{children, stat, End, Meter, Stack};
+use crate::meter::{children, stat, Cpu, End, Meter, Stack};
 use crate::record::{
     accepted_late, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
+    WORKER_OWN_CPU_MS,
 };
 use crate::rules::{
     drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
@@ -222,12 +225,12 @@ pub fn none_left(ahead: &[(u32, u64)]) -> Result<(), Fault> {
     )))
 }
 
-/// The readings of `meter`'s window, each group's CPU time in milliseconds and its peak memory in
-/// MiB; a fault where a process of [`left_behind`] stands behind the window's end: one that a script
+/// The readings of `meter`'s window, the groups' CPU time and each group's peak memory in MiB; a
+/// fault where a process of [`left_behind`] stands behind the window's end: one that a script
 /// left behind, or one of a command that the worker stopped at its limit, which the listing does not
 /// tell apart. Once its command ends it is no descendant of the worker, so the worker's group leaves
 /// its CPU time and its memory out.
-pub fn read_window(meter: Meter) -> Result<([f64; 3], [f64; 3]), Fault> {
+pub fn read_window(meter: Meter) -> Result<(Cpu, [f64; 3]), Fault> {
     let readings = meter.finish()?;
     let left = came_since(&[], &left_behind()?);
     if left.is_empty() {
@@ -317,15 +320,22 @@ pub fn all_due(laid: &[SystemTime], now: SystemTime) -> bool {
 
 /// When the instruction at the name `path` appeared, by [`appeared`]; none where no entry stands
 /// at the name itself. Any other error is a fault, an entry that is no regular file among them: an
-/// instruction that stands and does not read is owed its answer.
+/// instruction that stands and does not read is owed its answer. The notice that the runtime puts
+/// in the place of a former holder's instruction, told by its first line, is none.
 pub fn instructed(path: &Path) -> Result<Option<SystemTime>, Fault> {
-    match appeared(path) {
-        Ok(at) => Ok(Some(at)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(Fault(format!(
+    let unread = |e| {
+        Fault(format!(
             "the instruction {} does not read: {e}",
             path.display()
-        ))),
+        ))
+    };
+    match appeared(path) {
+        Ok(at) => {
+            let notice = fs::read(path).map_err(unread)?;
+            Ok((!notice.starts_with(b"# Assignment moved on\n")).then_some(at))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unread(e)),
     }
 }
 
@@ -630,6 +640,8 @@ pub struct Driver {
     worker: Option<Worker>,
     client: Client,
     namespace: String,
+    /// The digest of the run's copy of the example, as laid for the first worker.
+    example: String,
     clocks: Option<Clocks>,
     work: Workdir,
 }
@@ -673,35 +685,22 @@ impl Driver {
             client,
             work: Workdir::new(&namespace)?,
             namespace,
+            example: String::new(),
             clocks: Some(Clocks::watch(clocks)),
         };
         let copy = driver.work.0.join(EXAMPLE);
         copy_for_run(&example, &copy)
             .map_err(|e| Fault(format!("the example's directory was not copied: {e}")))?;
+        driver.example = example_digest(&copy)
+            .map_err(|e| Fault(format!("the example's copy was not read: {e}")))?;
         driver.start_worker()?;
         Ok(driver)
     }
 
-    /// Starts a worker of the run's namespace in the run's directory, on the copy of the
-    /// example's directory there, by the scripts' paths `example/apply.sh` and
-    /// `example/verify.sh`: no path with a blank reaches its commands, which it splits at blank
-    /// space, and a script finds the files beside it by its own path. Its errors reach the
-    /// command's error stream; its output goes nowhere, since the run's line is the run's output.
+    /// Starts a worker of the run's namespace in the run's directory, by [`worker_command`].
     fn start_worker(&mut self) -> Result<(), Fault> {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_factory-runtime"));
-        command
-            .args([
-                "worker",
-                "--apply",
-                "sh example/apply.sh",
-                "--verify",
-                "sh example/verify.sh",
-            ])
-            .current_dir(&self.work.0)
-            .env("TEMPORAL_NAMESPACE", &self.namespace)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
+        let program = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+        let mut command = worker_command(program, &self.work.0, &self.namespace);
         let worker = Worker::spawn(&mut command)
             .map_err(|e| Fault(format!("the worker did not start: {e}")))?;
         self.worker = Some(worker);
@@ -900,10 +899,37 @@ impl Driver {
     }
 }
 
+/// The command that starts the worker `program` on `namespace` in the run's directory `work`, on
+/// the copy of the example's directory there, by the scripts' paths `example/apply.sh` and
+/// `example/verify.sh`: no path with a blank reaches its commands, which it splits at blank
+/// space, and a script finds the files beside it by its own path. Its errors reach the
+/// command's error stream; its output goes nowhere, since the run's line is the run's output.
+/// It gets no `LD_LIBRARY_PATH`: cargo sets one for the harness, and the loader of each program that
+/// the example's scripts start would search it, a cost that no operator's worker has.
+pub fn worker_command(program: &Path, work: &Path, namespace: &str) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args([
+            "worker",
+            "--apply",
+            "sh example/apply.sh",
+            "--verify",
+            "sh example/verify.sh",
+        ])
+        .current_dir(work)
+        .env("TEMPORAL_NAMESPACE", namespace)
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    command
+}
+
 /// Holds the warm update, its times and its result's appearance read, to the checks of a run's
 /// line, by [`line`], and drops the line: no figure stands on it.
 pub fn warmed(update: Update) -> Result<(), Fault> {
     let run = Run {
+        example: String::new(),
         parameters: Value::Null,
         kind: Kind::Idle,
         updates: vec![update],
@@ -954,6 +980,67 @@ fn copy_entries(from: &Path, to: &Path, depth: usize) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The digest of what the directory `dir` holds: the SHA-256 of one record for each entry below it,
+/// `<kind> <length> <path> <length> <body>` and a line's end, sorted by the entries' paths below
+/// `dir` in byte order. The kind is `d`, `l`, `x` for a file with any execute bit, or `f`, and an
+/// entry of another kind is an error; a length counts the bytes behind it, in ASCII decimal; paths
+/// and link targets are raw bytes; and the body is a file's bytes, a link's target, no link being
+/// followed, or empty for a directory. The lengths keep a name or a body that holds a blank or a
+/// line's end from reading as another record. Times, owners and the other bits of a mode stay out.
+pub fn example_digest(dir: &Path) -> std::io::Result<String> {
+    use std::ffi::OsString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+    let mut entries = BTreeMap::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(within) = dirs.pop() {
+        for entry in fs::read_dir(dir.join(&within))? {
+            let entry = entry?;
+            let (at, path) = (entry.path(), within.join(entry.file_name()));
+            let metadata = entry.metadata()?;
+            let (kind, length, target) = if metadata.is_dir() {
+                dirs.push(path.clone());
+                ('d', 0, Vec::new())
+            } else if metadata.is_symlink() {
+                let target = fs::read_link(&at)?.into_os_string().into_vec();
+                ('l', target.len() as u64, target)
+            } else if metadata.is_file() {
+                let runs = metadata.permissions().mode() & 0o111 != 0;
+                (if runs { 'x' } else { 'f' }, metadata.len(), Vec::new())
+            } else {
+                let what = format!("{} is no file, directory or link", at.display());
+                return Err(std::io::Error::other(what));
+            };
+            entries.insert(path.into_os_string().into_vec(), (kind, length, target));
+        }
+    }
+    let (records, mut into) = std::io::pipe()?;
+    let write = move || {
+        for (path, (kind, length, target)) in entries {
+            write!(into, "{kind} {} ", path.len())?;
+            into.write_all(&path)?;
+            write!(into, " {length} ")?;
+            into.write_all(&target)?;
+            if matches!(kind, 'f' | 'x') {
+                let mut file = fs::File::open(dir.join(OsString::from_vec(path)))?;
+                if std::io::copy(&mut file, &mut into)? != length {
+                    return Err(std::io::Error::other("a file changed under its digest"));
+                }
+            }
+            into.write_all(b"\n")?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|threads| {
+        let written = threads.spawn(write);
+        let digest = sha256(records);
+        let ended = |_| std::io::Error::other("the records' writer ended");
+        written.join().map_err(ended)??;
+        digest.map(|(_, digest)| digest)
+    })
 }
 
 /// `climbs` returns true if any prefix of the relative link target `leads` crosses above the
@@ -1400,15 +1487,17 @@ pub async fn load(
     driver.histories(&mut updates, until).await?;
     accepted_late(&updates, window.start, arrivals.interval)?;
     let mut figures = Map::new();
-    if let Some((cpu_ms, peak)) = readings {
+    if let Some((cpu, peak)) = readings {
+        figures.insert(WORKER_OWN_CPU_MS.into(), json!(cpu.worker_own));
         for (at, group) in GROUPS.iter().enumerate() {
-            figures.insert(format!("{group}_cpu_ms"), json!(cpu_ms[at]));
+            figures.insert(format!("{group}_cpu_ms"), json!(cpu.groups[at]));
             figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
         }
     }
     driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
+        example: driver.example.clone(),
         parameters,
         kind: Kind::Load(window),
         updates,
@@ -1483,7 +1572,7 @@ pub async fn idle(
         )));
     }
     tokio::time::sleep(end.duration_since(SystemTime::now()).unwrap_or_default()).await;
-    let (cpu_ms, peak) = read_window(meter)?;
+    let (cpu, peak) = read_window(meter)?;
     // Holding the answers holds none of the workflow's timers: a deadline at the window's end or
     // inside it puts its work in the readings, and so does any other timer that fires inside it.
     let events = (driver.history("idle").await)
@@ -1504,12 +1593,13 @@ pub async fn idle(
     driver.histories(&mut updates, until).await?;
     let mut figures = Map::new();
     for (at, group) in GROUPS.iter().enumerate() {
-        figures.insert(format!("{group}_idle_cpu_s"), json!(cpu_ms[at] / 1e3));
+        figures.insert(format!("{group}_idle_cpu_s"), json!(cpu.groups[at] / 1e3));
         figures.insert(format!("{group}_peak_mib"), json!(peak[at]));
     }
     driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
+        example: driver.example.clone(),
         parameters,
         kind: Kind::Idle,
         updates,
@@ -1596,6 +1686,7 @@ pub async fn recovery(
     driver.owner.settled().await?;
     driver.clocks_held()?;
     line(&Run {
+        example: driver.example.clone(),
         parameters,
         kind: Kind::Recovery { window, kill, open },
         updates,

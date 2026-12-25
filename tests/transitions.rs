@@ -88,6 +88,7 @@
 //! keeps open end. Rejects a laying bound by its holder's name where the handoff that is due
 //! decides, and a bound on the reply. The walk holds beside its rules that no record a task
 //! leaves keeps an action open at or behind that moment, where the driver would start nothing.
+//! Beside it, what a laying's input takes of the record at the task that opens it (issue 156).
 //!
 //! Group 7, the walk across a resume: from every safe pause of the first walk whose duty is open,
 //! what a resume's record keeps, raises, names open and ends with, each held to the note's D8 read
@@ -104,7 +105,7 @@ use factory_runtime::update::record::{
     self, Acted, Deadline, Ended, Event, Laying, Open, Read, Reading, Record, Stated, Summary,
     WorkState, ATTEMPTS,
 };
-use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage};
+use factory_runtime::update::{rfc3339, Holding, Request, RequestFile, Stage, Terms};
 use serde_json::{json, Map, Value};
 
 #[path = "transitions/model.rs"]
@@ -1519,14 +1520,15 @@ fn read_in_holds(record: &Record, out: &Value) -> Result<(), String> {
     let derived = |r: &Record| {
         (
             (r.holder().map(str::to_owned), r.version(), r.handoff_due()),
+            r.terms(),
             r.answered_by().map(str::to_owned),
             r.result().cloned(),
             r.replied(),
         )
     };
     if derived(&read) != derived(record) {
-        let broken = "P1: the record read in holds another holder, version, handoff, answer, \
-            result or reply";
+        let broken = "P1: the record read in holds another holder, version, handoff, laying's \
+            terms, answer, result or reply";
         return Err(broken.to_owned());
     }
     let (told, written) = (read.summary(1), record.summary(1));
@@ -1990,12 +1992,17 @@ fn hold(
     if (after.work_state(), after.may_move()) != rules.work() {
         return Err(W1);
     }
-    // The driver tells a changed summary in the task that a change of what the record names
-    // wakes (D1 of the specification of scaling).
-    if after.summary(0) != before.summary(0) && open == record::open(before) {
-        return Err("D1: the summary changed and nothing the record names, which wakes no tell");
+    wakes(before, after)
+}
+
+/// Holds that a step from `before` to `after` which changes the summary changes what the record
+/// names as well: the driver tells a changed summary in the task that such a change wakes (D1 of
+/// the specification of scaling).
+fn wakes(before: &Record, after: &Record) -> Result<(), &'static str> {
+    match after.summary(0) != before.summary(0) && record::open(after) == record::open(before) {
+        true => Err("D1: the summary changed and nothing the record names, which wakes no tell"),
+        false => Ok(()),
     }
-    Ok(())
 }
 
 /// A node of the walk: a record, the moment its last event reached it, and the rules up to it,
@@ -2462,6 +2469,14 @@ fn cancelled(record: &Record, mut events: Vec<Event>, t: SystemTime) -> Result<R
     Ok(ended)
 }
 
+/// `before` behind one task of `events` at `t`, a step of a resumed record, held to [`wakes`].
+fn told_step(before: &Record, events: Vec<Event>, t: SystemTime) -> Result<Record, String> {
+    let after = record::task(before.clone(), events, t);
+    let behind = t.duration_since(at(0)).unwrap_or_default();
+    wakes(before, &after).map_err(|rule| format!("at {behind:?}: {rule}"))?;
+    Ok(after)
+}
+
 /// The checkpoint of a safe pause of the walk as a resume starts from it: its read-out, the
 /// moment `now` the walk reached it at, which its workflow starts at, and the moment `first` of
 /// that workflow's first task.
@@ -2627,7 +2642,7 @@ impl Resumption<'_> {
                 continue;
             }
             let takers = NAMES.iter().map(|to| transfer(to, version)).collect();
-            let held = record::task(first.clone(), takers, t);
+            let held = told_step(first, takers, t)?;
             let kept = |e: String| format!("a taker at {t:?}: {e}");
             self.keeps(&held, &open(number, version, false))
                 .map_err(kept)?;
@@ -2638,7 +2653,7 @@ impl Resumption<'_> {
             for ended in acts() {
                 let ended = own_act(ended, number);
                 let end = vec![installed(number, ended.clone())];
-                let after = record::task(held.clone(), end.clone(), t);
+                let after = told_step(&held, end.clone(), t)?;
                 cancelled(&held, end, t).map_err(kept)?;
                 let late = t >= at(DEADLINE_SECONDS);
                 match (&ended, self.further(t)) {
@@ -2675,7 +2690,7 @@ impl Resumption<'_> {
                         self.keeps(&after, &[attempt(due)]).map_err(kept)?;
                         self.silent(&cancelled(&after, Vec::new(), t).map_err(kept)?)
                             .map_err(kept)?;
-                        let again = record::task(after, Vec::new(), due);
+                        let again = told_step(&after, Vec::new(), due)?;
                         match due >= at(DEADLINE_SECONDS) {
                             true => self.silent(&again),
                             false => self.keeps(&again, &open(number + 1, version, false)),
@@ -2714,13 +2729,13 @@ impl Resumption<'_> {
         for message in [None, Some(old.clone())] {
             cancelled(&start, message.into_iter().collect(), self.first)?;
         }
-        let first = record::task(start, Vec::new(), self.first);
+        let first = told_step(&start, Vec::new(), self.first)?;
         self.keeps(&first, std::slice::from_ref(&install))?;
-        let met = record::task(first.clone(), vec![old], self.first);
+        let met = told_step(&first, vec![old], self.first)?;
         if met.stage() != first.stage() || met.answered_by() != first.answered_by() {
             return Err("an answer under the checkpoint's version counted".to_owned());
         }
-        let end = |record: &Record, event| record::task(record.clone(), vec![event], self.first);
+        let end = |record: &Record, event| told_step(record, vec![event], self.first);
 
         if !closing {
             self.waits(&first, number)?;
@@ -2730,13 +2745,13 @@ impl Resumption<'_> {
         let returned = |end: &Acted| matches!(end, Acted::Completed(_));
         for ended in acts() {
             if refused(&ended) || closing && !returned(&ended) {
-                let stale = end(&first, installed(number, own_act(ended, number)));
+                let stale = end(&first, installed(number, own_act(ended, number)))?;
                 self.silent(&stale)?;
             }
         }
 
         let returned = Acted::Completed(numbered(&application(), number));
-        let reading = end(&first, installed(number, returned));
+        let reading = end(&first, installed(number, returned))?;
         let verify = |number| Open::Verify {
             number,
             version,
@@ -2747,7 +2762,7 @@ impl Resumption<'_> {
         // A read that ended `failed` with no finding is made again a second behind its end.
         let due = self.first + Duration::from_secs(1);
         let early = answer_as(holder.as_str().unwrap_or(OWNER), Some(version));
-        if end(&reading, early).answered_by() != reading.answered_by() {
+        if end(&reading, early)?.answered_by() != reading.answered_by() {
             return Err("an answer counted ahead of the read".to_owned());
         }
         for (n, read) in reads().into_iter().enumerate() {
@@ -2758,7 +2773,7 @@ impl Resumption<'_> {
                 &evidence(["present", "passed", "absent"][n.min(2)]),
                 number + 1,
             );
-            let after = end(&reading, verified(number + 1, read.clone()));
+            let after = end(&reading, verified(number + 1, read.clone()))?;
             cancelled(&reading, vec![verified(number + 1, read)], self.first)?;
             // A laying is listed by a task behind the moment that named it alone.
             cancelled(&after, Vec::new(), due)?;
@@ -2788,7 +2803,7 @@ impl Resumption<'_> {
             if named == [attempt(due)] {
                 // The task at that moment opens the read, or takes the version that a deadline
                 // inside the wait brings, since the install has returned.
-                let again = record::task(after.clone(), Vec::new(), due);
+                let again = told_step(&after, Vec::new(), due)?;
                 let behind = |e| format!("behind the wait for the read: {e}");
                 match self.further(due) {
                     None => self.keeps(&again, &[verify(number + 2)]).map_err(behind)?,
@@ -2808,7 +2823,7 @@ impl Resumption<'_> {
                 }
             }
             if after.stage().is_some() && found.is_some() {
-                let ended = record::task(after, Vec::new(), at(DEADLINE_SECONDS));
+                let ended = told_step(&after, Vec::new(), at(DEADLINE_SECONDS))?;
                 let silent = failed(Stated::Absent(numbered(
                     &self::evidence("absent"),
                     number + 1,
@@ -2832,7 +2847,8 @@ impl Resumption<'_> {
 /// gives each result the ruling on `answered_by` gives; closes with no result behind a refused
 /// install, and behind a close's that did not return; takes no further version for a transfer or
 /// a deadline that comes while that install is open (`Resumption::waits`); and reads in as itself
-/// at each step. A cancel request in a task of it leaves what the request's deadline leaves there
+/// at each step, and no step changes the summary alone ([`wakes`]).
+/// A cancel request in a task of it leaves what the request's deadline leaves there
 /// (`cancelled`): ahead of the raise, over the open install, at each end of it, in the wait behind
 /// a failed one, over the read and behind each end of it. A closed pause starts nothing. Each raise is met, over a set with a counted
 /// answer and one with none, and over one whose installs are spent and one that awaits an answer.
@@ -5185,6 +5201,60 @@ fn each_open_action_ends_its_tries_at_the_deadline_that_the_record_names() {
         if !matches!(action, Open::Lay { .. }) {
             assert_eq!(accepted().bound(&action), None, "{action:?}");
         }
+    }
+}
+
+/// Group 6, what a laying's input takes of the record: the acceptance, the successor of the
+/// request's pair or of the resolution's return, whether the duty's deadline binds the holder, and
+/// who held the duty one version ahead. Each row is worked by hand from its course: the deadline
+/// binds the owner and a stranger ahead of 20 seconds, and nobody once a task read it, nor the
+/// successor at any time; a version that a further transfer overtook ahead of its install's return
+/// is still the one ahead. A resume's version keeps its holder, so nobody is former there, and its
+/// acceptance is the first one's. Rejects the task's moment for the acceptance's, `answer by` told
+/// by the clock or by the owner's name, and a former holder taken from the first version or from
+/// the last one whose install returned.
+#[test]
+fn a_layings_terms_are_the_records_at_the_task_that_opens_it() {
+    let install = |moving: Record, number, seconds| {
+        let returned = installed(number, Acted::Completed(application()));
+        record::task(moving, vec![returned], at(seconds))
+    };
+    let to = |from: Record, name, expect, seconds| {
+        record::task(from, vec![transfer(name, expect)], at(seconds))
+    };
+    let strangers = install(to(accepted(), STRANGER, 1, 5), 1, 6);
+    let successors = install(to(accepted(), SUCCESSOR, 1, 5), 1, 6);
+    let handed = install(
+        record::task(accepted(), Vec::new(), at(DUTY_SECONDS)),
+        1,
+        21,
+    );
+    let back = install(to(handed.clone(), OWNER, 2, 22), 2, 23);
+    let overtaking = install(to(to(accepted(), STRANGER, 1, 5), "kai", 2, 6), 2, 7);
+    let address = record::task(unassigned(), vec![resolved("kai", "mira")], at(2));
+    let asked = record::task(accepted(), vec![laid(OWNER, 1, true)], at(1));
+    let started = asked.resume(at(5)).expect("a safe pause");
+    let raised = install(record::task(started, Vec::new(), at(5)), 2, 6);
+    let resumed = record::task(raised, vec![verified(3, reads()[2].clone())], at(7));
+    let rows = [
+        (accepted(), lay(OWNER, 1), SUCCESSOR, true, None),
+        (strangers, lay(STRANGER, 2), SUCCESSOR, true, Some(OWNER)),
+        (successors, lay(SUCCESSOR, 2), SUCCESSOR, false, Some(OWNER)),
+        (handed, lay(SUCCESSOR, 2), SUCCESSOR, false, Some(OWNER)),
+        (back, lay(OWNER, 3), SUCCESSOR, false, Some(SUCCESSOR)),
+        (overtaking, lay("kai", 3), SUCCESSOR, true, Some(STRANGER)),
+        (address, lay("kai", 1), "mira", true, None),
+        (resumed, lay(OWNER, 2), SUCCESSOR, true, None),
+    ];
+    for (record, laying, successor, answer_by, former) in rows {
+        assert!(record::open(&record).contains(&laying), "{laying:?}");
+        let terms = Terms {
+            accepted_at: at(0),
+            successor: successor.to_owned(),
+            answer_by,
+            former: former.map(str::to_owned),
+        };
+        assert_eq!(record.terms(), terms, "{laying:?}");
     }
 }
 

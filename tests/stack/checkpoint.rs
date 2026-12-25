@@ -7,15 +7,17 @@
 //! comes from the checkpoint's files, the target's bytes, the version stored beside it, the
 //! result as its reader reads it and the published rules.
 
+use super::allocation::limits;
 use super::export::export;
 use super::installation::Installation;
 use super::record::{laid, read_out};
 use super::refusal::actions;
+use super::stopped_holder::{counted, counts};
 use super::transfer::{owned, versions, AHEAD};
 use super::*;
-use factory_runtime::update::record::{transition, Event, Laying, Record};
+use factory_runtime::update::record::{transition, Event, Laying, Record, Summary};
 use factory_runtime::update::{applier_instruction, install_instruction, rfc3339};
-use factory_runtime::workflow;
+use factory_runtime::workflow::{self, ALLOCATION_ID};
 use serde_json::Value;
 use temporalio_client::errors::WorkflowStartError;
 
@@ -86,6 +88,35 @@ impl Case {
     }
 }
 
+/// The shipped applier, whose install under version 2 waits for the file `go`, 30 seconds at most.
+const HELD_INSTALL: &str = "#!/bin/sh
+i=0
+while grep -q '^- authority: 2$' \"$1\" && [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+exec sh apply.sh \"$@\"
+";
+
+/// The tells that the case's allocation has taken, in the order of its history: each one's duty,
+/// number, authority version and state.
+async fn taken(case: &Case) -> Vec<(String, u64, u64, String)> {
+    let events = case.history(ALLOCATION_ID).await;
+    let tells = events.iter().filter_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowExecutionSignaledEventAttributes(sent))
+            if sent.signal_name == "tell" =>
+        {
+            let data = &sent.input.as_ref()?.payloads.first()?.data;
+            let told: Summary = serde_json::from_slice(data).expect("a summary");
+            Some((
+                told.request,
+                told.number,
+                told.authority_version,
+                told.state,
+            ))
+        }
+        _ => None,
+    });
+    tells.collect()
+}
+
 /// The record's fields and entries that a resumed duty keeps from its checkpoint.
 #[track_caller]
 fn keeps(set: &Value, out: &Value) {
@@ -107,7 +138,12 @@ fn keeps(set: &Value, out: &Value) {
 /// the export, the resume's read finds it, the update stands at the assignment, and the owner's
 /// answer under version 2 completes it with the change once; a second resume meanwhile is refused
 /// by the first one's install and the instruction laid behind it. `stale`: the target stores version 3 ahead of the resume, which ends at status 1 with
-/// a closed record, no result and no instruction anew. Rejects a resume that keeps the version,
+/// a closed record, no result and no instruction anew. Its request holds `tell`, and an allocation
+/// stands on the second installation: while the install is open, that allocation has taken the
+/// duty's tell number 1 at version 2 and counts the duty under its holder; behind the refusal it
+/// has taken the closing tell, number 2, and counts no duty, long ahead of the request's deadline.
+/// Rejects a closing tell sent in the task that ends the duty, which the engine drops, tells
+/// numbered on from those of the installation that was left, a resume that keeps the version,
 /// one that counts the deadlines from its own start, in the record's acceptance or in its timers
 /// alone, one that applies with no read, one that
 /// names a holder who never answered, and a stale one that writes a result.
@@ -115,12 +151,17 @@ fn keeps(set: &Value, out: &Value) {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn three_duties_move_between_two_installations() {
     let mut cases = Vec::new();
-    for id in ["moved", "behind", "stale"] {
+    for id in ["moved", "behind"] {
         cases.push((
             Case::without_worker(Some(&request(id, 60, 120)), None).await,
             id,
         ));
     }
+    let telling = request("stale", 60, 120).replacen('{', "{\"tell\": \"allocation\", ", 1);
+    cases.push((
+        Case::without_worker(Some(&telling), Some(HELD_INSTALL)).await,
+        "stale",
+    ));
     let left = Installation::start().await;
     let mut duties = Vec::new();
     for (mut case, id) in cases {
@@ -237,13 +278,32 @@ async fn three_duties_move_between_two_installations() {
     );
 
     let Duty { case, id, .. } = &*stale;
-    let (status, printed, said) = case.resume("resume", stale.until).await;
+    case.dir.write("limits.json", &limits("first", (2, 4, 60)));
+    let (status, said) = case
+        .allocated("allocate", "limits.json", 0, stale.until)
+        .await;
+    assert_eq!(status, 0, "{said}");
+    let mut resume = case.start("resume", &["resume", "--from", "set"]);
+    case.accepted(id, stale.until).await;
+    case.told(id, stale.until, |_| true).await;
+    let first = (id.to_string(), 1, 2, "moving".to_owned());
+    let out = case.read_out("moving", stale.until).await;
+    assert_eq!(counted(&out), counts(&[("ada", "active", 1)]));
+    assert_eq!(taken(case).await, std::slice::from_ref(&first));
+    case.dir.write("go", "");
+    let status = resume.wait(stale.until).await.code();
+    let (printed, said) = (case.out("resume"), case.log("resume"));
     let line = format!(
         "factory-runtime: request {id}: the target refused version 2, which the resume raised; \
          the record holds no result, and none follows from this installation\n"
     );
     assert_eq!((status, printed.as_str(), said), (Some(1), "", line));
     case.closed(id, stale.until).await;
+    let out = case.read_out("ended", stale.until).await;
+    let out: Value = serde_json::from_str(&out).expect("the read-out is one JSON object");
+    assert_eq!(out["actual"], Value::Null, "the duty counts behind its end");
+    let last = (id.to_string(), 2, 2, "closed".to_owned());
+    assert_eq!(taken(case).await, [first, last]);
     let out = read_out(case, id, |_| true, stale.until).await;
     assert_eq!(
         (&out["state"], &out["result"]),
@@ -414,6 +474,9 @@ async fn a_resumes_install_outlasts_the_duty_deadline_and_the_driver_does_not_sp
     assert_eq!(handed["at"], raised["installed_at"]);
     let raises = [&raised["cause"], &handed["cause"], &handed["holder"]];
     assert_eq!(raises, ["resume", "deadline", "lin"]);
+    let former = fs::read_to_string(case.path(&format!("assignments/ada/{id}.md")));
+    let former = former.expect("the former holder's file");
+    assert!(former.contains("\n- moved to version: 3\n"), "{former}");
     let course = [
         ("apply", 1, "unknown"),
         ("install", 2, "completed"),
@@ -451,8 +514,9 @@ async fn a_transfer_that_a_resumes_first_task_rejects_is_taken_when_it_is_sent_a
     let again = case.transfer(id, "kai", 2).wait(until).await;
     assert!(again.success(), "{}", case.said("kai"));
     let line = format!(
-        "factory-runtime: request {id}: the duty resumes from version 1 and takes no transfer \
-         until its install returns\n"
+        "factory-runtime: request {id}: early: the duty resumes from version 1 and takes no \
+         transfer until its install returns; the same command again once that install has \
+         returned\n"
     );
     assert_eq!(first, line);
     let out = read_out(&case, id, |out| laid(out, "kai"), until).await;
