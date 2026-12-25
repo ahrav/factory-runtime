@@ -379,6 +379,9 @@ fn the_job_checks_waits_for_every_other_job() {
     let mut names: Vec<_> = jobs.lines().filter_map(name).collect();
     assert_eq!(names.pop().as_deref(), Some("checks"), "the last job");
     assert!(names.len() > 1, "{names:?}");
-    let needs = format!("    needs: [{}]\n", names.join(", "));
+    let needs = format!(
+        "    needs:\n      - {}\n    runs-on",
+        names.join("\n      - ")
+    );
     assert!(jobs.contains(&needs), "{needs}");
 }

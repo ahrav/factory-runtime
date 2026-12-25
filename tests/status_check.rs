@@ -671,7 +671,7 @@ fn the_two_scripts_read_a_table_by_one_text() {
         assert_eq!(from.len(), 2, "{script} has one read_file");
         let (function, _) = from[1].split_once("\n}\n").expect("the function ends");
         let mut held = vec![function.to_owned()];
-        for value in ["BOUND=", "LOWEST=", "ASCII=", "ABOVE=", "HIGHEST=", "TAB="] {
+        for value in ["BOUND=", "LOW=", "LOW_END=", "HIGH=", "HIGH_END=", "TAB="] {
             let set: Vec<&str> = text.lines().filter(|line| line.contains(value)).collect();
             assert_eq!(set.len(), 1, "{script} sets {value} once");
             held.push(set[0].to_owned());
