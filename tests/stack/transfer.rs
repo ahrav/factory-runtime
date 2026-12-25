@@ -200,7 +200,7 @@ async fn of_two_transfers_that_expect_one_version_exactly_one_is_taken() {
 /// A made applier that appends the request's line with no look at the target, two seconds
 /// behind its start (the made delay that keeps the update open behind a second answer), and
 /// writes its evidence.
-const BLIND_APPLIER: &str = "#!/bin/sh
+pub(super) const BLIND_APPLIER: &str = "#!/bin/sh
 sleep 2
 field() { sed -n \"s/^- $1: //p\" \"$2\" | head -n 1; }
 printf -- '- %s (request %s)\\n' \"$(field change \"$1\")\" \"$(field request \"$1\")\" \\

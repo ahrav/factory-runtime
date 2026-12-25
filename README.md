@@ -2224,7 +2224,8 @@ The cases of the stop:
 
 - a hangup over an open application;
 - an applier whose leader a signal ends while its child works;
-- an activity task in the worker's hands at the stop.
+- an activity task in the worker's hands at the stop;
+- a workflow task that the engine hands the worker at the stop, lost for its timeout or run.
 
 Each case runs in namespaces of its own, and the cases run side by side.
 
