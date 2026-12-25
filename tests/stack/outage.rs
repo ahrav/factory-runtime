@@ -91,7 +91,7 @@ async fn an_outage_of_the_database_over_an_ending_applier_is_read_and_completes_
 
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     case.wait_for("applications.log", until).await;
     let open = |out: &Value| entries(out) == [entry("apply", "open", "")];
     read_out(&case, id, open, until).await;
@@ -301,7 +301,7 @@ async fn a_stall_of_the_database_over_a_working_applier_completes_once() {
 
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     pause_over(&case, &cluster, (id, "apply", "applications.log"), until).await;
     assert_eq!(
         case.dashboard(),

@@ -75,19 +75,20 @@ fn pending(line: &Value) -> Vec<(&str, bool)> {
 }
 
 impl Case {
-    /// Starts each command of `runs`, all at once, and holds that each ends at status 0.
-    async fn each(&self, runs: impl Iterator<Item = Vec<String>>, until: Instant) {
-        let started: Vec<Process> = runs
-            .map(|args| {
+    /// Starts each command of `runs`, all at once, and holds that each ends at its status.
+    async fn each(&self, runs: impl Iterator<Item = (Vec<String>, i32)>, until: Instant) {
+        let started: Vec<(Process, i32)> = runs
+            .map(|(args, ends)| {
                 let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                self.start(&format!("{}-{}", args[0], args[2]), &args)
+                (self.start(&format!("{}-{}", args[0], args[2]), &args), ends)
             })
             .collect();
-        for mut process in started {
+        for (mut process, ends) in started {
             let status = process.wait(until).await;
             let said = self.log(&process.name);
-            assert!(
-                status.success(),
+            assert_eq!(
+                status.code(),
+                Some(ends),
                 "{} ended with {status}: {said}",
                 process.name
             );
@@ -190,9 +191,13 @@ async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_work
         .into_iter()
         .map(answer("ada"));
     let refused = ids("wrong").into_iter().map(answer("zed"));
+    let refused = refused.map(|args| (args, 1));
     let allocation = ["allocate", "--file", "limits.json", "--expect", "0"];
-    let others = refused.chain([allocation.map(str::to_owned).to_vec()]);
-    case.each(moves.chain(counted).chain(others), until).await;
+    let taken = moves
+        .chain(counted)
+        .chain([allocation.map(str::to_owned).to_vec()]);
+    let taken = taken.map(|args| (args, 0));
+    case.each(taken.chain(refused), until).await;
     let handed = ids("late").into_iter().map(stands("lin"));
     let moved = ids("moved").into_iter().map(stands("kai"));
     let closed = of(&["done", "fail"])
@@ -281,4 +286,41 @@ async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_work
         assert_eq!(acceptances(&read), of_prefix, "{prefix}");
         assert_eq!(polled(&read), polled(&stopped), "{prefix}");
     }
+}
+
+/// A `request` that no worker serves: with no worker in its namespace it waits out its request's
+/// deadline of 2 seconds and 12 more and ends at status 3. Its standard output holds the one
+/// line of an end that the wait did not see, as it read before, and its standard error closes
+/// with the line that names the command which asks the engine alone, each written here by hand; that
+/// command then shows the update's first task, which no worker has taken, and no poll of the
+/// namespace. Rejects a `request` that ends with no step, one that writes the step into the
+/// standard output's line, and a step that names a command which shows nothing with no worker.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_that_no_worker_serves_ends_on_the_command_that_asks_the_engine_alone() {
+    let id = "no-worker-serves";
+    let case = Case::without_worker(Some(&request(id, 1, 2)), None).await;
+    let (mut requester, started, _) = case.request();
+    let status = requester.wait(started + Duration::from_secs(30)).await;
+    let (out, said) = (case.out("request"), case.log("request"));
+    assert_eq!(status.code(), Some(3), "{out}{said}");
+    let unseen = format!(
+        "request {id}: started, and it may still be running: its end was not seen inside its \
+         wait of 14 seconds; its result will stand at {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(out, unseen, "the standard output");
+    let step = format!(
+        "factory-runtime: request {id}: `factory-runtime updates --prefix {id}` shows, with no \
+         worker, what the update waits on and when a worker of the namespace last polled"
+    );
+    assert_eq!(said.lines().last(), Some(&*step), "{said}");
+    let read = case.updates(&["--prefix", id], &[]).await;
+    assert_eq!(pending(&read.lines[id]), [("task", false)], "{}", read.last);
+    assert_eq!(
+        read.last.get("polled_at"),
+        Some(&Value::Null),
+        "{}",
+        read.last
+    );
 }

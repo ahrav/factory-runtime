@@ -26,7 +26,8 @@
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
 //! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
-//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
+//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends, and the 30
+//! seconds from its start in which the `request` of its case with no worker ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
 //! applier name, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
@@ -446,13 +447,24 @@ impl Case {
         }
     }
 
-    /// Runs `answer` once in the name `name`, and returns how it ended. Its output goes to
-    /// `answer-<name>.log`.
+    /// Runs `answer` once in the name `name`, and returns how it ended: at 0 where the answer
+    /// counted, at 1 where the record refused it and at 3 where no task judged it. Its output goes
+    /// to `answer-<name>.log`.
     async fn answer(&self, id: &str, name: &str, until: Instant) -> ExitStatus {
         let args = ["answer", "--request", id, "--as", name];
         self.start(&format!("answer-{name}"), &args)
             .wait(until)
             .await
+    }
+
+    /// Sends one answer in the name `name` by the library's one answer, which waits for no task: for
+    /// a case with no worker at that moment, where the command would wait out its bound, and for one
+    /// that counts the seconds, or ends its worker, behind the answer.
+    async fn send_answer(&self, id: &str, name: &str, authority: Option<u64>) {
+        let call = factory_runtime::workflow::token();
+        let sent =
+            factory_runtime::workflow::answer(&self.client, id, name.into(), authority, call);
+        sent.await.expect("the server takes the answer");
     }
 
     /// Runs `record` once for the request `id` into `out` in the case's directory, and returns
@@ -722,13 +734,15 @@ fn runs_in_the_record(id: &str) -> String {
 }
 
 /// The worker's line at its start, on its standard error, in the case's namespace, with the build
-/// it is, its working directory and its two commands as it starts them, each with the paths of an
-/// attempt's instruction and evidence behind its words (part 5 of the contract).
+/// it is, its working directory, its two commands as it starts them, each with the paths of an
+/// attempt's instruction and evidence behind its words (part 5 of the contract), and that it was
+/// given no holders file, by [`UNHELD`].
 fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
          SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by \
-         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`\n",
+         `sh {} <instruction> <evidence>` and verifies by \
+         `sh verify.sh <instruction> <evidence>`{UNHELD}",
         case.namespace,
         address(),
         version(),
@@ -736,6 +750,9 @@ fn serves(case: &Case) -> String {
         case.applier
     )
 }
+
+/// The end of that line for a worker given no holders file.
+const UNHELD: &str = ", and was given no holders file, so it resolves no address\n";
 
 /// The version of the build under test: the package's, with the commit that the environment of
 /// this test's build named, which is the binary's as well.
@@ -746,10 +763,19 @@ fn version() -> String {
     }
 }
 
-/// The worker's line at the signal that stops it, on its standard error.
+/// The worker's line at the signal that stops it, on its standard error, where it runs a command.
 const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
                      poll standing at the signal still hands it, and waits for the commands it \
                      runs, each of which it stops at its attempt's limit of 60 seconds\n";
+
+/// That line where it runs none.
+const STOPS_IDLE: &str = "factory-runtime: the worker stops: it runs no command now, takes no new \
+                          task but one that a poll standing at the signal still hands it, and \
+                          ends once the server has ended its polls\n";
+
+/// The last line of a worker that ends at status 0.
+const HAS_ENDED: &str = "factory-runtime: the worker has ended, at status 0: its polls are ended \
+                         and each command it started has ended\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
@@ -912,11 +938,9 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
     assert_eq!(case.log("held"), stands);
 
     // The options of `answer` in the order other than the usage's.
-    let answered = case
-        .start("answer-ada", &["answer", "--as", "ada", "--request", id])
-        .wait(until)
-        .await;
-    assert!(answered.success());
+    let mut answer = case.start("answer-ada", &["answer", "--as", "ada", "--request", id]);
+    let sender = answer.child.id();
+    assert_eq!(answer.wait(until).await.code(), Some(0));
     let status = request.wait(until).await;
 
     assert!(status.success(), "request ended with {status}");
@@ -941,10 +965,36 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         .is_file());
     assert_eq!(case.assignments(), ["ada/dashboard-update-1.md"]);
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    // The history holds the one answer's signal under the request id of the command's own making,
+    // which opens with its process's id, and the record's one entry stands at the time of the task
+    // behind it, `counted`. Rejects a command that reads another moment's entry, and a server that
+    // keeps no request id of a signal, by which the command finds its answer again.
+    let events = driver::history(&case, id).await;
+    let sent = events.iter().find_map(|event| match &event.attributes {
+        Some(Attributes::WorkflowExecutionSignaledEventAttributes(signal)) => {
+            Some((event.event_id, signal.request_id.clone()))
+        }
+        _ => None,
+    });
+    let (sent, call) = sent.expect("the answer's signal");
+    assert!(call.starts_with(&format!("{sender}-")), "{call}");
+    let start = events
+        .iter()
+        .filter(|event| event.event_id > sent)
+        .find(|event| event.event_type() == EventType::WorkflowTaskStarted)
+        .and_then(|event| event.event_time)
+        .expect("the judging task's start");
+    let at = SystemTime::try_from(start).expect("a time");
+    let (read, record) = case.record(id, "verdict.json", until).await;
+    assert!(read.success(), "record ended with {read}");
+    let record: serde_json::Value =
+        serde_json::from_slice(&record.expect("the record")).expect("the record reads");
+    let at = factory_runtime::update::rfc3339(at);
+    let entry = serde_json::json!([{ "name": "ada", "at": at, "verdict": "counted" }]);
+    assert_eq!(record["answers"], entry);
     // Each workflow task of the run names the worker's build id at the engine: the version, with
     // the commit where the build was given one (issue #156).
-    let builds: Vec<String> = driver::history(&case, id)
-        .await
+    let builds: Vec<String> = events
         .into_iter()
         .filter_map(|event| match event.attributes {
             Some(Attributes::WorkflowTaskCompletedEventAttributes(task)) => {
@@ -960,26 +1010,17 @@ async fn the_whole_run_completes_behind_the_owners_one_answer() {
         .collect();
     assert!(!builds.is_empty());
     assert!(builds.iter().all(|build| *build == version()), "{builds:?}");
-    assert!(
-        !case.answer(id, "ada", until).await.success(),
-        "an answer to the closed update was taken"
+    assert_eq!(case.answer(id, "ada", until).await.code(), Some(1));
+    // The first answer's line, on the standard output, says that it counted, in which namespace of
+    // which server; the refusal behind the update's end, on the standard error, says how the update
+    // stands, where the library names its type for an update.
+    let counted = format!(
+        "request dashboard-update-1: the answer of ada counted at the first version that it held in \
+         the namespace {} of the server at {}\n",
+        case.namespace,
+        address()
     );
-    // The first answer's line, on the standard output, says which server took it, in which
-    // namespace, what must hold for it to count, and where to read whose answer counted last; the
-    // refusal behind the update's end, on the standard error, says how the update stands, where the
-    // library names its type for an update.
-    let took = format!(
-        "request dashboard-update-1: the server at {} took the answer of ada in the namespace {}; \
-         it counts only if, when a worker's task reads it, the duty is not moving, ada is its \
-         present holder at the first version that it held and its assignment is open; unless a \
-         transfer read later in that task takes the duty first, or that task holds a cancel \
-         request, the next step for a counted answer is an application or, if a target read is \
-         due, a read that completes the update if it finds the change present; the result's \
-         answered_by, if present, names whose answer counted last\n",
-        address(),
-        case.namespace
-    );
-    assert_eq!(case.out("answer-ada"), took);
+    assert_eq!(case.out("answer-ada"), counted);
     let ended = format!(
         "factory-runtime: request {id}: ended: the update has ended by its reply, and no answer was \
          delivered; read its result at the path its request named, or its record\n"
@@ -1157,11 +1198,10 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
 
     case.wait_for("assignments/ada/lead-stopped.md", until)
         .await;
-    assert!(case.answer(id, "lin", until).await.success());
-    assert!(
-        started.elapsed() < duty,
-        "the successor's early answer went out behind the duty's deadline"
-    );
+    assert_eq!(case.answer(id, "lin", until).await.code(), Some(1));
+    // Only a task ahead of the handoff refuses the successor since the owner holds the duty.
+    let said = case.log("answer-lin");
+    assert!(said.contains(": the duty is ada's; "), "{said}");
     assert!(
         !case.applied_by_signal(id, 1, until).await,
         "the successor's answer ahead of the handoff started a stage"
@@ -1190,7 +1230,7 @@ async fn the_successor_completes_inside_the_deadline_where_the_lead_stopped() {
         "the target changed ahead of an answer"
     );
 
-    assert!(case.answer(id, "ada", until).await.success());
+    assert_eq!(case.answer(id, "ada", until).await.code(), Some(1));
     assert!(
         !case.applied_by_signal(id, 2, until).await,
         "the owner's answer behind the handoff started a stage"
@@ -1529,7 +1569,8 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
 /// the program and the reason, and the worker says each in one line by that directory's number;
 /// each read behind it finds the change absent, and the update fails at its application. The
 /// lines are written by hand. Rejects a worker that says nothing of an attempt that its own code
-/// ended outside the command's run, as one whose program cannot start.
+/// ended outside the command's run, as one whose program cannot start, and one that starts with
+/// no word of that program.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
@@ -1571,7 +1612,13 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
         )
     });
     let serves = serves(&case).replace("`sh apply.sh ", &format!("`{program} "));
-    assert_eq!(case.worker_log(7, until).await, serves + &lines.concat());
+    let absent = format!(
+        "factory-runtime: the worker cannot start the program `{program}` of --apply: it finds no \
+         file at that path that it may execute; it serves on, and each run of that command fails \
+         until one stands\n"
+    );
+    let said = serves + &absent + &lines.concat();
+    assert_eq!(case.worker_log(8, until).await, said);
 }
 
 /// An application whose request the worker's reader refuses, here since the directory that the
@@ -1695,7 +1742,7 @@ async fn a_late_worker_finds_the_duty_handed_off_and_the_deadline_from_the_start
     let until = started + deadline;
 
     let accepted = case.accepted(id, until).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     assert!(
         started.elapsed() < duty,
         "the owner's answer went out behind the duty's deadline"
@@ -1793,7 +1840,10 @@ exec sh apply.sh \"$1\" \"$2\"
 /// `id` while its applier waits at its gate, which the case opens once it has read what the worker
 /// says at the signal. The worker ends at status 0 behind the application, with the
 /// target changed, and a second worker carries the update to `completed` on the one
-/// application.
+/// application. That worker, whose read has ended, is then stopped, and each worker's log holds
+/// three lines, by hand from the contract's part 6: the start's, the stop's form for what it ran
+/// and the last one. Rejects a clean end with no line, and a stop behind a command's end that
+/// says that the worker waits for it.
 async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     let mut case = Case::new(Some(&request(id, 20, 120)), Some(GATED_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -1845,8 +1895,9 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
         format!("{DASHBOARD}{}\n", line(id)),
         "the worker ended ahead of its application"
     );
-    // The stopped worker said its two lines and no other.
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    // The stopped worker said its three lines and no other.
+    let first = format!("{}{STOPS}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first);
     // The engine holds no open application behind the worker's end and ahead of the second
     // worker's start, so it took the first one's report. Rejects a worker that ends at status 0
     // with its application unreported, over which the second reads the change and completes.
@@ -1872,10 +1923,20 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let mut second = case.worker.take().expect("the second worker");
+    second.signal(signal);
+    let ended = second.wait(until).await;
+    assert_eq!(
+        ended.code(),
+        Some(0),
+        "the second worker ended with {ended}"
+    );
+    let second = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first + &second);
 }
 
-/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops, ends
-/// at status 0 and says no other line. Rejects a worker that leaves SIGINT at its default,
+/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops and runs
+/// no command, ends at status 0 and says so, and says no other line. Rejects a worker that leaves SIGINT at its default,
 /// which ends it by the signal with no line and loses the outcome of a command it runs, and one
 /// that takes SIGINT and runs on, which fails this case at its 30 seconds, a working value.
 #[tokio::test]
@@ -1893,7 +1954,8 @@ async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
     let ended = worker.wait(until).await;
 
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), said);
     assert_eq!(case.out("worker"), "");
 }
 
@@ -2074,7 +2136,7 @@ async fn refused_ahead_of_every_activity(valid: &str, id: &str, text: &str, fiel
     let (_, deadline) = case.deadlines();
     let until = Instant::now() + deadline;
     let file = case.start_carried(id, text).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     case.start_worker();
 
     assert_eq!(
@@ -2279,20 +2341,34 @@ async fn a_result_named_as_the_runtimes_directory_fails_the_update_with_nothing_
 }
 
 /// An answer that waits with the start counts: the owner answers as soon as the server accepts
-/// the request, while no worker of the namespace runs, and the worker starts ahead of the duty's
-/// deadline. The workflow reads the request in its first task ahead of the answer, so the update
-/// completes in the owner's name. Rejects a workflow whose answer meets an unread request.
+/// the request, while no worker of the namespace runs, so `answer` waits out its 15 seconds for the
+/// task and ends at 3, its line by hand, with the record as the step that shows the verdict; the
+/// worker starts behind that, ahead of the duty's deadline of 60 seconds. The workflow reads the
+/// request in its first task ahead of the answer, so the update completes in the owner's name.
+/// Rejects a workflow whose answer meets an unread request, a wait for the task that does not end,
+/// and a status that calls an answer that no task has read counted or refused.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_answer_that_waits_with_the_start_counts() {
     let id = "early-answer";
-    let mut case = Case::without_worker(Some(&request(id, 20, 60)), None).await;
+    let mut case = Case::without_worker(Some(&request(id, 60, 90)), None).await;
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline;
 
     case.accepted(id, until).await;
-    assert!(case.answer(id, "ada", until).await.success());
+    assert_eq!(case.answer(id, "ada", until).await.code(), Some(3));
+    let waits = format!(
+        "factory-runtime: request {id}: the answer of ada was taken in the namespace {} of the \
+         server at {}, and no completed workflow task behind it was read in 15s: the engine holds \
+         the answer, and `factory-runtime record --request {id} --out -`, once a worker of the \
+         namespace runs, shows its verdict under `answers`; the same command again sends a second \
+         answer\n",
+        case.namespace,
+        address()
+    );
+    assert_eq!(case.log("answer-ada"), waits);
+    assert_eq!(case.out("answer-ada"), "");
     case.start_worker();
     let status = request.wait(until).await;
 

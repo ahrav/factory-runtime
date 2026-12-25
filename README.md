@@ -101,21 +101,27 @@ space, so a script is named by a path free of blanks. It keeps no run of a workf
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history. The worker serves
-up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
-and keeps its run only for that task or read. A room takes its next task as it reports the last,
-so a task taken in that moment waits in the room for the last run's eviction alone, and the
+up to 4 workflow runs at once, each in a room of its own. A room is one of the worker's 4 inner
+workers of the client library: it takes one workflow task or read at a time and keeps its workflow
+run only for that task or read. A room takes its next task as it reports the last,
+so a task taken in that moment waits in the room for the last workflow run's eviction alone, and the
 others wait on the server for a free room, where no start-to-close timeout of theirs runs: reads
 of one update's record no longer hold the other updates' tasks in the worker's hands. A task or a
 read of the record costs the update's whole history, which its room replays for each, and the
 history grows with each move of the duty and with the request's text, which the input of each step
 carries. One
 task's time grows faster than the history's events do; inside the engine's bound of 2,000
-transfers of one duty an update still completes and no task is handed out twice. An answer's task
+transfers of one duty an update still completes and no task is handed out twice only where one replay
+of its history takes its worker less than the workflow task's timeout of 10 seconds, since an
+update's tasks end only so. A debug build or a loaded host stretches a replay, and more workers on
+the same cores do not shorten it. An update whose replay takes longer goes on once its worker is
+fast enough again, and nothing is lost meanwhile, while its deadlines run on. An answer's task
 waits for a free room inside the duty's deadline, so on a worker whose rooms long updates fill an
 answer given in time can be read behind the deadline, where it counts for nothing; an operator
 who moves many duties under large requests starts more workers. A read of the record costs its
 room a replay of the update's whole history, as a task does, so each `record` of a long update
-costs what one of its tasks costs, and a server with its default matcher serves waiting reads of
+costs what one of its tasks costs, and so does the one read of the record that each `answer` makes
+behind the task that judged it, and a server with its default matcher serves waiting reads of
 the record ahead of queued tasks: more loops of `record` on long updates than the worker has rooms
 can hold its tasks back past a duty's deadline, so a monitor reads one record at a time. One host's
 runs of these
@@ -290,9 +296,11 @@ that path, and that `record` shows what the update did to the target, which can 
 The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
-shipped request, behind which an answer in `ada`'s name counts for nothing though `answer` ends
-at status 0, or answers as the successor from `assignments/lin/<id>.md` with its
-`--authority 2`. While it waits for the line `- authority: 1` of `ada`'s instruction, since the
+shipped request, or answers as the successor from `assignments/lin/<id>.md` with its
+`--authority 2`: behind that deadline an answer in `ada`'s name counts for nothing, and `answer`
+ends at status 1 with the reason. `answer` ends at status 0 only where the answer counted, so the
+script, which runs under `set -e`, stops where it did not. While it waits for the line
+`- authority: 1` of `ada`'s instruction, since the
 file of a holder that the duty left can be a notice with no such line, and while it waits for the
 reply, the script
 ends where
@@ -320,12 +328,16 @@ the target holds in its `effect` alone, which a failed application or verificati
 below. A line at status 1 of `request`, `answer`, `transfer` or `record` that names the request
 opens with one of six words, `stale`, `early`, `same`, `ended`, `unknown` and `invalid`, by which a
 script tells what comes next, and ends with that next step; part 6 of
-[the contract](docs/contract/v0.md) states the words and the two lines that take none. `request`
+[the contract](docs/contract/v0.md) states the words and the three lines that take none. `request`
 ends at status 3, no outcome of its run, where the update ended with no result of its
 own at that path or the engine ended it with no reply, whatever result stands there, and then it
 says what stands there; where its wait saw no end of the update, and where the wait got no word of
 the update from the server: with no result of its `id` at the path, it then says where the result
-will stand; and where it started no update or its start got no answer. Where one of its `id` stands
+will stand, and behind either of the two, with a result of its `id` at the path or with none, a
+line on standard error names `factory-runtime updates
+--prefix <id>`, which shows with no worker what the update waits on and when a worker of the
+namespace last polled ("Every open update in one read"); and where it started no update or its
+start got no answer. Where one of its `id` stands
 there in either case, `request` reads its own update's history at the engine once, for 12 seconds at
 the most: where the reply has completed there, it ends at the status that the result states, 0 or 1,
 and says on standard error that the update had not ended at the engine inside the wait, or that the
@@ -335,7 +347,9 @@ file started in another
 namespace writes at the same path. The server bounds how many such waits of one namespace each of
 its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
 `request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
-it, and its update goes on. A termination behind that wait changes nothing of the status that
+it, and its update goes on. An `answer` holds one such wait as well, for up to 15 seconds behind the
+server's taking it: past that bound the answer stands taken, and the command can end at status 3 with
+no verdict read. A termination behind the wait of `request` changes nothing of the status that
 a result gave: a script that must know the engine's own end reads it at the engine. The same
 file asks again: a later `request` of it starts nothing, ends at status 3, and says whether the
 update of its id is open or how it ended, behind a failed assignment or an `effect` of `absent`
@@ -956,7 +970,9 @@ It ends at status 1 with the reason in one line where the update refused it, wit
 was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
 request's form, the duty's moves are spent (below), or a resume took the duty up and no install behind that resume has returned, also
 while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
-ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
+ended by its reply, ended with no reply and no result, as a resumed duty with no install returned
+does, or has ended, where its history was not read, the engine ended it, or the namespace holds none of
+the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
 another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
@@ -1052,12 +1068,20 @@ changes nothing but what the record keeps of the refused answers, the entry that
 among it ("The record"); the
 one input that still fails a workflow task is a payload the SDK takes as a reference to
 external storage, which it refuses ahead of every handler. A
-delivered answer or transfer, or a laid instruction, completes nothing by itself: `answer` at
-status 0 says that the server took the answer, and `record` shows under `answers` that it
-counted, or why it was refused while that entry is among the last 3 refused of its group
-("The record"), unless the read-out left the entry out under its cap. `answer` refuses
+delivered answer or transfer, or a laid instruction, completes nothing by itself. Once the server took
+it, `answer` waits up
+to 15 seconds for the workflow task that judges the answer and up to 15 more for the record, and ends
+by the verdict: at status 0 where the answer counted; at status 1 where it was refused, with the
+reason and the next step, the reason while that entry is among the last 3 refused of its group
+("The record"), and also where nothing was taken, as with no connection or no open update; and at
+status 3 where no verdict was read, as with no worker, where an earlier task of the judging task's
+millisecond read an equal answer, or where a lost call left open whether the
+server took the answer. Its line then says what `record` can show: the verdict under `answers`, once a
+task has read the answer, unless the read-out left the entry out under its cap or holds an equal one of
+an earlier task at the same moment. The same
+command again sends a second answer. `answer` refuses an `<id>` outside its rule,
 a name of more than 200 bytes, the bound of a holder's name, one outside a holder's form of ASCII
-letters, digits, `-` and `_`, and the version 0, each ahead of its connection. It judges
+letters, digits, `-` and `_`, and the version 0, each at status 1 ahead of its connection. It judges
 neither the name against the duty's holder nor the version, which the record does, and it holds no
 credential of a holder: whoever reaches the namespace
 and types the holder's name answers for the holder. Who may call it is the adopting factory's to
@@ -1277,7 +1301,9 @@ message, with one query buffered for an update; `docs/DECISIONS.md` gives the me
 An `--out` that ends with `/` or `/.` names a directory and no file: `record` ends at status 1 with
 that path in its line ahead of any connection, and writes nothing.
 Ahead of any staging `record` checks `--out` in this order: against the result, against the three
-directories the runtime writes beside it, and for a reserved staging name. An `--out` gets the
+directories the runtime writes beside it, and for a reserved staging name; a directory of `--out`
+that does not stand is told ahead of them, and of any connection, where the path alone tells it
+(below). An `--out` gets the
 line of the first check that refuses it, and each line below follows the program's name on
 standard error, as `factory-runtime: <line>`. If
 `--out` names this request's result entry, or lies at any depth in `assignments/`, `runs/` or
@@ -1287,12 +1313,19 @@ the three directories beside the result of the request whose record is read: onl
 paths are checked, and no other request is looked up, so an `--out` in directories that only
 another request's result stands beside is not told. Where `record` cannot tell whether `--out`
 lies in those directories, as where its directory has no absolute path, or lies outside them and
-does not resolve whole, through a link that points to nothing or a directory that does not stand,
+does not resolve whole, as below a file,
 it ends at status 1 ahead of any staging with `request <id>: invalid: <out>: not compared with the
 directories the runtime writes beside its result: <error>, and no record was written; choose a
 separate output file` and creates nothing. It ends so as well where the links of `--out` or of the
 result's directory do not end, and where a lookup on either path fails for another cause than that
-nothing stands there, as in a directory that gives no search right.
+nothing stands there, as in a directory that gives no search right. Where it lies outside them
+under another name than the result's and the lookup of its
+directory finds nothing, as through a directory that does not stand or a link that points to
+nothing, the line is `request <id>: invalid: <out>: the directory of --out does not stand, and no
+record was written; make that directory, or name an --out in a directory that stands`; where no
+name of the path, resolved in either of the two ways below, is one of the three in any ASCII
+letter case, the path alone tells it, and `record` ends so ahead of any connection, whatever the
+name.
 Those directories are told by `--out` resolved whole and by its directory resolved with its last name
 as given, so that neither a link in it, a link at `--out` itself nor a `..`
 passes, and by the names alone where the directories do not stand yet; as in
@@ -1555,7 +1588,8 @@ named, a closing duty, an open duty's action of unknown end that no read behind
 it settled and the wait for a next attempt behind a failed one among them. It
 starts nothing and changes no file. It speaks of the set alone; with `--trees` it also prints one
 line for each instruction under `assignments/` and `runs/<id>/` beside the result that states an
-authority version above the set's, and refuses an instruction there that is a link, no plain file or
+authority version above the set's, and for each attempt's instruction there that is not whole or
+is gone from its directory, and refuses an instruction there that is a link, no plain file or
 longer than 262,144 bytes, with that file named. [docs/MIGRATION.md](docs/MIGRATION.md) gives the layout,
 what a checkpoint carries, each line, and what a safe pause is.
 
@@ -1582,8 +1616,10 @@ the checkpoint is then behind, or where it saw the record closed with no result,
 deadline closes it once no install is open and none has returned, and with
 one line for each instruction beside the result that states a version above the set's, which a
 raise behind the export leaves there, and an earlier duty of the id or an earlier resume can as
-well, or with one line for the first of them that `next --trees` refuses; and at status 3 where 15
-seconds for the start and the query, counted behind the connection, bring no outcome, which `record` settles once a worker
+well, or for an attempt's instruction there that is not whole or is gone from its directory, as a
+carry that ended early leaves it, or with one line for the first of them that `next --trees` refuses;
+and at status 3 where 15 seconds for the start and the query, counted behind the connection,
+bring no outcome, which `record` settles once a worker
 answers. [docs/MIGRATION.md](docs/MIGRATION.md) gives what must finish ahead of a migration, what
 the new version fences and what a result says.
 
@@ -1620,7 +1656,12 @@ the new version fences and what a result says.
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
    outcome not known. `record`, which that line names, ends at status 3 as well until the server
    listens again. A worker stopped while the server is away does not end: its drain waits for the
-   server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
+   server to end its polls, and behind the server's return for as long as a poll stands. Where no
+   script ran at the signal, its line there says so: `the worker stops: it runs no command now, takes
+   no new task but one that a poll standing at the signal still hands it, and ends once the server has
+   ended its polls`; it says nothing of a script that ended whose report the server has not taken,
+   nor of a laying or reply that is open then, for which the worker waits as well. A
+   kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
    and of one that ended while the server was away, whose report the worker sends again for about ten
    seconds, its client library's default, and that list does not show; an open laying or reply loses
@@ -1636,7 +1677,12 @@ the new version fences and what a result says.
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
    file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
-   there for the two paths that the worker adds to each.
+   there for the two paths that the worker adds to each. Behind them it names the holders file by the
+   path that the worker was given, or says that it was given none, so the lines of a namespace's
+   workers show one that differs. Where a start would find no program of a command, by its path or,
+   where `PATH` is set, by its name, the worker says so
+   in a line of its own behind that one, `the worker cannot start the program ...`, and serves on:
+   each run of that command fails until the program stands.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one.
@@ -1662,8 +1708,12 @@ the new version fences and what a result says.
    A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
    create, on a queue it polls, once that workflow run's first task has completed: a workflow of a
    type that the build does not hold. On the updates' queue it ends at status 1 with the line
-   `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
-   meets the next such read; on the allocation's queue it says that it serves the allocation no
+   `the worker stopped: a read reached run <run id>, whose workflow this build cannot create; a worker
+   of the build that started that run serves it, and the engine names the run's workflow and type:
+   workflow activation processing failed`, and a supervisor that starts it again
+   meets the next such read. The engine's list of workflows (item 7) finds that workflow run's workflow
+   and its type by the query `RunId="<run id>"`. On the allocation's queue the worker says, with the
+   run named the same way, that it serves the allocation no
    longer, and serves its duties on. A `transfer` to such a workflow run does not end the worker: by
    its pinned client library the worker fails that workflow task and polls on, and where no outcome
    comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the
@@ -1742,13 +1792,14 @@ the new version fences and what a result says.
    its workers ([docs/UPGRADING.md](docs/UPGRADING.md)).
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
-     status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
+     status 3, `answer` ends at status 3 with the line that no completed workflow task behind it was
+     read, and a `transfer` may have ended at status 0 with its line that the duty moves.
      `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
      tries with the line that no worker gave the record in 15 seconds; the end of either line, which
      names a running worker, does not help here, since a worker runs. The worker's log can hold lines
      of the update's last commands; it holds no line of the stop. For an update of the earlier names
-     the same signs are read with that build's own commands and at the engine; v0.1.0 has no
-     `updates`, its `request` waits with no limit, and its `record` ends at status 1.
+     the same signs are read with that build's own commands and at the engine, but that its `answer`
+     ends at status 0, since the server took the answer; v0.1.0 has no `updates`, its `request` waits with no limit, and its `record` ends at status 1.
    - **Where to read it.** The update's history at the engine holds the failed workflow tasks, each
      with `[TMPRL1100] Nondeterminism error`. The engine's own command-line tool reads it, which the
      local stack does not bring, and so does the engine's HTTP interface, which that stack serves two
@@ -1794,6 +1845,22 @@ the new version fences and what a result says.
    each new start and no limit on their count. Under systemd that is `RestartSec=2` and
    `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+
+   Take a dump each hour and keep a copy on another disk: this server has one database and no second
+   host. A dump goes into a new directory, ahead of its server's first start:
+
+   ```sh
+   stack/keep.sh init "$HOME/runtime-server-2" 7230
+   stack/keep.sh postgres "$HOME/runtime-server-2"    # the service, started
+   stack/keep.sh load "$HOME/runtime-server-2" "$HOME/runtime-server.sql.gz"
+   stack/keep.sh server "$HOME/runtime-server-2"      # the service, started behind the load
+   ```
+
+   What the server brings back is the hour of the dump. An update that was open then goes on. One
+   that ended behind the dump is open again, and its holder is asked once more, while the result file
+   stays as it is. One that started behind the dump is lost, and its `request` sent again is refused
+   until its files under `holds` and `assignments` are taken away. The dump holds no file of an
+   update, so the results' directories and the target need a backup of their own.
 10. **Why a duty passed to its successor.** A duty passes at its deadline or by a `transfer`.
     - **That it passed.** Beside a result that reads `completed` and whose `answered_by` is
       another name than the request's `owner`, `request` writes one line more on its standard
@@ -1843,22 +1910,6 @@ the new version fences and what a result says.
       lists the open ones alone, so which ended updates passed is read from the lines of their
       requests, or by a `record` of each id inside the namespace's retention. No line of the
       worker tells a handoff: of an update it writes a line for a failed attempt alone (item 1).
-
-   Take a dump each hour and keep a copy on another disk: this server has one database and no second
-   host. A dump goes into a new directory, ahead of its server's first start:
-
-   ```sh
-   stack/keep.sh init "$HOME/runtime-server-2" 7230
-   stack/keep.sh postgres "$HOME/runtime-server-2"    # the service, started
-   stack/keep.sh load "$HOME/runtime-server-2" "$HOME/runtime-server.sql.gz"
-   stack/keep.sh server "$HOME/runtime-server-2"      # the service, started behind the load
-   ```
-
-   What the server brings back is the hour of the dump. An update that was open then goes on. One
-   that ended behind the dump is open again, and its holder is asked once more, while the result file
-   stays as it is. One that started behind the dump is lost, and its `request` sent again is refused
-   until its files under `holds` and `assignments` are taken away. The dump holds no file of an
-   update, so the results' directories and the target need a backup of their own.
 
 ## The allocation
 
@@ -2116,6 +2167,7 @@ states no value.
 - The seconds of each call of `updates` and how many updates it asks about at once: part 7.
 - The call timeout of `transfer` and the count of transfers of one duty: part 6, "`transfer`",
   and "The authority version and the transfer" above.
+- The two waits of `answer`: part 6, "`answer`", and "The authority version and the transfer" above.
 - The call timeout of `record`: part 6, "`record`", and "The record" above.
 - The bytes of the record's read-out: part 11, part 6, "`record`", and "The record" above.
 - The platforms: "Checks" below and [docs/VERSIONS.md](docs/VERSIONS.md).
@@ -2311,7 +2363,8 @@ The prerequisites of `./check.sh`:
   it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack cases of a loss of power, of a worker killed over the reply
-  and of a slow look-up: where it is absent, older or cannot trace a child, `./check.sh` fails
+  and of a slow look-up, of a request's paths or of a command's program: where it is absent, older or
+  cannot trace a child, `./check.sh` fails
   at its step "the tracer", naming it; where it traces a child and refuses a case's filter of
   calls alone, the case fails.
 - `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
