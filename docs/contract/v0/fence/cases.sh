@@ -177,11 +177,14 @@ written() {
 }
 
 # item <name> prints the value of the evidence's item of that name as the worker reads it: the
-# first line that begins with the name counts, less one carriage return at its end, and one above
-# 256 bytes with its end, or one that is no UTF-8, states nothing.
+# first line that begins with the name counts, less a carriage return ahead of its line feed, and
+# one above 256 bytes with its end, or one that is no UTF-8, states nothing. Nor does one with a
+# NUL byte, which the shell would drop from the value. The point added behind the evidence marks a
+# last line that has no line feed, whose carriage return belongs to the value.
 item() {
     written || return
-    value=$(LC_ALL=C sed -n "/^- $1: /{/.\{256\}/!{s/\r\$//;s/^- $1: //p;};q;}" "$ev")
+    value=$({ cat -- "$ev" && echo .; } |
+        LC_ALL=C sed -n "/^- $1: /{\$s/\.\$//;/.\{256\}\|\x00/q;\$!s/\r\$//;s/^- $1: //p;q;}")
     # UTF-16 refuses what lies above the last code point, which iconv lets through as UTF-8.
     printf '%s' "$value" | iconv -f UTF-8 -t UTF-16 >/dev/null 2>&1 && printf '%s' "$value"
 }

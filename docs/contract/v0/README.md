@@ -88,7 +88,7 @@ With its absolute path in `fresh`, this runs the cases from the repository's top
         VERIFY="sh $PWD/examples/dashboard-update/verify.sh" sh docs/contract/v0/fence/cases.sh
 
 `TRIALS` is the count of moments in cases 5 and 6, 24 where it is not set. The script needs a POSIX
-shell, `setsid` of util-linux, `grep`, `sed`, `iconv`, and `cat`, `date`, `mkdir`, `mktemp`, `rm`,
+shell, `setsid` of util-linux, `grep`, GNU `sed`, `iconv`, and `cat`, `date`, `mkdir`, `mktemp`, `rm`,
 `sleep` and `timeout` of GNU coreutils, and starts no engine and no store. Its standard output
 holds one line a case, which begins with `ok`, `FAILED` or `not judged`, and a line with the three
 counts. Where a case failed, one line more says that it can ask more of a pair than part 4 does, and

@@ -229,7 +229,7 @@ const DROP: &str = r#"rmdir "$target/dashboard.held""#;
 /// install fails it, or every moment ahead of the application's change; and cases 7 and 8 where
 /// every run of their commands fails them.
 #[rustfmt::skip]
-const PAIRS: [Pair; 22] = [
+const PAIRS: [Pair; 25] = [
     ("the lock and the stored version stand in the command's directory",
         &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
         [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
@@ -287,6 +287,15 @@ const PAIRS: [Pair; 22] = [
     ("a finding behind a first line of its name above 256 bytes",
         &[], r#"sed 's/^- found: .*/- found: LONG\n&/' "$2.whole" >"$2"; exit "$status""#, "1",
         [NOT, NOT, NOT, NOT, NOT, ANY, NOT, ANY]),
+    ("a finding behind which the evidence ends in a carriage return and no line feed",
+        &[], r#"{ head -c -1 "$2.whole"; printf '\r'; } >"$2"; exit "$status""#, "1",
+        [NOT, NOT, NOT, NOT, NOT, ANY, NOT, ANY]),
+    ("a finding with a NUL byte behind it",
+        &[], r#"sed 's/^- found: .*/&\x00/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, NOT, NOT, NOT, ANY, NOT, ANY]),
+    ("no revision, and a finding on a last line with no end",
+        &[], r#"grep -v -e '^- revision: ' "$2.whole" | head -c -1 >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
     ("evidence that is a link",
         &[], r#"ln -s "$2.whole" "$2"; exit "$status""#, "1",
         [NOT, NOT, NOT, NOT, NOT, NOT, NOT, ANY]),
@@ -303,7 +312,8 @@ const PAIRS: [Pair; 22] = [
 
 /// Each case names the pair that breaks its sentence, and reads a verifier's evidence and status
 /// as the worker does: an item of blanks, of a line above 256 bytes, behind such a first line or
-/// in a link states nothing; `present` counts on a read that passes alone and `absent` on one that
+/// in a link states nothing, nor does a finding with a NUL byte or a carriage return that no line
+/// feed follows, where a last line with no end states its item; `present` counts on a read that passes alone and `absent` on one that
 /// fails; a read that passes with no finding leaves its case not judged; and a case that failed
 /// reads `FAILED` also where it lacks an item. Rejects a script of which one case asks less than
 /// its sentence: a status or evidence that is not asked, a change or a revision that is not
