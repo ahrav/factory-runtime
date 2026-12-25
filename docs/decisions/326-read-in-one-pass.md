@@ -14,14 +14,15 @@ application started, which is fixed with no close. Where no close stands and no
 other item is open, `safe_pause` names the first of them in the list's order. Both
 are as before.
 
-The group of a refused answer is told by one rule, `Record::own`, from the
-versions that name the answer's name. The read-in gives it the first of them
-alone, found in its map, since a text that it takes holds no later version at an
-earlier moment. The writer's step gives it each of them, as it did before: a
-task's time is the engine's, and nothing in the step holds it behind the task
-before, so a later version of a name can stand at an earlier moment than its
-first. On a course whose tasks' times run on, the two give one answer and the
-step stops at the first version of the name.
+The group of a refused answer is told by one rule, `grouped`, from the versions
+that name the answer's name. The read-in asks it of the first of them alone,
+found in its map, since a text that it takes holds no later version at an
+earlier moment. The writer's step, by `Record::own`, asks it of each of them, as
+it did before: a task's time is the engine's, and nothing in the step holds it
+behind the task before, so a later version of a name can stand at an earlier
+moment than its first. On a course whose tasks' times run on, the two give one
+answer: the step's look ends at the first version of the name that gives the
+group, and asks each version of the name where none does.
 
 `tests/transitions/read_in_verdicts` holds the read-in to its verdicts: the
 read-outs of the walk of every order of events, one edit of each, and a record
