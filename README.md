@@ -366,7 +366,7 @@ no line that stood behind a failed sync as made. A fault beside an entry that st
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
 that its last heartbeat's answer brought, one heartbeat a second from a second behind the start of
-the attempt's work, ahead of which answer it reads the attempt as held; so a command can start about a
+the attempt's work, with no word ahead of the first answer; so a command can start about a
 second, and more where that answer is late, behind its update's end, and a result that reads
 `unread` covers it. The last of
 these checks stands ahead of the making of the attempt's files, with the syncs ahead of the

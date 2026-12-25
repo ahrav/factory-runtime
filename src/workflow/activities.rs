@@ -487,7 +487,7 @@ fn held_by(request: &Request) -> ActivityError {
 /// heartbeat, so a heartbeat at the start would tell it nothing that the start has not told it,
 /// at the price of one more write of the update's state to the engine's database. The engine so
 /// sees the attempt alive while its process runs or its write is under way and ends it where the
-/// worker stops or dies, and a write or a command that ends inside the interval sends none.
+/// worker stops or dies, and work that ends inside the interval sends none.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();

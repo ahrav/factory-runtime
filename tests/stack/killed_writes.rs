@@ -7,8 +7,8 @@
 //! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
 //! application, a read or no activity: they pass a laying and a reply that the engine holds as
 //! started for 60 seconds. Three cases more hold a living worker at a look-up of its laying's
-//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them. The
-//! last one kills a worker ahead of its laying's first heartbeat and starts the next behind it.
+//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them. One
+//! case more kills a worker while its laying waits for its turn, ahead of its first heartbeat.
 
 use super::driver::history;
 use super::signals::attempt;
@@ -273,7 +273,7 @@ async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duratio
 /// with no heartbeat that the engine recorded, and the instruction is laid: the engine counts the
 /// heartbeat timeout from the attempt's start, so the first heartbeat comes an interval behind
 /// it. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
-/// update's state to its database for each activity of each update and tells it nothing that the
+/// update's state to its database for each activity that heartbeats and tells it nothing that the
 /// start has not told it.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
