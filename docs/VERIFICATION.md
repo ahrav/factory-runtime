@@ -156,14 +156,21 @@ Ahead of the ignored tests, `./check.sh` builds a second build of the runtime be
 the commit that `FACTORY_RUNTIME_REPLAY_BASE` names, else HEAD's merge base with
 `refs/remotes/origin/main` where that is not HEAD, else `HEAD^1`, the commit the head stands
 on; with a command given it builds the commit that the variable names, and none where it names
-none; with the word `stack`, which runs no test, it builds none. It
+none; with the word `stack`, which runs no test, it builds none. A
+lookup of that ref that fails for another reason than an absent ref ends the command with git's
+line, where git 2.43 or later tells the two apart (`git show-ref --exists`). It
 builds that commit in one
 directory of its cache, `replay` under `FACTORY_RUNTIME_CACHE`,
 under a lock that covers the lay, the build and the copy. The directory holds a target directory
 that the stage sets itself, the stage's own copy of the program, `factory-runtime`, and `id`, the
-record of the build that ended whole there: one line of the commit's id, the machine (`uname -m`)
-and the compiler's version line. Where the record, read as one line from a plain file and
-compared whole, is not the build's, or the copy is
+record of the build that ended whole there: one line of the words `paths compared:`, the commit's
+id, the machine (`uname -m`), the compiler's version line, the compiler's host and the word
+`settings` with a SHA-256 of the caller's settings that the README lists, and a second line of
+the SHA-256 of the copy. A compiler's version that is no one line as printed ends the stage. A
+record written ahead of the
+compare of the laid tree's paths begins with no such words, so that its build is made anew. Where
+the record, a plain file compared byte for byte, is not the build's line with the digest of the
+copy as it stands, or the copy is
 missing, the stage removes the record first, then the copy, the worker's program
 and the package's own artifacts; it lays the commit's tree by `git archive` in the command's
 scratch directory, which the command's teardown removes, so that an archive or an extraction
@@ -182,17 +189,25 @@ shell ends, by any signal, since `setpriv --pdeathsig KILL` starts it; a program
 started runs on to its own end. Behind the build the
 command's shell copies the program from `debug/factory-runtime` under the host's directory of
 the target directory to its own copy, under a
-temporary name and a rename, and writes the record last. The target directory is a build cache
+temporary name and a rename, runs that copy for its version, and writes the record last: the
+command ends unless the copy ends at 0 and prints the commit behind a `+`. For a commit whose
+source reads no `FACTORY_RUNTIME_COMMIT`, one ahead of `ae0d6b0`, the stage asks nothing and
+says in one line that it cannot tell that program from another commit's. The target directory is a build cache
 alone: what a compiler that cargo started, or a caller's build, lays at cargo's output path
 behind the copy reaches no test. A `replay/tree` that an earlier revision of the stage laid is left as
-it stands. Where the record is the build's and the copy stands and can be started, the build is
-kept. Either way the stage copies its copy into the command's scratch directory and hands that
+it stands. Where the record is the build's, with the digest of the copy as it stands, and the
+copy is a plain file with its execute bit, the build is
+kept; a kept copy is started for nothing. Either way the stage copies its copy into the command's scratch directory and hands that
 copy to the tests, or to the command given, in `FACTORY_RUNTIME_REPLAY_PROGRAM`, so no test holds a
 path that a later stage
-for another commit writes again. The stage prints the commit, a line where the two builds' `src`,
+for another commit writes again. The stage prints the commit, a line of the rule that gave it, a line where the two builds' `src`,
 `Cargo.toml` and `Cargo.lock` are equal, and the build's time or that the build is kept.
 Its git calls run with replacement refs off (`GIT_NO_REPLACE_OBJECTS`), so no replacement ref
-lays another tree under the named commit; the attributes of the caller's clone still apply.
+lays another tree under the named commit, and its archive reads no attributes file of the
+caller's configuration or of the system's and converts no line end by a setting of the caller's
+(`core.autocrlf`, `core.eol`); a clone's own attributes file (`info/attributes`) that holds a
+byte or is no plain file ends the stage ahead of its git calls that read attributes, and a path
+that a commit's own `.gitattributes` leaves out of the laid tree ends the command.
 
 Plain `cargo test` holds the stage on stand-ins of `git` and `cargo`
 (`tests/one_command.rs`): in a world that is a repository the tests get a copy, in the scratch
@@ -438,10 +453,10 @@ What the walks do not establish:
 - The tree of the earlier program. The script compares the paths and the bytes of the two trees that
   it lays itself with their commits, behind the plain tests and ahead of the stack's, and so finds a
   clone's own `info/attributes` that leaves a path out or rewrites a file; the stage then forgets
-  the earlier program, which was laid under the same file. The stage's own lay also follows the
-  caller's and the system's attributes files, `core.autocrlf`, `core.eol` and `TAR_OPTIONS`, which
-  the script sets aside, so what one of these changes in the earlier program is not found. Nor is it
-  for a program that a run ahead of this check built and kept.
+  the earlier program, which was laid under the same file. The stage's own lay sets aside what the
+  script sets aside, the caller's and the system's attributes files, `core.autocrlf`, `core.eol` and
+  `TAR_OPTIONS`, and compares its tree's paths with the commit's and no bytes, so what a commit's
+  own `.gitattributes` rewrites in a file is found in the script's two trees alone.
 
 ### The wait between two attempts
 
@@ -491,8 +506,9 @@ schedule reaches no spent install and no refused answer.
 - A cancel request, and a timer other than the two deadlines' and those of a next install and a
   next read: neither schedule holds one, so a change of what a task gives behind either passes
   both cases. A cancel request is a row of the record (issue 185). Neither holds a laying open at
-  its crossing, so a change of a laying's input passes both cases as well, and is a row of the
-  record (issue 156).
+  its crossing, so a change of a laying's input passes both cases as well (issue 156), and so does
+  the cancel of a laying that the record stopped naming while it was open (issue 260); each is a
+  row of the record.
 - A command's attributes beyond its kind and its name, and a change that the schedule does not
   reach.
 - One host, one engine and one database.
@@ -548,7 +564,8 @@ number:
 
 1. `first`'s worker starts on the case's applier, and `first`'s `request` starts the update,
    with the owner `ada` and the successor `lin`.
-2. `first`'s `answer` in the owner's name under version 1 ends at status 0.
+2. Once the history shows the task that took the end of the owner's laying, `first`'s `answer` in
+   the owner's name under version 1 ends at status 0.
 3. The applier changes the target and kills the worker: the worker ends with no status 0, the
    request's line stands once in the target, and the history holds one application with no end.
 4. The update's sticky task queue is reset, and `second`'s `transfer` to the successor,
