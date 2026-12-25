@@ -7,6 +7,7 @@ use crate::channel::{turn, Channel, Release, When};
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::trial::{Trial, Verdict};
+use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -275,18 +276,40 @@ pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
     }
 }
 
-// The publisher's own copy, beside its key. A writer of the channel can put an older head back, and the next
-// one is never signed on top of that.
-fn copy_at(channel: &Channel, key: &Path) -> PathBuf {
+// If a channel writer restores an older head, the publisher uses its saved head as the signing baseline.
+// Several channels can share the second name, so a head under it counts where its source is this channel.
+fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
     let name = key.file_name().unwrap_or_default().to_string_lossy();
-    let source: String = channel.source.chars().map(plain).collect();
-    key.with_file_name(format!("{name}.head{source}"))
+    let shared: String = channel.source.chars().map(plain).collect();
+    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
+    Ok(
+        [format!("{name}.head.{sum}"), format!("{name}.head{shared}")]
+            .map(|name| key.with_file_name(name)),
+    )
+}
+
+/// The last head that the publisher signed for CHANNEL.
+fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
+    let [own, shared] = copies_at(channel, key)?;
+    let head: Option<Head> = files::optional(&own)?;
+    if let Some(head) = head.as_ref().filter(|head| head.source != channel.source) {
+        return Err(format!("{}: it is of {}", own.display(), head.source));
+    }
+    let shared = match files::optional::<Head>(&shared) {
+        Err(why) if head.is_none() => return Err(why),
+        shared => shared.ok().flatten(),
+    };
+    let shared = shared.filter(|head| head.source == channel.source);
+    Ok(head
+        .into_iter()
+        .chain(shared)
+        .max_by_key(|head| head.serial))
 }
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
-    let own: Option<Head> = files::optional(&copy_at(channel, key))?;
+    let own = saved(channel, key)?;
     let shown = read(channel, scratch);
     let when = When::over(&shown);
     let shown = match shown {
@@ -307,7 +330,7 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     head.source.clone_from(&channel.source);
     let file = scratch.join("head.new");
     channel.seal(key, head, &file).at("head")?;
-    files::save(&copy_at(channel, key), head)?;
+    files::save(&copies_at(channel, key)?[0], head)?;
     if !channel.put(&file, HEAD, over)? {
         return Err("another call changed the channel's head meanwhile. Run this one again".into());
     }

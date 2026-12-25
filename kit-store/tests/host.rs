@@ -5575,3 +5575,50 @@ fn the_same_tree_again_names_its_kit_in_a_head_that_lacks_it() {
     let head = body(&fleet.host.dir.join("channel/head.json"));
     assert_eq!(head["serial"], 2);
 }
+
+/// Two channels whose places differ in a slash and a dash, with one key.
+#[test]
+fn the_publisher_keeps_the_heads_of_two_like_named_channels_apart() {
+    let host = Host::bare();
+    let channel = |at: &str, name: &str| {
+        fs::create_dir_all(host.dir.join(at)).unwrap();
+        let file = host.dir.join(format!("{name}.json"));
+        fs::copy(host.dir.join("channel.json"), &file).unwrap();
+        change(&file, |channel| channel["source"] = host.path(at).into());
+        host.path(&format!("{name}.json"))
+    };
+    let (one, two) = (channel("b/kit-a", "one"), channel("b/kit/a", "two"));
+    let key = host.path("key");
+    let call = |word: &str, place: &str, more: &[&str]| {
+        host.ok(&[&[word, place, &key][..], more].concat());
+    };
+    let serial = |at: &str| body(&host.dir.join(at).join("head.json"))["serial"].clone();
+    for _ in 0..3 {
+        call("sign", &one, &[]);
+    }
+    call("sign", &two, &[]);
+    assert_eq!((serial("b/kit-a"), serial("b/kit/a")), (3.into(), 1.into()));
+    call("freeze", &one, &["a doubt"]);
+    call("advance", &two, &[]);
+    assert_eq!((serial("b/kit-a"), serial("b/kit/a")), (4.into(), 1.into()));
+    // The copy that an earlier build of the publisher left, under the name that both share.
+    let copies = || {
+        let all = fs::read_dir(&host.dir).unwrap();
+        let all = all.map(|e| e.unwrap().path());
+        all.filter(|p| p.to_string_lossy().contains("/key.head"))
+    };
+    let of_one = |path: &PathBuf| fs::read_to_string(path).unwrap().contains("/b/kit-a");
+    let copy = fs::read(copies().find(of_one).unwrap()).unwrap();
+    copies().for_each(|path| fs::remove_file(path).unwrap());
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let earlier: String = host.path("b/kit-a").chars().map(plain).collect();
+    fs::write(host.dir.join(format!("key.head{earlier}")), copy).unwrap();
+    fs::remove_file(host.dir.join("b/kit-a/head.json")).unwrap();
+    // It holds the serial and the freeze of the one, and says nothing to the other.
+    call("advance", &one, &[]);
+    assert_eq!(serial("b/kit-a"), 5);
+    assert!(body(&host.dir.join("b/kit-a/head.json"))["frozen"].is_object());
+    call("sign", &two, &[]);
+    assert_eq!(serial("b/kit/a"), 2);
+    assert!(body(&host.dir.join("b/kit/a/head.json"))["frozen"].is_null());
+}
