@@ -19,6 +19,8 @@ use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
+use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause;
+use temporalio_common::protos::temporal::api::history::v1::WorkflowTaskFailedEventAttributes;
 use EventType::{
     ActivityTaskCompleted, ActivityTaskFailed, ActivityTaskScheduled, TimerFired,
     WorkflowExecutionSignaled, WorkflowTaskCompleted, WorkflowTaskScheduled, WorkflowTaskStarted,
@@ -196,16 +198,42 @@ impl Course {
     }
 }
 
-/// The first failed workflow task of a history, with its cause and the engine's message.
+/// The first failed workflow task of a history, with its cause and the engine's message. A task during which
+/// another event came in is none: where its commands would end the run, the server refuses them and hands the
+/// next task out with that event.
 fn failed(events: &[HistoryEvent]) -> Option<String> {
+    let overtaken = WorkflowTaskFailedCause::UnhandledCommand;
     events.iter().find_map(|event| match &event.attributes {
-        Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => {
+        Some(Attributes::WorkflowTaskFailedEventAttributes(failed))
+            if failed.cause() != overtaken =>
+        {
             let (at, cause) = (event.event_id, failed.cause().as_str_name());
             let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
             Some(format!("the task of event {at} failed, {cause}: {message}"))
         }
         _ => None,
     })
+}
+
+/// An activity can end while the engine works on the task that ends the run. Rejects a reading that calls that
+/// refusal a defect, and one that passes the engine's own failure behind it.
+#[test]
+fn a_task_that_an_event_overtook_is_no_failed_one() {
+    let of = |event_id, cause: WorkflowTaskFailedCause| HistoryEvent {
+        event_id,
+        attributes: Some(Attributes::WorkflowTaskFailedEventAttributes(
+            WorkflowTaskFailedEventAttributes {
+                cause: cause.into(),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    };
+    let overtaken = of(70, WorkflowTaskFailedCause::UnhandledCommand);
+    assert_eq!(failed(std::slice::from_ref(&overtaken)), None);
+    let defect = of(74, WorkflowTaskFailedCause::NonDeterministicError);
+    let said = failed(&[overtaken, defect]).expect("the engine's failure");
+    assert!(said.starts_with("the task of event 74 failed"), "{said}");
 }
 
 /// Holds that the case brought its two tasks about: the last task of the first `ahead` events
