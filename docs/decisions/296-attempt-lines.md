@@ -7,7 +7,8 @@ failed has one of three heads:
   below;
 - `<what> at attempt <n> was refused at the target`, for an install or an
   application whose command ended at status 3 with evidence, also where the
-  record holds it `unknown` since a later version's install had fenced it;
+  record holds it `unknown` since the duty moved while it was open, and the
+  later version's install then had the target refuse it;
 - `verify at attempt <n> found the change absent`, for a read that did not
   pass and whose evidence states so.
 
@@ -24,7 +25,11 @@ decimal place, and the path at which the system refused a making of the
 attempt's directory or files, the first one where several directories could
 not be made. A path stands ahead of the system's words and the error keeps its
 kind, which decides whether the making is made again. The tail `; the attempt
-left no directory` is the line's own.
+left no directory` is the line's own. Of a program's name the message holds
+the first 1,024 bytes, the bound that the record sets a failure's reason, and
+the attempt's log holds it whole: the worker is given that word with no bound
+of its own, each failed attempt adds its message to the history, and the count
+of a duty's moves leaves 2,048 bytes for each action beside the request.
 
 Three of these texts are built in one function each, which the commands of the
 binary can call: `refused_at_target` of `factory_runtime::workflow`, and
@@ -32,7 +37,12 @@ binary can call: `refused_at_target` of `factory_runtime::workflow`, and
 
 This changes "The worker says why an attempt failed, and which build it is"
 (`156-worker-lines.md`), whose line has the first head alone. The rest of that
-entry holds, and it stays as written.
+entry holds, and it stays as written. It also changes one sentence of the
+entry of 2026-12-21, "A command receives no connection setting, and its output
+stays out of the engine's history": the message of a stage's failure, which
+held the command's end and the path of its `output.log`, gains the path of
+evidence that reads. It still holds no line of the output, and that entry
+stays as written too.
 
 **Reason:** a read that finds the change absent is the usual end behind a
 delayed reply, and a refusal the usual end of a former holder's late action.

@@ -115,22 +115,28 @@ async fn a_former_holders_late_action_is_refused_at_the_target() {
         "the late action changed the target"
     );
     // The worker's lines, by hand (issue #296): of the read, and of the late attempt, which the
-    // install had fenced ahead of its end. Rejects a finding or a refusal told as a failure.
+    // install had fenced ahead of its end. The two attempts report by themselves, so either line can
+    // stand first. Rejects a finding or a refusal told as a failure.
     let runs = case.path(&format!("runs/{id}"));
     let stood = |attempt: &str| {
         let at = runs.join(attempt);
         let at = at.display();
         format!("its output stands in {at}/output.log and its evidence in {at}/evidence.md")
     };
-    let lines = format!(
+    let found = format!(
         "factory-runtime: request {id}: verify at attempt 1 found the change absent: the process \
-         ended with exit status: 1; {}\n\
-         factory-runtime: request {id}: apply at attempt 1 was refused at the target: the process \
+         ended with exit status: 1; {}\n",
+        stood("verify/attempt-1")
+    );
+    let refused = format!(
+        "factory-runtime: request {id}: apply at attempt 1 was refused at the target: the process \
          ended with exit status: 3; {}\n",
-        stood("verify/attempt-1"),
         stood("apply/attempt-1")
     );
-    assert_eq!(case.worker_log(3, until).await, serves(&case) + &lines);
+    let said = case.worker_log(3, until).await;
+    let either = [[&found, &refused], [&refused, &found]];
+    let either = either.map(|[first, second]| format!("{}{first}{second}", serves(&case)));
+    assert!(either.contains(&said), "{said}");
 
     case.answer_as(id, "kai", 2, until).await;
     let status = request.wait(until).await;

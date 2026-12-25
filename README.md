@@ -1526,10 +1526,11 @@ the new version fences and what a result says.
    The line's number is not the `number` of the action in `record`, which counts installs,
    applications and reads in one row. An action's `evidence` there, where it has one, is a file in
    its attempt's directory; where it has none, the line's number names the directory.
-   A version's install that did not pass fails the update at the stage then open, `assignment` ahead
-   of any application, at the request's deadline, unless a further version comes first; a duty that
-   `resume` started ends with no result where no install of its version returned ("The resume
-   of a checkpoint").
+   A version's install that the target refused fails the update at once. One that failed otherwise is
+   tried again, up to 3 attempts, and where none passes the update fails at the request's deadline.
+   Both hold unless a further version comes first, and the update fails at the stage then open,
+   `assignment` ahead of any application. A duty that `resume` started ends with no result where no
+   install of its version returned ("The resume of a checkpoint").
    `record` shows each action's outcome and the reason of each refused answer that
    it lists, the last 3 of each group ("The record"). Part 6
    of the contract names the attempts that write no line and the lines that are lost: read `record`

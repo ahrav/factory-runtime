@@ -2226,6 +2226,28 @@ fn a_run_that_cannot_start_keeps_its_reason_in_its_log() {
     ));
 }
 
+/// The error of a program whose name no file system takes, 60,001 bytes here, holds the name's
+/// first 1,024 bytes at most, whole characters alone: the `/` and 511 of its two-byte letters,
+/// 1,023 bytes, by hand. The attempt's log holds the name whole. Rejects a message that carries the
+/// whole word, which each failed attempt adds to the update's history (issue 296's review, the two
+/// findings at high), and a cut inside a character.
+#[test]
+fn a_program_with_a_name_past_the_bound_is_named_by_its_first_bytes() {
+    let dir = TempDir::new();
+    let program = format!("/{}", "é".repeat(30_000));
+    let ended = run(&[&program], "# Nothing\n", dir.path());
+    let told = format!(
+        "the program /{} cannot start: File name too long (os error 36); its output stands in \
+         {}/attempt-1/output.log",
+        "é".repeat(511),
+        dir.path().display()
+    );
+    assert_eq!(ended.expect_err("no such program").to_string(), told);
+    let log = fs::read_to_string(dir.path().join("attempt-1/output.log")).unwrap();
+    let line = format!("the runner did not start {program}: File name too long (os error 36)\n");
+    assert!(log.ends_with(&line), "{} bytes of log", log.len());
+}
+
 /// The bytes of an entry that a party other than the runner lays in an attempt's directory.
 const LAID: &str = "laid by another party\n";
 

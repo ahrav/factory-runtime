@@ -533,7 +533,7 @@ struct Instruction {
 pub const REASON_BYTES: usize = 1024;
 
 /// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
-fn cut(reason: &str) -> String {
+pub(super) fn cut(reason: &str) -> String {
     let mut end = reason.len().min(REASON_BYTES);
     while !reason.is_char_boundary(end) {
         end -= 1;

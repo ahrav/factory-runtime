@@ -21,6 +21,7 @@ use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOpt
 
 use super::durable::{deepest_standing, sync, sync_upward, Durable, Walked};
 use super::format::{named, shown};
+use super::record::cut;
 use super::usable;
 use crate::lines::working_directory;
 
@@ -177,9 +178,11 @@ impl fmt::Display for RunError {
 impl std::error::Error for RunError {}
 
 /// The clause that says a start of `program` failed with `error`, `log` being its attempt's
-/// output log.
+/// output log. It holds the first [`REASON_BYTES`](super::record::REASON_BYTES) of the program's name
+/// at most, as the record holds a reason: the caller's word has no bound, and the engine's history
+/// keeps the clause of each attempt. The log holds the name whole.
 pub fn unstartable(program: &OsStr, log: &Path, error: &io::Error) -> String {
-    let (program, log) = (Path::new(program).display(), log.display());
+    let (program, log) = (cut(&program.to_string_lossy()), log.display());
     format!("the program {program} cannot start: {error}; its output stands in {log}")
 }
 
