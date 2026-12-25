@@ -326,7 +326,9 @@ const STOPPED: Duration = Duration::from_secs(120);
 /// The call is held for a second longer than [`STOPPED`], so that no line inside that bound stands
 /// behind the call's end, and no longer, since the case lasts as long: `strace` keeps the held
 /// thread, and with it the worker's status, until it lets the call go. By that the case tells that
-/// a call was held, and it does not show when a worker's process ends whose look still stands.
+/// a call was held. It does not show when a worker's process ends whose look still stands, which
+/// runs over a suspended block device and over a FUSE server that had read the look-up showed held
+/// behind the last line until the mount answered (issue 400).
 /// Rejects a worker that waits for the look ahead of its first poll or its last line, and a
 /// pattern that holds no call.
 #[tokio::test]

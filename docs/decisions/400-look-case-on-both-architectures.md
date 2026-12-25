@@ -17,11 +17,22 @@ architectures and failed there at the laying against a build that makes the look
 its start with no bound; the third point was run on aarch64 alone.
 
 Whether a look whose call no signal ends can keep the worker's process from ending behind its last
-line is not shown. No worker was run over a mount that does not answer, and this case cannot show
-it: `strace` keeps the held thread, and with it the process, until it lets the call go. What
-`297-worker-lines.md` and part 6 of the contract say of the look, that it holds nothing back, is
-shown for the worker's lines, its polls and its stop, and is not shown for the end of its process.
-Part 9 now names that end among what has no test.
+line is shown by runs of a worker over a mount that did not answer, stopped by SIGTERM while the
+look stood, on Linux 6.12 on aarch64, three runs of each course:
+
+- a file system on a suspended block device: the process was held. Its parent's wait returned when
+  the device was resumed;
+- FUSE, with a server that had read the look-up and held it: the process was held. The wait returned
+  when the server answered;
+- FUSE, with a server that read no request behind its first answer: the process was not held. The
+  wait returned milliseconds behind the last line.
+
+In each run the worker wrote its last line at once and its status was 0. An NFS mount, another
+kernel, another architecture and a host under load are not shown. So what `297-worker-lines.md` and
+part 6 of the contract say of the look, that it holds nothing back, holds for the worker's lines,
+its polls and its stop, and not for the end of its process. The repair follows in a change of its
+own, which brings part 6 to it. The case cannot show that end: `strace` keeps the held thread, and
+with it the process, until it lets the call go. Part 9 now names it among what has no test.
 
 This stands on `main` behind the tag v0.2.1 and in no release.
 
@@ -31,7 +42,6 @@ at a stop stands for up to a minute, and the case failed so on a loaded host. A 
 would let a line pass that the worker wrote behind the call's end, so the call is held past the
 bound, by one second, since each second of the hold is one of the case.
 
-**What would change it:** a run of a worker over a mount that does not answer, stopped while the
-look stands: where the process is held, the look's call leaves the worker's threads, and where it
-ends, the contract says for which mounts that was shown; a look that asks by another call; or a
-server that ends every poll of a stopped worker, under which a shorter bound and hold would do.
+**What would change it:** the repair of the end of the process, behind which a case under `strace`
+may show that end; a look that asks by another call; or a server that ends every poll of a stopped
+worker, under which a shorter bound and hold would do.
