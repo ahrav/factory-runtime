@@ -1960,12 +1960,14 @@ the new version fences and what a result says.
         while read -r at name; do echo "answer of $name taken: $(( $(ms "$at") - due ))"; done
       ```
 
-      How long an answer's task waited for a worker stands in that history as well. In a run
-      whose worker was stopped across the due moment, the event right behind the answer's was
-      an `EVENT_TYPE_WORKFLOW_TASK_SCHEDULED`, ahead of the due moment as the answer was, and the
-      `EVENT_TYPE_WORKFLOW_TASK_STARTED` that names it, by its `scheduledEventId`, came behind
-      the due moment, once the next worker had started: the time between those two is how long
-      the answer's task waited for a worker.
+      How long an answer waited for a worker stands in that history as well. The task that
+      reads an answer is the one whose `EVENT_TYPE_WORKFLOW_TASK_STARTED` stands first behind
+      the answer's event, and by its `scheduledEventId` that event names the task's
+      `EVENT_TYPE_WORKFLOW_TASK_SCHEDULED`: right behind the answer's event in one run, and
+      ahead of it in another, where a task already waited for a worker. In both the worker was
+      stopped across the due moment, and the task was scheduled ahead of that moment and
+      started behind it, once the next worker ran: from the later of the answer and the
+      schedule to that start is how long the answer waited for a worker.
     - **What the runtime does not give.** No command lists the updates that have ended: `updates`
       lists the open ones alone, so which ended updates passed is read from the lines of their
       requests, or by a `record` of each id inside the namespace's retention. The engine lists

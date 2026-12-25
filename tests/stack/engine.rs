@@ -666,8 +666,10 @@ async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_
 /// answer in milliseconds behind the due moment, each as the case reads it by item 10's words on
 /// its own, and the successor's answer behind them: the handoff as late as the worker was away,
 /// and the owner's answer below 0, ahead of the due moment. The history holds how long that
-/// answer's task waited for a worker, as the README says of this course: scheduled right behind
-/// the answer, ahead of the due moment, and started behind it, once the worker ran again.
+/// answer waited for a worker, as the README reads it: the task whose start stands first behind
+/// the answer was scheduled ahead of the due moment, behind the answer or, where the worker
+/// stopped ahead of the task behind the laying's end, ahead of it, and started behind the due
+/// moment, once the worker ran again.
 /// Rejects lines that count from another member, as the request's `deadline_seconds`, or that
 /// print the answer's `at` of the record, the time of the task that read it.
 #[tokio::test]
@@ -697,13 +699,14 @@ async fn the_lines_of_item_10_print_the_handoff_and_each_answer_against_the_due_
     let [scheduled, started, names] = WAITED;
     let of = |event: &Value| event[TOOK[2]][TOOK[5]][0]["name"] == "ada";
     let answer = events.iter().position(of).expect("the owner's answer");
-    let task = &events[answer + 1];
+    let start = events[answer..]
+        .iter()
+        .find(|event| event[TOOK[0]] == started);
+    let start = start.expect("the start of the task that reads the answer");
+    let named = &start["workflowTaskStartedEventAttributes"][names];
+    let task = events.iter().find(|event| event["eventId"] == *named);
+    let task = task.expect("the event that the start names");
     assert_eq!(task[TOOK[0]], scheduled, "{task}");
-    let start = |event: &&Value| {
-        let named = &event["workflowTaskStartedEventAttributes"][names];
-        event[TOOK[0]] == started && *named == task["eventId"]
-    };
-    let start = events.iter().find(start).expect("the task's start");
     let [at, ran] = [task, start].map(|event| millis(&event[TOOK[6]]));
     let back = due + AWAY.as_millis();
     assert!(at < due && back <= ran, "{at} {due} {ran}");
