@@ -1081,6 +1081,11 @@ impl Whole {
 
     /// Ships a release that states that it holds the revisions HOLDS.
     fn ship_on(&self, files: &[(&str, &str)], holds: &[&str]) {
+        self.ship_tree(&self.made(files), holds);
+    }
+
+    /// The tree of a release with these files.
+    fn made(&self, files: &[(&str, &str)]) -> PathBuf {
         let tree = self
             .host
             .dir
@@ -1094,7 +1099,7 @@ impl Whole {
                 fs::write(tree.join(path), body).unwrap();
             }
         }
-        self.ship_tree(&tree, holds);
+        tree
     }
 
     fn ship_tree(&self, tree: &Path, holds: &[&str]) {
@@ -6060,6 +6065,79 @@ fn a_change_made_while_a_newer_release_is_refused_stays_through_the_next_one() {
     let said = whole.host.pass();
     let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
     assert_eq!(all, ["read three\n", "3", "mine"], "{said}");
+}
+
+/// The campaign revises the tree in use twice while `ready` keeps the files of that tree back, and the first of the two
+/// fails its checks. BEHIND runs between them. `ready` then lets the last one in.
+fn revise_twice(whole: &Whole, last: &[(&str, &str)], behind: impl Fn()) {
+    let revise = |files: &[(&str, &str)]| {
+        let tree = whole.made(files);
+        whole
+            .host
+            .top(&["revise", "whole", "camp", tree.to_str().unwrap()], 0)
+    };
+    let ready = whole.host.dir.join("store/checks/whole/camp/ready");
+    let tick = ("ops/tick", TICK);
+    revise(&[("LEAD.md", ""), tick]);
+    assert!(whole.host.pass().contains("failed once"));
+    behind();
+    revise(last);
+    script(&ready, "exit 0");
+    whole.host.pass();
+    for (path, body) in last.iter().filter(|file| file.0 != "ops/tick") {
+        assert_eq!(whole.read(path), *body, "{path}");
+    }
+}
+
+/// Rejects a note on a revision that takes the changes of a revision in use for the publisher's.
+#[test]
+fn a_revision_of_one_that_is_not_laid_keeps_the_changes_of_both() {
+    // The second host comes from a build that lost the note of the revision in use.
+    for lost in [false, true] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+        whole.host.pass();
+        whole.test("ready", "exit 1");
+        let first = whole.made(&[lead, tick, ("a", "mine"), ("b", "1")]);
+        whole
+            .host
+            .top(&["revise", "whole", "camp", first.to_str().unwrap()], 0);
+        assert_eq!(whole.read("a"), "1");
+        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        revise_twice(&whole, &[lead, tick, ("a", "mine"), ("b", "mine")], || {
+            if lost {
+                change(&record, |held| held["used"] = Value::Null);
+            }
+        });
+        whole.ship(&[lead, tick, ("a", "2"), ("b", "1")]);
+        let said = whole.host.pass();
+        assert!(said.contains("and both changed a\n"), "{said}");
+        assert_eq!([whole.read("a"), whole.read("b")], ["mine", "mine"]);
+    }
+}
+
+/// Rejects a record that takes what a joined release brought for the campaign's own.
+#[test]
+fn a_revision_of_a_joined_release_that_is_not_laid_takes_the_next_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.test("ready", "exit 1");
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2"), ("c", "1")]);
+    whole.host.pass();
+    revise_twice(
+        &whole,
+        &[lead, tick, ("a", "mine"), ("b", "2"), ("c", "mine")],
+        || (),
+    );
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "3"), ("c", "1")]);
+    let said = whole.host.pass();
+    let all = ["a", "b", "c"].map(|path| whole.read(path));
+    assert_eq!(all, ["mine", "3", "mine"], "{said}");
 }
 
 /// Such a record does not say which files were closed ahead of the kit, so none is here under any umask.

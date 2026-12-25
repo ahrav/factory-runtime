@@ -14,6 +14,7 @@ use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use factory_runtime::checkpoint::sha256;
+use factory_runtime::deployment::PinnedRelease;
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
@@ -116,6 +117,9 @@ pub struct Record {
     /// The tree that a stop brings back next, by its digest, with what is the campaign's own in it.
     #[serde(default)]
     next: Option<(String, BTreeMap<String, Option<Entry>>)>,
+    /// The same of the tree in use, where its files are not laid yet and `next` tells of a later tree.
+    #[serde(default)]
+    used: Option<(String, BTreeMap<String, Option<Entry>>)>,
 }
 
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
@@ -736,6 +740,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     undo(dir, &places)?;
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
+    let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
     if held.digest == digest {
         // A release that joins to the very tree that stands still changes what the campaign's own is.
         if held.generation != generation || held.refusal.is_some() || noted.is_some() {
@@ -957,6 +962,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         refusal: None,
         own,
         next: None,
+        used: None,
     };
     files::save(&places.record, &record)?;
     finish(dir, &places, &journal)?;
@@ -964,12 +970,26 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
 }
 
 /// Notes what of TREE, a joined tree or one that a stop brings back, is the campaign's own beside RELEASE. Its
-/// lay takes that over, so a later release is held to what this one brought.
-pub fn note(top: &Top, join: &Join, release: &Tree, tree: &Path, digest: &str) -> Res<()> {
+/// lay takes that over, so a later release is held to what this one brought. The note of the tree IN_USE stays.
+pub fn note(
+    top: &Top,
+    join: &Join,
+    in_use: Option<&str>,
+    release: &Tree,
+    tree: &Path,
+    digest: &str,
+) -> Res<()> {
     let places = places(top, join);
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(());
     };
+    let last = held.next.take();
+    if last
+        .as_ref()
+        .is_some_and(|(next, _)| Some(next.as_str()) == in_use)
+    {
+        held.used = last;
+    }
     held.next = Some((digest.to_owned(), beside(release, &whole(tree)?)));
     files::save(&places.record, &held)
 }
@@ -996,14 +1016,33 @@ fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
 
 /// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
 /// not say what it was made of: a newer release can have been refused in between.
-pub fn revised(top: &Top, join: &Join, base: (&str, &Path), tree: &Path, digest: &str) -> Res<()> {
+pub fn revised(top: &Top, join: &Join, base: &PinnedRelease, tree: &Path, digest: &str) -> Res<()> {
     let held = record(top, join)?.unwrap_or_default();
-    let own = match held.next.filter(|(next, _)| next == base.0) {
-        Some((_, own)) => own,
-        None if held.digest == base.0 => held.own,
-        None => BTreeMap::new(),
+    let of_base = |note: &(String, _)| note.0 == base.digest;
+    let mut from = whole(&base.tree)?;
+    let own = if let Some((_, own)) = held.next.filter(of_base) {
+        own
+    } else if held.digest == base.digest {
+        held.own
+    } else if let Some((_, own)) = held.used.filter(of_base) {
+        own
+    } else if base.generation.is_multiple_of(STEP) {
+        BTreeMap::new()
+    } else {
+        // An earlier build lost the note of this revision. All that it has beside the files that are laid counts as the
+        // campaign's own, so a later release that changes one of them waits.
+        from = held.files;
+        from.extend(held.kit.map_or_else(|| kit(&base.tree), Ok)?);
+        held.own
     };
-    note(top, join, &origin(whole(base.1)?, own), tree, digest)
+    note(
+        top,
+        join,
+        Some(&base.digest),
+        &origin(from, own),
+        tree,
+        digest,
+    )
 }
 
 /// Completes the record of a revision TREE that an earlier build laid, by the RELEASE that its number names. Where the

@@ -469,7 +469,15 @@ fn take(
     }
     note_base(top, &key_of(join), description.generation, release)?;
     if joined || stopped.is_some() || description.generation % STEP != 0 {
-        lay::note(top, join, &brought, &tree, &description.digest)?;
+        let used = in_use(top, join)?.map(|(_, digest)| digest);
+        lay::note(
+            top,
+            join,
+            used.as_deref(),
+            &brought,
+            &tree,
+            &description.digest,
+        )?;
     }
     if stopped.is_some() {
         // A store takes no release with fewer checks. The verifier passes one that has no test here now.
@@ -645,13 +653,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         ready_at: rfc3339(SystemTime::now()),
         checks,
     };
-    lay::revised(
-        top,
-        join,
-        (&base.digest, &base.tree),
-        tree,
-        &description.digest,
-    )?;
+    lay::revised(top, join, &base, tree, &description.digest)?;
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
     Ok(format!("{} takes its checks now", named(generation)))
