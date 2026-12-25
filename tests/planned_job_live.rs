@@ -50,6 +50,9 @@ const HOLD: &str = "#!/bin/sh\nshift 2\nexec \"$@\"\n";
 const ENDED: &str =
     "#!/bin/sh\nfor log; do :; done\ngrep -v '^$' \"$log\" | tail -n 1 | sed 's/:.*//'\n";
 
+/// Names the shell that the scripts run under; without it the host's own `sh`.
+const SHELL: &str = "LIVE_SHELL";
+
 struct Job {
     _dir: TempDir,
     top: PathBuf,
@@ -69,6 +72,9 @@ impl Job {
             job.write(name, text);
             fs::set_permissions(job.top.join(name), fs::Permissions::from_mode(0o755))
                 .expect("its mode");
+        }
+        if let Some(shell) = std::env::var_os(SHELL) {
+            std::os::unix::fs::symlink(shell, job.top.join("sh")).expect("the shell of this run");
         }
         for name in ["sessions", "holds", "meter"] {
             fs::create_dir(job.top.join(name)).expect("a directory of the job");
@@ -124,6 +130,13 @@ impl Job {
         self.write("settings", &(self.read("settings") + lines));
     }
 
+    /// Puts a program ahead of the host's own of that name.
+    fn program(&self, name: &str, text: &str) {
+        self.write(name, text);
+        fs::set_permissions(self.top.join(name), fs::Permissions::from_mode(0o755))
+            .expect("its mode");
+    }
+
     fn spent(&self) -> (bool, String) {
         let done = self.run("spent.sh", &[]);
         (
@@ -144,6 +157,30 @@ impl Job {
         let dirs: Vec<PathBuf> = dirs.map(|entry| entry.expect("a session").path()).collect();
         assert_eq!(dirs.len(), 1, "{dirs:?}");
         read_json(&dirs[0].join("end.json"))
+    }
+}
+
+/// The host's program of that name, by its PATH.
+fn host(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let mut places = std::env::split_paths(&path).map(|dir| dir.join(name));
+    places.find(|place| place.is_file())
+}
+
+/// The host's `sh` is dash on one system and bash on another, and each has words that the other refuses or
+/// reads its own way. Every other case of this file runs once more under each of the two that the host has.
+#[test]
+fn every_case_holds_under_dash_and_under_bash() {
+    let shells: Vec<PathBuf> = ["dash", "bash"].into_iter().filter_map(host).collect();
+    assert!(!shells.is_empty(), "the host has neither shell");
+    for shell in shells {
+        let done = Command::new(std::env::current_exe().expect("this program"))
+            .args(["--skip", "every_case_holds_under_dash_and_under_bash"])
+            .env(SHELL, &shell)
+            .output()
+            .expect("the cases start");
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success(), "{}:\n{said}", shell.display());
     }
 }
 
@@ -182,6 +219,38 @@ fn the_meter_fails_on_a_reply_without_a_price_and_on_a_record_that_is_gone() {
     job.session("b", &reply("1.0"));
     assert_eq!(job.spent(), (true, "4.5000".to_string()));
     fs::remove_dir_all(gone).expect("remove the record");
+    assert!(!job.spent().0);
+}
+
+/// Two calls of the meter overlap: another reply comes and a second call keeps its higher sum, while the first is at the
+/// records. Rejects a meter that then calls a record gone, one that forgets the higher sum behind a slower
+/// call's lower one, and one that passes the records that it could read.
+#[test]
+fn two_calls_of_the_meter_at_once_are_no_lost_record() {
+    let job = Job::new();
+    job.session("a", &reply("1"));
+    let find = host("find").expect("a find");
+    let (at, find) = (job.top.display(), find.display());
+    job.program(
+        "find",
+        &format!(
+            "#!/bin/sh\n{find} \"$@\"\nmkdir -p {at}/sessions/b\ncp {at}/sessions/a/r.jsonl {at}/sessions/b/\n\
+             echo '2026-12-25T00:00:00Z 2' >>{at}/meter/log\n"
+        ),
+    );
+    assert_eq!(job.spent(), (true, "3.0000".to_string()));
+    fs::remove_file(job.top.join("find")).expect("the made find");
+    assert_eq!(job.spent(), (true, "4.0000".to_string()));
+
+    job.write(
+        "meter/log",
+        "2026-12-25T00:00:00Z 2\n2026-12-25T00:00:00Z 1\n",
+    );
+    fs::remove_dir_all(job.top.join("sessions/b")).expect("a session of the job");
+    assert!(!job.spent().0);
+
+    job.write("meter/log", "");
+    job.program("find", &format!("#!/bin/sh\n{find} \"$@\"\nexit 1\n"));
     assert!(!job.spent().0);
 }
 
@@ -298,6 +367,7 @@ fn no_job_is_laid_with_a_file_to_write() {
         let done = Command::new("sh")
             .arg(tree().join("examples/planned-job/live/lay.sh"))
             .args([job.top.join("new-settings"), job.top.join("laid")])
+            .env("PATH", job.path())
             .output()
             .expect("the script starts");
         assert!(!done.status.success());
@@ -586,17 +656,31 @@ fn laid(families: [&str; 3], settings: &str) -> (Job, String) {
         "new-settings",
         &format!(
             "{base}REQUEST={at}/brief.md\nMODELS={at}/brief.md\nLIMIT_FROM=made\nAUDITORS=2\nROUNDS=3\nSEAT_SECONDS=60\nOUTAGE_SECONDS=60\nDRIVE=true\n\
+             OWNER=ada\nSUCCESSOR=ben\nINTERVAL=0\n\
              PANEL='a1 {a} ma high\nb1 {b} mb high\nc1 {c} mc high'\n{settings}"
         ),
     );
     let done = Command::new("sh")
         .arg(tree().join("examples/planned-job/live/lay.sh"))
         .args([job.top.join("new-settings"), job.top.join("laid")])
+        .env("PATH", job.path())
         .output()
         .expect("the script starts");
     let said = String::from_utf8_lossy(&done.stderr).to_string();
     assert_eq!(done.status.success(), said.is_empty(), "{done:?}");
     (job, said)
+}
+
+/// The first two seats vote, and the third is asked at a split alone. Rejects a launcher that counts the arbiter's
+/// family among those that vote.
+#[test]
+fn no_job_is_laid_whose_two_votes_are_of_one_family() {
+    let (job, said) = laid(["fb", "fb", "fc"], "ARBITER_SHARES='made'\n");
+    assert!(
+        said.contains("each of the first 2 seats, which vote, is of the family fb"),
+        "{said}"
+    );
+    assert!(!job.top.join("laid/driver").exists());
 }
 
 /// The arbiter settles a split between two votes, so it is of neither family. A host without a third one says so.
@@ -617,6 +701,80 @@ fn an_arbiter_of_a_voting_family_takes_a_reason() {
     );
     assert_eq!(said, "");
     assert!(job.read("laid/settings").contains("ARBITER_SHARES="));
+}
+
+/// The runtime: at a request it runs the job's driver and asks the job's state, as the applier and the verifier do, and
+/// the second request finds the plan done.
+const RUNTIME: &str = r#"#!/bin/sh
+[ "$1" = request ] || exit 0
+id=$(jq -r .id "$2") job=$(jq -r .target "$2") owner=$(jq -r .owner "$2")
+mkdir -p "$id/assignments/$owner"
+echo '- authority: 1' >"$id/assignments/$owner/$id.md"
+if [ -s "$job/driver.starts" ]; then plan=done; else "$job/driver" && plan=$("$job/state" | jq -r .action); fi
+printf -- '- driver: none\n- plan: %s\n' "$plan" >"$id/evidence.md"
+printf '{"evidence": "%s/evidence.md"}\n' "$id" >"$id/result.json"
+"#;
+
+/// The clock asks until the plan is done, over the two programs that lay.sh wrote. The kill waits for a session with a
+/// reply, records what stood, and ends the driver alone. Rejects a script of the two that a shell of the host does not take.
+#[test]
+fn the_clock_ends_with_the_plan_and_the_kill_ends_the_driver() {
+    let (job, said) = laid(["fb", "fc", "fd"], "");
+    assert_eq!(said, "");
+    job.program("factory-runtime", RUNTIME);
+    let live = tree().join("examples/planned-job/live");
+    let run = |script: &str, words: &[&str]| {
+        Command::new("sh")
+            .arg(live.join(script))
+            .arg(job.top.join("laid"))
+            .args(words)
+            .env("PATH", job.path())
+            .output()
+            .expect("the script starts")
+    };
+    let done = run("keep.sh", &[]);
+    assert!(done.status.success(), "{done:?}");
+    let log = job.read("laid/keep.log");
+    let told: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    assert_eq!(told.len(), 2, "{log}");
+    assert_eq!(told[0].1, "laid-1 driver none plan size");
+    assert_eq!(told[1].1, "laid-2 driver none plan done");
+
+    let mut driver = Command::new("sleep").arg("60").spawn().expect("a driver");
+    let pid = driver.id();
+    let start = common::start_of(rustix::process::Pid::from_child(&driver)).expect("its start");
+    let drive = job.top.join("laid/repo/planning/.drive");
+    let session = job.top.join("laid/sessions/1-worker-1");
+    fs::create_dir_all(&drive).expect("the driver's directory");
+    fs::create_dir_all(&session).expect("a session's directory");
+    job.write("laid/driver.starts", &format!("made 0 {pid} {start}\n"));
+    job.write("laid/repo/planning/events.jsonl", "ok\n");
+    job.write("laid/repo/planning/.drive/session.json", "{}");
+    job.write(
+        "laid/repo/planning/.drive/step-001.md",
+        "# Planning step 1: campaign suite\n",
+    );
+    job.write("laid/sessions/1-worker-1/start.json", "{}");
+    job.write("laid/sessions/1-worker-1/r.jsonl", &reply("1"));
+    let done = run("kill.sh", &["campaign", "worker"]);
+    assert!(done.status.success(), "{done:?}");
+    let ended = driver.wait().expect("its end");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&ended),
+        Some(9)
+    );
+    let kill = read_json(&job.top.join("laid/kills/1.json"));
+    assert_eq!((&kill["pid"], &kill["steps"]), (&pid.into(), &1.into()));
+    assert_eq!(kill["sessions"], serde_json::json!(["1-worker-1"]));
+    // The digest that `printf 'ok\n' | sha256sum` gives.
+    let ok = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22";
+    assert_eq!(
+        (&kill["log_bytes"], &kill["log_sha256"]),
+        (&3.into(), &ok.into())
+    );
 }
 
 /// A job whose repository asks for a review by a skill is laid where that skill stands.
@@ -764,12 +922,20 @@ fn what_an_agent_wrote_runs_in_the_box() {
 }
 
 /// A row whose check is a procedure in words comes back open: no verdict, no evidence, its name in the note. A
-/// check that ran and failed still fails the piece. Rejects a return that reads status 127 of the shell as a failed test, and
-/// one that drops such a row without a word.
+/// check that ran fails the piece at each status above 0, also at the two of a shell that starts no program: a check can
+/// end at them by a program that it misses. Rejects a return that runs the procedure, one that drops its row without a
+/// word, and one that takes 126 or 127 of a check as no verdict.
 #[test]
 fn a_check_that_is_a_procedure_comes_back_open() {
     let words = "On the closing tree run check.sh, which passes; touch ran";
-    for (last, passed) in [("true", true), ("false", false)] {
+    for (last, exit) in [
+        ("true", 0),
+        ("false", 1),
+        ("sh -c 'exit 127'", 127),
+        ("exit 126", 126),
+        ("./absent.sh", 127),
+    ] {
+        let passed = exit == 0;
         let job = Job::with_ticket();
         job.rows(&[("a", "test -d ."), ("b", words), ("c", last)]);
         job.built();
@@ -789,12 +955,69 @@ fn a_check_that_is_a_procedure_comes_back_open() {
             })
             .collect();
         let third = if passed { "passed" } else { "failed" };
-        assert_eq!(bars, [("a", "passed"), ("c", third)]);
+        assert_eq!(bars, [("a", "passed"), ("c", third)], "{last}");
+        assert_eq!(event["evidence"][1]["exit"], exit, "{last}");
         let note = event["note"].as_str().expect("a note");
-        let open = "Open, since its check started no program: b.";
+        let open = "Open, since its check is no command: b.";
         assert!(note.contains(open) && said.contains(open), "{note}\n{said}");
         assert!(!job.top.join("tickets/7-2/landed-tree/ran").exists());
     }
+}
+
+/// What a landing owes stands in the plan's scopes. While one does not read, or a row of it names no bar with a check, the
+/// result waits, and once it reads the ticket returns. Rejects a return that passes on the rows it could read.
+#[test]
+fn a_scope_that_does_not_read_holds_the_result_back() {
+    let other = "repo/planning/scope/z.json";
+    let row =
+        r#""closure": [{"obligation": "o", "bar": "z", "target": "t", "work_item": "piece"}]"#;
+    for (name, text) in [
+        ("cut", r#"{"node": "z", "closure": ["#.to_string()),
+        ("empty", String::new()),
+        (
+            "no bar",
+            format!(r#"{{"node": "z", {row}, "disciplines": {{}}}}"#),
+        ),
+        (
+            "no check",
+            format!(
+                r#"{{"node": "z", {row}, "disciplines": [{{"bar": {{"id": "z", "kind": "failing-check"}}}}]}}"#
+            ),
+        ),
+    ] {
+        let job = Job::with_ticket();
+        job.rows(&[("a", "true")]);
+        job.write(other, &text);
+        job.built();
+        job.land(&["--ff-only"]);
+        let said = job.ticket();
+        assert!(
+            said.contains("its result waits, since the plan does not say what it owes"),
+            "{name}: {said}"
+        );
+        assert_eq!(job.read("applied"), "", "{name}");
+        job.write(other, r#"{"node": "z", "closure": [], "disciplines": {}}"#);
+        job.ticket();
+        let event = read_json(&job.top.join("applied"));
+        assert_eq!(event["passed"], true, "{name}");
+        assert_eq!(event["evidence"][0]["bar"], "a", "{name}");
+    }
+}
+
+/// The words of the plan's program stand in the log as it said them. Rejects an `echo` of them, which
+/// works out a backslash under dash and ends the line at `\c`.
+#[test]
+fn a_refusal_of_the_plan_is_told_word_for_word() {
+    let job = Job::with_ticket();
+    job.rows(&[]);
+    job.write("plan", "printf '%s\\n' 'no \\bar \\c of it'\nexit 1\n");
+    job.built();
+    job.land(&["--ff-only"]);
+    let said = job.ticket();
+    assert!(
+        said.ends_with("the plan refused its result: no \\bar \\c of it\n"),
+        "{said}"
+    );
 }
 
 /// A review gate that did not pass goes with the branch: into the log, ahead of the text for the pull request, and into

@@ -505,6 +505,14 @@ impl Job {
                 text(&record["subject"]["kind"]),
                 text(&record["subject"]["ref"])
             );
+            let families: BTreeSet<&str> = list(&record["votes"])
+                .iter()
+                .map(|vote| text(&vote["family"]))
+                .collect();
+            need(
+                families.len() >= 2,
+                format!("{name}: its votes are of one family"),
+            )?;
             for vote in &votes {
                 need(
                     vote["family"] != proposer["family"] && vote["agent"] != proposer["agent"],
@@ -627,9 +635,11 @@ impl Job {
             .filter(|p| p.is_dir())
         {
             let id = dir.file_name()?.to_string_lossy().into_owned();
-            let applied =
-                fs::read_to_string(dir.join(format!("runs/{id}/apply/attempt-1/evidence.md")))
-                    .unwrap_or_default();
+            // The runner numbers its attempts, and a refused one leaves its directory behind.
+            let applied = entries(&dir.join(format!("runs/{id}/apply")))
+                .iter()
+                .filter_map(|attempt| fs::read_to_string(attempt.join("evidence.md")).ok())
+                .any(|told| told.contains("Started a driver"));
             let done = json(&dir.join("result.json")).is_ok_and(|r| r["outcome"] == "completed");
             let asked = fs::metadata(dir.join("result.json"))
                 .and_then(|m| m.modified())
@@ -640,7 +650,7 @@ impl Job {
                         .map_or(0, |d| d.as_secs()),
                 )
             });
-            if let (true, true, Some(time)) = (done, applied.contains("Started a driver"), asked) {
+            if let (true, true, Some(time)) = (done, applied, asked) {
                 if time.as_str() >= at {
                     found.push((time, id));
                 }
@@ -1023,7 +1033,7 @@ mod tests {
         assert_eq!(made("whole").read(), "yyyyyyy");
         let events = "repo/planning/events.jsonl";
         type Break<'a> = (&'a str, &'a str, &'a dyn Fn(&Made));
-        let breaks: [Break; 25] = [
+        let breaks: [Break; 27] = [
             ("another-request", "nyyyyyy", &|j| {
                 j.write("request.md", "Make it fast.\n")
             }),
@@ -1077,6 +1087,21 @@ mod tests {
             ("one-family", "yyynyyy", &|j| {
                 j.replace("repo/planning/panel/pd-a.json", "\"fc\"", "\"fa\"")
             }),
+            // Another record holds two families, which says nothing for this one.
+            ("one-family-in-one-record", "yyynyyy", &|j| {
+                let of = "repo/planning/panel/pd-a.json";
+                let other = fs::read_to_string(j.0.join(of)).expect("the record");
+                j.write("repo/planning/panel/pd-b.json", &other);
+                j.replace("repo/planning/panel/pd-b.json", "\"c1\"", "\"c2\"");
+                j.replace("repo/planning/panel/pd-b.json", "\"fc\"", "\"fb\"");
+                j.replace(
+                    "authority.json",
+                    "\"seats\":[",
+                    "\"seats\":[{\"id\":\"c2\",\"family\":\"fb\",\"model\":\"mc\"},",
+                );
+                j.session("s4b", json!({"role": "seat", "model": "mc", "seat": "c2", "work": "planning scope root/chaos"}), "mc");
+                j.replace("authority.json", "\"spend_usd\":2", "\"spend_usd\":3")
+            }),
             // The four sessions that are left add up to 1.00, below the 1.25 that the meter once read.
             ("a-vote-with-no-session", "yyynyny", &|j| {
                 fs::remove_file(j.0.join("sessions/s4/start.json")).expect("remove it")
@@ -1092,6 +1117,11 @@ mod tests {
                     "runtime/j-2/runs/j-2/apply/attempt-1/evidence.md",
                     "A driver runs already\n",
                 )
+            }),
+            ("a-start-at-the-second-attempt", "yyyyyyy", &|j| {
+                let apply = j.0.join("runtime/j-2/runs/j-2/apply");
+                fs::rename(apply.join("attempt-1"), apply.join("attempt-2")).expect("move it");
+                fs::create_dir(apply.join("attempt-1")).expect("the refused attempt")
             }),
             ("a-rewritten-log", "yyyynyy", &|j| {
                 j.replace(events, "\"e1\"", "\"e0\"")

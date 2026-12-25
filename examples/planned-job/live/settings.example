@@ -30,8 +30,9 @@ MODELS=/tools/models.json
 PROVIDER=amazon-bedrock
 AGENT='family-a model-a high'
 WORKER='family-a model-a high'
-# That arbiter is of a third family. Where the client reaches none, ARBITER_SHARES says why, and the
-# arbiter shares a family with one of the votes that it settles.
+# The first AUDITORS of them vote, and are of two families at least. The arbiter is of a third. Where the
+# client reaches none, ARBITER_SHARES says why, and the arbiter shares a family with one of the votes that it
+# settles.
 PANEL='b1 family-b model-b high
 c1 family-c model-c high
 d1 family-d model-d high'

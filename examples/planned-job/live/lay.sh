@@ -81,6 +81,9 @@ families=$(jq --arg own "$(family "$AGENT")" '[.panel.seats[].family | select(. 
     fail "the panel seats $outside outside the family $(family "$AGENT"), of $families families; it takes $AUDITORS votes and an arbiter, of two families"
 
 # The panel's votes come from its first AUDITORS seats outside AGENT's family, and the next seat settles a split.
+voting=$(jq -r --arg own "$(family "$AGENT")" --argjson votes "$AUDITORS" '[.panel.seats[] | select(.family != $own)]
+    | .[0:$votes] | map(.family) | unique | if length < 2 then join(" ") else empty end' "$job/authority.json")
+[ -z "$voting" ] || fail "each of the first $AUDITORS seats, which vote, is of the family $voting: seat a second family among them"
 shared=$(jq -r --arg own "$(family "$AGENT")" --argjson votes "$AUDITORS" '[.panel.seats[] | select(.family != $own)]
     | .[$votes] as $last | .[0:$votes] | map(select(.family == $last.family)) | if . == [] then empty else "\($last.id) is of the family \($last.family)" end' "$job/authority.json")
 [ -z "$shared" ] || [ -n "${ARBITER_SHARES:-}" ] ||

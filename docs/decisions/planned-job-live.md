@@ -17,7 +17,7 @@ Weighed against it:
   read, and an outsider needs one checkout for the whole job. A launcher of the factory that takes the
   limit from its own record of spend can replace `lay.sh`.
 - A check by an agent. A program gives each reader the same answer, and its test breaks a made job in
-  23 ways and expects the broken point to turn. An auditor read the first live job beside it, and found what the
+  more than 20 ways and expects the broken point to turn. An auditor read the first live job beside it, and found what the
   program could not: the last paragraph below.
 
 **What would change it:** the runtime repeating a duty on an interval of its own, which takes the
@@ -36,3 +36,16 @@ An agent that had no part in it read its records. What it found is repaired here
   model waits, and does not count as one that changed nothing.
 - A review that could not run passed as built. It goes with the branch now.
 - An arbiter shared the family of a vote. The launcher asks for a third family or a reason.
+
+**The review of the example** found six more faults in it, repaired here, each with a case:
+
+- Under dash the two signals to a session's group were refused, and the refusal went nowhere, so neither the spend nor the
+  time ended a session. Every case of the example runs under dash and under bash now, where the host has them.
+- A check that ended at 126 or 127 counted as one that never ran. Only a text that is no command stays open now, and
+  `ticket.sh` rules that ahead of the run. A procedure that begins with a quoted word or a path runs, and fails.
+- A scope of the plan that did not read left a result that passed. The result waits now, and the log says why.
+- The launcher counted the arbiter's family among those that vote, and the proof counted families over all records
+  together. Each of the two holds the votes of one decision to two families now.
+- The proof read the runner's first attempt alone. It reads each one.
+- Two readings of the meter at once could take a grown record for a lost one. The meter reads its highest earlier sum
+  ahead of the records.

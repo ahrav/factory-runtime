@@ -18,8 +18,9 @@
 #    which that branch's own line first held the head, so the merge where it came by one. It
 #    then writes the plan's `result` event with the revision of the release, through the plan's own
 #    program, which refuses one of an older revision. A row's check can be a procedure in words, and the plan
-#    does not say which. Where its text starts no program, the row stays open in the plan, with its name in
-#    the note, and the result neither credits it nor fails by it.
+#    does not say which. Where its text is no command, nothing runs and the row stays open in the plan, with its
+#    name in the note: the result neither credits it nor fails by it. A check that ran counts by its status,
+#    whichever that is. Where a scope of the plan does not read, no result is written until it does.
 # 3. Where LANDING_SECONDS pass behind `ready` with no landing, it records a stop of the piece in the
 #    plan. The rest of the plan goes on, and a later landing takes a `refined` event of the piece.
 #
@@ -40,9 +41,11 @@ job=$(cd "$1" && pwd -P)
 . "$job/settings"
 planning=$job/repo/planning
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# The echo of some shells works out a backslash, and these lines hold the words of others.
+say() { printf '%s %s\n' "$(now)" "$1"; }
 if [ -z "${JOB_BOX:-}" ]; then
     git --git-dir="$job/landing.git" fetch -q "$REPOSITORY" "+refs/heads/$LANDS_ON:refs/heads/$LANDS_ON" || {
-        echo "$(now) $LANDS_ON of the repository could not be read, so the tickets wait for the next call"
+        say "$LANDS_ON of the repository could not be read, so the tickets wait for the next call"
         exit 0
     }
     code=0
@@ -56,7 +59,7 @@ unlanded() {
     jq -n --arg id "ticket-$2-r$3-$4" --arg node "$1" --arg type "$4" --argjson fields "$5" \
         '{id: $id, type: $type, node: $node, session: "ticket-return"} + $fields' >"$dir/result.json"
     if apply; then now >"$dir/returned"; fi
-    echo "$(now) ticket $2: recorded as $4: $(tail -n 1 "$dir/apply.log")"
+    say "ticket $2: recorded as $4: $(tail -n 1 "$dir/apply.log")"
 }
 
 # Whether the spend with its reserve is a known amount below the limit.
@@ -79,9 +82,10 @@ watched() {
             affordable || over='the spend reached the limit or cannot be read'
         fi
         [ -n "$over" ] || continue
-        kill -TERM -- "-$session" 2>/dev/null || true
+        # `kill -TERM -- -N` is no signal to a group in every shell; `kill -s TERM -- -N` is.
+        kill -s TERM -- "-$session" 2>>"$dir/build.log" || true
         sleep "${GRACE_SECONDS:-10}"
-        kill -KILL -- "-$session" 2>/dev/null || true
+        ! kill -0 "-$session" 2>/dev/null || kill -s KILL -- "-$session" 2>>"$dir/build.log" || true
         break
     done
     code=0
@@ -121,7 +125,7 @@ build() {
         return
     fi
     if [ "$code" -ne 0 ] || [ "$head" = "$COMMIT" ]; then
-        echo "$(now) ticket $2: its session ended at status $code with the head $head" | tee -a "$dir/failed"
+        say "ticket $2: its session ended at status $code with the head $head" | tee -a "$dir/failed"
         [ "$(wc -l <"$dir/failed")" -ge 2 ] || return 0
         fields=$(jq -n --argjson revision "$4" '{passed: false, revision: $revision, note: "Two sessions left the ticket unbuilt."}')
         unlanded "$1" "$2" "$4" result "$fields"
@@ -141,27 +145,53 @@ build() {
     echo "$head" >"$dir/ready"
     gates=
     [ ! -s "$dir/blocked" ] || gates=", with a review gate that did not pass ($(paste -sd';' "$dir/blocked"))"
-    echo "$(now) ticket $2: built at $head$gates and laid into published.git as campaign/ticket-$2-$4; it lands on $LANDS_ON by $(cat "$dir/land-by"), or its piece stops"
+    say "ticket $2: built at $head$gates and laid into published.git as campaign/ticket-$2-$4; it lands on $LANDS_ON by $(cat "$dir/land-by"), or its piece stops"
 }
 
-# Runs its first argument as a check where that is a command: the shell can read it, and its first word is
-# a program, a word of the shell, or has a sign that the shell works out. Else it ends at 127 and runs nothing.
-STARTED='sh -n -c "$1" || exit 127
+# Whether its first argument is a command, and starts nothing: the shell can read it, and its first word is a
+# path, a program, a word of the shell, or has a sign that the shell works out.
+COMMAND='sh -n -c "$1" || exit 1
 word=$(printf "%s\n" "$1" | awk "NF { print \$1; exit }")
-if printf "%s\n" "$word" | grep -q "^[A-Za-z0-9_./-]*[,.:;]*$" && ! command -v -- "$word" >/dev/null; then
-    echo "no command: $1"
-    exit 127
-fi
-exec sh -c "$1"'
+if printf "%s\n" "$word" | grep -q "^[A-Za-z0-9_.-]*[,.:;]*$" && ! command -v -- "$word" >/dev/null; then
+    printf "no command: %s\n" "$1"
+    exit 1
+fi'
 
-# Runs the check $2 at the landed commit and keeps its output as $1. Prints its status.
-check() {
-    code=0
+# Runs the words of a shell $2 on the text $3 at the landed commit, with its output as $1.
+at_landed() {
     # shellcheck disable=SC2086
     (cd "$dir/landed-tree" && env -i HOME="$job/home" PATH="$AGENT_PATH" TMPDIR="$job/tmp" $AGENT_ENV JOB_BOX="$JOB_BOX" \
-        sh -c "$STARTED" sh "$2") \
-        >"$planning/$1" 2>&1 </dev/null || code=$?
+        sh -c "$2" sh "$3") >"$planning/$1" 2>&1 </dev/null
+}
+
+# Runs the check $2 at the landed commit and keeps its output as $1. Prints the status with which it ended,
+# whichever that is, or `open` where its text is no command and nothing ran.
+check() {
+    code=0
+    if at_landed "$1" "$COMMAND" "$2"; then
+        # shellcheck disable=SC2016
+        at_landed "$1" 'exec sh -c "$1"' "$2" || code=$?
+    else
+        code=open
+    fi
     echo "$code"
+}
+
+# The rows of the plan's scopes that name the piece $1 or its ticket $2, each with the check of its bar. It
+# fails where a scope does not read or a row names no bar of it: what the landing owes is then unknown.
+owed() {
+    for scope in "$planning"/scope/*.json; do
+        jq -nc --arg node "$1" --arg ticket "#$2" '[inputs] | if length == 1 then .[0] else error("it holds no one scope") end
+            | . as $s | .closure[] | select(.work_item == $node or .work_item == $ticket)
+            | . as $row | ($s.disciplines | [.. | objects | select(.bar?.id? == $row.bar)] | first) as $entry
+            | if ($entry.bar.check? | type) != "string" and $entry.bar.kind? != "reviewed-artifact"
+              then error("the row of \($row.bar) names no bar with a check") else . end
+            | select($entry.bar.kind != "reviewed-artifact")
+            | {scope: $s.node, obligation: .obligation, bar: .bar, target: .target, revision: $entry.revision, command: $entry.bar.check}' "$scope" || {
+            say "ticket $2: $scope does not read" >&2
+            return 1
+        }
+    done
 }
 
 # Returns the ticket $2 of the piece $1 to the plan where its head has landed.
@@ -183,6 +213,10 @@ give_back() {
         git -C "$dir/repo" rev-list --first-parent "origin/$LANDS_ON" | grep -Fxf "$dir/above" | tail -n 1 >"$dir/landed"
     fi
     landed=$(cat "$dir/landed")
+    owed "$1" "$2" >"$dir/rows.jsonl" || {
+        say "ticket $2: landed at $landed, and its result waits, since the plan does not say what it owes"
+        return 0
+    }
     rm -rf "$dir/landed-tree"
     git clone -q "$dir/repo" "$dir/landed-tree"
     git -C "$dir/landed-tree" fetch -q "$dir/repo" "refs/remotes/origin/$LANDS_ON"
@@ -192,23 +226,18 @@ give_back() {
     mkdir -p "$planning/$evidence"
     passed=true
     code=$(check "$evidence/landed-check.log" "$LANDED_CHECK")
-    [ "$code" -eq 0 ] || passed=false
+    [ "$code" = 0 ] || passed=false
     : >"$dir/evidence.jsonl"
-    for scope in "$planning"/scope/*.json; do
-        jq -c --arg node "$1" --arg ticket "#$2" '. as $s | .closure[] | select(.work_item == $node or .work_item == $ticket)
-            | . as $row | ($s.disciplines | [.. | objects | select(.bar?.id? == $row.bar)] | first) as $entry
-            | select($entry.bar.kind != "reviewed-artifact")
-            | {scope: $s.node, obligation: .obligation, bar: .bar, target: .target, revision: $entry.revision, command: $entry.bar.check}' "$scope"
-    done | while IFS= read -r row; do
+    while IFS= read -r row; do
         log=$evidence/$(printf '%s' "$row" | jq -r .bar).log
         code=$(check "$log" "$(printf '%s' "$row" | jq -r .command)")
-        printf '%s' "$row" | jq -c --arg commit "$landed" --argjson code "$code" --arg output "$log" \
+        printf '%s' "$row" | jq -c --arg commit "$landed" --arg code "$code" --arg output "$log" \
             --arg digest "sha256:$(sha256sum "$planning/$log" | cut -d' ' -f1)" \
-            '. + {commit: $commit, outcome: (if $code == 0 then "passed" elif $code == 126 or $code == 127 then "open" else "failed" end),
-              exit: $code, output: $output, output_digest: $digest}' >>"$dir/evidence.jsonl"
-    done
+            '. + {commit: $commit, outcome: ({"0": "passed", "open": "open"}[$code] // "failed"),
+              exit: ($code | tonumber? // null), output: $output, output_digest: $digest}' >>"$dir/evidence.jsonl"
+    done <"$dir/rows.jsonl"
     ! grep -q '"outcome":"failed"' "$dir/evidence.jsonl" || passed=false
-    left=$(jq -sr '[.[] | select(.outcome == "open") | .bar] | if . == [] then "" else " Open, since its check started no program: " + join(", ") + "." end' "$dir/evidence.jsonl")
+    left=$(jq -sr '[.[] | select(.outcome == "open") | .bar] | if . == [] then "" else " Open, since its check is no command: " + join(", ") + "." end' "$dir/evidence.jsonl")
     [ ! -s "$dir/blocked" ] || left="$left A review gate did not pass at the build: $(paste -sd';' "$dir/blocked")."
     lines=$(git -C "$dir/repo" diff --numstat "$(git -C "$dir/repo" merge-base "$COMMIT" "$head")" "$head" -- . ':(exclude,glob)**/tests/**' ':(exclude)*.md' |
         awk '{ n += $1 + $2 } END { print n + 0 }')
@@ -221,9 +250,9 @@ give_back() {
         "$dir/evidence.jsonl" >"$dir/result.json"
     if apply; then
         now >"$dir/returned"
-        echo "$(now) ticket $2: landed at $landed and returned to the plan, passed $passed.$left"
+        say "ticket $2: landed at $landed and returned to the plan, passed $passed.$left"
     else
-        echo "$(now) ticket $2: landed at $landed, and the plan refused its result: $(tail -n 1 "$dir/apply.log")"
+        say "ticket $2: landed at $landed, and the plan refused its result: $(tail -n 1 "$dir/apply.log")"
     fi
 }
 

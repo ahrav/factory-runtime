@@ -98,7 +98,8 @@ replies() {
 }
 
 stamp() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
-outage() { echo "$(stamp "$(date +%s)") $(basename "$dir"): $1" >>"$job/outages.log"; }
+# The echo of some shells works out a backslash, and an error can hold one.
+outage() { printf '%s %s: %s\n' "$(stamp "$(date +%s)")" "$(basename "$dir")" "$1" >>"$job/outages.log"; }
 
 # A busy provider is no answer: the same session goes on behind a pause, up to four times. ENDED tells
 # it from a stop, by the output of the session so far, and only its word `transient` goes on. A call that
@@ -130,7 +131,7 @@ while :; do
             code=69 without=$((without + at - since))
             said="no model was reached from $(stamp "$since") to $(stamp "$at"), so this session ends: $error"
             outage "$said"
-            echo "agent.sh: $said" | tee -a "$dir/output.log"
+            printf 'agent.sh: %s\n' "$said" | tee -a "$dir/output.log"
             break
         fi
         lacked=$((lacked + 1)) pause=$((lacked < 5 ? lacked : 5)) cause='No model was reached.'

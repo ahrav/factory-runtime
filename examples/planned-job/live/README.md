@@ -68,7 +68,7 @@ the `campaign` program built, and a program that says how a session ended.
 - **A landing.** `ticket.sh` reads the branch into `landing.git`, which no agent can write, and checks the commit by which
   that branch first held the ticket's head: the merge, where it came by one.
 - **A check in words.** A plan can hold a procedure where a command belongs, and has no field that tells them
-  apart. One that starts no program comes back open, with its name in the note of the result, and the plan's
+  apart. One that is no command comes back open, with its name in the note of the result, and the plan's
   own check at the root has to run it. A procedure that begins with a program's name still runs as a command.
 - **The arbiter.** `lay.sh` takes one of a voting family only with a reason in `ARBITER_SHARES`.
 - **Drivers that add nothing.** Behind three starts with no new event `state` reads `stopped`.
