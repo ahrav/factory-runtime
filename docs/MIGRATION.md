@@ -916,7 +916,9 @@ line for each file, a file at the present holder's instruction or at the hold of
 path that the worker would refuse behind the start, and a host whose clock is
 behind the record's last moment. Behind the pause and ahead of the result it holds an open
 record's request to the check that a laying makes of its paths, and refuses with that check's line
-a path that leads through a link into the runtime's own trees on this host: the id is not spent,
+a path that leads through a link into the runtime's own trees on this host, one whose links do not
+end, and one that a failed lookup leaves untold, as in a directory that gives no search right: the
+id is not spent,
 and a second resume over a corrected tree passes this check. A closed record starts nothing and
 ends at
 status 0 with a line that says how the update ended
