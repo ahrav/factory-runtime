@@ -16,7 +16,8 @@ use std::time::Duration;
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
 
-/// What the store runs with. Setup writes it. A field of a later build is no fault of the record.
+/// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
+/// of a later build is no fault of the record.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Config {
     pub host: String,

@@ -8,6 +8,7 @@ mod head;
 mod host;
 mod lay;
 mod pass;
+mod rotate;
 mod trial;
 
 use channel::{Channel, Shipment};
@@ -189,9 +190,10 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
     tell(&within(|scratch| Ok(head::sentences(channels, scratch)))?);
     let mut seen = Vec::new();
     for channel in channels {
-        seen.extend(within(|scratch| channel.reports(scratch))?);
+        let reports = within(|scratch| channel.reports(scratch))?;
+        seen.extend(reports.into_iter().map(|report| (&channel.key, report)));
     }
-    for report in seen {
+    for (key, report) in seen {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
@@ -206,8 +208,13 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
             continue;
         }
         let program = text("program").chars().take(12).collect::<String>();
+        let on = match report["key"].as_str() {
+            Some(on) if on == key => "on the present key".to_owned(),
+            Some(on) => format!("NOT ON THE PRESENT KEY but on {}", rotate::short(on)),
+            None => "an earlier build that names no key".to_owned(),
+        };
         say(&shown(&format!(
-            "{}: {}, program {program}",
+            "{}: {}, program {program}, {on}",
             text("host"),
             pass::pulse(&text("at"), true)
         )));

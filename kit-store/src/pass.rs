@@ -8,6 +8,7 @@ use crate::files::{self, At, Res};
 use crate::head::{self, Force, Frozen};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
+use crate::rotate;
 use crate::trial::{Look, Trial, Verdict};
 use factory_runtime::deployment::{self, bundle, Keep, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -795,7 +796,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
 
 pub fn pass(top: &Top) -> Res<()> {
     let _turn = top.turn()?;
-    let config = top.config()?;
+    let mut config = top.config()?;
     let mut state = State::of(top);
     if !state.at.is_empty() {
         state.faults.remove("last state");
@@ -826,6 +827,13 @@ pub fn pass(top: &Top) -> Res<()> {
     state.judged.retain(|part, _| stands(part));
     state.before.retain(|part, _| stands(part));
     state.ran.retain(|part, _| stands(part));
+    // The key comes ahead of all that it signs, whether the head verifies or not.
+    let (looked, refused) = match rotate::follow(top, &mut config) {
+        Ok(refused) => (Ok(()), refused),
+        Err(why) => (Err(why), None),
+    };
+    state.note("key", looked);
+    state.note("rotation", refused.map_or(Ok(()), Err));
     let force = Force::of(top, &config);
     let frozen = force.frozen.as_ref();
     let mut newest = Newest::new();
@@ -894,7 +902,7 @@ fn running(top: &Top) -> bool {
 // A host reports each change at once, and every ten minutes that it lives.
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
-    let shape = report["lines"].to_string();
+    let shape = format!("{} {}", report["lines"], report["key"]);
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
@@ -1040,6 +1048,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     Ok(serde_json::json!({
         "host": config.host,
         "program": program,
+        "key": config.channel.key,
         "version": env!("CARGO_PKG_VERSION"),
         "lines": lines,
         "campaigns": rows,

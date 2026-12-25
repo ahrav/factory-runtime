@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
-const MAX_ENVELOPE: u64 = 64 * 1024;
+pub const MAX_ENVELOPE: u64 = 64 * 1024;
 /// The length of a host's report and the number of them that a publisher reads.
 const MAX_REPORT: u64 = 256 * 1024;
 const MOST: usize = 200;
@@ -90,6 +90,15 @@ fn unhex(text: &str) -> Res<Vec<u8>> {
                 .ok_or_else(|| "expected hexadecimal text".to_owned())
         })
         .collect()
+}
+
+/// Whether SIGNATURE is the one of the public key KEY over BODY.
+pub fn verifies(key: &str, body: &str, signature: &str) -> bool {
+    let (Ok(key), Ok(signature)) = (unhex(key), unhex(signature)) else {
+        return false;
+    };
+    let key = UnparsedPublicKey::new(&ED25519, key);
+    key.verify(body.as_bytes(), &signature).is_ok()
 }
 
 /// Makes the publisher's key file at mode 0600 and returns the public half for the hosts.
@@ -189,7 +198,7 @@ impl Channel {
 
     /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. The answer names
     /// the version it read, and is None where the channel has no such object.
-    fn get(&self, name: &str, to: &Path, limit: u64) -> Res<Option<String>> {
+    pub fn get(&self, name: &str, to: &Path, limit: u64) -> Res<Option<String>> {
         let Some((bucket, prefix)) = self.bucket() else {
             let from = Path::new(&self.source).join(name);
             let file = match File::open(&from) {
@@ -312,9 +321,9 @@ impl Channel {
             return Err(format!("{what} is no signed release"));
         }
         let envelope: Envelope = files::read(&file)?;
-        let key = UnparsedPublicKey::new(&ED25519, unhex(&self.key)?);
-        key.verify(envelope.body.as_bytes(), &unhex(&envelope.signature)?)
-            .map_err(|_| format!("{what} is not signed by the publisher"))?;
+        if !verifies(&self.key, &envelope.body, &envelope.signature) {
+            return Err(format!("{what} is not signed by the publisher"));
+        }
         let value = serde_json::from_str(&envelope.body).at(what)?;
         Ok(Some((value, version)))
     }
