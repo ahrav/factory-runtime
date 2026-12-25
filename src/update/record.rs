@@ -170,6 +170,13 @@ pub struct Reading {
     pub found: Option<String>,
 }
 
+impl Reading {
+    /// Whether the evidence states the change absent, the one finding that a failed read gives.
+    pub(crate) fn states_absent(&self) -> bool {
+        self.found.as_deref() == Some("absent")
+    }
+}
+
 impl Read {
     /// What the read states of the change: `present` where it passed and its evidence says so,
     /// `absent` where it failed and its evidence says so, and nothing where it is inconclusive:
@@ -177,7 +184,7 @@ impl Read {
     fn states(&self) -> Option<&'static str> {
         match self {
             Read::Passed(read) if read.found.as_deref() == Some("present") => Some("present"),
-            Read::Failed(Some(read)) if read.found.as_deref() == Some("absent") => Some("absent"),
+            Read::Failed(Some(read)) if read.states_absent() => Some("absent"),
             _ => None,
         }
     }
@@ -526,7 +533,7 @@ struct Instruction {
 pub const REASON_BYTES: usize = 1024;
 
 /// `reason`, cut to [`REASON_BYTES`] at the last character's boundary that stands within them.
-fn cut(reason: &str) -> String {
+pub(super) fn cut(reason: &str) -> String {
     let mut end = reason.len().min(REASON_BYTES);
     while !reason.is_char_boundary(end) {
         end -= 1;
