@@ -6393,3 +6393,43 @@ fn a_moved_duty_read_in_lists_no_laying_that_its_own_moment_named() {
         assert_eq!(behind, kept, "at {seconds} s");
     }
 }
+
+/// Group 8, the mark that a resume leaves on the application it enters lets a text claim the
+/// exceptions of a resume alone. At 18 seconds a resumed duty takes version 2 by the cause
+/// `resume`; an answer in nobody's name is read behind the duty's deadline of 20 seconds, while
+/// that version waits for its install; and the return at 24 seconds hands the duty to the
+/// successor. The read-out reads in. With version 2 a transfer's to a third name by hand, its
+/// install in that name, no resume raised it, so nothing held the duty's deadline back over the
+/// answer: the text is refused at `actions`. Rejects a read-in that takes the version behind the
+/// mark as a resume's by the mark alone.
+#[test]
+fn a_resumes_mark_ahead_of_a_transfers_version_is_refused() {
+    let tasks = [
+        (vec![], 18),
+        (vec![nobody(NO_ANSWER)], 21),
+        (vec![installed(2, Acted::Completed(application()))], 24),
+    ];
+    let step = |record, (events, seconds)| record::task(record, events, at(seconds));
+    let record = tasks.into_iter().fold(resumed(), step);
+    let versions = json!([[1, "accepted"], [2, "resume"], [3, "deadline"]]);
+    assert_eq!(taken(&record)[0], versions);
+    let text = record.read_out();
+    Record::read_in(&text).expect("the record's own read-out reads in");
+
+    let second = |_| 1;
+    let moved = with_list(&text, "versions", second, |versions, n| {
+        set(&mut versions[n], "holder", STRANGER)?;
+        set(&mut versions[n], "cause", "transfer")
+    });
+    let edited = with_list(
+        &moved.expect("version 2"),
+        "actions",
+        second,
+        |actions, n| set(&mut actions[n], "holder", STRANGER),
+    );
+    let edited = edited.expect("the install of version 2");
+    let Err(refused) = Record::read_in(&edited) else {
+        panic!("the edited text reads in");
+    };
+    assert_eq!(refused.field(), Some("actions"), "{refused}");
+}
