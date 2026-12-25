@@ -1449,7 +1449,8 @@ impl Repository {
     }
 
     /// Runs `program` in the repository with no variable of the caller's but those by which a
-    /// program and cargo's toolchain are found, and `vars`.
+    /// program and cargo's toolchain are found, and `vars`. Its `TMPDIR`, under which the script
+    /// lays and runs the programs it builds, is a directory where files run.
     fn run(
         &self,
         program: &str,
@@ -1472,7 +1473,7 @@ impl Repository {
                 kept.iter()
                     .filter_map(|(name, value)| Some((name, value.as_ref()?))),
             )
-            .env("TMPDIR", self.0.path())
+            .env("TMPDIR", self.0.programs("tmp"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .envs(vars.iter().copied())
@@ -1486,9 +1487,11 @@ impl Repository {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     }
 
-    /// Commits a package with an empty library and no walk.
+    /// Commits a package with an empty library and no walk. The package is a workspace of its own,
+    /// as the tree's is, so a tree of it that is laid under another package's directory builds.
     fn package(&self) -> String {
-        let package = "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+        let package =
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n";
         self.0.write("repository/Cargo.toml", package);
         let lock = "version = 4\n\n[[package]]\nname = \"p\"\nversion = \"0.0.0\"\n";
         self.0.write("repository/Cargo.lock", lock);
@@ -1563,9 +1566,12 @@ fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_buil
 /// trace, and its replay finds the kind `command` where a trace holds another. The later commit
 /// changes the step and brings the model along, and the package's own code is one in both. Found
 /// both ways; equal where the caller's one walk plays both, or where the earlier commit holds no
-/// walk and the later one's plays it, which a line says. Rejects a script that builds both trees
-/// from one file of the walk, which finds no kind for such a change, and one that takes the walk
-/// of the work tree, which holds a third model.
+/// walk and the later one's plays it, which a line says. Every commit of the case tracks a file
+/// whose name begins with a double quote, which the lay holds to its commit as any other.
+/// Rejects a script that builds both trees
+/// from one file of the walk, which finds no kind for such a change, one that takes the walk
+/// of the work tree, which holds a third model, and one that hands the commit's names to git as
+/// raw lines, which git reads as a quoted name and refuses.
 #[test]
 fn each_commit_is_played_by_its_own_walk() {
     let made = Repository::new();
@@ -1589,6 +1595,7 @@ fn main() {
             &stand_in.replace("<step>", step),
         )
     };
+    made.0.write("repository/\"quoted", "kept\n");
     let bare = made.package();
     walk("first");
     let earlier = made.commit();

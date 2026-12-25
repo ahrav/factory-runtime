@@ -12,7 +12,7 @@
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
@@ -42,10 +42,12 @@ const PORTS: u16 = 19;
 const RUN_WAIT: Duration = Duration::from_secs(120);
 
 /// The commits of a world that is a repository: the first parent of its HEAD, a commit that the
-/// variable names as `other`, and one with no worker's program, named as `no-worker`.
+/// variable names as `other`, one with no worker's program, named as `no-worker`, and one whose
+/// source names no commit to its program, named as `older`.
 const FIRST_PARENT: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 const NO_WORKER: &str = "0000000000000000000000000000000000000000";
+const OLDER: &str = "5555555555555555555555555555555555555555";
 
 /// The stage's line that names its build, behind `check.sh: `, with `<commit>` in the place of
 /// the commit's id: the line that `docs/RELEASING.md` and `docs/UPGRADING.md` have a reader find
@@ -81,11 +83,12 @@ echo "$name $*" >>"$STAND_IN_WORLD/calls"
 # What a case makes go wrong on the stack, for the ignored tests and for a command in their place.
 on_the_stack() {
     echo "on $TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE" >>"$STAND_IN_WORLD/calls"
-    # The program that the command hands the tests: its path, and the words it holds.
+    # The program that the command hands the tests: its path, and the words it holds behind its
+    # first line, which prints its version.
     [ ! -e "${FACTORY_RUNTIME_REPLAY_PROGRAM-}" ] || [ -x "$FACTORY_RUNTIME_REPLAY_PROGRAM" ] ||
         echo "the earlier program is not executable" >>"$STAND_IN_WORLD/calls"
     [ -z "${FACTORY_RUNTIME_REPLAY_PROGRAM+set}" ] || echo "earlier $FACTORY_RUNTIME_REPLAY_PROGRAM:" \
-        $(cat "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
+        $(sed 1d "$FACTORY_RUNTIME_REPLAY_PROGRAM") >>"$STAND_IN_WORLD/calls"
     case $STAND_IN_CASE in
     test) exit 101 ;;
     interrupt) sleep 600 & wait ;;
@@ -141,9 +144,13 @@ on_the_stack() {
 }
 case "$name $*" in
 "rustc --version")
-    # The pin's channel, and in the case compiler another build of it.
+    # The pin's channel, and in the case compiler another build of it; in the case two-lines an
+    # empty second line stands behind it, in the one write, and in the case unended no line feed
+    # ends its one line.
     [ "$STAND_IN_CASE" != compiler ] || build=" 2"
-    echo "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})"
+    [ "$STAND_IN_CASE" != two-lines ] || second=$'\n'
+    [ "$STAND_IN_CASE" != unended ] || unended=-n
+    echo ${unended-} "rustc $(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml) (stand-in${build-})${second-}"
     ;;
 "rustc -vV")
     # The long version as rustc prints it; in the case hostless it names no host.
@@ -215,7 +222,7 @@ case "$name $*" in
     # The earlier build, as cargo keeps it: the package's artifact holds the names of the files of
     # the tree it was built from, and is built anew where it is missing or a file of the tree is
     # newer than it; clean removes it, and the program is a copy of it. A commit of zeros has no
-    # worker's program.
+    # worker's program. Where the tree holds a file kept, the build records its bytes.
     # Cargo lays its output in debug/ of the target directory, and under the triple's directory
     # there where a build target is named: --target stands ahead of CARGO_BUILD_TARGET, and that
     # ahead of build.target in .cargo/config.toml of the working directory.
@@ -231,11 +238,24 @@ case "$name $*" in
     done
     target=$target${triple:+/$triple}/debug
     [ "$command" = build ] || { rm -f "$target/deps/factory-runtime"; exit; }
-    case $(cat "$tree/commit") in 0000*) exit 101 ;; esac
+    # The program's first line prints the commit that the build named, behind a +, as its version: a
+    # commit of fives names none, in the case built-other the build names another commit, and in
+    # the case failing-built the program ends above 0 behind its line.
+    case $(cat "$tree/commit") in 0000*) exit 101 ;; 5555*) unset FACTORY_RUNTIME_COMMIT ;; esac
+    [ "$STAND_IN_CASE" != built-other ] || FACTORY_RUNTIME_COMMIT=${FACTORY_RUNTIME_COMMIT//1/2}
+    [ "$STAND_IN_CASE" != failing-built ] || ends=" 1"
+    [ ! -e "$tree/kept" ] ||
+        echo "kept holds $(od -An -tx1 "$tree/kept" | tr -d ' \n')" >>"$STAND_IN_WORLD/calls"
     [ -e "$target/deps/factory-runtime" ] &&
         [ -z "$(find "$tree" -type f -newer "$target/deps/factory-runtime" | head -n 1)" ] ||
-        { mkdir -p "$target/deps" && ls "$tree" >"$target/deps/factory-runtime"; }
+        { mkdir -p "$target/deps" && { echo "echo ${FACTORY_RUNTIME_COMMIT:++$FACTORY_RUNTIME_COMMIT}; exit${ends-}"
+            ls "$tree"; } >"$target/deps/factory-runtime"; }
     cp "$target/deps/factory-runtime" "$target/factory-runtime" && chmod +x "$target/factory-runtime"
+    # In the case link-built the build leaves a link to its program at the program's path, and in
+    # the case plain-built a program with no execute bit.
+    [ "$STAND_IN_CASE" != plain-built ] || chmod -x "$target/factory-runtime"
+    [ "$STAND_IN_CASE" != link-built ] ||
+        { mv "$target/factory-runtime" "$target/real" && ln -s real "$target/factory-runtime"; }
     ;;
 "cargo "*--exact*)
     # The outage's case stops and starts the cluster by what its stage hands it, with the stop's
@@ -334,20 +354,40 @@ case "$name $*" in
     # each revision of the file as the commit beside it, and archives a commit as a tree of two
     # files, of which one is named for the commit, with a time of the year 2000, as a commit's
     # time lies ahead of a build's. Its line merge-base names HEAD's merge base with the ref
-    # refs/remotes/origin/main, which show-ref finds by that word, and a line equal names a commit whose
+    # refs/remotes/origin/main, which show-ref finds by that word and whose id the walk takes as
+    # its other operand, failing on another, and a line equal names a commit whose
     # source diff finds equal to HEAD's; merge-fails fails the merge base. A line whose third
     # word is tree names a tree, also behind ^{commit}, as git reads it behind a colon as the
     # path's; git peels an id of a commit's line, and of no tree's, to a commit. A line link names
     # a commit and the symbolic link its tree tracks.
     [ -f "$STAND_IN_WORLD/commits" ] || exit 0
+    # Each setting ahead of git's command is passed over, and a listing by -z names the two files
+    # of a commit's archive.
+    while [ "$1" = -c ]; do shift 2; done
+    [ "$1 $3" != "ls-tree -z" ] || { printf 'commit\0of-%s\0' "$5"; exit; }
     case "$1 $2" in
     "ls-tree -r") awk -v c="$3" '$1 == "link" && $2 == c { print "120000 blob 0\t" $3 }' "$STAND_IN_WORLD/commits" ;;
     "rev-parse --show-toplevel") pwd ;;
+    # The clone's attributes file is the world's file attributes, which the case of that name lays.
+    "rev-parse --git-path") echo "$STAND_IN_WORLD/attributes" ;;
+    # The source of a commit holds the word of the variable under src alone, and that of a commit
+    # that a line older names holds it nowhere; a search for another text, in another path or by
+    # other options finds nothing, at status 1 with no word, as git's does.
+    "grep -q") [ "$*" = "grep -q -F FACTORY_RUNTIME_COMMIT $5 -- src" ] &&
+        ! grep -qx "older $5" "$STAND_IN_WORLD/commits" ;;
+    "show-ref --exists")
+        # In the case lookup the lookup fails, as git's does on a ref whose file holds no id, and
+        # in the case old-git the option is none of git's, as ahead of git 2.43.
+        [ "$STAND_IN_CASE" != lookup ] || { echo "error: a failed lookup" >&2; exit 1; }
+        [ "$STAND_IN_CASE" != old-git ] || { echo "error: unknown option" >&2; exit 129; }
+        awk -v r="$3" '$1 == r { f = 1 } END { exit f ? 0 : 2 }' "$STAND_IN_WORLD/commits" ;;
     "show-ref --verify") awk -v r="$4" '$1 == r { print $2; f = 1 } END { exit !f }' "$STAND_IN_WORLD/commits" ;;
-    "merge-base HEAD") awk 'BEGIN { s = 1 }
+    "merge-base HEAD") awk -v b="$3" 'BEGIN { s = 1 }
         $1 == "merge-base" { print $2; s = 0 }
         $1 == "merge-fails" { print "fatal: a bad object" >"/dev/stderr"; s = 1 }
-        END { exit s }' "$STAND_IN_WORLD/commits" ;;
+        $1 == "refs/remotes/origin/main" && $2 != b { other = 1 }
+        END { if (other) print "fatal: the operand " b " is not the id of the ref" >"/dev/stderr"
+            exit other ? 128 : s }' "$STAND_IN_WORLD/commits" ;;
     "diff --quiet") grep -qx "equal $3" "$STAND_IN_WORLD/commits" ;;
     "rev-parse --verify")
         revision=${4%"^{commit}"} && not=${revision%%[!^]*} revision=${revision#^} awk '
@@ -442,7 +482,11 @@ esac
 /// listens on the frontend's two ports and answers each HTTP request. Under `cargo test` the
 /// ports are unset and it returns at once. The registration is the one POST: the case
 /// `namespace` refuses it, `redirect` redirects it, and in `ended` the server ends behind it. In
-/// `late` it opens its ports 0.6 s late and answers each request 1.6 s late.
+/// `late` it opens its ports 0.6 s late and answers each request 1.6 s late. In `second` it holds
+/// the frontend's port alone, and in `handoff` it lets the HTTP port go at the registration and
+/// answers it once another process holds the port. That process is this test as `second-http`,
+/// which the case's test starts: it takes the HTTP port once the port is free and answers each
+/// request until its input closes. In `ended` the server ends once the command's line stands.
 #[test]
 fn stand_in_server() {
     let port = |name| std::env::var(name).ok().and_then(|port| port.parse().ok());
@@ -459,10 +503,24 @@ fn stand_in_server() {
         }
     };
     late(600);
-    let listen = |port: u16| TcpListener::bind(("127.0.0.1", port)).expect("a free port");
-    let _frontend = listen(grpc);
-    for stream in listen(http).incoming() {
-        let mut stream = stream.expect("a connection");
+    let listen = |port: u16| TcpListener::bind(("127.0.0.1", port));
+    let _frontend = (case != "second-http").then(|| listen(grpc).expect("a free port"));
+    if case == "second" {
+        return std::thread::sleep(Duration::from_secs(600));
+    } else if case == "second-http" {
+        std::thread::spawn(|| {
+            let _ = std::io::stdin().read(&mut [0]);
+            std::process::exit(0)
+        });
+    }
+    let held = loop {
+        match listen(http) {
+            Ok(held) => break held,
+            Err(_) if case == "second-http" => std::thread::sleep(Duration::from_millis(10)),
+            Err(taken) => panic!("a free port: {taken}"),
+        }
+    };
+    while let Ok((mut stream, _)) = held.accept() {
         let mut request = [0; 1024];
         let _ = stream.read(&mut request);
         late(1600);
@@ -474,8 +532,20 @@ fn stand_in_server() {
         } else {
             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"
         };
+        if registration && case == "handoff" {
+            drop(held);
+            while TcpStream::connect(("127.0.0.1", http)).is_err() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = stream.write_all(answer);
+            return std::thread::sleep(Duration::from_secs(600));
+        }
         let _ = stream.write_all(answer);
         if registration && case == "ended" {
+            let world = PathBuf::from(std::env::var_os("STAND_IN_WORLD").expect("the world"));
+            while fs::metadata(world.join("stdout")).is_ok_and(|line| line.len() == 0) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             return;
         }
     }
@@ -553,6 +623,8 @@ struct World {
     from: Option<PathBuf>,
     /// The case's own entries under `tmp`, which the scan for the command's entries reads past.
     kept: Vec<PathBuf>,
+    /// The path the command is called by: `check.sh` of the world's tree, or the case's own.
+    script: PathBuf,
 }
 
 /// What a run of the command gave and what it left.
@@ -741,6 +813,7 @@ fn world(case: &str) -> World {
     });
     let (base, block) = free_base();
     World {
+        script: dir.join("tree/check.sh"),
         dir,
         tmp,
         archive,
@@ -794,28 +867,14 @@ fn scratch_entries(dir: &Path, kept: &[PathBuf], left: &mut Vec<String>) {
 }
 
 impl World {
-    /// The host's `PATH`, where `case` is `absent` with each directory that holds a `strace`
-    /// replaced by one of the world's that links every other program of that directory.
+    /// The host's `PATH`, where `case` is `absent` as the one directory of links to its programs
+    /// save `strace` that `without` lays.
     fn path(&self, case: &str) -> String {
         let path = std::env::var("PATH").expect("a PATH");
         if case != "absent" {
             return path;
         }
-        let dirs = path.split(':').enumerate().map(|(i, dir)| {
-            if !Path::new(dir).join("strace").exists() {
-                return dir.to_string();
-            }
-            let host = self.dir.join(format!("host/{i}"));
-            fs::create_dir_all(&host).expect("the host's programs");
-            let programs = fs::read_dir(dir).expect("a directory of the PATH");
-            for program in programs.flatten() {
-                if program.file_name() != "strace" {
-                    let _ = symlink(program.path(), host.join(program.file_name()));
-                }
-            }
-            host.display().to_string()
-        });
-        dirs.collect::<Vec<_>>().join(":")
+        self.without("strace", &path)
     }
 
     /// Starts the command where `case` names what goes wrong, with its standard output and its
@@ -845,8 +904,16 @@ impl World {
         if trace {
             command.arg("-x");
         }
+        // No setting of the test's caller that a build's record holds reaches the command.
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy().into_owned();
+            let held = ["RUSTFLAGS", "_WRAPPER", "_LINKER", "_INCREMENTAL"];
+            if held.iter().any(|end| name.ends_with(end)) || name.starts_with("CARGO_PROFILE_") {
+                command.env_remove(name);
+            }
+        }
         command
-            .arg(self.dir.join("tree/check.sh"))
+            .arg(&self.script)
             .args(given)
             .env_remove("RUSTC")
             .env("PATH", format!("{}:{path}", self.dir.join("bin").display()))
@@ -988,8 +1055,11 @@ impl World {
     }
 }
 
-/// The record of a build of `commit` in `world`: the commit, the machine, and the version line of
-/// the stand-in compiler, which names the pin's channel.
+/// The record of a build of `commit` in `world`: the commit, the machine, the version line of
+/// the stand-in compiler, which names the pin's channel, the words of the paths' compare, the
+/// stand-in compiler's host, and the
+/// digest of no settings, the SHA-256 of no byte, since `start` hands a world none of them; and
+/// on its second line the SHA-256 of the stage's copy as it stands, by the host's `sha256sum`.
 fn record(world: &World, commit: &str) -> String {
     let pin = fs::read_to_string(world.dir.join("tree/rust-toolchain.toml")).expect("the pin");
     let channel = pin
@@ -997,7 +1067,11 @@ fn record(world: &World, commit: &str) -> String {
         .nth(1)
         .and_then(|s| s.split('"').next());
     let (channel, arch) = (channel.expect("a channel"), std::env::consts::ARCH);
-    format!("{commit} {arch} rustc {channel} (stand-in)\n")
+    let none = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    let copy =
+        output(Command::new("sha256sum").arg(world.dir.join("cache/replay/factory-runtime")));
+    let line = format!("paths compared: {commit} {arch} rustc {channel} (stand-in) {HOST}");
+    format!("{line} settings {none}\n{}  -\n", &copy[..64])
 }
 
 /// Takes `port` on the loopback address for a case. Another run of these tests can hold the one
@@ -1134,7 +1208,23 @@ fn lay(world: &mut World, case: &str) {
             fs::create_dir(&world.archive).expect("a directory at the cache's entry");
         }
         "dot-git" => fs::create_dir(world.dir.join("tree/.git")).expect("a .git"),
-        "hostless" | "walk-1" | "walk-2" | "walk-137" => {
+        "hostless" | "two-lines" | "unended" | "built-other" | "failing-built" | "link-built"
+        | "plain-built" | "lookup" | "attributes" | "attributes-link" | "attributes-linked" => {
+            let commits = format!("HEAD^1 {FIRST_PARENT}\nHEAD {OTHER}\n");
+            fs::write(world.dir.join("commits"), commits).expect("the commits");
+            let attributes = world.dir.join("attributes");
+            match case {
+                "attributes" => fs::write(attributes, "* -text\n").expect("the clone's attributes"),
+                // A link at the clone's attributes file: to no file, and to an empty plain file.
+                "attributes-link" => symlink("nowhere", attributes).expect("a dangling link"),
+                "attributes-linked" => {
+                    fs::write(world.dir.join("empty"), "").expect("an empty plain file");
+                    symlink("empty", attributes).expect("a link to it");
+                }
+                _ => {}
+            }
+        }
+        "walk-1" | "walk-2" | "walk-137" => {
             let commits = format!("HEAD^1 {FIRST_PARENT}\n");
             fs::write(world.dir.join("commits"), commits).expect("the commits");
         }
@@ -1160,13 +1250,15 @@ fn lay(world: &mut World, case: &str) {
         "host-debug-link" => Some(format!("target/{HOST}/debug")),
         _ => None,
     };
-    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo" | "mark-fifo") {
+    if entry.is_some() || matches!(case, "replay-link" | "lock-fifo") || case.starts_with("mark-") {
         let (theirs, replay) = (world.dir.join("theirs"), world.dir.join("cache/replay"));
         fs::create_dir(&theirs).expect("a directory of the caller's");
         let fifo = |at: PathBuf| drop(output(Command::new("mkfifo").arg(at)));
         let mark = "factory-runtime check.sh: the earlier build's directory\n";
         match case {
             "mark-fifo" => fifo(theirs.join("mark")),
+            // A NUL byte behind the mark's line, which a shell's value of the file drops.
+            "mark-tail" => fs::write(theirs.join("mark"), format!("{mark}\0")).expect("a mark"),
             _ => fs::write(theirs.join("mark"), mark).expect("the stage's mark"),
         }
         match case {
@@ -1512,6 +1604,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     assert_eq!(handed(&calls), None, "{calls}");
 
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\nno-worker {NO_WORKER}\n");
+    let commits = format!("{commits}older {OLDER}\nHEAD {}\n", "6".repeat(40));
     // A revision behind a colon that names a tree.
     let commits = format!("{commits}HEAD:sample 3333333333333333333333333333333333333333 tree\n");
     let linked = "4".repeat(40);
@@ -1523,7 +1616,9 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let steps = [
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
+        ("old-git", 0, format!("the earlier build of {FIRST_PARENT} is kept"), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-other", 0, format!("the earlier build of {OTHER} took "), Some(OTHER), Some(OTHER)),
+        ("base-older", 0, format!("the earlier build of {OLDER} took "), Some(OLDER), Some(OLDER)),
         ("base-no-worker", 1, format!("the earlier build of {NO_WORKER} failed: its program factory-runtime was not built"), None, None),
         ("built", 0, format!("the earlier build of {FIRST_PARENT} took "), Some(FIRST_PARENT), Some(FIRST_PARENT)),
         ("base-missing", 1, "FACTORY_RUNTIME_REPLAY_BASE names no commit: missing".to_owned(), None, Some(FIRST_PARENT)),
@@ -1540,6 +1635,7 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         for (call, commit) in told.lines().filter_map(|told| told.split_once(' ')) {
             let built = match case {
                 "base-other" => OTHER,
+                "base-older" => OLDER,
                 "base-no-worker" => NO_WORKER,
                 _ => FIRST_PARENT,
             };
@@ -1554,6 +1650,18 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
         assert_eq!(builds, calls.contains("cargo build "), "{case}: {told}");
         let line = line(&output).unwrap_or_default();
         assert!(line.starts_with(&start), "{case}: {output}");
+        // An older commit's program names no commit, and the stage says that it cannot tell it.
+        let untold = output.contains("so the stage cannot tell that program from another commit's");
+        assert_eq!(untold, case == "base-older", "{case}: {output}");
+        // A line of the stage names the rule that gave the commit.
+        let variable =
+            "check.sh: the earlier commit is the commit that FACTORY_RUNTIME_REPLAY_BASE";
+        let (parent, set) = (
+            "check.sh: the earlier commit is the first parent of HEAD\n",
+            case.starts_with("base-"),
+        );
+        let rules = [parent, variable].map(|rule| output.contains(rule));
+        assert!(code != 0 || rules == [!set, set], "{case}: {output}");
         // The program holds the names of the files of the tree it was built from.
         let words = program.map(|commit| format!("commit of-{commit}"));
         assert_eq!(handed(&calls), words, "{case}: {calls}");
@@ -1593,24 +1701,71 @@ fn the_tests_get_a_copy_of_the_program_built_from_the_named_commit() {
     let (_, output, _) = world.next("built");
     let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
     assert!(rebuilt, "{output}");
-    // The record is compared whole, and names the compiler: a record with one more line's end,
-    // and a build by another compiler, are built anew.
-    fs::write(replay.join("id"), record(&world, FIRST_PARENT) + "\n").expect("a padded record");
-    for case in ["built", "compiler"] {
-        let (_, output, _) = world.next(case);
+    // The record is compared whole, byte for byte, and names the compiler: a record with one
+    // more line's end, one with a NUL byte behind its line, and a build by another compiler, are
+    // built anew.
+    for (tail, case) in [("\n", "built"), ("\0", "built"), ("", "compiler")] {
+        fs::write(replay.join("id"), record(&world, FIRST_PARENT) + tail).expect("a record");
+        let (_, output, calls) = world.next(case);
         let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
         assert!(rebuilt, "{case}: {output}");
+        assert!(calls.contains("cargo build "), "{case}: {calls}");
+    }
+    // A record that the stage wrote ahead of its compare of the tree's paths lacks the words of
+    // that compare, so the copy beside it, here of other bytes, is built anew and then kept.
+    let earlier = record(&world, FIRST_PARENT).replace("paths compared: ", "");
+    fs::write(replay.join("id"), earlier).expect("an earlier stage's record");
+    fs::write(replay.join("factory-runtime"), "stale\n").expect("an earlier stage's copy");
+    let (_, output, calls) = world.next("built");
+    let ours = Some(format!("commit of-{FIRST_PARENT}"));
+    assert_eq!(handed(&calls), ours, "an earlier stage's record: {output}");
+    let (_, output, calls) = world.next("built");
+    let kept = output.contains(&format!("the earlier build of {FIRST_PARENT} is kept"));
+    assert!(kept, "the build anew is not kept: {output}");
+    assert_eq!(handed(&calls), ours, "{output}");
+    // A copy of other bytes under this commit's record, here one that names another commit, as a
+    // writer that outlived a killed run leaves it, is no kept build: the tests get this commit's
+    // program, built anew.
+    let theirs = format!("echo +{OTHER}; exit\ncommit\nof-{OTHER}\n");
+    fs::write(replay.join("factory-runtime"), theirs).expect("another commit's program");
+    let (_, output, calls) = world.next("built");
+    let rebuilt = line(&output).is_some_and(|l| l.starts_with(&took));
+    assert!(rebuilt, "{output}");
+    assert_eq!(handed(&calls), ours, "{output}");
+    // The record holds the caller's settings by their values: a run under a RUSTFLAGS builds
+    // anew, the next run under the same value keeps that build, and one under another value
+    // builds anew.
+    for (flags, word) in [("-C x", "took "), ("-C x", "is kept"), ("-C y", "took ")] {
+        world.vars.retain(|(name, _)| *name != "RUSTFLAGS");
+        world.vars.push(("RUSTFLAGS", flags.into()));
+        let (_, output, _) = world.next("built");
+        let start = format!("the earlier build of {FIRST_PARENT} {word}");
+        let stage = line(&output).is_some_and(|l| l.starts_with(&start));
+        assert!(stage, "under the RUSTFLAGS {flags}, {word}: {output}");
     }
     // Where refs/remotes/origin/main resolves, the default is HEAD's merge base with it, unless
-    // that is HEAD; the stage names a pair of equal source.
+    // that is HEAD; the stage names a pair of equal source. The ref's own commit is another than
+    // the merge base, and a git older than 2.43, which knows no `show-ref --exists`, reads the ref
+    // by its id alone.
     let commits = format!("HEAD^1 {FIRST_PARENT}\nmerge-base {OTHER}\nequal {OTHER}\n");
-    let commits = format!("{commits}refs/remotes/origin/main {OTHER}\n");
-    for (head, built) in [(FIRST_PARENT, OTHER), (OTHER, FIRST_PARENT)] {
+    let commits = format!("{commits}refs/remotes/origin/main {OLDER}\n");
+    let heads = [
+        (FIRST_PARENT, OTHER),
+        (OTHER, FIRST_PARENT),
+        (FIRST_PARENT, OTHER),
+    ];
+    for (case, (head, built)) in ["built", "built", "old-git"].into_iter().zip(heads) {
         fs::write(world.dir.join("commits"), format!("{commits}HEAD {head}\n")).expect("commits");
-        let (status, output, calls) = world.next("built");
+        let (status, output, calls) = world.next(case);
         let words = format!("commit of-{built}");
         assert_eq!((status, handed(&calls)), (Some(0), Some(words)), "{output}");
-        assert_eq!(output.contains("are equal"), built == OTHER, "{output}");
+        let by_base = "the earlier commit is the merge base of HEAD and refs/remotes/origin/main\n";
+        let (equal, by_base) = (output.contains("are equal"), output.contains(by_base));
+        assert_eq!(
+            (equal, by_base),
+            (built == OTHER, built == OTHER),
+            "{output}"
+        );
     }
     // Where git fails to compute the merge base for another reason than no common commit, the
     // command ends with git's own line.
@@ -1692,6 +1847,22 @@ fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
     let run = world.end(given);
     assert_eq!(run.status.code(), Some(0), "{}", run.output);
     assert!(!run.calls.contains("two_builds.sh"), "{}", run.calls);
+}
+
+/// Under a commit that the variable names the stage looks the default's ref up as well, to tell
+/// whether that commit is the default's: a lookup that fails for another reason than an absent
+/// ref ends the command with git's line, as with no commit named. Rejects a stage that reads it
+/// as an absent ref there, takes `HEAD^1` for the default by a guess and builds.
+#[test]
+fn a_failed_lookup_of_the_ref_ends_the_command_under_a_named_commit_as_well() {
+    let mut world = world("lookup-named");
+    lay(&mut world, "lookup");
+    let named = ("FACTORY_RUNTIME_REPLAY_BASE", "HEAD^1".into());
+    world.vars.push(named);
+    let command = world.start("lookup", false, &[]);
+    let run = world.end(command);
+    let line = "git show-ref failed: error: a failed lookup";
+    ends_on("lookup-named", &run, 1, line, false, 1);
 }
 
 /// D1 under a caller's build target. Cargo lays a build's output under the triple's directory
@@ -1827,7 +1998,10 @@ fn a_build_ends_with_the_commands_shell_and_the_next_run_keeps_its_own_build() {
     let replay = world.dir.join("cache/replay");
     let read = |name: &str| fs::read_to_string(replay.join(name)).unwrap_or_default();
     let kept = (read("id"), read("factory-runtime"));
-    let other = (record(&world, OTHER), format!("commit\nof-{OTHER}\n"));
+    let other = (
+        record(&world, OTHER),
+        format!("echo +{OTHER}; exit\ncommit\nof-{OTHER}\n"),
+    );
     let last = world.start("pass", false, &[]);
     let run = world.end(last);
     assert!(
@@ -1850,7 +2024,8 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let script = fs::read_to_string(&copy).expect("the copy");
     let script = script.replace("/proc/self/mountinfo", list.to_str().expect("UTF-8"));
     fs::write(&copy, script).expect("the copy");
-    fs::write(&list, "").expect("a list with no mount");
+    fs::write(&list, "22 1 259:1 / / rw - ext4 /dev/root rw\n")
+        .expect("a list with no mount there");
     let commits = format!("HEAD^1 {FIRST_PARENT}\nother {OTHER}\n");
     fs::write(world.dir.join("commits"), commits).expect("the commits");
     let (first, _, _) = world.next("built");
@@ -1861,7 +2036,7 @@ fn a_rebuild_removes_nothing_where_a_mount_stands_at_the_caches_target() {
     let before = (read("id"), read("factory-runtime"));
     let (status, output, _) = world.next("base-other");
     let after = (read("id"), read("factory-runtime"));
-    let program = format!("commit\nof-{FIRST_PARENT}\n");
+    let program = format!("echo +{FIRST_PARENT}; exit\ncommit\nof-{FIRST_PARENT}\n");
     let kept = (record(&world, FIRST_PARENT), program);
     let last = world.start("pass", false, &[]);
     let run = world.end(last);
@@ -1900,6 +2075,7 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("replay-link", 1, "/cache/replay is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("lock-fifo", 1, "/cache/replay.lock is a symbolic link or no plain file; it is left as it stands", false, 2),
         ("mark-fifo", 1, "/cache/replay/mark is a symbolic link or no plain file; it is left as it stands", false, 3),
+        ("mark-tail", 1, "/cache/replay stands without the mark of the earlier build's directory; it is left as it stands", false, 3),
         ("id-link", 1, "/cache/replay/id is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("script-lock-link", 1, "/cache/replay/target/replay-walk.lock is a symbolic link or no plain file; it is left as it stands", false, 3),
         ("target-link", 1, "/cache/replay/target is a symbolic link or no plain directory; it is left as it stands", false, 3),
@@ -1907,6 +2083,16 @@ fn each_failing_step_ends_above_0_with_its_line_last_and_leaves_nothing() {
         ("host-link", 1, "/cache/replay/target/HOST is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("host-debug-link", 1, "/cache/replay/target/HOST/debug is a symbolic link or no plain directory; it is left as it stands", false, 3),
         ("hostless", 1, "the compiler names no host in the output of rustc -vV", false, 1),
+        ("two-lines", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
+        ("unended", 1, "the compiler's version is not one line in the output of rustc --version", false, 1),
+        ("built-other", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
+        ("failing-built", 1, "failed: its program does not print that commit as its version and end at 0", false, 3),
+        ("link-built", 1, "failed: its program factory-runtime was not built", false, 3),
+        ("plain-built", 1, "failed: its program factory-runtime was not built", false, 3),
+        ("lookup", 1, "git show-ref failed: error: a failed lookup", false, 1),
+        ("attributes", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
+        ("attributes-link", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
+        ("attributes-linked", 1, "/attributes holds lines that git archive obeys, or is no plain file; no earlier tree is laid under it", false, 1),
         ("walk-1", 1, "the walks of the two builds were refused, as the lines above say", false, 3),
         ("walk-2", 1, "the walk of two builds failed: the cause", false, 3),
         ("walk-137", 1, "the walk of two builds failed: the cause", false, 3),
@@ -2039,6 +2225,57 @@ fn the_tests_read_the_tree_that_cargo_names_to_the_run() {
     assert!(printed.contains("read the README"), "{printed}");
 }
 
+/// A twin that an earlier test process of this id left under Cargo's directory for a test's files
+/// is no later `TempDir`'s. The test lays a twin with a file at each of the four names behind a
+/// `TempDir`'s that no other test has taken, makes a `TempDir` and drops it. By hand: the
+/// directory of its programs stands in no twin that holds the file, and each laid twin stands
+/// with its file behind the drop. Rejects a twin taken by `create_dir_all` with what it holds.
+#[test]
+fn a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s() {
+    let first = common::TempDir::new();
+    let name = first.path().file_name().expect("a name").to_string_lossy();
+    let (stem, number) = name.rsplit_once('-').expect("a number at the name's end");
+    let number: u64 = number.parse().expect("a number");
+    let twins = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let next = (1..).map(|n| twins.join(format!("{stem}-{}", number + n)));
+    let laid: Vec<PathBuf> = next
+        .filter(|twin| fs::create_dir(twin).is_ok())
+        .take(4)
+        .collect();
+    // A failed write fails the case behind the laid twins' removal.
+    let wrote = laid
+        .iter()
+        .all(|twin| fs::write(twin.join("left"), "").is_ok());
+    let dir = common::TempDir::new();
+    let own = dir.programs("bin");
+    let taken = own.parent().is_some_and(|twin| twin.join("left").exists());
+    drop(dir);
+    let stand = laid.iter().all(|twin| twin.join("left").exists());
+    for twin in &laid {
+        let _ = fs::remove_dir_all(twin);
+    }
+    assert!(
+        wrote && !taken && stand,
+        "taken: {taken}, all stand: {stand}"
+    );
+}
+
+/// Where the system's temporary directory is Cargo's directory for a test's files, a `TempDir`'s
+/// twin is the directory itself. The case above, run there, ends at 0 inside 30 seconds. Rejects
+/// a `TempDir` that passes over each name whose twin stands, its own directory's among them.
+#[test]
+fn a_temp_dir_whose_twin_is_the_directory_itself_is_made() {
+    let name = "a_twin_that_an_earlier_test_process_left_is_no_later_temp_dir_s";
+    let mut case = Command::new(std::env::current_exe().expect("the test binary's path"));
+    case.args(["--exact", name]).stdout(Stdio::null());
+    let case = case.env("TMPDIR", env!("CARGO_TARGET_TMPDIR")).spawn();
+    let status = ends_within(
+        &mut case.expect("the test binary runs"),
+        Duration::from_secs(30),
+    );
+    assert!(status.is_some_and(|status| status.success()), "{status:?}");
+}
+
 /// Asserts that a run of `case` ended at `status` with its last line of the command ending on
 /// `line`, where PORT stands for the taken port, SHARE for the world's extension directory,
 /// ENTRY for the cache's entry, ARCHIVE for its name and HOST for the stand-in compiler's host;
@@ -2142,7 +2379,10 @@ fn ignored(signal: i32) -> bool {
 /// behind a signal, one that ignores one of the three while it serves, a README whose script names
 /// another server than the line, a run that asks for the nine ports of the tests, the first of
 /// which is held here, and a line whose port is not the frontend's at the command's
-/// default port base.
+/// default port base. The TERM's run comes once more as a caller's with `TAR_OPTIONS=-v` and a
+/// `CDPATH` at the directory it calls `tree/check.sh` from: tar would name the archive's two
+/// programs on the standard output, and cd the tree. Rejects a command under which the caller's
+/// options reach the archive's tar, and one whose cd into its tree reads the caller's CDPATH.
 #[test]
 fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
     let readme = fs::read_to_string(common::tree().join("README.md")).expect("read the README");
@@ -2161,18 +2401,27 @@ fn the_word_stack_serves_the_stack_alone_until_a_signal_and_leaves_nothing() {
         .and_then(|base| base.strip_suffix('}')?.parse::<u16>().ok())
         .expect("check.sh has a default port base");
     let frontend = (default + 1).to_string();
-    // Each signal's world, with what its caller's variable names for an earlier build.
+    // Each signal's world, with what its caller's variable names for an earlier build. The
+    // TERM's world comes twice.
     let worlds = [
         ("HUP", 1, None),
         ("INT", 2, Some("missing")),
         ("TERM", 15, Some("HEAD^1")),
+        ("TERM", 15, Some("HEAD^1")),
     ];
-    for (signal, number, base) in worlds {
+    for (nth, (signal, number, base)) in worlds.into_iter().enumerate() {
         if ignored(number) {
             println!("this process ignores {signal}, and so would the command: left out");
             continue;
         }
         let mut world = world(&format!("stack-{signal}"));
+        if nth == 3 {
+            // The last run's caller holds options of tar and a CDPATH at the directory it is in.
+            world.vars.push(("TAR_OPTIONS", "-v".into()));
+            world.vars.push(("CDPATH", world.dir.clone().into()));
+            world.from = Some(world.dir.clone());
+            world.script = "tree/check.sh".into();
+        }
         let _held = taken(world.base + 10).expect("a free port");
         // A repository with an earlier commit, which the word builds no program of, also where the
         // variable names it, as in the last of the three; the second's names no commit, and the
@@ -2271,6 +2520,49 @@ fn the_word_stack_ends_above_0_where_a_step_fails_and_leaves_nothing() {
             run.stdout
         );
         assert!(!run.calls.contains("cargo "), "{case}: {}", run.calls);
+        left_nothing(case, &run, 1);
+    }
+}
+
+/// The command holds the frontend's HTTP port to its own server, as it holds the frontend's port,
+/// behind the wait and once more behind the registration's answer. A second process, which the
+/// test starts behind the case's mark in the calls, takes the HTTP port and answers each request
+/// with 200: in `second` the server never holds the port, and in `handoff` it lets the port go at
+/// the registration and answers once the second process holds it. By hand: the command ends at 1
+/// on the line that names the port, the world's base plus 3, with 0 bytes on its standard output,
+/// 0 registrations in `second` and the 1 in `handoff`, and the second process runs on. Rejects a
+/// wait that asks the HTTP port by curl alone, which registers at the other process and prints
+/// the line for another shell, one that waits out its deadline behind such an answer, and a
+/// command that prints the line where the port changed hands over the registration.
+#[test]
+fn the_word_stack_ends_at_once_where_another_process_holds_the_http_port() {
+    for (case, mark, registrations) in [
+        ("second", "temporal-server ", 0),
+        ("handoff", "/api/v1/namespaces", 1),
+    ] {
+        let mut world = world(case);
+        let mut command = world.start(case, false, &["stack"]);
+        let marked = || fs::read_to_string(world.dir.join("calls")).is_ok_and(|c| c.contains(mark));
+        while !marked() && command.try_wait().expect("the command's state").is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut second = Command::new(std::env::current_exe().expect("this binary"));
+        second.args(["--exact", "stand_in_server"]);
+        second.env("STAND_IN_CASE", "second-http");
+        second.env("STACK_FRONTEND_PORT", (world.base + 1).to_string());
+        second.env("STACK_FRONTEND_HTTP_PORT", (world.base + 3).to_string());
+        second.stdin(Stdio::piped()).stdout(Stdio::null());
+        world
+            .bystanders
+            .push(second.spawn().expect("a second process"));
+        let run = world.end(command);
+        assert_eq!(run.status.code(), Some(1), "{case}: {}", run.output);
+        let port = run.base + 3;
+        let line = format!("the port {port} answers, and the server holds no listener on it");
+        ends_with_line(case, &run, &line);
+        assert_eq!(run.stdout, "", "{case}: {}", run.output);
+        let registered = run.calls.matches("/api/v1/namespaces").count();
+        assert_eq!(registered, registrations, "{case}: {}", run.calls);
         left_nothing(case, &run, 1);
     }
 }
@@ -2374,6 +2666,134 @@ fn a_tmpdir_that_names_no_directory_is_refused_by_the_caller_s_words() {
     let run = world.end(command);
     let line = format!("TMPDIR names no directory: {}", absent.display());
     ends_on("tmpdir-absent", &run, 1, &line, false, 1);
+}
+
+/// The command works in the tree that holds it, whatever CDPATH the caller's environment holds.
+/// It is called as `tree/check.sh` from a directory that holds a copy of the world's tree whose
+/// toolchain file names the channel 9.9.9, with a CDPATH that names the world's directory, where
+/// the world's tree stands under the same name with its pins whole. By hand: the called tree's
+/// `docs/VERSIONS.md` holds no pin of that channel, so the first step ends the command. Rejects
+/// a command whose cd into its tree reads the caller's CDPATH: it enters the world's tree, holds
+/// its pins and runs its checks and its stack there.
+#[test]
+fn the_command_reads_the_tree_that_holds_it_whatever_cdpath_the_caller_holds() {
+    let mut world = world("cdpath");
+    let from = world.dir.join("called");
+    fs::create_dir(&from).expect("the directory the command is called from");
+    let mut copy = Command::new("cp");
+    output(
+        copy.arg("-R")
+            .arg(world.dir.join("tree"))
+            .arg(from.join("tree")),
+    );
+    let toolchain = "[toolchain]\nchannel = \"9.9.9\"\n";
+    fs::write(from.join("tree/rust-toolchain.toml"), toolchain).expect("the called tree's file");
+    world.vars.push(("CDPATH", world.dir.clone().into()));
+    world.from = Some(from);
+    world.script = "tree/check.sh".into();
+    let command = world.start("cdpath", false, &[]);
+    let run = world.end(command);
+    let line = "the pin `rust 9.9.9` is not in docs/VERSIONS.md";
+    ends_on("cdpath", &run, 1, line, false, 1);
+}
+
+/// The earlier build is of its commit's whole tree, whatever options of tar the caller's
+/// environment holds. By hand: the stand-in of git archives a commit as the two files `commit`
+/// and `of-<commit>`, and the stand-in of cargo writes the names of the tree's files into the
+/// program, so the program that the tests get holds both names. Rejects a command under which
+/// the caller's `TAR_OPTIONS` reaches tar: one option leaves a file out of the laid tree, so the
+/// earlier build is of another tree than its commit's, and the other leaves the pinned archive's
+/// schema tool out of the stack's programs, so the command ends above 0 at the schema.
+#[test]
+fn the_earlier_tree_is_laid_by_no_option_of_tar_in_the_callers_environment() {
+    let mut world = world("tar-options");
+    let options = "--exclude=of-* --exclude=temporal-sql-tool";
+    world.vars.push(("TAR_OPTIONS", options.into()));
+    let commits = format!("HEAD^1 {FIRST_PARENT}\n");
+    fs::write(world.dir.join("commits"), commits).expect("the commits");
+    let command = world.start("tar-options", false, &[]);
+    let run = world.end(command);
+    assert_eq!(run.status.code(), Some(0), "{}", run.output);
+    let words = format!(": commit of-{FIRST_PARENT}");
+    let handed = run.calls.lines().find(|line| line.starts_with("earlier "));
+    assert!(
+        handed.is_some_and(|line| line.ends_with(&words)),
+        "{}",
+        run.calls
+    );
+    left_nothing("tar-options", &run, 3);
+}
+
+/// The earlier build is of its commit's whole tree, whatever the caller's git configuration asks
+/// for, and no tree that lacks a path of its commit is built. The world's tree is a repository of
+/// the host's git, in the stand-in's place, whose first commit holds the files `commit`, `kept`
+/// and one whose name is a line feed, of one line each. The caller's configuration, the file
+/// `.gitconfig` of its home, names an attributes file of the one line `kept export-ignore` and
+/// sets `core.autocrlf`. By hand: the laid tree holds `kept`, so the program that the tests get,
+/// which holds the names of its tree's files, holds `commit kept`, and `kept` holds the seven
+/// bytes of `a line` and its line feed. Then, with no build kept, the clone's own attributes file
+/// names the path of the line feed. By hand: the command ends at 1 on the line that names that
+/// file, ahead of the archive. Then that file is a commit's own `.gitattributes`, with a head
+/// behind it. By hand: the command ends at 1 by the path it leaves out, written
+/// `?`, ahead of the earlier build. Rejects a command whose `git archive` reads the caller's
+/// attributes file or converts line ends, one that archives under the clone's own attributes
+/// file, and one that builds a tree which lacks a path, also
+/// where it reads the paths by lines, in which that name is none.
+#[test]
+fn the_earlier_tree_is_laid_by_nothing_of_the_callers_git_configuration() {
+    let mut world = world("configuration");
+    let (home, tree) = (world.dir.clone(), world.dir.join("tree"));
+    fs::remove_file(home.join("bin/git")).expect("the stand-in of git goes");
+    for name in ["commit", "kept", "\n"] {
+        fs::write(tree.join(name), "a line\n").expect("a file of the commit");
+    }
+    fs::write(home.join("attributes"), "kept export-ignore\n").expect("the attributes file");
+    let git = |words: &[&str]| {
+        let mut git = Command::new("git");
+        // No variable of a git around the run, as around a hook, names another repository.
+        let git = git.current_dir(&tree).env_clear().env("HOME", &home);
+        let git = git.env("PATH", std::env::var_os("PATH").expect("a PATH"));
+        let git = git.env("GIT_CONFIG_NOSYSTEM", "1");
+        let git = git.args(["-c", "user.name=t", "-c", "user.email=t"]);
+        output(git.args(words));
+    };
+    git(&["init", "--quiet"]);
+    git(&["add", "commit", "kept", "\n"]);
+    git(&["commit", "--quiet", "-m", "the earlier commit"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
+    let text = |path: PathBuf| path.into_os_string().into_string().expect("a path of text");
+    let (config, named) = (text(home.join(".gitconfig")), text(home.join("attributes")));
+    git(&["config", "--file", &config, "core.attributesFile", &named]);
+    git(&["config", "--file", &config, "core.autocrlf", "true"]);
+    // The caller's home and configuration directory, for a git of any age, and its global file.
+    world.vars.push(("HOME", home.clone().into()));
+    let xdg = home.join("xdg").into();
+    world.vars.push(("XDG_CONFIG_HOME", xdg));
+    world.vars.push(("GIT_CONFIG_GLOBAL", config.into()));
+    let (status, output, calls) = world.next("configuration");
+    assert_eq!(status, Some(0), "{output}");
+    let handed = calls.lines().find(|line| line.starts_with("earlier "));
+    let whole = handed.is_some_and(|line| line.ends_with(": commit kept"));
+    assert!(whole, "{calls}");
+    assert!(calls.contains("kept holds 61206c696e650a\n"), "{calls}");
+    fs::create_dir_all(tree.join(".git/info")).expect("the clone's directory");
+    fs::write(tree.join(".git/info/attributes"), "\"\\n\" export-ignore\n").expect("its file");
+    let (status, output, calls) = world.next("configuration");
+    let named = " .git/info/attributes holds lines that git archive obeys";
+    assert!(status == Some(1) && output.contains(named), "{output}");
+    let kept = home.join("cache/replay/id").exists() && !calls.contains("cargo clean ");
+    assert!(kept, "the kept build went: {calls}");
+    let own = tree.join(".git/info/attributes");
+    fs::rename(own, tree.join(".gitattributes")).expect("the commit's own file");
+    git(&["add", ".gitattributes"]);
+    git(&["commit", "--quiet", "-m", "its own attributes"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "the head"]);
+    let command = world.start("configuration", false, &[]);
+    let run = world.end(command);
+    let line = "the earlier tree is not the commit's at the path ?";
+    assert_eq!(run.status.code(), Some(1), "{}", run.output);
+    ends_with_line("configuration", &run, line);
+    assert!(!run.calls.contains("cargo build "), "{}", run.calls);
 }
 
 /// A relative TMPDIR is the caller's: it resolves against the directory the command starts in,
@@ -2497,24 +2917,10 @@ holding=1
 /// program of the host's PATH, the first of each name, save one.
 #[test]
 fn a_missing_program_of_the_probe_or_the_cleanup_is_named_at_the_prerequisites() {
-    let path = std::env::var_os("PATH").expect("a PATH");
     for missing in ["find", "head", "readlink"] {
         let case = format!("no-{missing}");
-        let mut world = world(&case);
-        let host = world.dir.join("host");
-        fs::create_dir(&host).expect("the directory of the host's programs");
-        for dir in std::env::split_paths(&path) {
-            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-                // A name that stands already keeps its first link, as a lookup takes the first.
-                if entry.file_name() != missing {
-                    let _ = symlink(entry.path(), host.join(entry.file_name()));
-                }
-            }
-        }
-        let bin = world.dir.join("bin");
-        world
-            .vars
-            .push(("PATH", std::env::join_paths([bin, host]).expect("a PATH")));
+        // The README's case runs the same cases beside this one, so the worlds here have other names.
+        let world = world(&format!("probe-{missing}"));
         let command = world.start(&case, false, &[]);
         let run = world.end(command);
         let line =
@@ -3091,12 +3497,27 @@ fn the_teardown_reads_a_list_of_mounts_as_naming_one_at_the_directory_or_below_i
         shell.status().expect("bash runs").code()
     };
     let lists = common::mount_lists(base.to_str().expect("a path in UTF-8"));
+    // A list clears a directory, at status 0, only where it reads and names no mount there: a
+    // list with no line, one whose line is cut ahead of its mount point or behind the blank
+    // ahead of it, one with two blanks ahead of a mount point there, and a mount below the
+    // root in a list with no line of the root give status 1 each. Rejects a reading that takes a
+    // list it could not read as one with no mount, one that takes an empty fifth field as a
+    // mount point elsewhere, and one that looks below the root for a name of two slashes.
     for (at, list, named) in &lists {
         fs::create_dir_all(at).expect("the directory");
-        assert_eq!(named_as(at, list), Some(*named as i32), "{at} in\n{list}");
+        let status = (*named != Some(false)) as i32;
+        assert_eq!(named_as(at, list), Some(status), "{at} in\n{list:?}");
     }
     let (at, list) = (format!("/{}", lists[1].0), &lists[1].1);
     assert_eq!(named_as(&at, list), Some(1), "{at} in\n{list}");
+    // A mount at a directory of two leading slashes, and at one whose name ends in a line's end,
+    // which the list writes \012: by hand, status 1 each. Rejects a name read less its last byte.
+    let ended = lists[0].1.replace("/d rw", "/d\\012 rw");
+    let [slashes, end] = [format!("/{}", lists[0].0), format!("{}\n", lists[0].0)];
+    for (at, list) in [(slashes, &lists[0].1), (end, &ended)] {
+        fs::create_dir_all(&at).expect("the directory");
+        assert_eq!(named_as(&at, list), Some(1), "{at:?} in\n{list}");
+    }
 }
 
 /// The same function under a locale of UTF-8, which the script hands it from its caller, over a

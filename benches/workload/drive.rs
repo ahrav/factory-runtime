@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{read_text, Outcome, Request};
+use factory_runtime::update::{read_text, shown, Outcome, Request};
 use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
@@ -31,8 +31,8 @@ use temporalio_common::ActivityDefinition;
 
 use crate::meter::{children, stat, Cpu, End, Meter, Stack};
 use crate::record::{
-    accepted_late, in_place, line, oracle, plain, untimed, Fault, Kind, Run, Times, Update, Window,
-    WORKER_OWN_CPU_MS,
+    accepted_late, in_place, line, oracle, plain, unmoved, untimed, Fault, Kind, Run, Times,
+    Update, Window, WORKER_OWN_CPU_MS,
 };
 use crate::rules::{
     drift, send_at, CLOCK_MS, GRACE_SECONDS, GROUPS, KILL_MS, LOAD_ANSWER_MS, METER_MS,
@@ -82,16 +82,19 @@ impl Drop for Workdir {
 }
 
 /// Whether the kernel's list of this process's mounts, as it stands when read, names a mount
-/// point at `path` or below it; a list not UTF-8 errs.
+/// point at `path` or below it; a list not UTF-8, or one that [`names_a_mount`] does not read,
+/// errs.
 fn mounted(path: &Path) -> std::io::Result<bool> {
     let list = fs::read_to_string("/proc/self/mountinfo")?;
-    Ok(names_a_mount(&fs::canonicalize(path)?, &list))
+    names_a_mount(&fs::canonicalize(path)?, &list)
 }
 
 /// Whether `list`, in the form of the kernel's list of mounts, names a mount point at the
 /// resolved path `path` or below it. The list writes a blank, a tab, a line's end and a backslash
-/// as a backslash and three octal digits, and other bytes as they are.
-pub fn names_a_mount(path: &Path, list: &str) -> bool {
+/// as a backslash and three octal digits, and other bytes as they are. A list with no line, or
+/// with a line whose fifth field, the mount point, is missing or empty, errs: it clears no
+/// directory.
+pub fn names_a_mount(path: &Path, list: &str) -> std::io::Result<bool> {
     let mut root = String::new();
     for c in path.to_string_lossy().chars() {
         match c {
@@ -99,8 +102,24 @@ pub fn names_a_mount(path: &Path, list: &str) -> bool {
             c => root.push(c),
         }
     }
-    let mut points = list.lines().filter_map(|line| line.split(' ').nth(4));
-    points.any(|point| point == root || point.starts_with(&format!("{root}/")))
+    // A mount below the directory begins with its name and a slash, which the root's name is.
+    let below = if root == "/" {
+        root.clone()
+    } else {
+        format!("{root}/")
+    };
+    let points: Option<Vec<&str>> = list
+        .lines()
+        .map(|line| line.split(' ').nth(4).filter(|point| !point.is_empty()))
+        .collect();
+    match points {
+        Some(points) if !points.is_empty() => Ok(points
+            .iter()
+            .any(|point| *point == root || point.starts_with(&below))),
+        _ => Err(std::io::Error::other(
+            "the list holds no line, or a line with no mount point",
+        )),
+    }
 }
 
 /// A worker process of the run. Dropping it ends the process by its id where nothing did, reaps
@@ -734,11 +753,11 @@ impl Driver {
         let request = Request::read(&file)
             .and_then(|request| request.check_paths().map(|()| request))
             .map_err(|e| fault(format!("its request is refused: {e}")))?;
-        let target = request.target().join("dashboard.md");
+        let target = request.target().join(TARGET_FILE);
         let mut new = fs::OpenOptions::new();
         fs::create_dir_all(request.target())
             .and_then(|()| new.write(true).create_new(true).open(&target))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, b"# Dashboard\n"))
+            .and_then(|mut file| std::io::Write::write_all(&mut file, TARGET_TEXT.as_bytes()))
             .map_err(|e| fault(format!("its target was not laid: {e}")))?;
         // The instructions stand in `assignments/<name>/<id>.md` beside the result file.
         let beside = request.result().parent().unwrap_or(Path::new("/"));
@@ -891,6 +910,17 @@ impl Driver {
         warmed(update)
     }
 
+    /// Hands on what the run on this driver gave. Ahead of a fault it prints what [`outputs`] reads
+    /// for it on the error stream, since the run's directory goes with the driver; a write that
+    /// fails leaves the fault as it is.
+    fn ended(&self, ran: Result<String, Fault>) -> Result<String, Fault> {
+        if let Err(fault) = &ran {
+            let text = outputs(&self.work.0, fault);
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+        }
+        ran
+    }
+
     /// The updates `u-1` to `u-<count>`, each answered `after` behind its instruction.
     fn prepare_all(&self, count: u64, after: Duration) -> Result<Vec<Prepared>, Fault> {
         (1..=count)
@@ -938,9 +968,97 @@ pub fn warmed(update: Update) -> Result<(), Fault> {
     line(&run).map(drop)
 }
 
+/// How many of an `output.log`'s last lines [`outputs`] gives.
+const OUTPUT_LINES: usize = 20;
+
+/// The most bytes of an `output.log`'s end that those lines hold, their line feeds among them.
+const OUTPUT_BYTES: usize = 4096;
+
+/// The end of each `output.log` of the update that `fault` names, as the error stream gets it: a
+/// head line with the file's path in the run's directory `work`, then its last lines, each control
+/// character but the tab escaped; empty where the fault names no update. A last line that alone
+/// holds more than [`OUTPUT_BYTES`] gives its own last bytes, up to that bound. A fault of an update
+/// begins `update <id>: `. The worker keeps that update's attempts below `<id>/runs/<id>`, as
+/// `<stage>/attempt-<n>/output.log`; every regular file of the name below it counts, no link is
+/// followed, and the files stand in the order of their paths. Where a link took the place of
+/// `<id>/runs/<id>` or of a directory above it, by [`unmoved`], nothing below it is read, and one
+/// line names the place it leads to. What does not read gives one line with the reason, and what
+/// does not stand gives none.
+pub fn outputs(work: &Path, fault: &Fault) -> String {
+    use std::io::{Error, ErrorKind, Read};
+    let named = fault.0.strip_prefix("update ");
+    let Some((id, _)) = named.and_then(|named| named.split_once(": ")) else {
+        return String::new();
+    };
+    let part = |path: &Path| format!("workload: update {id}: {}", shown(&path.to_string_lossy()));
+    let unread = |e: Error| format!(" was not read: {}\n", shown(&e.to_string()));
+    let attempts = Path::new(id).join("runs").join(id);
+    match unmoved(&work.join(&attempts)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return String::new(),
+        Err(e) => return part(&attempts) + &unread(e),
+        Ok(()) => {}
+    }
+    let mut parts = BTreeMap::new();
+    let mut found = vec![attempts];
+    while let Some(path) = found.pop() {
+        let at = work.join(&path);
+        let mut read = || {
+            let entry = fs::symlink_metadata(&at)?;
+            let mut bytes = None;
+            if entry.is_dir() {
+                for entry in fs::read_dir(&at)? {
+                    found.push(path.join(entry?.file_name()));
+                }
+            } else if entry.is_file() && path.ends_with("output.log") {
+                // A process that left its command's group can write on, so the read has an end.
+                let file = fs::File::open(&at)?;
+                file.take(entry.len())
+                    .read_to_end(bytes.insert(Vec::new()))?;
+            }
+            Ok::<_, Error>(bytes)
+        };
+        let read = read();
+        let mut part = part(&path);
+        match read {
+            Ok(Some(bytes)) => {
+                let lines = || bytes.split_inclusive(|byte| *byte == b'\n');
+                let mut held = 0;
+                let fits = |line: &&[u8]| {
+                    held += line.len();
+                    held <= OUTPUT_BYTES
+                };
+                let last = lines().rev().take(OUTPUT_LINES).take_while(fits);
+                let mut last: Vec<&[u8]> = last.collect();
+                let mut what = format!("its last {}", last.len());
+                if let Some(line) = lines().next_back().filter(|line| line.len() > OUTPUT_BYTES) {
+                    last = vec![&line[line.len() - OUTPUT_BYTES..]];
+                    what = format!("the last {OUTPUT_BYTES} bytes of its last line,");
+                }
+                part += &format!(", {what} of {} lines:\n", lines().count());
+                for line in last.iter().rev() {
+                    let line = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line));
+                    let line: Vec<String> = line.split('\t').map(shown).collect();
+                    part += &format!("    {}\n", line.join("\t"));
+                }
+            }
+            Ok(None) => continue,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => part += &unread(e),
+        }
+        parts.insert(path, part);
+    }
+    parts.into_values().collect()
+}
+
 /// The name of the copy of the example's directory in the run's directory, which no update's
 /// directory takes.
 const EXAMPLE: &str = "example";
+
+/// The name of the one file that the harness lays in each update's target.
+pub(crate) const TARGET_FILE: &str = "dashboard.md";
+
+/// The content that the harness lays in that file, one line with its line feed.
+pub(crate) const TARGET_TEXT: &str = "# Dashboard\n";
 
 /// Copies the example's directory `from` whole to the new directory `to`: each directory, each
 /// file with its mode, and each symbolic link with its target's text. Where [`climbs`] finds a
@@ -1471,6 +1589,17 @@ pub async fn load(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = load_on(&mut driver, arrivals, stack, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`load`] on the run's driver.
+async fn load_on(
+    driver: &mut Driver,
+    arrivals: &Arrivals,
+    stack: Option<&Stack>,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared)?;
@@ -1541,6 +1670,17 @@ pub async fn idle(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = idle_on(&mut driver, seconds, stack, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`idle`] on the run's driver.
+async fn idle_on(
+    driver: &mut Driver,
+    seconds: u64,
+    stack: &Stack,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(Duration::from_millis(LOAD_ANSWER_MS)).await?;
     let open = driver.prepare("idle", seconds, Duration::ZERO)?;
     let parameters = with_deadlines(parameters, std::slice::from_ref(&open))?;
@@ -1622,6 +1762,16 @@ pub async fn recovery(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = recovery_on(&mut driver, arrivals, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`recovery`] on the run's driver.
+async fn recovery_on(
+    driver: &mut Driver,
+    arrivals: &Arrivals,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared)?;

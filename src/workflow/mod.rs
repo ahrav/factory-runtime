@@ -116,7 +116,7 @@ use std::pin::{pin, Pin};
 use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use temporalio_client::errors::{
     WorkflowGetResultError, WorkflowInteractionError, WorkflowQueryError, WorkflowStartError,
@@ -126,10 +126,7 @@ use temporalio_client::{
     Client, WorkflowGetResultOptions, WorkflowHandle, WorkflowIdReusePolicy, WorkflowQueryOptions,
     WorkflowSignalOptions, WorkflowStartOptions,
 };
-use temporalio_common::data_converters::{
-    PayloadConversionError, RawValue, SerializationContext, TemporalDeserializable,
-    TemporalSerializable,
-};
+use temporalio_common::data_converters::RawValue;
 use temporalio_common::error::IncomingError;
 use temporalio_common::protos::temporal::api::common::v1::Payload;
 use temporalio_common::{HasWorkflowDefinition, RetryPolicy};
@@ -157,19 +154,18 @@ pub type Started = WorkflowHandle<Client, <TargetUpdate as HasWorkflowDefinition
 /// Starts the update of `request` on [`TASK_QUEUE`], under the request's id, refusing an id that
 /// ran before. It is the one start of an update: the binary's `request` and the workload of
 /// `./bench.sh` both call it, so the workload measures the start the runtime makes. A start by
-/// another client of the server in another form of input, one that decodes as neither form of
-/// [`Input`], a request's file or a record's read-out, leaves an update whose first task fails and
-/// is tried again until a party, or a timeout
+/// another client of the server in another form of input than a request's file or a record's
+/// read-out leaves an update whose first task fails and is tried again until a party, or a timeout
 /// that its start set, ends it there; the server authenticates no client.
 pub async fn start(client: &Client, request: Request) -> Result<Started, WorkflowStartError> {
-    let input = Input::Request(request.file().clone());
+    let input = request_input(request.file());
     launch(client, request.id(), input).await
 }
 
 /// Starts the update of `record`, a checkpoint's, as [`start`] starts a request's: under its
 /// request's id, refusing an id that ran before. It is the one start from a record.
 pub async fn resume(client: &Client, record: &Record) -> Result<Started, WorkflowStartError> {
-    let input = Input::Record(record.read_out());
+    let input = record_input(&record.read_out());
     launch(client, record.request().id(), input).await
 }
 
@@ -206,7 +202,7 @@ pub async fn raised(
     }
 }
 
-async fn launch(client: &Client, id: &str, input: Input) -> Result<Started, WorkflowStartError> {
+async fn launch(client: &Client, id: &str, input: RawValue) -> Result<Started, WorkflowStartError> {
     let options = WorkflowStartOptions::new(TASK_QUEUE, id)
         .id_reuse_policy(WorkflowIdReusePolicy::RejectDuplicate)
         .build();
@@ -215,21 +211,40 @@ async fn launch(client: &Client, id: &str, input: Input) -> Result<Started, Work
         .await
 }
 
-/// What an update starts from: a request's file, or a record's read-out (the parent's D8). As the
-/// engine's one JSON payload the first is the object with the fields `path` and `text`, and the
-/// second the object with the one field `record`. The reader takes these two forms alone, and
-/// refuses a sequence, a field of another name and a repeated field; it reads the payload's own
-/// bytes, since the SDK's converter drops a repeated field ahead of a typed read.
+/// Why this build takes up no workflow run whose input is a carried record: the words of its failed
+/// task, of its refusal of a message, and of the line of `record` and `export`.
+pub const CARRIED: &str = "a later build started this update's run from a carried record, which \
+                           this build does not read; a worker of that build carries it on";
+
+/// What a workflow run of an update starts from: a request's file, a record's read-out (the
+/// parent's D8), or a carried record. As the engine's one JSON payload the first is the object with
+/// the fields `path` and `text`, the second the object with the one field `record`, and the third
+/// any object that holds the member `carried`, the form in which a later build hands on the record
+/// of a history that it cut: this build writes none and reads no further into one. The reader takes
+/// these three forms alone, and refuses a sequence, a field of another name and a repeated field;
+/// it reads the payload's own bytes, since the SDK's converter drops a repeated field ahead of a
+/// typed read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Request(RequestFile),
     Record(String),
+    Carried,
 }
 
 impl Input {
+    /// What the start's `input` holds, else why it does not read: one JSON payload, read by
+    /// [`Input::read`]. The worker takes a start by it, and the commands tell a carried record by it.
+    pub fn of(input: &RawValue) -> Result<Input, String> {
+        let data = json_data(input).ok_or("it is not one JSON payload")?;
+        Input::read(&data).map_err(|e| e.to_string())
+    }
+
     /// The input that the JSON text `bytes` holds, else a refusal by the field's name.
-    fn read(bytes: &[u8]) -> Result<Input, FormatError> {
+    pub fn read(bytes: &[u8]) -> Result<Input, FormatError> {
         let mut fields = Fields::unversioned(bytes)?;
+        if fields.take::<IgnoredAny>("carried")?.is_some() {
+            return Ok(Input::Carried);
+        }
         let input = match fields.take("record")? {
             Some(text) => Input::Record(text),
             None => {
@@ -242,37 +257,25 @@ impl Input {
 
     /// The request of the update that started from the JSON text `bytes`, by the one reader of
     /// each form: the request of a request's file, or the one that a record's read-out carries,
-    /// where the read-out reads in. `None` for bytes that a start does not read.
+    /// where the read-out reads in. `None` for a carried record and for bytes of no form.
     pub fn request(bytes: &[u8]) -> Option<Request> {
         match Input::read(bytes).ok()? {
             Input::Request(file) => Request::parse(file).ok(),
             Input::Record(text) => Some(Record::read_in(&text).ok()?.request().clone()),
+            Input::Carried => None,
         }
     }
 }
 
-impl TemporalSerializable for Input {
-    fn to_payload(&self, _: &SerializationContext<'_>) -> Result<Payload, PayloadConversionError> {
-        let json = match self {
-            Input::Request(file) => serde_json::to_vec(file),
-            Input::Record(text) => serde_json::to_vec(&serde_json::json!({ "record": text })),
-        };
-        json.map(json_payload)
-            .map_err(|e| PayloadConversionError::EncodingError(e.into()))
-    }
+/// The input by which an update starts from the request's file `file`.
+pub fn request_input(file: &RequestFile) -> RawValue {
+    let data = serde_json::to_vec(file).expect("a request's file encodes");
+    RawValue::new(vec![json_payload(data)])
 }
 
-impl TemporalDeserializable for Input {
-    fn from_payload(
-        _: &SerializationContext<'_>,
-        payload: Payload,
-    ) -> Result<Self, PayloadConversionError> {
-        match json_of(&payload) {
-            Some(bytes) => Input::read(bytes)
-                .map_err(|refused| PayloadConversionError::EncodingError(refused.into())),
-            None => Err(PayloadConversionError::WrongEncoding),
-        }
-    }
+/// The input by which an update starts from the record's read-out `text`.
+pub fn record_input(text: &str) -> RawValue {
+    json(&serde_json::json!({ "record": text }))
 }
 
 /// `data`, a JSON text, as a payload of the engine.
@@ -313,12 +316,12 @@ pub async fn answer(
         .await
 }
 
-/// `value` as one JSON payload, the form in which the commands send a signal.
+/// `value` as one JSON payload, the form in which the commands send a signal and start a resume.
 fn json(value: &serde_json::Value) -> RawValue {
     RawValue::new(vec![json_payload(value.to_string().into_bytes())])
 }
 
-/// The data of `input` where it is one JSON payload; a handler of a signal reads no other form.
+/// The data of `input` where it is one JSON payload; no handler and no start reads another form.
 fn json_data(input: &RawValue) -> Option<Vec<u8>> {
     let [payload] = input.payloads.as_slice() else {
         return None;
@@ -382,6 +385,9 @@ pub struct TargetUpdate {
     /// The update's record, or the refusal of the workflow's input: the reader's, the id's, the
     /// acceptance's or the resume's.
     record: Result<Record, String>,
+    /// Whether that refusal leaves the workflow run open: its input is of no form that this build
+    /// starts from, a carried record among them, so another build may take it up.
+    unread: bool,
     /// The record as the acceptance left it, until the first task's driver starts what it
     /// names at that task's time: the actions the acceptance opens start in the first task also
     /// where a message of that task moves the record on.
@@ -440,16 +446,29 @@ impl TargetUpdate {
     /// time ([`Record::resume`]), so both deadlines stay the first acceptance's. A resumed record
     /// takes its version by the first task's time, ahead of that task's messages, and every action
     /// it names comes from the live record.
+    ///
+    /// It takes the input raw and keeps the refusal of any other input as its state: where an input
+    /// fails this creation, the library ends the worker at a later query of the workflow run. A
+    /// payload that the library takes as a reference to its external storage fails ahead of here
+    /// and ends the worker so.
     #[init]
-    pub fn new(ctx: &WorkflowContextView, input: Input) -> Self {
+    pub fn new(ctx: &WorkflowContextView, input: RawValue) -> Self {
         let at = ctx.start_time();
         let at = at.ok_or_else(|| "the engine recorded no start time for the update".to_owned());
         let own = |request: &Request| match request.id() == ctx.workflow_id() {
             true => Ok(()),
             false => Err("field `id`: expected the id the update was started under".to_owned()),
         };
-        match input {
-            Input::Request(file) => {
+        let unread = |refused: String| TargetUpdate {
+            record: Err(refused),
+            unread: true,
+            accepted: None,
+            told: None,
+        };
+        match Input::of(&input) {
+            Err(e) => unread(format!("the input of the update's run does not read: {e}")),
+            Ok(Input::Carried) => unread(CARRIED.to_owned()),
+            Ok(Input::Request(file)) => {
                 let request = Request::parse(file).map_err(|e| e.to_string());
                 let request = request.and_then(|request| own(&request).map(|()| request));
                 let record = request
@@ -457,16 +476,18 @@ impl TargetUpdate {
                 TargetUpdate {
                     accepted: record.as_ref().ok().cloned(),
                     record,
+                    unread: false,
                     told: None,
                 }
             }
-            Input::Record(text) => {
+            Ok(Input::Record(text)) => {
                 let read = Record::read_in(&text)
                     .map_err(|e| format!("the record it starts from does not read in: {e}"));
                 let record = read.and_then(|record| own(record.request()).map(|()| record));
                 TargetUpdate {
                     accepted: None,
                     record: record.and_then(|record| record.resume(at?)),
+                    unread: false,
                     told: None,
                 }
             }
@@ -474,13 +495,22 @@ impl TargetUpdate {
     }
 
     /// Drives the record until it keeps nothing open: the reply is sent also where the request's
-    /// deadline passed. Where the workflow's input was refused, by the reader, by the id's check, by
-    /// the acceptance or by the resume, the workflow fails with that refusal before any activity
-    /// starts, marked non-retryable: the refusal is the same at every run.
+    /// deadline passed. Where the workflow's input was refused, by the request's reader or the
+    /// record's, by the id's check, by the acceptance or by the resume, the workflow fails with
+    /// that refusal before any activity starts, marked non-retryable: the refusal is the same at
+    /// every start. Where the input is of no form that this build starts from, this function fails
+    /// its task with the refusal and leaves the workflow run open with its input whole, for a worker
+    /// whose build reads it: the library takes a forced failure ahead of what the function returns.
+    /// It does not panic, since each try would then write a report on the standard error, on the
+    /// thread of every room, which a full pipe there holds.
     #[run]
     pub async fn run(ctx: &mut WorkflowContext<Self>) -> WorkflowResult<()> {
         let ctx = &*ctx;
         if let Some(refused) = ctx.state(|s| s.record.as_ref().err().cloned()) {
+            if ctx.state(|s| s.unread) {
+                ctx.force_task_fail(refused);
+                return Ok(());
+            }
             return Err(ApplicationFailure::non_retryable(refused).into());
         }
         // Every activity takes this token, or, a laying, a child of it (`begin`). This frame alone

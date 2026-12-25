@@ -667,6 +667,77 @@ fn start_refuses_a_duty_a_holder_a_profile_an_id_and_places_ahead_of_an_act() {
     });
 }
 
+/// Part 4 of the adapter's document: words that are not those of one of its four commands end at
+/// status 2. By hand: the usage's one line on the standard error names the four as the part does,
+/// and nothing is done: the binary is not asked and no work directory is made. Rejects an adapter
+/// that takes a command with a word too many or too few, one that ends at 0 behind a word that is
+/// no command, and one that reads the profile and asks the binary ahead of its usage.
+#[test]
+fn words_of_no_command_end_at_2_with_the_usage_and_nothing_done() {
+    under_each_shell(|shop| {
+        for words in [
+            &[][..],
+            &["answer", "profile.json", ID],
+            &["version", "profile.json"],
+            &["start", "profile.json", "10"],
+            &["start", "profile.json", "10", ID, ID],
+            &["deliver", "profile.json"],
+            &["deliver", "profile.json", ID, ID],
+            &["bring", "profile.json"],
+            &["bring", "profile.json", ID, ID],
+        ] {
+            let (status, output, errors) = shop.run(words);
+            assert_eq!((status, output.as_str()), (2, ""), "{words:?}: {errors}");
+            assert_eq!(errors.matches('\n').count(), 1, "{words:?}: {errors}");
+            for part in [
+                "usage: sh adapter/workshop.sh ",
+                "start <profile> <responsibility> <id>",
+                "deliver <profile> <id>",
+                "bring <profile> <id>",
+                "version",
+            ] {
+                assert!(errors.contains(part), "{words:?}: {part}: {errors}");
+            }
+            assert!(!shop.path("asked").exists() && !shop.path("work").exists());
+        }
+    });
+}
+
+/// Parts 3 and 4 of the adapter's document: `deliver` and `bring` refuse an id with no request by
+/// the line that names the request's path, and make nothing for it; and they refuse an id that is
+/// no name of 1 to 200 ASCII letters, digits, `-` and `_`. For each such id a result stands where
+/// it would lead under the work directory. Rejects an adapter that makes the id's directory ahead
+/// of its refusal, one that takes any id, and one that looks for the result ahead of the name.
+#[test]
+fn deliver_and_bring_refuse_an_id_with_no_request_and_one_that_is_no_name() {
+    under_each_shell(|shop| {
+        let each = |id: &str, line: &str| {
+            for command in ["deliver", "bring"] {
+                let end = shop.run(&[command, "profile.json", id]);
+                let line = format!("workshop.sh: {line}\n");
+                assert_eq!(end, (3, String::new(), line), "{command}");
+            }
+        };
+        let file = shop.path("work/report-7/request.json");
+        each(
+            ID,
+            &format!("no request of {ID} stands at {}", file.display()),
+        );
+        assert!(!shop.path("work").exists());
+        fs::create_dir(shop.path("work")).expect("make the work directory");
+        let long = "a".repeat(201);
+        for id in ["../x", "", &long] {
+            let run = format!("work/{id}/run");
+            fs::create_dir_all(shop.path(&run)).expect("make a directory");
+            shop.write(&format!("{run}/result.json"), "{}\n");
+            each(
+                id,
+                &format!("the id {id} is no name of 1 to 200 ASCII letters, digits, - and _"),
+            );
+        }
+    });
+}
+
 /// A table and a holders' file that are replaced while `start` runs, here by the first run of
 /// `awk`, give a request of the edition that stood at the start. Rejects a read for each cell.
 #[test]
@@ -754,6 +825,53 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
             fs::metadata(shop.path(copy)).expect("the copy").ino(),
             stood
         );
+    });
+}
+
+/// Part 4 of the adapter's document, status 3 of `deliver` and `bring`: a holder's place that is a
+/// link, and one that is missing, is passed over, the other holder is still served in the same
+/// run, and once the place is back the next run serves the first. The runtime lays no two
+/// instructions of one version; two make both holders' deliveries due in one run. Rejects an
+/// adapter that opens a linked place, one whose run ends at a place it passes over or at a missing
+/// one alone, one that ends at 0 behind it, and one that counts it as served.
+#[test]
+fn a_linked_or_missing_place_is_passed_over_and_the_other_holder_is_served() {
+    under_each_shell(|shop| {
+        shop.started();
+        let place = shop.path("places/ada");
+        for (n, linked) in [(1, true), (2, false)] {
+            for name in ["ada", "lin"] {
+                shop.lay(name, n);
+                let line = LINE.replace("ada", name).replace("1\n", &format!("{n}\n"));
+                shop.write(&format!("places/{name}/report-7.{n}.answer"), &line);
+            }
+            for command in ["deliver", "bring"] {
+                let run = || shop.run(&[command, "profile.json", ID]);
+                let served = |name: &str| match command {
+                    "deliver" => {
+                        let copy = shop.path(&format!("places/{name}/report-7.{n}.md"));
+                        format!("workshop.sh: delivered {}\n", copy.display())
+                    }
+                    _ => format!(
+                        "workshop.sh: brought the answer of {name} to the request report-7 under \
+                         authority {n}\n"
+                    ),
+                };
+                fs::rename(&place, shop.path("spot")).expect("the place moves");
+                if linked {
+                    symlink("../spot", &place).expect("lay a link");
+                }
+                let (status, output, errors) = run();
+                assert_eq!(output, served("lin"), "{errors}");
+                let words = ["places/ada is a link or no directory that opens"];
+                refused(&(status, String::new(), errors), 3, &words);
+                if linked {
+                    fs::remove_file(&place).expect("the link goes");
+                }
+                fs::rename(shop.path("spot"), &place).expect("the place is back");
+                assert_eq!(run(), (0, served("ada"), String::new()));
+            }
+        }
     });
 }
 
@@ -1151,7 +1269,8 @@ fn a_laid_file_that_is_replaced_behind_its_read_counts_by_that_read() {
 
 /// Each entry of a holder's place that is no answer of its own is passed over with a line that
 /// names it and the cause, and brings nothing. Rejects an adapter that reads through a link, that
-/// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line, and
+/// waits at a FIFO, that cuts a longer file to its bound, that takes another holder's line,
+/// that takes another id's or strips the four blanks (part 6 of the adapter's document), and
 /// one that takes the delivered instruction for an answer. The line for a file that does not hold
 /// the answer line ends with the line that is wanted, held whole for the line with no line feed
 /// and for other words. Rejects an adapter whose line names no line that is wanted, and one whose
@@ -1179,13 +1298,16 @@ fn only_the_holders_own_plain_answer_line_is_brought() {
         let long = format!("{LINE}{}", "\n".repeat(257 - LINE.len()));
         let named = LINE.replace("ada", "lin");
         let stale = LINE.replace("--authority 1", "--authority 2");
-        let entries: [(&str, &str, &str); 7] = [
+        let (indented, other) = (format!("    {LINE}"), LINE.replace(ID, "report-8"));
+        let entries: [(&str, &str, &str); 9] = [
             ("ln -s ../../outside \"$0\"", "", "link"),
             ("mkfifo \"$0\"", "", "no regular file"),
             ("mkdir \"$0\"", "", "no regular file"),
             ("printf %s \"$1\" >\"$0\"", &long, "more than 256 bytes"),
             ("printf %s \"$1\" >\"$0\"", &named, "the answer line"),
             ("printf %s \"$1\" >\"$0\"", &stale, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &indented, "the answer line"),
+            ("printf %s \"$1\" >\"$0\"", &other, "the answer line"),
             ("cp report-7.1.md \"$0\"", "", "report-7.1.answer"),
         ];
         for (lay, text, cause) in entries {
@@ -1439,6 +1561,31 @@ fn an_answer_that_fails_or_does_not_end_leaves_no_receipt() {
         assert_eq!(shop.calls(), CALL.repeat(4));
         let at = shop.read("where");
         assert!(!Path::new(&at).starts_with(shop.path("places")), "{at}");
+    });
+}
+
+/// Part 4 of the adapter's document: a call of `answer` that fails ends the run of `bring` at 1 at
+/// once, and its other answers wait for the next run. By hand: with an answer of each holder due,
+/// the run makes one call and leaves no receipt, and the next run brings both. Rejects an adapter
+/// that goes on to the next answer and ends at 1 behind it, one that writes a receipt of the
+/// failed call, and one that drops the answers that waited.
+#[test]
+fn a_failed_answer_ends_the_run_ahead_of_the_next_answer() {
+    under_each_shell(|shop| {
+        shop.started();
+        assert_eq!(shop.deliver().0, 0);
+        shop.lay("lin", 2);
+        assert_eq!(shop.deliver().0, 0);
+        shop.write("places/ada/report-7.1.answer", LINE);
+        let line = "factory-runtime answer --request report-7 --as lin --authority 2\n";
+        shop.write("places/lin/report-7.2.answer", line);
+        shop.stand_in("exit 7");
+        refused(&shop.bring(), 1, &["answer ended at status 7"]);
+        assert_eq!(shop.calls().matches('\n').count(), 1);
+        assert!(shop.receipts("brought").is_empty());
+        shop.stand_in("");
+        assert_eq!(shop.bring().0, 0);
+        assert_eq!(shop.receipts("brought"), ["ada.1", "lin.2"]);
     });
 }
 
