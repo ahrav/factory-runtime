@@ -350,6 +350,11 @@ fn of_worker(log: String) -> String {
     lines.filter(|line| !line.starts_with("strace: ")).collect()
 }
 
+/// How long the cases below give a stopped worker to end, a working value: a poll that the server
+/// did not end at the stop stands for up to a minute (README, "Operating a worker", item 7), and
+/// a minute more.
+const STOPPED: Duration = Duration::from_secs(120);
+
 /// A worker whose last line reaches its log late: `strace` holds back for half a second the third
 /// write to that log of the thread that writes the lines, the last line's, behind the start's and
 /// the stop's, inside the one second for which the worker's end waits for its last line. Stopped
@@ -360,7 +365,7 @@ fn of_worker(log: String) -> String {
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_whose_last_line_is_written_late_ends_behind_it() {
     let mut case = Case::without_worker(Some(&request("late-line", 60, 120)), None).await;
-    let until = Instant::now() + Duration::from_secs(30);
+    let until = Instant::now() + STOPPED;
     case.start_held_at("write", &case.path("worker.log"), "500ms", 3);
     while of_worker(case.log("worker")) != serves(&case) {
         assert!(Instant::now() < until, "{}", case.log("worker"));
@@ -434,13 +439,12 @@ async fn stopped_over(
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_stop_over_an_open_install_and_one_over_an_open_read_each_say_that_the_worker_waits() {
     let id = "stopped-over-each";
-    let mut case = Case::without_worker(Some(&request(id, 60, 120)), Some(GATED_INSTALL)).await;
+    let mut case = Case::without_worker(Some(&request(id, 300, 600)), Some(GATED_INSTALL)).await;
     fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
     case.dir.write("verify.sh", GATED_VERIFIER);
     case.start_worker();
-    let (_, deadline) = case.deadlines();
-    let (mut request, started, _) = case.request();
-    let until = started + deadline;
+    let (mut request, ..) = case.request();
+    let until = Instant::now() + 2 * STOPPED;
     case.instruction(id, "ada", until).await;
     let moved = case.transfer(id, "kai", 1).wait(until).await;
     assert!(moved.success(), "the transfer ended with {moved}");
@@ -494,7 +498,7 @@ async fn a_worker_whose_install_application_and_read_have_ended_runs_no_command_
     }
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
-    let ended = worker.wait(until).await;
+    let ended = worker.wait(Instant::now() + STOPPED).await;
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
     let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
     assert_eq!(case.log("worker"), said);

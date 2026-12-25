@@ -216,7 +216,8 @@ async fn a_long_subscription_turns_its_history_and_takes_the_next_release() {
 /// A kit worker that serves and runs no exercise is stopped by SIGTERM: it ends at status 0, and
 /// its log holds the line of its start and the last line of a worker that ends so, by hand from
 /// the contract's part 6. Rejects a kit worker that ends with no line, as one that ends through
-/// another function than the duties' worker.
+/// another function than the duties' worker. The case gives the worker two minutes to end, a
+/// working value: a poll that the server did not end at the stop stands for up to a minute.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_kit_worker_stopped_by_sigterm_ends_at_status_0_with_the_line_of_a_clean_end() {
@@ -227,7 +228,7 @@ async fn a_kit_worker_stopped_by_sigterm_ends_at_status_0_with_the_line_of_a_cle
         "factory-runtime: the kit worker serves {DEPLOYMENT_QUEUE} in namespace {namespace} at {}\n",
         address()
     );
-    let until = seconds(30);
+    let until = seconds(120);
     while store.case.log("kit-worker") != serves {
         assert!(Instant::now() < until, "{}", store.case.log("kit-worker"));
         tokio::time::sleep(POLL).await;
