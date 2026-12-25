@@ -222,9 +222,9 @@ directory of its own: each build alone, and the two crossings, in which the firs
 2. Once the owner's instruction stands and the history shows that the workflow completed the
    task that took the end of the instruction's laying, the first build's `answer` sends one answer
    in a third name. The record keeps it out, so it changes no state, and it stands in the history:
-   the command ends at status 1 by a build of `main` behind the tag `v0.2.0` that holds the change of
-   issue 333, which stands in no release, and at 0 by each build that does not hold it, `v0.2.0` and
-   those ahead of it among them.
+   the command ends at status 1 by a build of `main` behind the tag `v0.2.1` that holds the change of
+   issue 333, which stands in no release, and at 0 by each build that does not hold it, `v0.2.1`,
+   `v0.2.0` and those ahead of them among them.
 3. Once the history ends in a workflow task completed behind that answer, the worker is killed
    by SIGKILL and the update's sticky task queue is reset through the client, so the server hands
    the next task to the workflow's own queue with the whole history.

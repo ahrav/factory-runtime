@@ -7,9 +7,9 @@ verdict was read. It sends the answer under a signal request id of its own
 making, waits up to 15 seconds for the first completed workflow task that
 started behind that signal in the update's history, and then reads the record by
 the query of `record`, for up to 15 seconds more. This is a declared change,
-which stands on `main` behind the tag `v0.2.0` and in no release: by `v0.2.0` and
-each build ahead of it status 0 says that the server took the answer. No message,
-command, timer or kept text of the workflow changes.
+which stands on `main` behind the tag `v0.2.1` and in no release: by `v0.2.1`,
+`v0.2.0` and each build ahead of them status 0 says that the server took the
+answer. No message, command, timer or kept text of the workflow changes.
 
 An entry of the record names no signal and gets no such field, so the command
 ties its answer to an entry by the task's time, to the millisecond, by the name
