@@ -1065,9 +1065,11 @@ to 15 seconds for the workflow task that judges the answer and up to 15 more for
 by the verdict: at status 0 where the answer counted; at status 1 where it was refused, with the
 reason and the next step, the reason while that entry is among the last 3 refused of its group
 ("The record"), and also where nothing was taken, as with no connection or no open update; and at
-status 3 where no verdict was read, as with no worker, or where a lost call left open whether the
+status 3 where no verdict was read, as with no worker, where an earlier task of the judging task's
+millisecond read an equal answer, or where a lost call left open whether the
 server took the answer. Its line then says what `record` can show: the verdict under `answers`, once a
-task has read the answer, unless the read-out left the entry out under its cap. The same
+task has read the answer, unless the read-out left the entry out under its cap or holds an equal one of
+an earlier task at the same moment. The same
 command again sends a second answer. `answer` refuses an `<id>` outside its rule,
 a name of more than 200 bytes, the bound of a holder's name, one outside a holder's form of ASCII
 letters, digits, `-` and `_`, and the version 0, each at status 1 ahead of its connection. It judges

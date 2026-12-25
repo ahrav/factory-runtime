@@ -1673,6 +1673,11 @@ impl Answered<'_> {
                 );
                 told(1, line)
             }
+            Ok(Verdict::Shared) => unread(format!(
+                "another task of the update started in the same millisecond and read an equal answer, \
+                 so the record's entries of that moment cannot be told apart: {record} shows the \
+                 entries under `answers`"
+            )),
             Ok(Verdict::LeftOut) => unread(format!(
                 "the read-out under its cap left entries of `answers` out, and this answer's of that \
                  moment can be among them, so its verdict cannot be read there: {record} shows `open` \
@@ -4577,6 +4582,7 @@ mod tests {
             name: "ada".to_owned(),
             version: None,
             at,
+            before: None,
             read: 1,
             of: 1,
             ahead: 0,
@@ -4587,8 +4593,10 @@ mod tests {
     /// the name, the version, or the first that it held where it named none, and the installation. One
     /// that the record refused ends at 1 on the standard error, with the reason's word ahead and its
     /// next step behind. One that counted ends at 0 also where three refused answers of a former holder
-    /// came behind its task and stand at its time. Each read-out is the record's own. Rejects a status 0
-    /// of an answer that the server took and the record refused, and a status 3 for another's refusals.
+    /// came behind its task and stand at its time. An equal answer that a task a millisecond later read
+    /// ends at 1 with `same`. Each read-out is the record's own. Rejects a status 0 of an answer that the
+    /// server took and the record refused, and a status 3 for another's refusals or for an equal answer
+    /// of another moment.
     #[test]
     fn an_answer_ends_at_0_where_it_counted_and_at_1_where_it_was_refused() {
         let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
@@ -4630,6 +4638,17 @@ mod tests {
         };
         let told = by_ada(Some(3), |t| t.judged(&judged, Ok(shown.read_out())));
         assert_eq!((told.status, told.out), (0, true), "{}", told.line);
+        let next = at(2) + Duration::from_millis(1);
+        let again = record::task(held.clone(), vec![answers("ada", None)], at(2));
+        let again = record::task(again, vec![answers("ada", None)], next);
+        let judged = Sent {
+            before: Some(at(2)),
+            ..sent(next)
+        };
+        let told = by_ada(None, |t| t.judged(&judged, Ok(again.read_out())));
+        let line = "request u-1: same: the answer of ada did not count in the namespace ns of the \
+                    server at 127.0.0.1:7233: an answer counted already; nothing is owed";
+        assert_eq!((told.status, &*told.line), (1, line));
         let closed = record::task(held, vec![], at(121));
         let closed = record::task(closed, vec![answers("ada", None)], at(122));
         let told = by_ada(None, |t| t.judged(&sent(at(122)), Ok(closed.read_out())));
@@ -4817,10 +4836,11 @@ mod tests {
 
     /// The ends at 3, each line by hand, one for each way in which no verdict was read: no
     /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
-    /// update; a read-out under a made cap that keeps no entry; an entry at another moment
-    /// alone, as where two tasks were taken as one; more answers at the task's time than it read, which
-    /// can have pushed the own entry out; and a query that gave no value, or that the update refused,
-    /// as one whose run a later build started from a carried record. Rejects a wait
+    /// update; a read-out under a made cap that keeps no entry; an equal answer that an earlier task
+    /// of the judging one's millisecond read, where the head ahead of that rule ends at 0; an entry at
+    /// another moment alone, as where two tasks were taken as one; more answers at the task's time than
+    /// it read, which can have pushed the own entry out; and a query that gave no value, or that the
+    /// update refused, as one whose run a later build started from a carried record. Rejects a wait
     /// that never ends, `refused` for an answer that can have counted, and a line that offers the
     /// same command as the read of the verdict.
     #[tokio::test]
@@ -4839,6 +4859,12 @@ mod tests {
         let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
         let counted = record::task(held, vec![answers("ada", None)], at(2));
         let capped = counted.read_out_within(0);
+        let behind = at(2) + Duration::from_micros(500);
+        let shared = record::task(counted.clone(), vec![answers("ada", None)], behind);
+        let second = Sent {
+            before: Some(at(2)),
+            ..sent(behind)
+        };
         let crowded = record::task(counted.clone(), vec![], at(121));
         let further = (0..4).map(|_| answers("ada", None)).collect();
         let crowded = record::task(crowded, further, at(122));
@@ -4869,6 +4895,14 @@ mod tests {
                      answer's of that moment can be among them, so its verdict cannot be read there: \
                      {record} shows `open` and `result`, which a read-out holds whole at any size, \
                      and `actions` beside them, and part 11 of the contract says how each reads"
+                ),
+            ),
+            (
+                read(second, Ok(shared.read_out())),
+                format!(
+                    "{judged} another task of the update started in the same millisecond and read \
+                     an equal answer, so the record's entries of that moment cannot be told apart: \
+                     {record} shows the entries under `answers`"
                 ),
             ),
             (

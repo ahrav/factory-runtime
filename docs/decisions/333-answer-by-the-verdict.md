@@ -28,10 +28,16 @@ out the oldest answers. Where it left some out and none older than the task's
 time stands, the own entry can be among them and a later equal one can stand
 first in its place, so the end is 3; an older one that stands shows the entries
 of that time whole, so the verdict is then read as from a whole read-out. Two
-limits stay. Where eight or more answers meet inside the
-task and the read behind it, those that the task read hide those that came
-behind it. And two tasks that start in one millisecond would share a moment; the
-engine writes the first one's end ahead of the second one's start.
+tasks that start in one millisecond share a moment. Where the earlier one read an
+answer of the same name and version, the later one's command cannot tell the
+entries of that moment apart, so the end is 3. Two limits stay. Where eight or
+more answers meet inside the task and the read behind it, those that the task read
+hide those that came behind it. And of two commands whose tasks start inside one
+millisecond, the earlier one reads the later answer's entry where three or more
+later refusals of its group dropped its own ahead of its read of the record and an
+equal answer of the later task counted: that needs four further answers inside
+the command's own read, an equal answer in that name and version counted in each
+such course, and an entry that names its signal would end it.
 
 Three ends the ticket left to the change:
 

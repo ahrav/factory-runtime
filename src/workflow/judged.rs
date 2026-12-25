@@ -80,7 +80,9 @@ fn signal(event: &HistoryEvent) -> Option<(&str, Event)> {
 /// The answer sent under the signal request `request` in the task that judged it, where `events`, a
 /// history, holds both. A task reads the signals ahead of its start, so that task is the first
 /// completed one that started behind the signal: a signal behind a task's start is the next one's,
-/// and a task that failed or timed out judged nothing.
+/// and a task that failed or timed out judged nothing. Of the completed tasks ahead of it that read an
+/// equal answer it gives the last one's start: the engine's clock is never stepped back while the
+/// update is open, so where any of them started in the judging task's millisecond, that one did.
 fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
     let answers = || {
         let answer = |event: &'_ HistoryEvent| Some((event.event_id, signal(event)?.1));
@@ -107,16 +109,25 @@ fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
     };
     let start = starts().find(|start| *start > sent)?;
     let earlier = starts().filter(|start| *start < sent).max().unwrap_or(0);
-    let started = events.iter().rfind(|event| event.event_id == start)?;
+    let started = |start: i64| {
+        let event = events.iter().rfind(|event| event.event_id == start)?;
+        SystemTime::try_from(event.event_time?).ok()
+    };
     let read = |(n, _): &(i64, Event)| (earlier..start).contains(n);
     let same: Vec<i64> = answers()
         .filter(|answer| read(answer) && answer.1 == own)
         .map(|(n, _)| n)
         .collect();
+    let mut equal = answers().filter(|(n, answer)| *n < earlier && *answer == own);
+    let before = match equal.next_back() {
+        Some((last, _)) => Some(starts().find(|start| *start > last).and_then(started)?),
+        None => None,
+    };
     Some(Sent {
         name: name.clone(),
         version: *authority,
-        at: SystemTime::try_from(started.event_time?).ok()?,
+        at: started(start)?,
+        before,
         read: answers().filter(read).count(),
         of: same.len(),
         ahead: same.iter().filter(|n| **n < sent).count(),
@@ -226,6 +237,7 @@ mod tests {
                 name: "ada".to_owned(),
                 version: None,
                 at,
+                before: None,
                 read: 1,
                 of: 1,
                 ahead: 0,
@@ -368,6 +380,7 @@ mod tests {
             name: "kai".to_owned(),
             version: None,
             at: at(6),
+            before: None,
             read: 1,
             of: 1,
             ahead: 0,
@@ -412,6 +425,7 @@ mod tests {
             name: name.to_owned(),
             version: Some(3),
             at: at(6),
+            before: None,
             read: 1,
             of: 1,
             ahead: 0,
@@ -506,5 +520,68 @@ mod tests {
         let dropped = || Verdict::Dropped(vec![(Some("ada".to_owned()), 4)]);
         assert_eq!(told_at_6(&shown.read_out(), "ada"), dropped());
         assert_eq!(told_at_6(&capped(&shown, 1), "ada"), dropped());
+    }
+
+    /// Two completed tasks of one update each read an answer, the first ada's at its start and the
+    /// second one a made while behind it. Where both starts stand in one millisecond and the first read
+    /// an answer of the later one's name and version, no verdict is read of the later one: neither
+    /// `counted` where the first task counted its answer and the second refused the equal one, nor the
+    /// refusal where an install returned to the first task and let the later one count. Rejects the head as it stood ahead of
+    /// this rule, which takes the first task's entry for the later answer's in both. The earlier answer
+    /// keeps its verdict in both, which rejects no verdict for whatever shares a moment. The others
+    /// are told by their entries. Starts 600 microseconds and one millisecond apart, each across a
+    /// millisecond's end, reject two starts held apart by a distance, or by the second. An answer of
+    /// another name, one of ada's under a version and none at all in the first task reject a look at the
+    /// tasks' times alone, and the second of them one at the names alone as well.
+    #[test]
+    fn an_equal_answer_of_an_earlier_task_of_the_same_millisecond_leaves_no_verdict() {
+        const KAI: &str = r#"{"name":"kai"}"#;
+        const UNDER_1: &str = r#"{"name":"ada","authority":1}"#;
+        const UNDER_3: &str = r#"{"name":"ada","authority":3}"#;
+        let refused = |reason: &str| Verdict::Refused(reason.to_owned());
+        let already = || refused("an answer counted already");
+        let moves = || refused("the duty moves to version 3, whose install has not returned");
+        let (held, _) = read_out(1, &[]);
+        let back = moving_back_to_ada();
+        let start = at(6);
+        let told = |record: &Record, first: Option<&'static str>, ends, own, apart| {
+            let behind = start + Duration::from_micros(apart);
+            let made = [
+                first.map_or(Scheduled, |text| Answer("earlier", text)),
+                Started,
+                Completed(2),
+                Answer("later", own),
+                Started,
+                Completed(5),
+            ];
+            let mut events = history(&made);
+            events[1].event_time = Some(start.into());
+            events[4].event_time = Some(behind.into());
+            let read = |text: &str| Event::answer_of(text.as_bytes());
+            let first = first.map(read).into_iter().chain(ends).collect();
+            let record = record::task(record.clone(), first, start);
+            let text = record::task(record, vec![read(own)], behind).read_out();
+            let of = |events, request| {
+                let judged = judged_in(events, request)?;
+                Some(verdict_of(&text, &judged).unwrap())
+            };
+            (of(&events[..3], "earlier"), of(&events, "later").unwrap())
+        };
+        let counted = || Some(Verdict::Counted);
+        let two = |apart| told(&held, Some(ADA), None, ADA, apart);
+        assert_eq!(two(500), (counted(), Verdict::Shared));
+        assert_eq!(two(600), (counted(), already()));
+        assert_eq!(two(1000), (counted(), already()));
+        let mirror = |apart| told(&back, Some(UNDER_3), Some(installed(2)), UNDER_3, apart);
+        assert_eq!(mirror(500), (Some(moves()), Verdict::Shared));
+        assert_eq!(mirror(600), (Some(moves()), Verdict::Counted));
+        assert_eq!(mirror(1000), (Some(moves()), Verdict::Counted));
+
+        let another = told(&held, Some(KAI), None, ADA, 500);
+        let kais = Some(refused("the duty is ada's"));
+        assert_eq!(another, (kais, Verdict::Counted));
+        let under_1 = told(&held, Some(UNDER_1), None, ADA, 500);
+        assert_eq!(under_1, (counted(), already()));
+        assert_eq!(told(&held, None, None, ADA, 500), (None, Verdict::Counted));
     }
 }
