@@ -21,7 +21,9 @@ that does not end with its one line `- authority: <n>` and a line feed. The
 check is of that form and not of the whole text: the install's and the
 applier's instructions end so in v0.1.0, in v0.2.0 and in this build, the
 applier's opening paragraph differs between v0.1.0 and the later two, and no
-proper prefix of one ends so, since each value of the list is one line. A
+proper prefix of one ends so, since each value of the list is one line. It
+gives a line of the same kind where an attempt's directory stands with no
+`instruction.md`, as a carry that ended ahead of the file leaves it. A
 holder's file that states no version stays passed over.
 
 This narrows the entry "A resume refuses a set that the duty's own trees show
@@ -49,8 +51,11 @@ is not looked at. Where the duty's deadline is due in the
 resume's first task, the laying is the successor's, whose file was not
 judged, or none behind the request's deadline. A worker that ended while it
 wrote
-an attempt's instruction leaves the same short file as a carry does: the
-line cannot tell the two, and the operator judges the file.
+an attempt's instruction leaves the same short file as a carry does, and one
+that ended between making the directory and writing the file the same
+directory with no instruction: the
+line cannot tell the two, and the operator judges the file. An attempt's
+directory that a carry did not bring at all leaves no sign.
 
 **What would change it:** a runner that lays an attempt's instruction by a
 staged file and a rename, behind which a short file is a carry's alone; an

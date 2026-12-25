@@ -1920,13 +1920,15 @@ fn a_set_that_the_dutys_own_trees_show_to_be_behind_is_refused_with_each_file_na
     let files = [(ada, 1), (kai, 2), (first, 1), (second, 2), (applied, 2)];
     assert_eq!(told, files.map(stated).concat() + "1\n");
 
-    for file in [kai, applied] {
-        fs::remove_file(place.path().join(file)).expect("move the file away");
-    }
+    // A holder's file is moved away alone, and an attempt's with its directory, which refuses as
+    // well where it stands with no instruction.
+    fs::remove_file(place.path().join(kai)).expect("move the file away");
+    let attempt = |file: &str| place.path().join(file).parent().map(Path::to_owned);
+    fs::remove_dir_all(attempt(applied).expect("a directory")).expect("move the attempt away");
     refused(&resume(dir.path()), &line(second, "2"));
-    fs::remove_file(place.path().join(second)).expect("move the file away");
+    fs::remove_dir_all(attempt(second).expect("a directory")).expect("move the attempt away");
     connects(&dir);
-    fs::create_dir(place.path().join(second)).expect("lay a directory");
+    fs::create_dir_all(place.path().join(second)).expect("lay a directory");
     let unread = format!(
         "{}/{second}: Is a directory (os error 21)",
         place.path().display()

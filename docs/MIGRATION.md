@@ -816,7 +816,8 @@ shows a break of it). In order:
    Of a file that a carry between two hosts cut short, `resume` tells three ahead of any start,
    each by one line that names the file: the present holder's instruction and the hold of the
    result's path ("The resume" below), and an attempt's instruction under `runs/<id>/`
-   ("A set that is behind"). Every other file that the record names stays this step's: a former
+   ("A set that is behind"), also where the carry brought the attempt's directory and not the
+   file. Every other file that the record names stays this step's: a former
    holder's file or an attempt's evidence that differs from its copy in the set starts a resume
    all the same
    (`damaged::a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_each_other`),
@@ -1023,11 +1024,18 @@ instruction that the runtime lays for an attempt does; the version it was laid u
 from it, so the set can be behind``
 (`damaged::a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_trees`,
 `damaged::a_resume_takes_a_whole_instruction_of_an_attempt_as_each_release_laid_it`, and on the
-stack `a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short`). The line names
-no version: carry the file again from the host that the duty left. One that stands short there as
-well was left by a worker that ended while it wrote the file, or by a loss of power under an
+stack `a_resume_refuses_a_duty_whose_transfers_instruction_the_carry_cut_short`). An attempt's
+directory that stands with no `instruction.md` gives a line of the same kind, ``<file>: it does
+not stand, while its attempt's directory does; the version that the attempt was made under is not
+read, so the set can be behind``
+(`damaged::a_resume_refuses_an_attempts_directory_that_the_carry_brought_with_no_instruction`),
+and is judged as a short file is, on both hosts. Neither line names
+a version: carry the file again from the host that the duty left. One that stands short there as
+well, or does not stand there, was left by a worker that ended while it wrote the file or between
+making the directory and writing it, or by a loss of power under an
 earlier build ("What stays open"). A further export does not end the refusal, since each set of
-the duty meets the same file. Such a file is moved out of the tree, and kept with its printed
+the duty meets the same file. Such a file is moved out of the tree with its attempt's directory,
+and kept with its printed
 line, only where a record outside the two trees shows that no raise stands behind the export;
 where none shows it, the set counts as stale (no case shows these steps). A holder's file
 that states no version gives no line.
@@ -1048,7 +1056,8 @@ that resume; a query with no answer settles nothing. Where the file is a resume'
 record outside the two trees shows that an earlier duty of the same id wrote it. Its path, holder,
 version and time of last writing do not show that, since each cause writes the same text and a copy
 can set the time. An operator who has judged each named file foreign by such a record moves it out
-of both trees, keeps it with its printed line and a note of both paths, and resumes again. A wrong
+of both trees, an attempt's with its directory, keeps it with its printed line and a note of both
+paths, and resumes again. A wrong
 move takes away the one sign that this check reads. Where the target stores the very version that
 the resume then raises, it admits the install as equal, and the duty can go back to the holder that
 the raise removed; where it stores a higher one, it refuses the install. Else, and where a file's
@@ -1072,7 +1081,11 @@ What stays open (no case shows these):
   (`an_acting_command_starts_behind_the_syncs_of_its_instruction` in
   `src/workflow/activities/order.rs`, for the order of the calls); a name of the path above that
   walk's end is its maker's to have synced, and no case cuts power. The check by hand shows no
-  raise that such a loss took, and the command shows one only where the file stands empty or short.
+  raise that such a loss took, and the command shows one only where the file stands empty or short,
+  or is gone from a directory that stands.
+- An attempt's directory that a carry did not bring at all leaves no sign in the trees, and a later
+  holder's file that a carry cut inside its item `- authority: <n>` reads as one that states no
+  version: neither gives a line.
 - A close has no holder and lays nothing under `assignments/`: only its install shows it.
 - The window between the export and the stop of the workers stays open.
 

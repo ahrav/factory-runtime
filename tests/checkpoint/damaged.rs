@@ -14,7 +14,8 @@
 //! instruction of an install that a raise behind the export made: cut short, it states a lower
 //! version or none, and the base's `resume` takes a set that is behind. Two cases more hold the
 //! looks to the worker's: each state of the two files that the laying and the take accept is
-//! taken, and a whole instruction of an attempt as each release laid it is taken.
+//! taken, and a whole instruction of an attempt as each release laid it is taken. One case holds
+//! an attempt's directory that the carry brought with no instruction to the same refusal.
 
 use super::*;
 use factory_runtime::update::{
@@ -277,6 +278,9 @@ fn asked(set: &TempDir) -> (Request, Terms) {
     (request, read.terms())
 }
 
+/// The instruction of the first install of the duty `form-1`, below the result's directory.
+const ATTEMPT: &str = "runs/form-1/install/attempt-1/instruction.md";
+
 /// A carry between two hosts that is cut short leaves a file of the duty's working directory
 /// short at its path, while the set, carried whole, holds that file's copy under its digest. The
 /// holder's instruction is such a file: the laying behind a resume takes a file that stands there
@@ -295,10 +299,12 @@ fn a_resume_refuses_a_holders_instruction_that_stands_cut_short_at_its_path() {
     let place = TempDir::new();
     let files = [ADA_MD, LIN_MD, INSTALLED_MD];
     let set = resume::placed(&place, &handed(), &files);
+    let (request, terms) = asked(&set);
     for (path, _, text) in files {
         resume::lay_at(&place, path.trim_start_matches("/updates/"), text);
     }
-    let (request, terms) = asked(&set);
+    // The install's evidence stands beside the instruction of its attempt, as the runtime laid it.
+    resume::lay_at(&place, ATTEMPT, &install_instruction(&request, 2));
     let whole = assignment_instruction(&request, "lin", 2, &terms);
     let file = LIN_MD.0.trim_start_matches("/updates/");
     let taken = taken_over_a_cut(&place, &set, file, &whole);
@@ -346,7 +352,7 @@ fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_tree
     let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
     let record = fs::read_to_string(set.path().join("record.json")).expect("read the record");
     let request = record::request_of(&record).expect("the request reads");
-    let file = "runs/form-1/install/attempt-1/instruction.md";
+    let file = ATTEMPT;
     let named = format!("factory-runtime: {}: ", place.path().join(file).display());
     let mut taken = Vec::new();
     for version in [2, 12] {
@@ -377,7 +383,8 @@ fn a_resume_refuses_a_raises_instruction_that_stands_cut_short_in_the_dutys_tree
 /// the connection, and one that it refuses is refused by one line that names the file. The last
 /// two states are files that the set names and no look reads, a former holder's instruction and
 /// an install's evidence, each cut to half its copy: the worker reads neither behind a resume,
-/// and `resume` does not tell them. Rejects a look that holds the file to the set's copy, which
+/// and `resume` does not tell them; the evidence stands beside its attempt's whole instruction.
+/// Rejects a look that holds the file to the set's copy, which
 /// refuses the lower version's instruction and the notice, and one that takes any file that
 /// states no higher version, which takes the notice of version 3 and another holder's text.
 #[test]
@@ -385,6 +392,7 @@ fn a_resume_takes_each_state_of_the_two_files_that_the_worker_takes_and_refuses_
     let place = TempDir::new();
     let set = resume::placed(&place, &handed(), &[ADA_MD, LIN_MD, INSTALLED_MD]);
     let (request, terms) = asked(&set);
+    resume::lay_at(&place, ATTEMPT, &install_instruction(&request, 2));
     let lin = |version| assignment_instruction(&request, "lin", version, &terms);
     let notice = |version| moved_notice(&request, "lin", version, &terms);
     let (holders, hold) = ("assignments/lin/form-1.md", "holds/result.json");
@@ -491,4 +499,48 @@ fn a_resume_takes_a_whole_instruction_of_an_attempt_as_each_release_laid_it() {
         taken.len(),
         taken.join("\n")
     );
+}
+
+/// A carry that ends early leaves files that are not there as well as a short one. An attempt's
+/// directory that stands with its evidence and no instruction is the same sign as a short
+/// instruction: an install or an application was made there, behind the export where a raise
+/// made it, and the version that it was made under is not read. So `resume` refuses a set
+/// beside such a directory by one line that names the instruction, and takes it once the
+/// instruction stands there whole under the set's version. Rejects a scan that passes over an
+/// attempt with no instruction, which takes the set and raises the version that the raise took.
+#[test]
+fn a_resume_refuses_an_attempts_directory_that_the_carry_brought_with_no_instruction() {
+    let place = TempDir::new();
+    let set = resume::placed(&place, &awaiting(), &[ADA_MD]);
+    let (request, _) = asked(&set);
+    let attempts = [
+        (
+            "runs/form-1/install/attempt-1",
+            install_instruction(&request, 1),
+        ),
+        (
+            "runs/form-1/apply/attempt-1",
+            applier_instruction(&request, 1),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (attempt, whole) in attempts {
+        let file = format!("{attempt}/instruction.md");
+        let named = format!("factory-runtime: {}: ", place.path().join(&file).display());
+        resume::lay_at(
+            &place,
+            &format!("{attempt}/evidence.md"),
+            "What the attempt did.\n",
+        );
+        let output = resume::resume(set.path());
+        if !matches!(end(&output), Some(Err(line)) if line.starts_with(&named)) {
+            wrong.push(format!("{attempt} with no instruction: {output:?}"));
+        }
+        resume::lay_at(&place, &file, &whole);
+        let output = resume::resume(set.path());
+        if !matches!(end(&output), Some(Ok(_))) {
+            wrong.push(format!("{attempt} with its instruction: {output:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

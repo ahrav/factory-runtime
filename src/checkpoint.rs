@@ -499,10 +499,11 @@ fn whole_attempt(text: &str) -> bool {
 /// line gives the file, both versions, the file's last writing beside the record's acceptance
 /// and, for a holder's, the name. It says what the files hold, and not who holds the duty or that
 /// a transfer completed: a file can be an earlier duty's of the same id, or a resume's own. A
-/// tree or a file that does not stand is passed over, and one that does not read is the error.
-/// An attempt's instruction that is not whole, by [`whole_attempt`], gives a line as well, whatever
-/// number stands in it: a copy cut short states a lower version than the file was laid under, or
-/// none. A holder's file that states no version is passed over.
+/// tree or a holder's file that does not stand is passed over, and one that does not read is the
+/// error. An attempt's instruction that is not whole, by [`whole_attempt`], gives a line as well,
+/// whatever number stands in it: a copy cut short states a lower version than the file was laid
+/// under, or none. So does one that does not stand while its attempt's directory does, as a carry
+/// that ended ahead of the file leaves it. A holder's file that states no version is passed over.
 /// Other requests can share the holders' tree, so the scan reads the whole listing and keeps
 /// nothing of it but these lines.
 pub fn behind(record: &Record) -> Result<Vec<String>, String> {
@@ -527,6 +528,13 @@ pub fn behind(record: &Record) -> Result<Vec<String>, String> {
                 fs::read(&file).and_then(|text| Ok((text, fs::metadata(&file)?.modified()?)));
             let (text, written) = match read {
                 Ok(read) => read,
+                Err(e) if e.kind() == NotFound && !holders && entry.path().is_dir() => {
+                    let problem = "it does not stand, while its attempt's directory does; the \
+                                   version that the attempt was made under is not read, so the \
+                                   set can be behind";
+                    stated_above.push((entry.file_name(), fault(&file, problem)));
+                    continue;
+                }
                 Err(e) if matches!(e.kind(), NotFound | NotADirectory) => continue,
                 Err(e) => return Err(fault(&file, e)),
             };
