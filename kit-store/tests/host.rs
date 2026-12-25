@@ -2596,6 +2596,23 @@ fn the_count_bounds_the_unneeded_trees_of_a_join_without_links_at_eight() {
 }
 
 #[test]
+fn the_trees_of_a_join_that_was_left_with_links_keep_their_time_when_it_stands_without() {
+    let host = Host::new();
+    assert_eq!(trees_of_twelve(&host), 12);
+    without_links(&host);
+    // The newest is in use again. A job that the old link started may read any of the other eleven.
+    host.pass();
+    assert_eq!(host.releases(), 12);
+    // Behind the configured time of the leave, the count of eight binds them.
+    let mark = fs::File::open(host.dir.join("store/store/made.tool/linked")).unwrap();
+    let days = Duration::from_secs(8 * 24 * 3600);
+    mark.set_modified(std::time::SystemTime::now() - days)
+        .unwrap();
+    host.pass();
+    assert_eq!(host.releases(), 9);
+}
+
+#[test]
 fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first() {
     let host = Host::new();
     without_links(&host);

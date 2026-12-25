@@ -5,7 +5,7 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
-use crate::host::{retired, Config, Join, Top, HOST, SELF};
+use crate::host::{linked, retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
 use factory_runtime::deployment::{self, bundle, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
@@ -525,8 +525,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let own = programs.iter().filter_map(|p| digest_of(p)).collect();
         let store = top.store(&join.campaign, &join.kit);
         // A job that a link started leaves no trace of its release. No count takes a tree of such a
-        // join ahead of its time, as behind a leave.
-        let most = if join.links.is_empty() {
+        // join ahead of its time, as behind a leave, nor of a join that was left with links and
+        // stands again without, for the configured time behind that leave.
+        let most = if join.links.is_empty() && !linked(&store, keep.after) {
             keep.most
         } else {
             usize::MAX

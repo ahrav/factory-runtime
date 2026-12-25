@@ -25,8 +25,8 @@ pub struct Config {
     pub keep_hours: u64,
     pub keep: usize,
     /// Each revision of a campaign is a whole tree, so beyond this number the oldest unneeded one goes
-    /// ahead of its time. A join with links is not held to it: the store sees no job that a link
-    /// started.
+    /// ahead of its time. A join with links is not held to it, nor one that was left with links, for
+    /// `keep_hours` behind that leave: the store sees no job that a link started.
     #[serde(default = "most")]
     pub most: usize,
     /// False in a made store that changes nothing of the login.
@@ -529,6 +529,13 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
 /// The mark of a store whose join had links. An interpreter that a job started on a link's path leaves
 /// no trace of the release, so the trees stay for the configured time.
 const LINKED: &str = "linked";
+
+/// Whether the mark stands in STORE and is younger than AFTER. A join that stands again without the
+/// links does not take it away: a job that a link started may still read a tree there.
+pub fn linked(store: &Path, after: Duration) -> bool {
+    let at = fs::metadata(store.join(LINKED)).and_then(|mark| mark.modified());
+    at.is_ok_and(|at| at.elapsed().unwrap_or_default() < after)
+}
 
 /// What a store without a join keeps beyond the trees in use.
 const NOTHING: Keep = Keep {

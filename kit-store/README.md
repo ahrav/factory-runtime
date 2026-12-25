@@ -134,7 +134,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
 The last eight bound the disk: each revision of a campaign is a whole tree. They do not bind a join with
-`links`, whose trees each stay their seven days: a job that a link started names no release.
+`links`, whose trees each stay their seven days: a job that a link started names no release. Nor do they
+bind a join that was left with `links` and stands again without them, for seven days behind that leave.
 
 A pass that ends inside the copy of a release leaves that copy unfinished under `releases/` or `registry/`,
 beside the finished ones. It is no release: no record names it and no start takes it. A cleanup removes it
