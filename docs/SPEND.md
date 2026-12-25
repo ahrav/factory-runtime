@@ -1,4 +1,4 @@
-# Spend
+# Spend 
 
 The limit is the one the section "Ownership and autonomy" of `AGENTS.md` sets:
 "Do not commit to spend above [$1M total]."
