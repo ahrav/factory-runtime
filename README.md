@@ -1727,10 +1727,18 @@ the new version fences and what a result says.
    stack/keep.sh init "$HOME/runtime-server" 7230   # once
    stack/keep.sh postgres "$HOME/runtime-server"    # a service: runs in the foreground
    stack/keep.sh server "$HOME/runtime-server"      # a service: waits for the database
-   stack/keep.sh namespace "$HOME/runtime-server" decisions
+   stack/keep.sh namespace "$HOME/runtime-server" decisions   # waits for the server
    stack/keep.sh env "$HOME/runtime-server" decisions   # the variables of the runtime's commands
    stack/keep.sh dump "$HOME/runtime-server" "$HOME/runtime-server.sql.gz"
    ```
+
+   `init` takes the server's archive from the cache of `./check.sh` and lays one that it fetched
+   there. `namespace` waits up to 60 seconds for the server's answer; a namespace that stands is no
+   failure and stays as it is, and the line says so, with a count of days that was not applied.
+   `env` prints three lines `NAME=value`. A service takes them as its environment file, which under
+   systemd is `EnvironmentFile=`. A shell takes them for the commands it starts by
+   `set -a; eval "$(stack/keep.sh env "$HOME/runtime-server" decisions)"; set +a`, since a plain
+   `eval` exports none of them.
 
    Run `postgres`, `server` and the worker as three services that the host starts at its boot and
    starts again when they end, with SIGINT as the stop signal of `postgres`. The worker ends at
@@ -1738,6 +1746,20 @@ the new version fences and what a result says.
    each new start and no limit on their count. Under systemd that is `RestartSec=2` and
    `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+
+   A database that is stopped alone and comes back, also minutes later, asks no restart of the
+   server or of the worker: the commands end with `no usable database connection found` meanwhile,
+   and each open update goes on behind its return. Where the directory's disk is full, `request`
+   comes to end at status 3 and `answer` at status 1, with the engine's words
+   `shard status unknown` and, once the database serves no more, as from its next checkpoint on,
+   with `no usable database connection found`. Neither names the disk. `No space left on device`
+   stands in the server's output and, while the disk still takes a line, in the database's log:
+   `cluster/log/postgresql-<weekday>.log` in the directory where the distribution's PostgreSQL
+   turns its log collector on, as that of Amazon Linux 2023 does, and the output of `postgres`
+   elsewhere. `dump` fails there as well, though its file stands on another disk: it leaves the
+   last dump, and its last line says that the server's directory may be full. So watch the free
+   space of the directory's disk. The way back is to free the space and to start `postgres` where
+   its service has ended, and nothing else, since every open update goes on.
 
    Take a dump each hour and keep a copy on another disk: this server has one database and no second
    host. A dump goes into a new directory, ahead of its server's first start:

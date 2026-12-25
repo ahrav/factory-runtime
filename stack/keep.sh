@@ -11,9 +11,14 @@
 #     stack/keep.sh load DIR FILE         read a dump into a directory that no server has started on
 #     stack/keep.sh env DIR NAME          print the two variables of the runtime's commands, and the HTTP address
 #
+# A service takes the lines of `env` as its environment file, in the form a service manager reads.
+# A shell takes them for the commands it starts by: set -a; eval "$(stack/keep.sh env DIR NAME)"; set +a
+#
 # `init` refuses a directory that stands. It lays copies of the programs and of the two files, so the
 # server that runs stays as it is while the tree moves on; a new pin is a new directory, with the
-# histories brought over by `dump` and `load`. Every listener stands on the loopback address. The
+# histories brought over by `dump` and `load`. It takes the server's archive from the cache of
+# ./check.sh and lays one that it fetched there. `namespace` waits for the server, and a namespace
+# that stands stays as it is. Every listener stands on the loopback address. The
 # password stands in one file at mode 600. The cluster syncs its writes, as PostgreSQL does by default.
 # `initdb`, `pg_ctl`, `postgres`, `pg_isready`, `pg_dumpall` and `psql` of the pinned major come from
 # the PATH.
@@ -62,6 +67,16 @@ database_serves() {
         sleep 0.5
     done
 }
+# Waits as database_serves does, for the server's answer on its HTTP port.
+server_serves() {
+    local deadline=$((SECONDS + WAIT_SECONDS))
+    until curl --disable --silent --fail --noproxy '*' --max-time 2 --output /dev/null \
+        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/system-info"; do
+        [ "$SECONDS" -lt "$deadline" ] ||
+            fail "the server did not answer on the port $STACK_FRONTEND_HTTP_PORT in ${WAIT_SECONDS}s"
+        sleep 0.5
+    done
+}
 
 case $command:$# in
 init:0 | init:1)
@@ -87,7 +102,8 @@ init:0 | init:1)
     # The directory takes its name once it is whole, so a run that ends early leaves none of that name.
     mkdir -p -- "$(dirname -- "$given")"
     made=$(mktemp -d "$given.XXXXXX")
-    trap 'rm -rf -- "$made"' EXIT
+    partial=
+    trap 'rm -rf -- "$made" "$partial"' EXIT
     mkdir "$made/bin"
     name=temporal_${version}_linux_$arch.tar.gz
     kept=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}/$name
@@ -99,6 +115,12 @@ init:0 | init:1)
             "https://github.com/temporalio/temporal/releases/download/v$version/$name"
     fi
     echo "$sum  $made/archive" | sha256sum --check --quiet || fail "$name is not at its pinned sha256"
+    # A fetched archive goes into the cache behind its check, as check.sh lays it: under a name beside
+    # its own and by a rename. A cache that takes no file is no failure of init.
+    [ -f "$kept" ] || { mkdir -p -- "${kept%/*}" && partial=$(mktemp "$kept.XXXXXX") &&
+        cp -- "$made/archive" "$partial" && mv -T -- "$partial" "$kept" && partial=; } 2>/dev/null ||
+        echo "keep.sh: the cache ${kept%/*} took no copy of $name, so the next init fetches it anew" >&2
+    rm -f -- "$partial"
     tar --no-same-owner -xzf "$made/archive" -C "$made/bin" temporal-server temporal-sql-tool
     rm -f -- "$made/archive"
     cp -- "$tree/stack/temporal.yaml" "$tree/stack/dynamic.yaml" "$made/"
@@ -152,19 +174,45 @@ server:0)
 namespace:1 | namespace:2)
     settings
     case ${2:-30} in *[!0-9]*) fail "DAYS is a number of days: $2" ;; esac
-    body="{\"namespace\":\"$1\",\"workflowExecutionRetentionPeriod\":\"$((${2:-30} * 86400))s\"}"
-    curl --disable --silent --show-error --fail-with-body --noproxy '*' --max-time 30 \
-        --header 'Content-Type: application/json' --data "$body" \
-        "http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces" >&2 ||
+    asked=$((${2:-30} * 86400))s url=http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces
+    server_serves
+    # The answer's last line is its HTTP status, and the lines ahead of it are the server's words.
+    said=$(curl --disable --silent --show-error --noproxy '*' --max-time 30 --write-out '\n%{http_code}' \
+        --header 'Content-Type: application/json' \
+        --data "{\"namespace\":\"$1\",\"workflowExecutionRetentionPeriod\":\"$asked\"}" "$url") ||
         fail "the namespace $1 was not registered"
+    case ${said##*$'\n'}:${said%$'\n'*} in
+    2[0-9][0-9]:*) echo "${said%$'\n'*}" >&2 ;;
+    *:*NamespaceAlreadyExistsFailure*)
+        # A namespace that stands is no failure. It keeps what it holds, its retention among it.
+        stands=$(curl --disable --silent --noproxy '*' --max-time 30 "$url/$1" |
+            sed -n 's/.*"workflowExecutionRetentionTtl":"\([0-9]*s\)".*/\1/p') || stands=
+        line="keep.sh: the namespace $1 stands already"
+        [ "$stands" = "$asked" ] ||
+            line+=", with the retention ${stands:-unread}; DAYS ${2:-30} ($asked) is not applied"
+        echo "$line" >&2
+        ;;
+    *)
+        echo "${said%$'\n'*}" >&2
+        fail "the namespace $1 was not registered: the server answered ${said##*$'\n'}"
+        ;;
+    esac
     ;;
 dump:1)
     settings
     # The staged name ends at the file's own, so a reader finds a whole dump or the one before it.
     staged=$1.staged.$$
     trap 'rm -f -- "$staged"' EXIT
-    pg_dumpall -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" --no-role-passwords |
-        gzip >"$staged"
+    # pg_dumpall's words are read and then printed, and gzip's go straight to the standard error.
+    status=0
+    said=$({ pg_dumpall -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" \
+        --no-role-passwords | gzip 2>&4 >"$staged"; } 4>&2 2>&1) || status=$?
+    [ -z "$said" ] || echo "$said" >&2
+    if [ "$status" -ne 0 ]; then
+        [[ $said != *'No space left on device'* ]] ||
+            echo "keep.sh: the server's own directory $dir may be full: free space on its disk" >&2
+        exit "$status"
+    fi
     sync "$staged"
     mv -T -- "$staged" "$1"
     trap - EXIT

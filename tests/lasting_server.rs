@@ -1,12 +1,14 @@
 //! `stack/keep.sh`: a Temporal server on a database of its own that holds its state behind a kill.
-//! The case takes PostgreSQL's programs from the PATH, as `./check.sh` does.
+//! The ignored cases take PostgreSQL's programs from the PATH, as `./check.sh` does; the others run
+//! a copy of the script on stand-ins for those programs and for the fetch.
 
 mod common;
 
 use common::TempDir;
+use std::fs;
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -30,6 +32,57 @@ fn keep(command: &str, dir: &Path, more: &[&str]) -> Output {
         .arg(command)
         .arg(dir)
         .args(more)
+        .output()
+        .expect("keep.sh runs")
+}
+
+/// The status that a command ended at and what it said on its standard error.
+fn ended(out: &Output) -> (Option<i32>, String) {
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), said)
+}
+
+/// Lays under `$0` a copy of the script from `$1` in a tree whose `check.sh` pins a small archive,
+/// and stand-ins for a PATH: a fetch that copies that archive and counts its calls, the programs of
+/// PostgreSQL that `init` runs, and a `pg_dumpall` that says `$SAID` and ends at status 1.
+const LAY: &str = r#"set -e
+root=$0
+mkdir -p "$root/tree/stack" "$root/bin" "$root/pack"
+cp "$1/keep.sh" "$1/temporal.yaml" "$1/dynamic.yaml" "$root/tree/stack"
+lay() { printf '#!/bin/sh\n%s\n' "$2" >"$root/$1" && chmod +x "$root/$1"; }
+for nothing in pack/temporal-server pack/temporal-sql-tool bin/pg_ctl; do lay "$nothing" :; done
+lay bin/postgres 'echo "postgres (PostgreSQL) 19.0"'
+lay bin/initdb 'mkdir -p "$2"'
+lay bin/pg_dumpall 'echo "$SAID" >&2; exit 1'
+lay bin/curl "echo >>'$root/fetches'; until [ \"\$1\" = --output ]; do shift; done; cp '$root/archive' \"\$2\""
+tar -czf "$root/archive" -C "$root/pack" temporal-server temporal-sql-tool
+sum=$(sha256sum <"$root/archive") && sum=${sum%% *}
+printf '%s\n' TEMPORAL_VERSION=0.0.1 "TEMPORAL_SHA256_LINUX_ARM64=$sum" \
+    "TEMPORAL_SHA256_LINUX_AMD64=$sum" POSTGRES_MAJOR=19 >"$root/tree/check.sh"
+"#;
+
+/// The tree and the stand-ins of `LAY`. A process of its own lays them, so that no case that starts
+/// a process meanwhile holds a program open for a write when the script runs it.
+fn made(temp: &TempDir) -> PathBuf {
+    let root = temp.programs("made");
+    let stack = Path::new(KEEP).parent().expect("the script's directory");
+    let mut lay = Command::new("sh");
+    lay.args(["-c", LAY]).arg(&root).arg(stack);
+    assert!(lay.status().expect("sh runs").success());
+    root
+}
+
+/// Runs the copy of the script under `root` with the stand-ins first on the PATH, a cache under
+/// `root` and then `set` in its environment.
+fn copy(root: &Path, command: &str, dir: &Path, more: &[&str], set: &[(&str, &str)]) -> Output {
+    let path = std::env::var("PATH").expect("a PATH of text");
+    Command::new(root.join("tree/stack/keep.sh"))
+        .arg(command)
+        .arg(dir)
+        .args(more)
+        .env("PATH", format!("{}:{path}", root.join("bin").display()))
+        .env("FACTORY_RUNTIME_CACHE", root.join("cache"))
+        .envs(set.iter().copied())
         .output()
         .expect("keep.sh runs")
 }
@@ -60,20 +113,6 @@ impl Drop for Part {
     }
 }
 
-/// Registers `name` until the server answers, and returns that answer.
-fn register(dir: &Path, name: &str) -> Output {
-    let start = Instant::now();
-    loop {
-        let out = keep("namespace", dir, &[name]);
-        let said = String::from_utf8_lossy(&out.stderr).into_owned();
-        if out.status.success() || said.contains("already") {
-            return out;
-        }
-        assert!(start.elapsed() < BOUND, "the server did not answer: {said}");
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
-
 #[test]
 #[ignore = "needs PostgreSQL's programs and the pinned server; ./check.sh runs it"]
 fn a_kept_server_holds_its_namespace_behind_a_kill_of_the_server_and_of_the_database() {
@@ -93,10 +132,11 @@ fn a_kept_server_holds_its_namespace_behind_a_kill_of_the_server_and_of_the_data
         "a directory that stands is refused"
     );
 
-    // The server starts ahead of the database and waits for it.
+    // The server starts ahead of the database and waits for it, and `namespace`, started in the
+    // same second, waits for the server: a script that does not wait ends at a refused connection.
     let server = Part::start("server", &dir);
     let database = Part::start("postgres", &dir);
-    let first = register(&dir, "decisions");
+    let first = keep("namespace", &dir, &["decisions"]);
     assert!(
         first.status.success(),
         "{}",
@@ -105,14 +145,21 @@ fn a_kept_server_holds_its_namespace_behind_a_kill_of_the_server_and_of_the_data
     drop(server);
     drop(database);
 
+    // A namespace that stands is no failure and stays as it is: its 30 days are 2592000 seconds,
+    // and 7 days are 604800. Another refusal keeps status 1 with the server's words, so a script
+    // that takes each refusal for a namespace that stands fails here.
     let _database = Part::start("postgres", &dir);
     let _server = Part::start("server", &dir);
-    let second = register(&dir, "decisions");
-    assert_eq!(
-        second.status.code(),
-        Some(1),
-        "the namespace stands behind the kill"
-    );
+    let stands = "keep.sh: the namespace decisions stands already";
+    let second = keep("namespace", &dir, &["decisions"]);
+    assert_eq!(ended(&second), (Some(0), format!("{stands}\n")));
+    let week = keep("namespace", &dir, &["decisions", "7"]);
+    let kept = format!("{stands}, with the retention 2592000s; DAYS 7 (604800s) is not applied\n");
+    assert_eq!(ended(&week), (Some(0), kept));
+    let refused = "{\"code\":3,\"message\":\"A valid retention period is not set on request.\"}\n\
+                   keep.sh: the namespace none was not registered: the server answered 400\n";
+    let none = keep("namespace", &dir, &["none", "0"]);
+    assert_eq!(ended(&none), (Some(1), refused.to_owned()));
 
     let dump = temp.path().join("dump.gz");
     let dumped = keep("dump", &dir, &[dump.to_str().unwrap()]);
@@ -144,16 +191,148 @@ fn a_kept_server_holds_its_namespace_behind_a_kill_of_the_server_and_of_the_data
     let said = String::from_utf8_lossy(&loaded.stderr).into_owned();
     assert!(loaded.status.success(), "{said}");
     let _further_server = Part::start("server", &further);
-    let stood = register(&further, "decisions");
-    assert_eq!(
-        stood.status.code(),
-        Some(1),
-        "the namespace came with the dump"
-    );
+    // The namespace came with the dump.
+    let stood = keep("namespace", &further, &["decisions"]);
+    assert_eq!(ended(&stood), (Some(0), format!("{stands}\n")));
 
     let env = keep("env", &dir, &["decisions"]);
     let port = base.parse::<u16>().unwrap() + 1;
     assert!(String::from_utf8_lossy(&env.stdout).starts_with(&format!(
         "TEMPORAL_ADDRESS=127.0.0.1:{port}\nTEMPORAL_NAMESPACE=decisions\n"
     )));
+}
+
+/// Rejects a script that lays no archive, as the base's, whose second `init` fetches anew; one that
+/// leaves a file beside the archive; one that fails where the cache takes no file; and one that
+/// lays an archive ahead of the check of its sum.
+#[test]
+fn init_lays_a_fetched_archive_in_the_cache_and_the_next_init_fetches_none() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    let fetches = || fs::read_to_string(root.join("fetches")).map_or(0, |all| all.lines().count());
+    let init = |name: &str, cache: &Path| {
+        let cache = [("FACTORY_RUNTIME_CACHE", cache.to_str().unwrap())];
+        copy(&root, "init", &root.join(name), &[], &cache)
+    };
+    let cache = root.join("cache/of/the/case");
+    let first = init("first", &cache);
+    assert!(first.status.success(), "{}", ended(&first).1);
+    let arch = ["amd64", "arm64"][usize::from(cfg!(target_arch = "aarch64"))];
+    let name = format!("temporal_0.0.1_linux_{arch}.tar.gz");
+    let held = fs::read_dir(&cache).expect("the cache stands");
+    let held: Vec<_> = held.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(held, [name.as_str()]);
+    let archive = fs::read(root.join("archive")).unwrap();
+    assert_eq!(fs::read(cache.join(&name)).unwrap(), archive);
+    assert!(init("second", &cache).status.success());
+    assert_eq!(fetches(), 1, "the second init reads the cache");
+
+    // A cache below a regular file takes no directory, and the server's directory is made.
+    let closed = root.join("archive/cache");
+    let third = init("third", &closed);
+    let closed = closed.display();
+    let line = format!(
+        "keep.sh: the cache {closed} took no copy of {name}, so the next init fetches it anew\n"
+    );
+    assert_eq!((ended(&third), fetches()), ((Some(0), line), 2));
+    assert!(root.join("third/settings").is_file());
+
+    fs::write(root.join("archive"), "another archive").unwrap();
+    assert_eq!(init("fourth", &root.join("other")).status.code(), Some(1));
+    assert!(
+        !root.join("other").exists(),
+        "an archive off its pin is laid"
+    );
+}
+
+/// The line of the script's head and of the README's item 9 by which a shell takes `env`, and a
+/// command that such a shell starts.
+const SHELL_LINE: &str = r#"set -a; eval "$(stack/keep.sh env DIR NAME)"; set +a"#;
+const CHILD: &str = r#"sh -c 'echo "$TEMPORAL_ADDRESS $TEMPORAL_NAMESPACE"'"#;
+
+/// Rejects a head or a README that gives a shell the plain `eval`, whose commands see neither
+/// variable, as the base's head gives no line; and a script whose `env` prints another form than
+/// the three lines that a service's environment file takes.
+#[test]
+fn the_shell_s_line_gives_both_variables_to_a_command_and_a_plain_eval_gives_neither() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    // The line runs as it is written: in the tree, on a directory `DIR` and the namespace `NAME`.
+    let tree = root.join("tree");
+    let init = copy(&root, "init", &tree.join("DIR"), &["7230"], &[]);
+    assert!(init.status.success(), "{}", ended(&init).1);
+    let env = copy(&root, "env", &tree.join("DIR"), &["NAME"], &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&env.stdout),
+        "TEMPORAL_ADDRESS=127.0.0.1:7231\nTEMPORAL_NAMESPACE=NAME\n\
+         SERVER_HTTP=http://127.0.0.1:7233/api/v1/namespaces/NAME\n"
+    );
+    let head = fs::read_to_string(tree.join("stack/keep.sh")).unwrap();
+    let readme = fs::read_to_string(common::tree().join("README.md")).unwrap();
+    let written = SHELL_LINE.replace("DIR NAME", "\"$HOME/runtime-server\" decisions");
+    assert!(
+        head.contains(SHELL_LINE),
+        "the script's head holds the line"
+    );
+    assert!(readme.contains(&written), "the README holds: {written}");
+    let child_sees = |line: &str| {
+        let all = format!("unset TEMPORAL_ADDRESS TEMPORAL_NAMESPACE; {line}; {CHILD}");
+        let mut shell = Command::new("bash");
+        shell.args(["-c", &all]).current_dir(&tree);
+        String::from_utf8_lossy(&shell.output().expect("bash runs").stdout).into_owned()
+    };
+    assert_eq!(child_sees(SHELL_LINE), "127.0.0.1:7231 NAME\n");
+    assert_eq!(child_sees(r#"eval "$(stack/keep.sh env DIR NAME)""#), " \n");
+}
+
+/// Rejects a script that ends with `pg_dumpall`'s words alone, as the base's; one that names the
+/// server's directory at every failed dump; and one that leaves a part of a dump.
+#[test]
+fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    let dir = root.join("server");
+    let init = copy(&root, "init", &dir, &[], &[]);
+    assert!(init.status.success(), "{}", ended(&init).1);
+    fs::create_dir(root.join("dumps")).unwrap();
+    let file = root.join("dumps/dump.gz");
+    let full = "pg_dump: error: query failed: ERROR:  could not extend file \"base/5/2619\": \
+                No space left on device";
+    let away = "pg_dumpall: error: connection to server at \"127.0.0.1\", port 7230 failed";
+    let at = fs::canonicalize(&dir).unwrap().display().to_string();
+    let names =
+        format!("keep.sh: the server's own directory {at} may be full: free space on its disk\n");
+    for (words, last) in [(full, names.as_str()), (away, "")] {
+        let dump = copy(
+            &root,
+            "dump",
+            &dir,
+            &[file.to_str().unwrap()],
+            &[("SAID", words)],
+        );
+        assert_eq!(ended(&dump), (Some(1), format!("{words}\n{last}")));
+        let left = fs::read_dir(root.join("dumps")).unwrap().count();
+        assert_eq!(left, 0, "no part of a dump stays");
+    }
+}
+
+/// Rejects a script that ends at the first refused connection, as the base's, and one that waits
+/// with no end. The wait is the script's own 60 seconds, which no caller sets. `free_base` gives
+/// no base from 32000 on, so no case of this file listens at this one's ports.
+#[test]
+#[ignore = "waits the script's 60 seconds; ./check.sh runs it"]
+fn a_namespace_with_no_server_at_its_port_waits_and_then_names_the_port() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    let init = copy(&root, "init", &root.join("server"), &["32740"], &[]);
+    assert!(init.status.success(), "{}", ended(&init).1);
+    let start = Instant::now();
+    let out = keep("namespace", &root.join("server"), &["decisions"]);
+    let waited = start.elapsed();
+    let line = "keep.sh: the server did not answer on the port 32743 in 60s\n";
+    assert_eq!(ended(&out), (Some(1), line.to_owned()));
+    assert!(
+        (Duration::from_secs(58)..BOUND).contains(&waited),
+        "{waited:?}"
+    );
 }
