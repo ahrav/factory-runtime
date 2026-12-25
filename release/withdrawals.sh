@@ -18,11 +18,11 @@ export GIT_GRAFT_FILE=/dev/null
 set +a
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS text main
 BOUND=1048576
-LOWEST=$(printf '\001') HIGHEST=$(printf '\377')
+LOWEST=$(printf '\001') ASCII=$(printf '\177') ABOVE=$(printf '\200') HIGHEST=$(printf '\377')
 TAB='	'
 why() { printf 'withdrawals.sh: at %s: %s\n' "$side" "$1" >&2; exit 2; }
 # The twin of read_file in release/status.sh, whose comment says what each line holds: a case of
-# tests/status_check.rs holds the two, and the four values above, to one text.
+# tests/status_check.rs holds the two, and the six values above, to one text.
 read_file() { # <path>
     text=''
     entry=$(git ls-tree --full-tree "$view" -- "$1" 2>/dev/null) ||
@@ -40,7 +40,7 @@ read_file() { # <path>
     { text=$(git cat-file blob "$id" && echo .); } 2>/dev/null || return 1
     text=${text%.}
     if [ ${#text} -ne "$size" ] ||
-        case $text in *[!"$LOWEST"-"$HIGHEST"]*) ;; *) false ;; esac; then
+        case $text in *[!"$LOWEST"-"$ASCII""$ABOVE"-"$HIGHEST"]*) ;; *) false ;; esac; then
         why "$1 holds a NUL byte, and the check reads text"
     fi
     [ "$(printf '%s' "$text" | git hash-object --stdin 2>/dev/null)" = "$id" ] || why "$other"

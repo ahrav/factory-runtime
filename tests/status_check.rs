@@ -558,7 +558,10 @@ fn a_table_above_the_bound_is_compared_with_none() {
 /// A shell drops a NUL byte of what it captures. By hand: with one in its state, a row of the head's
 /// table is not the withdrawn row that `main` holds, byte for byte, and `main`'s own row is none that
 /// reads `withdrawn`; without the byte each is. The check ends at status 2 with one line of the side,
-/// where one that compares what the shell kept ends at 0.
+/// where one that compares what the shell kept ends at 0. Each other byte is text. By hand: a
+/// withdrawn row of `main` that holds the byte above NUL, the last of ASCII and bytes above it, which
+/// the head drops, is printed byte for byte at status 1, where a look that takes the bytes of ASCII
+/// alone for text ends at 2.
 #[test]
 fn a_table_that_holds_a_nul_byte_is_compared_with_none() {
     let row = |world: &World, state| format!("{NAMES}\n{}\n", world.release(state, "issue 7"));
@@ -570,6 +573,12 @@ fn a_table_that_holds_a_nul_byte_is_compared_with_none() {
         world.sides(&row(&world, main), &row(&world, head));
         let said = "release/status.tsv holds a NUL byte, and the check reads text";
         world.compares_none(side, said);
+    }
+    let world = World::new();
+    let bytes = world.release("withdrawn", "issue 7, \u{1}\u{7f}\u{80}\u{7ff}");
+    world.sides(&format!("{NAMES}\n{bytes}\n"), &format!("{NAMES}\n"));
+    for printed in world.script("release/withdrawals.sh", "release", &[], 1) {
+        assert_eq!(printed, (format!("{bytes}\n"), String::new()));
     }
 }
 
@@ -647,7 +656,7 @@ fn a_fifo_at_the_grafts_path_holds_no_comparison_back() {
 }
 
 /// The reader's check is one file that needs no other, so the maintainers' check holds a copy of its
-/// `read_file`. The two are one text, with the four values that they rest on, each set once: a
+/// `read_file`. The two are one text, with the six values that they rest on, each set once: a
 /// repair of one alone fails here.
 #[test]
 fn the_two_scripts_read_a_table_by_one_text() {
@@ -657,7 +666,7 @@ fn the_two_scripts_read_a_table_by_one_text() {
         assert_eq!(from.len(), 2, "{script} has one read_file");
         let (function, _) = from[1].split_once("\n}\n").expect("the function ends");
         let mut held = vec![function.to_owned()];
-        for value in ["BOUND=", "LOWEST=", "HIGHEST=", "TAB="] {
+        for value in ["BOUND=", "LOWEST=", "ASCII=", "ABOVE=", "HIGHEST=", "TAB="] {
             let set: Vec<&str> = text.lines().filter(|line| line.contains(value)).collect();
             assert_eq!(set.len(), 1, "{script} sets {value} once");
             held.push(set[0].to_owned());
