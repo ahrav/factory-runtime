@@ -829,33 +829,48 @@ fn a_delivery_follows_no_link_and_replaces_nothing_in_a_place() {
 }
 
 /// Part 4 of the adapter's document, status 3 of `deliver` and `bring`: a holder's place that is a
-/// link is passed over, the other holder is still served in the same run, and once the link is
-/// gone the next run serves the first. The runtime lays no two instructions of one version; two
-/// make both holders' deliveries due in one run. Rejects an adapter that opens a linked place, one
-/// whose run ends at it, one that ends at 0 behind it, and one that counts it as served.
+/// link, and one that is missing, is passed over, the other holder is still served in the same
+/// run, and once the place is back the next run serves the first. The runtime lays no two
+/// instructions of one version; two make both holders' deliveries due in one run. Rejects an
+/// adapter that opens a linked place, one whose run ends at a place it passes over or at a missing
+/// one alone, one that ends at 0 behind it, and one that counts it as served.
 #[test]
-fn a_linked_place_is_passed_over_and_the_other_holder_is_served() {
+fn a_linked_or_missing_place_is_passed_over_and_the_other_holder_is_served() {
     under_each_shell(|shop| {
         shop.started();
-        shop.lay("lin", 1);
-        shop.write("places/ada/report-7.1.answer", LINE);
-        shop.write("places/lin/report-7.1.answer", &LINE.replace("ada", "lin"));
         let place = shop.path("places/ada");
-        let copy = shop.path("places/NAME/report-7.1.md");
-        let delivered = format!("workshop.sh: delivered {}\n", copy.display());
-        let brought = "workshop.sh: brought the answer of NAME to the request report-7 under \
-                       authority 1\n";
-        for (command, line) in [("deliver", &*delivered), ("bring", brought)] {
-            let run = || shop.run(&[command, "profile.json", ID]);
-            fs::rename(&place, shop.path("spot")).expect("the place moves");
-            symlink("../spot", &place).expect("lay a link");
-            let (status, output, errors) = run();
-            assert_eq!(output, line.replace("NAME", "lin"), "{errors}");
-            let words = ["places/ada is a link or no directory that opens"];
-            refused(&(status, String::new(), errors), 3, &words);
-            fs::remove_file(&place).expect("the link goes");
-            fs::rename(shop.path("spot"), &place).expect("the place is back");
-            assert_eq!(run(), (0, line.replace("NAME", "ada"), String::new()));
+        for (n, linked) in [(1, true), (2, false)] {
+            for name in ["ada", "lin"] {
+                shop.lay(name, n);
+                let line = LINE.replace("ada", name).replace("1\n", &format!("{n}\n"));
+                shop.write(&format!("places/{name}/report-7.{n}.answer"), &line);
+            }
+            for command in ["deliver", "bring"] {
+                let run = || shop.run(&[command, "profile.json", ID]);
+                let served = |name: &str| match command {
+                    "deliver" => {
+                        let copy = shop.path(&format!("places/{name}/report-7.{n}.md"));
+                        format!("workshop.sh: delivered {}\n", copy.display())
+                    }
+                    _ => format!(
+                        "workshop.sh: brought the answer of {name} to the request report-7 under \
+                         authority {n}\n"
+                    ),
+                };
+                fs::rename(&place, shop.path("spot")).expect("the place moves");
+                if linked {
+                    symlink("../spot", &place).expect("lay a link");
+                }
+                let (status, output, errors) = run();
+                assert_eq!(output, served("lin"), "{errors}");
+                let words = ["places/ada is a link or no directory that opens"];
+                refused(&(status, String::new(), errors), 3, &words);
+                if linked {
+                    fs::remove_file(&place).expect("the link goes");
+                }
+                fs::rename(shop.path("spot"), &place).expect("the place is back");
+                assert_eq!(run(), (0, served("ada"), String::new()));
+            }
         }
     });
 }
