@@ -1666,7 +1666,7 @@ the new version fences and what a result says.
    input whole for a worker of the build
    that started it. For a carried record, from which a later build may start one, each ends at
    status 3 with the line that says so
-   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue"). A start that is not one JSON
+   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds that share one queue"). A start that is not one JSON
    payload is no carried record, whatever its first payload holds: `record` and `export` of it end
    at status 1 with the worker's refusal, which says that the input does not read, or, where no record
    came, as by the engine's refusal of the query, at status 3 with `record`'s line, and never with a

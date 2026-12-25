@@ -787,7 +787,7 @@ worker. A workflow run of an update whose input the build does not know is no su
 build of `main` that holds the change of issue 292, behind the tag `v0.2.1`, a payload that the
 library takes as a reference to its external storage aside: `record` and `export` of it end no
 worker of that build, and for a carried record each ends with the line
-that says so ("Two builds serve one queue" above). Each script
+that says so ("Two builds that share one queue" above). Each script
 a worker starts is the leader of a process group of its own. A later build's worker kills
 that group at the script's end and at its 60 seconds; v0.1.0's kills it at the 60 seconds alone,
 so a process that a script left behind its end runs on; and behind a killed worker nothing ends a
