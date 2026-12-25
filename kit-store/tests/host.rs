@@ -7848,7 +7848,7 @@ fn a_stop_that_does_not_read_in_one_channel_holds_the_trial_in_the_other() {
     fleet.work(1, 1);
     fleet.pass(1);
     let object = host.dir.join("other/tool/releases/2.json");
-    fs::set_permissions(&object, Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&object, Permissions::from_mode(0o000)).unwrap();
     let said = call("advance", &both, &[]);
     assert!(said.contains("stopped release 2 does not read"), "{said}");
     fs::set_permissions(&object, Permissions::from_mode(0o600)).unwrap();
