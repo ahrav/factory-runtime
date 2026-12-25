@@ -1503,6 +1503,41 @@ fn a_shallow_clone_runs_no_check() {
     }
 }
 
+/// In a partial clone git fetches each object that it reads and the clone lacks, and writes it there;
+/// with the remote out of reach, a table that stands at the view reads as `missing`. By hand: no
+/// check runs in one, whether the remote's own key or the older one of the repository names what
+/// promises its objects, one line says why, and the clone gains no object. A full clone reads.
+#[test]
+fn a_partial_clone_runs_no_check() {
+    let world = World::new();
+    world.git(ANYONE, &["config", "uploadpack.allowFilter", "true"]);
+    let source = format!("file://{}", world.dir.path().display());
+    let clone = |options: &[&str]| {
+        let (dir, pin) = (TempDir::new(), world.pin.clone());
+        let clone = World { dir, pin };
+        let call = [&["clone", "-q"], options, &[&source, "."]].concat();
+        clone.git(ANYONE, &call);
+        clone
+    };
+    let partial = clone(&["--no-checkout", "--filter=blob:none"]);
+    let objects = || partial.git(ANYONE, &["count-objects", "-v"]);
+    let (held, kinds) = (objects(), ["0.1.0", &world.pin, "local checks"]);
+    let due = "status.sh: this clone is partial, and the check reads a full one\n";
+    for (key, value) in [
+        ("remote.origin.url", source.as_str()),
+        ("extensions.partialclone", "origin"),
+        ("remote.origin.promisor", "false"),
+        ("remote.origin.url", "none"),
+    ] {
+        partial.git(ANYONE, &["config", key, value]);
+        for (output, errors) in partial.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{key}");
+        }
+        assert_eq!(objects(), held, "{key}: the clone gains no object");
+    }
+    clone(&[]).holds("a full clone", &[], &kinds[2..], 0, &world.current());
+}
+
 /// A graft gives a commit other parents than its own, and git walks them: with the view grafted to
 /// no parent, the view reads as the landing of the record, which the merge below it landed. By hand:
 /// no check runs where the clone's grafts file holds a line, one line says why, and an empty file
