@@ -7,13 +7,13 @@
 
 use super::allocation::{limits, within};
 use super::driver::count;
+use super::replay::failed_tasks;
 use super::*;
 use factory_runtime::update::record::{Summary, WorkState};
 use factory_runtime::workflow::{Allocation, ALLOCATION_ID};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use temporalio_client::{WorkflowCancelOptions, WorkflowExecutionInfo, WorkflowHandle};
-use temporalio_common::protos::temporal::api::enums::v1::WorkflowTaskFailedCause;
 
 /// The bound of the case, the ticket's.
 const BOUND: Duration = Duration::from_secs(30);
@@ -338,12 +338,8 @@ async fn the_counts_are_read_out_while_a_holder_is_stopped() {
     assert_eq!(beside(&events), by_hand);
     let delivered = EventType::ExternalWorkflowExecutionSignaled;
     assert_eq!(count(&events, delivered), 0);
-    let mut failed = events.iter().filter_map(|event| match &event.attributes {
-        Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => Some(failed.cause()),
-        _ => None,
-    });
-    let again = WorkflowTaskFailedCause::UnhandledCommand;
-    assert!(failed.all(|cause| cause == again), "{events:?}");
+    let failed = failed_tasks(&events, false, Instant::now());
+    assert_eq!(failed.err(), None, "{events:?}");
     let sent = EventType::SignalExternalWorkflowExecutionInitiated;
     let events = within(until, case.history(ids[1])).await;
     assert_eq!(count(&events, sent), 0);

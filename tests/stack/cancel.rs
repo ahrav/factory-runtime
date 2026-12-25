@@ -6,6 +6,7 @@
 //! a laying that is open at the request stands in `tests/cancelled_laying.rs`.
 
 use super::checkpoint::SLOW_INSTALL;
+use super::replay::failed_tasks;
 use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::{json, Value};
@@ -206,8 +207,8 @@ async fn a_cancel_request_ahead_of_a_message_over_the_duty_deadline_leaves_the_r
         let (_, result) = case.ended_by_cancel(id, request, &run, until).await;
         assert_eq!(result, failed_assignment(id));
         assert_eq!(case.dashboard(), DASHBOARD);
-        let failed = EventType::WorkflowTaskFailed;
-        assert_eq!(driver::count(&case.history(id).await, failed), 0);
+        let failed = failed_tasks(&case.history(id).await, false, Instant::now());
+        assert_eq!(failed.err(), None, "a workflow task failed");
         let out = record::read_out(&case, id, |_| true, until).await;
         assert_eq!(out.get("actions"), None, "{out}");
         out
@@ -264,8 +265,8 @@ async fn a_cancel_request_ahead_of_an_answer_over_the_requests_deadline_leaves_t
         "live_adoption": "pending",
     });
     assert_eq!(result, expected);
-    let failed = EventType::WorkflowTaskFailed;
-    assert_eq!(driver::count(&case.history(id).await, failed), 0);
+    let failed = failed_tasks(&case.history(id).await, false, Instant::now());
+    assert_eq!(failed.err(), None, "a workflow task failed");
     let out = record::read_out(&case, id, |_| true, until).await;
     // The answer's own reading closed the duty: both stand at the moment of one task.
     let refused = &out["answers"][1];
@@ -330,7 +331,8 @@ async fn a_cancel_request_over_a_resumes_open_install_closes_the_duty_at_its_ret
     let count = |kind| driver::count(&history, kind);
     assert_eq!(count(EventType::WorkflowExecutionCancelRequested), 1);
     assert_eq!(count(EventType::ActivityTaskCancelRequested), 0);
-    assert_eq!(count(EventType::WorkflowTaskFailed), 0);
+    let failed = failed_tasks(&history, false, Instant::now());
+    assert_eq!(failed.err(), None, "a workflow task failed");
     let tasks = count(EventType::WorkflowTaskCompleted);
     assert!(tasks <= 7, "{tasks} workflow tasks");
     assert_eq!(case.dashboard(), DASHBOARD);

@@ -6,6 +6,7 @@
 //! instruction files, the target, the command's status and the workflow's history.
 
 use super::record::read_out;
+use super::replay::failed_tasks;
 use super::*;
 use serde_json::Value;
 use std::time::UNIX_EPOCH;
@@ -742,14 +743,8 @@ async fn a_transfer_with_no_outcome_ends_at_3_and_the_same_command_settles_it() 
     assert_eq!(least.code(), Some(1), "{}", case.said("rue"));
     let standing = "expected version 0, the duty stands at version 2";
     assert!(case.said("rue").contains(standing), "{}", case.said("rue"));
-    assert_eq!(failed_tasks(&case.history(id).await), 0);
-}
-
-/// How many workflow tasks failed, which a replay that departs from the history, a panic in the
-/// workflow's code and a message it cannot read leave.
-fn failed_tasks(events: &[HistoryEvent]) -> usize {
-    let failed = |event: &&HistoryEvent| event.event_type() == EventType::WorkflowTaskFailed;
-    events.iter().filter(failed).count()
+    let failed = failed_tasks(&case.history(id).await, false, Instant::now());
+    assert_eq!(failed.err(), None, "a workflow task failed");
 }
 
 impl Case {
@@ -849,11 +844,8 @@ async fn a_message_of_the_earlier_form_is_refused_and_fails_no_task() {
     let result = case.result(id);
     assert_eq!(result.outcome, Outcome::Failed(Stage::Assignment));
     assert_eq!(result.answered_by, None);
-    assert_eq!(
-        failed_tasks(&case.history(id).await),
-        0,
-        "a workflow task failed"
-    );
+    let failed = failed_tasks(&case.history(id).await, false, Instant::now());
+    assert_eq!(failed.err(), None, "a workflow task failed");
 }
 
 /// A worker in the test's own process that takes workflow tasks alone, or activity tasks alone,
@@ -870,9 +862,20 @@ impl Part {
     /// duties' queue among them, or, with `commands`, one that
     /// takes activity tasks alone and runs the two commands.
     pub(super) fn start(namespace: &str, commands: Option<(&str, &str)>) -> Part {
+        Part::held(namespace, commands, None)
+    }
+
+    /// The same worker, which with `hold` waits at that hold wherever the workflow's function
+    /// returns, with the task of that return in its hands and its completion unsent.
+    pub(super) fn held(
+        namespace: &str,
+        commands: Option<(&str, &str)>,
+        hold: Option<std::sync::Arc<Hold>>,
+    ) -> Part {
         use factory_runtime::connection::Target;
         use std::sync::atomic::Ordering;
         use temporalio_common::worker::WorkerDeploymentOptions;
+        use temporalio_sdk::workflow_interceptors::WorkflowInterceptorConstructor;
         use temporalio_sdk::{Runtime, Worker, WorkerOptions};
 
         let words = |command: &str| command.split_whitespace().map(str::to_owned).collect();
@@ -909,6 +912,14 @@ impl Part {
                     // As the shipped worker's; the library's own hold is 2.4 seconds of a timeout of 3.
                     .max_heartbeat_throttle_interval(factory_runtime::workflow::HEARTBEAT_INTERVAL)
                     .max_cached_workflows(0_usize);
+                let options = match hold {
+                    None => options,
+                    Some(hold) => {
+                        let at_the_end =
+                            WorkflowInterceptorConstructor::new(move |_| AtTheEnd(hold.clone()));
+                        options.register_workflow_interceptors(vec![at_the_end])
+                    }
+                };
                 let options = options.build();
                 let until = async move {
                     while !stopped.load(Ordering::Relaxed) {
@@ -926,6 +937,101 @@ impl Part {
             stop,
             thread: Some(thread),
         }
+    }
+}
+
+/// A hold at the return of the workflow's function, in a worker of a case's own: once armed, the
+/// worker's thread waits there, behind the function's last step and ahead of the completion of
+/// its task, until the case lets it pass or opens the hold, or 8 seconds have passed, short of
+/// the 10 seconds that the server gives a workflow task. It changes no command: the completion
+/// that the worker then sends is the one the function made.
+#[derive(Default)]
+pub(super) struct Hold {
+    state: std::sync::Mutex<Held>,
+    moved: std::sync::Condvar,
+}
+
+/// A hold's state: whether it is armed, how many returns have come to it while it was, and how
+/// many of them the case let pass.
+#[derive(Default)]
+struct Held {
+    armed: bool,
+    came: usize,
+    passed: usize,
+}
+
+impl Hold {
+    /// Arms the hold: each return of the workflow's function from now on waits at it.
+    pub(super) fn arm(&self) {
+        self.state.lock().expect("the hold").armed = true;
+    }
+
+    /// Waits until `count` returns of the workflow's function have come to the hold.
+    pub(super) async fn reached(&self, count: usize, until: Instant) {
+        while self.state.lock().expect("the hold").came < count {
+            assert!(Instant::now() < until, "no return reached the hold in time");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Lets the return that waits go on; the next one waits.
+    pub(super) fn pass(&self) {
+        self.state.lock().expect("the hold").passed += 1;
+        self.moved.notify_all();
+    }
+
+    /// Opens the hold for good: a return that waits goes on, and no later one waits.
+    pub(super) fn open(&self) {
+        self.state.lock().expect("the hold").armed = false;
+        self.moved.notify_all();
+    }
+
+    /// The worker's side: waits here while the hold is armed and this return has not passed.
+    fn wait(&self) {
+        let mut state = self.state.lock().expect("the hold");
+        if !state.armed {
+            return;
+        }
+        state.came += 1;
+        let mine = state.came;
+        let waits = |state: &mut Held| state.armed && state.passed < mine;
+        let bound = Duration::from_secs(8);
+        let (mut state, bounded) = (self.moved)
+            .wait_timeout_while(state, bound, waits)
+            .expect("the hold");
+        // A hold that nobody moved in its bound opens itself, so no later return waits.
+        if bounded.timed_out() {
+            state.armed = false;
+        }
+    }
+}
+
+/// The workflow's interceptor of [`Hold`]: it passes every call on as it came, and waits at the
+/// hold behind the return of the workflow's function.
+struct AtTheEnd(std::sync::Arc<Hold>);
+
+impl temporalio_sdk::workflow_interceptors::WorkflowInterceptor for AtTheEnd {
+    fn execute<'a>(
+        &'a self,
+        _ctx: temporalio_sdk::workflow_interceptors::WorkflowInterceptorContext,
+        input: temporalio_sdk::workflow_interceptors::ExecuteWorkflowInput,
+        next: temporalio_sdk::workflow_interceptors::WorkflowNext<
+            'a,
+            temporalio_sdk::workflow_interceptors::ExecuteWorkflowInput,
+            temporalio_sdk::workflow_interceptors::WorkflowInterceptorFuture<
+                'a,
+                temporalio_sdk::workflow_interceptors::ExecuteWorkflowResult,
+            >,
+        >,
+    ) -> temporalio_sdk::workflow_interceptors::WorkflowInterceptorFuture<
+        'a,
+        temporalio_sdk::workflow_interceptors::ExecuteWorkflowResult,
+    > {
+        temporalio_sdk::workflow_interceptors::WorkflowInterceptorFuture::new(async move {
+            let ended = next.run(input).await;
+            self.0.wait();
+            ended
+        })
     }
 }
 

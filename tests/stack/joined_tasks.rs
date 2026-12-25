@@ -11,13 +11,21 @@
 //! The cases hold a read of the target open by a made verifier, and those that say so leave a
 //! stretch with no worker that takes the workflow's tasks. With the shipped verifier the window is
 //! as long as its run.
+//!
+//! The cases at the file's end meet an update's last task, the one whose completion ends the run,
+//! by a known point in place of a race: a worker of the case's own waits at the return of the
+//! workflow's function, with that task in its hands, while the end of an application left to run,
+//! an answer or a transfer reaches the server. They hold the first holder's application for 60
+//! seconds at most and that task for 8.
 
 use super::record::read_out;
-use super::replay::EARLIER;
-use super::transfer::{answers, Part};
+use super::replay::{failed_tasks, EARLIER};
+use super::signals::attempt;
+use super::transfer::{answers, owned, versions, Hold, Part};
 use super::*;
 use factory_runtime::update::rfc3339;
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 use EventType::{
     ActivityTaskCompleted, ActivityTaskFailed, ActivityTaskScheduled, TimerFired,
@@ -45,11 +53,13 @@ exec sh shipped-verify.sh \"$@\"
 
 /// Who takes the workflow's tasks: a worker of the program at a path, which runs the scripts as
 /// well, or two workers of the case's own that take the workflow's tasks and the activities
-/// apart, so that a read stays open while none takes the workflow's tasks.
+/// apart, so that a read stays open while none takes the workflow's tasks; the last also with a
+/// hold at the return of the workflow's function.
 #[derive(Clone, Copy)]
 enum Hands<'a> {
     Program(&'a Path),
     Apart,
+    Held(&'a Arc<Hold>),
 }
 
 fn head() -> Hands<'static> {
@@ -78,7 +88,7 @@ impl Course {
         case.dir.write("verify.sh", HELD_VERIFIER);
         let command = |script: &str| format!("sh {}", case.path(script).display());
         let (apply, verify) = (command("made-apply.sh"), command("verify.sh"));
-        let apart = matches!(hands, Hands::Apart);
+        let apart = !matches!(hands, Hands::Program(_));
         let activities = apart.then(|| Part::start(&case.namespace, Some((&apply, &verify))));
         let (request, started, _) = case.request();
         let mut course = Course {
@@ -101,6 +111,10 @@ impl Course {
         let case = &mut self.case;
         match hands {
             Hands::Apart => self.workflows = Some(Part::start(&case.namespace, None)),
+            Hands::Held(hold) => {
+                let hold = Some(hold.clone());
+                self.workflows = Some(Part::held(&case.namespace, None, hold));
+            }
             Hands::Program(program) => {
                 let (dir, namespace) = (case.dir.path(), &case.namespace);
                 let apply = format!("sh {}", case.applier);
@@ -116,12 +130,14 @@ impl Course {
         drop((self.workflows.take(), self.case.worker.take()));
     }
 
-    /// The history as the server holds it. A failed task of it fails the case, with the cause and
-    /// the engine's message. One that timed out does not: with no worker the server drops a
+    /// The history as the server holds it. A failed task of it fails the case as the one reader
+    /// of failed tasks rules, with the cause and the engine's message: every one but the last
+    /// task that the server refused once, whose next try ended the run or can still end it ahead
+    /// of the case's bound. One that timed out does not: with no worker the server drops a
     /// transfer's task behind 5 seconds and writes the next into the history.
     async fn history(&self) -> Vec<HistoryEvent> {
         let events = self.case.history(self.id).await;
-        if let Some(failed) = failed(&events) {
+        if let Err(failed) = failed_tasks(&events, false, self.until) {
             panic!("{}: {failed}\n{:#?}", self.id, list::rows(&events));
         }
         events
@@ -194,18 +210,6 @@ impl Course {
         let result = self.case.result(self.id);
         assert_eq!(result.answered_by.as_deref(), Some(name));
     }
-}
-
-/// The first failed workflow task of a history, with its cause and the engine's message.
-fn failed(events: &[HistoryEvent]) -> Option<String> {
-    events.iter().find_map(|event| match &event.attributes {
-        Some(Attributes::WorkflowTaskFailedEventAttributes(failed)) => {
-            let (at, cause) = (event.event_id, failed.cause().as_str_name());
-            let message = failed.failure.as_ref().map_or("", |f| f.message.as_str());
-            Some(format!("the task of event {at} failed, {cause}: {message}"))
-        }
-        _ => None,
-    })
 }
 
 /// Holds that the case brought its two tasks about: the last task of the first `ahead` events
@@ -498,7 +502,8 @@ async fn crossing(id: &'static str, first: Hands<'_>, second: Hands<'_>) -> bool
     } else {
         let task_failed = EventType::WorkflowTaskFailed;
         course.case.reached(id, task_failed, 1, course.until).await;
-        let failed = failed(&course.case.history(id).await).expect("a failed task");
+        let failed = failed_tasks(&course.case.history(id).await, false, course.until);
+        let failed = failed.expect_err("a failed task");
         assert!(failed.contains("NON_DETERMINISTIC_ERROR"), "{failed}");
         let status = course.case.status(id).await;
         assert_eq!(status, WorkflowExecutionStatus::Running);
@@ -524,4 +529,385 @@ async fn limit_an_update_keeps_the_replay_rule_of_the_build_that_began_it() {
         crossing("limit-back", head(), earlier)
     );
     assert!(back, "the head's first task recorded no rule");
+}
+
+/// A made applier: the application under version 1 waits for the file `go-first`, 60 seconds at
+/// most, ahead of the shipped applier; an install and every other application run at once.
+const FIRST_HELD: &str = "#!/bin/sh
+cd \"$(dirname \"$0\")\"
+n=0
+while grep -q '^- change: ' \"$1\" && grep -q '^- authority: 1$' \"$1\" && [ ! -e go-first ] \\
+    && [ $n -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
+exec sh apply.sh \"$@\"
+";
+
+/// What reaches the server for the update while its last task is in a worker's hands.
+#[derive(Clone, Copy, Debug)]
+enum Meets {
+    /// The end of the first holder's application, which the record stopped naming at the
+    /// transfer and left to run: the made applier ends it at the case's word.
+    End,
+    /// An answer in the second holder's name.
+    Answer,
+    /// A transfer that expects the standing version.
+    Transfer,
+    /// A cancel request of the run.
+    Cancel,
+    /// The duty's deadline, 6 seconds behind the acceptance, at which the owner's timer and the
+    /// one that the transfer started are due: nothing ends a timer that the record stopped naming.
+    Timers,
+}
+
+/// The kinds of `events`, in their order.
+fn kinds(events: &[HistoryEvent]) -> Vec<EventType> {
+    events.iter().map(HistoryEvent::event_type).collect()
+}
+
+/// Brings the update `id` to its last task by a known point in place of a race, and `meets` to
+/// the server there. `kai` took the duty over the owner's open application, which stays open
+/// under the made applier, answered over the open read, and the update went on to its reply. The
+/// workflow's function then returns in the task behind the reply's end, and the hold keeps that
+/// task in the worker's hands, its completion unsent. The server takes `meets` while it waits for
+/// that completion, and the case opens the hold, or with `again` lets that task alone pass and
+/// waits for its next try at the hold. Returns the course, the history as it stood at
+/// the hold, what the read-out's answers were ahead of the read's end, and the transfer that waits.
+async fn the_last_task_meets(id: &'static str, meets: Meets, again: bool) -> Met {
+    let hold = Arc::new(Hold::default());
+    let duty = if matches!(meets, Meets::Timers) {
+        6
+    } else {
+        40
+    };
+    let course = Course::start(id, duty, 60, Hands::Held(&hold)).await;
+    course.case.dir.write("made-apply.sh", FIRST_HELD);
+    let (_, answers) = counted_over_a_read(&course).await;
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let open = async || attempt(&course.case, id, apply).await.is_some();
+    assert!(open().await, "the first holder's application is not open");
+    hold.arm();
+    course.go("go-verify");
+    hold.reached(1, course.until).await;
+    let ahead = course.case.history(id).await;
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let replies = ahead.iter().filter(|event| schedules(event, reply));
+    assert_eq!(replies.count(), 1, "the replies asked for at the hold");
+    let last = kinds(&ahead[ahead.len() - 3..]);
+    let by_hand = [
+        ActivityTaskCompleted,
+        WorkflowTaskScheduled,
+        WorkflowTaskStarted,
+    ];
+    assert_eq!(last, by_hand, "{:#?}", list::rows(&ahead));
+    assert!(open().await, "the first holder's application ended early");
+    let mut transfer = None;
+    match meets {
+        Meets::End => {
+            course.go("go-first");
+            while open().await {
+                assert!(Instant::now() < course.until, "the application did not end");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        Meets::Answer => course.case.answer_as(id, "kai", 2, course.until).await,
+        Meets::Transfer => transfer = Some(admitted(&course, "noor", 2).await),
+        Meets::Cancel => {
+            let handle = course.case.client.get_workflow_handle::<TargetUpdate>(id);
+            let asked = handle.cancel(temporalio_client::WorkflowCancelOptions::default());
+            asked.await.expect("the server takes the cancel request");
+        }
+        Meets::Timers => {
+            // The server counts the deadline from the acceptance, which lies behind the case's
+            // own start of `request`; a second behind it both timers have fired.
+            let fired = course.started + course.case.deadlines().0 + Duration::from_secs(1);
+            tokio::time::sleep_until(fired.into()).await;
+        }
+    }
+    // The server holds back what came: the history stands as it stood.
+    let held = course.case.history(id).await;
+    assert_eq!(held.len(), ahead.len(), "{:#?}", list::rows(&held));
+    if again {
+        hold.pass();
+        hold.reached(2, course.until).await;
+    } else {
+        hold.open();
+    }
+    Met {
+        hold,
+        course,
+        ahead: ahead.len(),
+        answers,
+        transfer,
+    }
+}
+
+/// An update whose last task met something, as [`the_last_task_meets`] left it.
+struct Met {
+    /// The hold of the workflow's worker, open unless the case asked for the next try.
+    hold: Arc<Hold>,
+    course: Course,
+    /// The history's length at the hold.
+    ahead: usize,
+    /// The read-out's answers ahead of the read's end.
+    answers: Value,
+    /// The `transfer` that waits for its outcome, where the case sent one.
+    transfer: Option<Process>,
+}
+
+/// Starts the transfer to `to` at `expect` and returns it once the server holds its update, by
+/// the update's id as `transfer` names it.
+async fn admitted(course: &Course, to: &str, expect: u64) -> Process {
+    use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
+    use temporalio_common::protos::temporal::api::update::v1::UpdateRef;
+    use temporalio_common::protos::temporal::api::workflowservice::v1::PollWorkflowExecutionUpdateRequest;
+
+    let transfer = course.case.transfer(course.id, to, expect);
+    let asked = PollWorkflowExecutionUpdateRequest {
+        namespace: course.case.namespace.clone(),
+        update_ref: Some(UpdateRef {
+            workflow_execution: Some(WorkflowExecution {
+                workflow_id: course.id.to_owned(),
+                run_id: String::new(),
+            }),
+            update_id: format!("transfer-{expect}-{to}"),
+        }),
+        identity: "the case".to_owned(),
+        wait_policy: None,
+    };
+    loop {
+        let asked = tonic::Request::new(asked.clone());
+        let mut client = course.case.client.clone();
+        match client.poll_workflow_execution_update(asked).await {
+            Ok(_) => return transfer,
+            Err(status) if status.code() == tonic::Code::NotFound => {}
+            Err(status) => panic!("asking for the transfer's update: {status}"),
+        }
+        assert!(Instant::now() < course.until, "the server took no transfer");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Holds what stands behind the last task of `met` once the hold is open: the request ends at 0
+/// with the lines of any update that completes behind a move, and the update is completed with
+/// the change once, by `kai`'s answer and one reply. With `refused` the one failed task of its
+/// history is the last task's first try, which the server refused since `refused` had come for a
+/// run that the task's completion would have ended; the worker's library drops its copy of the
+/// run there, and the server's next try of the task, which reads `refused`, ends the run by its
+/// one command. With none the last task ends the run. The closed record holds the versions and
+/// the actions of the course, the owner's application `unknown`. Returns that record's read-out,
+/// taken ahead of the end of an application that the made applier still holds.
+async fn completes_behind_the_hold(met: &mut Met, refused: Option<&[EventType]>) -> Value {
+    let course = &mut met.course;
+    let status = course.request.wait(course.until).await;
+    assert!(status.success(), "request ended with {status}");
+    let events = course.case.history(course.id).await;
+    let rows = list::rows(&events[met.ahead - 3..]);
+    println!("{}: from the reply's end on: {rows:#?}", course.id);
+    // The one reader of failed tasks passes over that task alone and names what stands behind it.
+    let passed = failed_tasks(&events, true, Instant::now());
+    assert_eq!(passed, Ok(refused.map(<[_]>::to_vec)), "{rows:#?}");
+    let mut by_hand = Vec::new();
+    if let Some(behind) = refused {
+        by_hand.push(EventType::WorkflowTaskFailed);
+        by_hand.extend(behind);
+        by_hand.extend([WorkflowTaskScheduled, WorkflowTaskStarted]);
+    }
+    by_hand.extend([WorkflowTaskCompleted, EventType::WorkflowExecutionCompleted]);
+    assert_eq!(kinds(&events[met.ahead..]), by_hand, "{rows:#?}");
+    let reply = ActivityDefinition::name(&Activities::reply);
+    let replies = events.iter().filter(|event| schedules(event, reply));
+    assert_eq!(
+        replies.count(),
+        1,
+        "the replies that the workflow asked for"
+    );
+    let once = format!("{DASHBOARD}{}\n", line(course.id));
+    assert_eq!(course.case.dashboard(), once);
+    let result = course.case.result(course.id);
+    let by_hand = (Outcome::Completed, Some("kai"));
+    assert_eq!((result.outcome, result.answered_by.as_deref()), by_hand);
+    // The waiting `request` says what it says of any update that completes behind a move.
+    let at = course.case.path("result.json");
+    let said = format!(
+        "request {}: completed; result {}\n",
+        course.id,
+        at.display()
+    );
+    assert_eq!(course.case.out("request"), said);
+    let lines = course.case.log("request");
+    assert_eq!(lines.lines().count(), 2, "{lines}");
+    let out = course.told().await;
+    // The closed record, by hand from the course: the owner's application, left to run at the
+    // transfer, stays `unknown` whatever its end was and wherever it came.
+    let moved = owned(&[(1, "ada", "accepted"), (2, "kai", "transfer")]);
+    assert_eq!((&out["state"], versions(&out)), (&"closed".into(), moved));
+    let actions = out["actions"].as_array().expect("the actions").iter();
+    let actions: Vec<_> = actions
+        .map(|action| (action["kind"].as_str(), action["outcome"].as_str()))
+        .collect();
+    let by_hand = [
+        ("apply", "unknown"),
+        ("install", "completed"),
+        ("verify", "failed"),
+        ("apply", "completed"),
+        ("verify", "completed"),
+    ];
+    let by_hand = by_hand.map(|(kind, outcome)| (Some(kind), Some(outcome)));
+    assert_eq!(actions, by_hand, "{out}");
+    course.go("go-first");
+    out
+}
+
+/// The moment of the hosted failure of `a_counted_answer_stays_counted_behind_a_transfer_refused_
+/// at_the_door`, by construction: the end of the first holder's application, which the record
+/// left to run, reaches the server while the last task is in a worker's hands. The server refuses
+/// that task, and its next try waits at the hold: the run is open behind a refused task, which
+/// fails a case whose bound has come and none ahead of it. Once that try has ended the run, the
+/// file's own rule for an update that completes, `completes_by`, holds as in each case that
+/// closes by it: no task of the update failed. Rejects a reader of failed tasks that fails on
+/// every one, which the hosted run met, and one that passes over a refused task while its next
+/// try has ended no run.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_end_left_to_run_that_meets_the_last_task_fails_no_task() {
+    let mut met = the_last_task_meets("joined-end", Meets::End, true).await;
+    let open = met.course.case.history("joined-end").await;
+    let at_the_bound = failed_tasks(&open, false, Instant::now());
+    let refused = |failed: &String| failed.contains("WORKFLOW_TASK_FAILED_CAUSE_UNHANDLED_COMMAND");
+    let named = at_the_bound.as_ref().is_err_and(refused);
+    assert!(named, "an open run behind a refused task: {at_the_bound:?}");
+    assert_eq!(failed_tasks(&open, false, met.course.until), Ok(None));
+    met.hold.open();
+    met.course.completes_by("kai").await;
+}
+
+/// The same moment, with what stands behind it: the server refuses the last task once, with the
+/// start and the end of the first application, the one that the owner's answer opened, behind
+/// the refusal, and the update completes at the next try with nothing lost and nothing twice.
+/// The record reads as it read ahead of the read's end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_completes_behind_a_last_task_refused_over_an_end_left_to_run() {
+    let mut met = the_last_task_meets("joined-refused", Meets::End, false).await;
+    let behind = [EventType::ActivityTaskStarted, ActivityTaskFailed];
+    let out = completes_behind_the_hold(&mut met, Some(&behind)).await;
+    assert_eq!(
+        (&out["holder"], &out["answers"]),
+        (&"kai".into(), &met.answers)
+    );
+    let events = met.course.case.history(met.course.id).await;
+    let apply = ActivityDefinition::name(&Activities::apply);
+    let first = events.iter().find(|event| schedules(event, apply));
+    let first = first.expect("the owner's application").event_id;
+    let ended = match &events[met.ahead + 2].attributes {
+        Some(Attributes::ActivityTaskFailedEventAttributes(failed)) => failed.scheduled_event_id,
+        other => panic!("no failed activity behind the refusal: {other:?}"),
+    };
+    assert_eq!(ended, first, "the activity that ended behind the refusal");
+}
+
+/// An answer that reaches the server while the last task is in a worker's hands has that task
+/// refused once; the next try reads it, and the closed duty refuses it and keeps it, behind the
+/// reply and ahead of the run's end.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_that_meets_the_last_task_is_kept_refused_by_the_closed_duty() {
+    let mut met = the_last_task_meets("joined-answer", Meets::Answer, false).await;
+    let out = completes_behind_the_hold(&mut met, Some(&[WorkflowExecutionSignaled])).await;
+    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
+    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
+    assert_eq!(answers(&out), by_hand, "{out}");
+    println!("joined-answer: the answers read out: {}", out["answers"]);
+}
+
+/// A transfer that reaches the server while the last task is in a worker's hands fails no task:
+/// the pinned server ends the run under it, and its command says at status 1 that the update has
+/// ended and that it moved nothing.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_transfer_that_meets_the_last_task_is_told_the_updates_end() {
+    let mut met = the_last_task_meets("joined-moved", Meets::Transfer, false).await;
+    let mut transfer = met.transfer.take().expect("the transfer");
+    let status = transfer.wait(met.course.until).await;
+    let said = met.course.case.said("noor");
+    let out = completes_behind_the_hold(&mut met, None).await;
+    assert_eq!(
+        (&out["holder"], &out["answers"]),
+        (&"kai".into(), &met.answers)
+    );
+    let ended = said.contains("the update has ended by its reply, and the transfer moved nothing");
+    assert!(status.code() == Some(1) && ended, "{status:?}: {said}");
+}
+
+/// Answers refuse the last task once. The first answer has the last task refused, and a second
+/// one reaches the server while the next try is in a worker's hands: the pinned server refuses
+/// that call itself, as one to a run that is closing, and keeps nothing of it, so the try ends the
+/// run and the record holds the first answer alone. The words are the server's own, as its HTTP
+/// API gave them to a call with no client library between.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_answer_at_the_next_try_of_a_refused_last_task_is_refused_by_the_server() {
+    use temporalio_client::{RetryOptions, RpcOptions, WorkflowSignalOptions};
+    use temporalio_common::data_converters::RawValue;
+    use temporalio_common::protos::temporal::api::common::v1::Payload;
+
+    let id = "joined-again";
+    let mut met = the_last_task_meets(id, Meets::Answer, true).await;
+    let once = RpcOptions::builder()
+        .retry_options(RetryOptions::no_retries())
+        .build();
+    let options = WorkflowSignalOptions::builder().rpc_options(once).build();
+    let answer = RawValue::new(vec![Payload {
+        metadata: [("encoding".to_owned(), b"json/plain".to_vec())].into(),
+        data: br#"{"name":"kai","authority":2}"#.to_vec(),
+        ..Default::default()
+    }]);
+    let handle = met
+        .course
+        .case
+        .client
+        .get_workflow_handle::<TargetUpdate>(id);
+    let sent = handle.signal(TargetUpdate::answer, answer, options);
+    let refused = match sent.await {
+        Err(WorkflowInteractionError::Rpc(status)) => status,
+        other => panic!("the server took the second answer: {other:?}"),
+    };
+    let closing = "workflow operation can not be applied because workflow is closing";
+    let told = (refused.code(), refused.message());
+    assert_eq!(told, (tonic::Code::ResourceExhausted, closing));
+    met.hold.open();
+    let out = completes_behind_the_hold(&mut met, Some(&[WorkflowExecutionSignaled])).await;
+    let by_hand = [("ada", "counted"), ("kai", "counted"), ("kai", "refused")];
+    let by_hand = by_hand.map(|(name, state)| (name.to_owned(), state.to_owned()));
+    assert_eq!(answers(&out), by_hand, "{out}");
+}
+
+/// The duty's deadline comes while the last task is in a worker's hands, and its two timers
+/// fire: the server refuses the task once over them, and the next try, at a time behind that
+/// deadline, ends the run as the first would have.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn timers_that_fire_in_the_last_task_have_it_refused_once() {
+    let mut met = the_last_task_meets("joined-timers", Meets::Timers, false).await;
+    let out = completes_behind_the_hold(&mut met, Some(&[TimerFired, TimerFired])).await;
+    assert_eq!(
+        (&out["holder"], &out["answers"]),
+        (&"kai".into(), &met.answers)
+    );
+}
+
+/// A cancel request reaches the server while the last task is in a worker's hands: the task is
+/// refused once, the next try reads the request over a closed duty, which passes it over, and the
+/// run ends completed with the result that stood.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_cancel_request_that_meets_the_last_task_changes_nothing() {
+    let mut met = the_last_task_meets("joined-cancel", Meets::Cancel, false).await;
+    let asked = [EventType::WorkflowExecutionCancelRequested];
+    let out = completes_behind_the_hold(&mut met, Some(&asked)).await;
+    assert_eq!(
+        (&out["holder"], &out["answers"]),
+        (&"kai".into(), &met.answers)
+    );
+    let status = met.course.case.status(met.course.id).await;
+    assert_eq!(status, WorkflowExecutionStatus::Completed);
 }

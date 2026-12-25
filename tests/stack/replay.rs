@@ -13,8 +13,10 @@ use std::panic::AssertUnwindSafe;
 use temporalio_client::grpc::WorkflowService;
 use temporalio_client::tonic;
 use temporalio_common::protos::temporal::api::common::v1::WorkflowExecution;
-use temporalio_common::protos::temporal::api::enums::v1::TaskQueueKind;
-use temporalio_common::protos::temporal::api::history::v1::WorkflowTaskCompletedEventAttributes;
+use temporalio_common::protos::temporal::api::enums::v1::{TaskQueueKind, WorkflowTaskFailedCause};
+use temporalio_common::protos::temporal::api::history::v1::{
+    WorkflowTaskCompletedEventAttributes, WorkflowTaskFailedEventAttributes,
+};
 use temporalio_common::protos::temporal::api::workflowservice::v1::ResetStickyTaskQueueRequest;
 
 /// The variable that names the earlier build's program.
@@ -104,11 +106,113 @@ fn a_failed_workflow_task_is_counted_by_its_events_kind() {
     }
 }
 
-/// Reads the update's history once, and fails the run at its first failed or timed-out workflow
-/// task, with the history's rows.
-pub(super) async fn checked(case: &Case, id: &str) -> Vec<HistoryEvent> {
+/// The one reader by which a case holds that no workflow task of a history failed. It passes
+/// over one alone: a task that the pinned server refused for an unhandled command, since
+/// something reached the run while that task, whose completion would have ended the run, was in
+/// a worker's hands, and whose next try ended the run (docs/contract/v0.md, part 5). `Ok` holds
+/// the kinds that stand between such a task and its next try. Every other one fails the case,
+/// and `Err` holds the first as [`failed_task`] words it: a task that failed by another cause; a
+/// refused one whose next try did not end the run, or whose run is still open at `until`, the
+/// case's bound, ahead of which a later read tells; and, with `timed_out`, one that timed out.
+pub(super) fn failed_tasks(
+    events: &[HistoryEvent],
+    timed_out: bool,
+    until: Instant,
+) -> Result<Option<Vec<EventType>>, String> {
+    use EventType::*;
+    let kinds: Vec<_> = events.iter().map(HistoryEvent::event_type).collect();
+    let ends = [
+        WorkflowExecutionCompleted,
+        WorkflowExecutionFailed,
+        WorkflowExecutionCanceled,
+        WorkflowExecutionContinuedAsNew,
+    ];
+    let unhandled = WorkflowTaskFailedCause::UnhandledCommand;
+    let tried = [
+        WorkflowTaskScheduled,
+        WorkflowTaskStarted,
+        WorkflowTaskCompleted,
+    ];
+    let mut passed = None;
+    for (at, event) in events.iter().enumerate() {
+        let Some(failed) = failed_task(std::slice::from_ref(event)) else {
+            continue;
+        };
+        if kinds[at] == WorkflowTaskTimedOut && !timed_out {
+            continue;
+        }
+        let refused = match &event.attributes {
+            Some(Attributes::WorkflowTaskFailedEventAttributes(task)) => task.cause() == unhandled,
+            _ => false,
+        };
+        let next = kinds[at..].iter().position(|kind| *kind == tried[0]);
+        let next = next.map_or(kinds.len(), |next| at + next);
+        let (behind, next) = (&kinds[at + 1..next], &kinds[next..]);
+        let ended = next.len() == 4 && next.starts_with(&tried) && ends.contains(&next[3]);
+        let open = tried[..2].starts_with(next) && Instant::now() < until;
+        match (refused, ended, open) {
+            (true, true, _) => passed = Some(behind.to_vec()),
+            (true, false, true) => {}
+            (true, ..) => return Err(failed + "; no next try of it has ended the run"),
+            _ => return Err(failed),
+        }
+    }
+    Ok(passed)
+}
+
+/// The reader's rule on made histories, each line by hand: a first task that failed by a cause,
+/// or timed out with none, ahead of a fired timer and of what the line names; whether a
+/// timed-out task fails; and whether the case's bound has come. Rejects a reader that passes
+/// over a refused task whatever stands behind it, one that waits for a next try past the case's
+/// bound or not up to it, and one that reads a timed-out task against its caller's word.
+#[test]
+fn a_refused_task_is_passed_over_where_its_next_try_ended_the_run() {
+    use EventType::*;
+    use WorkflowTaskFailedCause::{NonDeterministicError, UnhandledCommand};
+    let read = |cause: Option<WorkflowTaskFailedCause>, behind: &[EventType], timed_out, bound| {
+        let task = |cause: WorkflowTaskFailedCause| {
+            Attributes::WorkflowTaskFailedEventAttributes(WorkflowTaskFailedEventAttributes {
+                cause: cause as i32,
+                ..Default::default()
+            })
+        };
+        let end = cause.map_or(WorkflowTaskTimedOut, |_| WorkflowTaskFailed);
+        let kinds = [WorkflowTaskStarted, end, TimerFired].into_iter();
+        let events: Vec<_> = (kinds.chain(behind.iter().copied()).enumerate())
+            .map(|(at, kind)| HistoryEvent {
+                event_id: at as i64 + 1,
+                event_type: kind as i32,
+                attributes: cause.filter(|_| at == 1).map(task),
+                ..Default::default()
+            })
+            .collect();
+        let hour = Duration::from_secs(if bound { 0 } else { 3600 });
+        failed_tasks(&events, timed_out, Instant::now() + hour)
+    };
+    let refused = Some(UnhandledCommand);
+    let next = [WorkflowTaskScheduled, WorkflowTaskStarted];
+    let ended = [next[0], next[1], WorkflowTaskCompleted];
+    let whole = [next[0], next[1], ended[2], WorkflowExecutionCompleted];
+    let went_on = [next[0], next[1], ended[2], ActivityTaskScheduled];
+    assert_eq!(
+        read(refused, &whole, true, true),
+        Ok(Some(vec![TimerFired]))
+    );
+    assert!(read(Some(NonDeterministicError), &whole, false, false).is_err());
+    assert!(read(refused, &went_on, false, false).is_err());
+    assert!(read(refused, &ended, false, false).is_err());
+    assert_eq!(read(refused, &next, false, false), Ok(None));
+    assert!(read(refused, &next, false, true).is_err());
+    assert_eq!(read(None, &whole, false, true), Ok(None));
+    assert!(read(None, &whole, true, false).is_err());
+}
+
+/// Reads the update's history once, and fails the run at the first workflow task that
+/// [`failed_tasks`] fails, a timed-out one among them, with the history's rows; `until` is the
+/// case's bound.
+pub(super) async fn checked(case: &Case, id: &str, until: Instant) -> Vec<HistoryEvent> {
     let events = history(case, id).await;
-    if let Some(failed) = failed_task(&events) {
+    if let Err(failed) = failed_tasks(&events, true, until) {
         panic!("{id}: {failed}; the rows:\n{:#?}", list::rows(&events));
     }
     events
@@ -124,7 +228,7 @@ async fn watch(
     done: impl Fn(&[HistoryEvent]) -> bool,
 ) -> Vec<HistoryEvent> {
     loop {
-        let events = checked(case, id).await;
+        let events = checked(case, id, until).await;
         if done(&events) {
             return events;
         }
@@ -332,7 +436,7 @@ async fn ended(
     until: Instant,
 ) -> Ran {
     let status = loop {
-        let events = checked(case, id).await;
+        let events = checked(case, id, until).await;
         if let Some(status) = request.child.try_wait().expect("look at request") {
             break status;
         }
@@ -344,7 +448,7 @@ async fn ended(
         tokio::time::sleep(POLL).await;
     };
 
-    let events = checked(case, id).await;
+    let events = checked(case, id, until).await;
     let rows = list::rows(&events);
     assert!(
         status.success(),

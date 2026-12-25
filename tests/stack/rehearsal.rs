@@ -146,7 +146,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     );
     let once = format!("{DASHBOARD}{}\n", line(id));
     assert_eq!(case.dashboard(), once, "{id}, step 3: the target");
-    let events = bounded(id, 3, until, checked(&case, id)).await;
+    let events = bounded(id, 3, until, checked(&case, id, until)).await;
     let stopped = events.len();
     let applied = applications(&events);
     let ended = |(at, _): &(i64, i32)| events.iter().any(|event| ends(event, *at));
@@ -182,7 +182,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
     // 6. `request` ends at 0, with no failed or timed-out workflow task; the transfer's acceptance
     // stands in the first task the second worker completed.
     let status = loop {
-        let events = bounded(id, 6, until, checked(&case, id)).await;
+        let events = bounded(id, 6, until, checked(&case, id, until)).await;
         if let Some(status) = request.child.try_wait().expect("look at request") {
             break status;
         }
@@ -193,7 +193,7 @@ async fn run(id: &str, first: &Path, second: &Path) {
         );
         tokio::time::sleep(POLL).await;
     };
-    let events = bounded(id, 6, until, checked(&case, id)).await;
+    let events = bounded(id, 6, until, checked(&case, id, until)).await;
     let rows = list::rows(&events);
     assert!(
         status.success(),
