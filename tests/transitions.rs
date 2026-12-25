@@ -5931,3 +5931,44 @@ fn every_text_of_the_walk_has_the_verdict_that_the_kept_file_holds() {
     }
     assert_eq!(made.len(), kept.lines().count(), "the lines");
 }
+
+/// Group 1, the entry that a refused safe pause names: a transfer's install ends twice with no
+/// report and returns at the third attempt, so the first two entries owe a read each and the
+/// record keeps open its timers and the answer alone. The refusal names action 1. Rejects a walk
+/// of the actions from the last one that names the first it meets.
+#[test]
+fn a_safe_pause_refused_over_two_entries_that_owe_names_the_first() {
+    let lost = |number| vec![installed(number, Acted::Unknown(LOST.to_owned()))];
+    let returned = installed(3, Acted::Completed(application()));
+    let tasks = [
+        vec![transfer(SUCCESSOR, 1)],
+        lost(1),
+        lost(2),
+        vec![returned],
+        vec![laid(SUCCESSOR, 2, true)],
+    ];
+    let step = |record, (events, seconds)| record::task(record, events, at(seconds));
+    let record = tasks.into_iter().zip(1..).fold(accepted(), step);
+    let rests = [
+        timer(Deadline::Request),
+        timer(Deadline::Duty),
+        Open::Answer,
+    ];
+    assert_eq!(record::open(&record), rests);
+    let refusal =
+        "action 1 (install) reads unknown: no read behind it stated the change present or absent";
+    assert_eq!(record::safe_pause(&record), Err(refusal.to_owned()));
+}
+
+/// Group 1, the rule of `state`: the accepted request's read-out that states `closing`, where no
+/// close took a version, is refused by that rule's own words. Rejects a read-in that leaves the
+/// word to the comparison with the record it builds, which names the field with other words.
+#[test]
+fn a_closing_state_with_no_closes_version_is_refused_by_its_own_rule() {
+    let text = accepted().read_out();
+    let closing = text.replacen("\"state\": \"held\"", "\"state\": \"closing\"", 1);
+    let refused = Record::read_in(&closing).expect_err("no close stands");
+    let line = "field `state`: expected `closing` exactly where the close's version stands and \
+        the duty is not closed";
+    assert_eq!(refused.to_string(), line);
+}
