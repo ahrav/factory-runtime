@@ -1249,12 +1249,14 @@ but `open` the order of its table in part 11:
 - `state`: `unassigned` while a request with no pair waits for its address's resolution, `held`
   while a stage is open under the first version or one whose install returned, `moving` while
   the install of the present version has not returned, `closing` while the update's close
-  installs its version and reads the target, `closed` once the result is fixed, which is decided and
-  not yet written: while `open` names `reply` the result's file need not stand, and the update is
-  still open at the engine unless the engine ended it with no reply. The update has ended once
-  `open` is left out: with `result`; with none where its reply ended without one; or with none on a
-  resumed duty behind whose resume no install returned, and such a duty that tells the allocation
-  ends behind that tell's outcome ("The allocation").
+  installs its version and reads the target, `closed` once neither a stage nor the close is open. A
+  result that was fixed is decided then and need not be published yet: while `open` names `reply`
+  its file may stand or not. A resumed duty that ended with no install behind the resume returned is
+  `closed` with no result to write. With `open` left out the record waits for nothing. It holds
+  `result` once it has taken the end of the reply that wrote it, and none where the reply ended
+  without one. The record does not say that the update has ended, which the engine does ("Operating
+  a worker", item 7): a resumed duty that is `closed` with no result and tells the allocation still
+  waits there for the outcome of its last tell.
 - `holder`: who holds the duty: the owner, and the holder of each later version; no name holds
   the close's version; left out until a holder is named, as `versions` and `successor` are, also
   in a duty closed with none.
