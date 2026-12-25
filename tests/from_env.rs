@@ -7,12 +7,17 @@ use std::os::unix::ffi::OsStrExt;
 
 use factory_runtime::connection::{Error, Target};
 
+/// Each refusal's line is written here by hand, with what the variable holds.
 fn refused(var: &str) {
+    let holds = match var {
+        "TEMPORAL_ADDRESS" => "the address of the Temporal server, as host:port",
+        _ => "the name of a namespace that the server holds",
+    };
     match Target::from_env() {
         Err(e @ Error::Unset(named)) if named == var => {
             assert_eq!(
                 e.to_string(),
-                format!("{var} is unset, empty or not Unicode")
+                format!("{var} is unset, empty or not Unicode; set it to {holds}")
             );
         }
         other => panic!("{var} gave {other:?}"),

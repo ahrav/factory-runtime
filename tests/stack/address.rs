@@ -312,7 +312,7 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         "version": 1,
         "at": closed["instructions"][0]["at"],
         "outcome": "failed",
-        "reason": "the worker's holders file names no holder of scope reports and \
+        "reason": "the holders file holders.json names no holder of scope reports and \
                    responsibility monthly-board",
     });
     assert_eq!(
@@ -334,15 +334,22 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
         "the resolution that found no holder was left to be tried again"
     );
     // The worker says that resolution in one line, as the write it is and tried no more (issue
-    // #156), by hand from the address that the case's request names. Rejects a failed resolution
-    // that the worker does not say, or says as a laying's.
+    // #156), by hand from the address that the case's request names and from the file that its
+    // worker was given, which the line of its start names as well. Rejects a failed resolution
+    // that the worker does not say, or says as a laying's, and one that names no file.
     let resolved = format!(
-        "factory-runtime: request {id}: resolve failed at attempt 1, tried no more: the worker's \
-         holders file names no holder of scope reports and responsibility monthly-board\n"
+        "factory-runtime: request {id}: resolve failed at attempt 1, tried no more: the holders \
+         file holders.json names no holder of scope reports and responsibility monthly-board\n"
     );
-    assert_eq!(case.worker_log(2, until).await, serves(&case) + &resolved);
+    let held = ", and resolves an address by the holders file holders.json\n";
+    let said = serves(&case).replace(UNHELD, held) + &resolved;
+    assert_eq!(case.worker_log(2, until).await, said);
 }
 
+/// A worker given no holders file, beside one that its operator did not name to it: the request
+/// with no pair fails at its assignment ahead of the duty's deadline with nothing laid, and the
+/// worker says at its start that it was given none and behind the resolution that it was started
+/// with none. Rejects the reason of a file that lacks the address.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_given_no_holders_file_fails_a_request_with_no_pair() {
@@ -365,6 +372,13 @@ async fn a_worker_given_no_holders_file_fails_a_request_with_no_pair() {
         !case.path("assignments").exists(),
         "an instruction was laid"
     );
+    let resolved = format!(
+        "factory-runtime: request {id}: resolve failed at attempt 1, tried no more: this worker \
+         was started with no holders file (--holders) and resolves no address: scope reports, \
+         responsibility board\n"
+    );
+    let said = serves(&case) + &resolved;
+    assert_eq!(case.worker_log(2, started + deadline).await, said);
 }
 
 #[tokio::test]

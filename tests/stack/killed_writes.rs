@@ -38,8 +38,19 @@ impl Case {
     /// Starts the worker under `strace`, which holds back for `delay` the first call of `calls` on
     /// `path`, or on any where none is given, that each of its threads makes.
     pub(super) fn start_held(&mut self, calls: &str, path: Option<&Path>, delay: &str) {
+        self.start_held_at(calls, path, delay, 1);
+    }
+
+    /// The same for the call number `nth` of `calls` on `path` that each of its threads makes.
+    pub(super) fn start_held_at(
+        &mut self,
+        calls: &str,
+        path: Option<&Path>,
+        delay: &str,
+        nth: u32,
+    ) {
         let trace = format!("trace={calls}");
-        let inject = format!("inject={calls}:delay_enter={delay}:when=1");
+        let inject = format!("inject={calls}:delay_enter={delay}:when={nth}");
         let mut args = vec!["-f", "-qq", "--kill-on-exit", "--seccomp-bpf"];
         args.extend(["-o", "/dev/null"]);
         if let Some(path) = path {
