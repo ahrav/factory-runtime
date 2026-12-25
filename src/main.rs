@@ -1701,9 +1701,11 @@ fn overtaken(end: End) -> End {
 /// the `record` read behind that refusal, where one came: nothing is to do where the record still
 /// names that holder at the refusal's version, the last word of what stands, but for a version
 /// whose installs are spent, which no repeat moves: a transfer to another name takes the next
-/// version and its install. With no record, or once the duty moved on, the next step is the record.
+/// version and its install. With no record, with the record of another request by [`of_id`], which
+/// shows nothing of this duty, or once the duty moved on, the next step is the record.
 fn same(call: &Call<'_>, end: End, record: Option<&Record>) -> End {
     let (id, to, stands) = (call.id, call.to, end.stands);
+    let record = record.filter(|record| of_id(id, record.request()).is_ok());
     let judged = stands.rsplit(' ').next().and_then(|n| n.parse().ok());
     let holds = |record: &&Record| record.holder() == Some(to) && Some(record.version()) == judged;
     let unread = match record {
@@ -4540,6 +4542,30 @@ mod tests {
                 format!("{gone}{step}"),
                 "{to}"
             );
+        }
+    }
+
+    /// A transfer to the holder behind which the record of another request came, with the
+    /// refusal's holder at the refusal's version: the line is that of a record not read, whatever
+    /// that record's installs, and the step is the record. Rejects a record taken by its holder
+    /// and version alone, whose installs then give `invalid` or nothing to do over a duty it does
+    /// not show, and an id compared with no regard to case.
+    #[test]
+    fn a_transfer_to_the_holder_takes_no_record_of_another_request() {
+        let holds = "kai holds the duty at version 2";
+        let asked = Call {
+            id: "U-1",
+            ..call(2)
+        };
+        let line = "request U-1: same: kai holds the duty at version 2, and the record was not \
+                    read behind that; `factory-runtime record --request U-1 --out -` shows how it \
+                    stands";
+        for failed in [0, 3] {
+            let (_, record) = moved_to_kai(failed);
+            assert_eq!(record.request().id(), "u-1");
+            let (word, next) = class(&asked, holds);
+            let end = same(&asked, End::new(word, holds, next), Some(&record));
+            assert_eq!(end.line("U-1"), line, "{failed} failed");
         }
     }
 
