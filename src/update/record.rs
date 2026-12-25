@@ -2936,12 +2936,13 @@ pub enum Verdict {
     /// Refused, and later refusals of its group dropped its entry: each count that the read-out
     /// states, by its group's name, or none for the group of all others.
     Dropped(Vec<(Option<String>, u64)>),
-    /// The read-out left entries of `answers` out under its cap, and holds none of this answer.
+    /// The read-out left entries of `answers` out under its cap, and this answer's can be among them,
+    /// or none of it stands.
     LeftOut,
     /// No entry stands at the task's time, and none was dropped or left out that can be this one.
     Elsewhere,
     /// More entries stand at the task's time than answers that it read, and enough refused ones, of
-    /// this answer's group where the read-out tells it whole, to have dropped this one's.
+    /// this answer's group where the read-out tells it, to have dropped this one's.
     Crowded,
 }
 
@@ -2954,9 +2955,10 @@ pub enum Verdict {
 /// earliest entries, a counted one by the cap alone, so where fewer refused ones stand than the task
 /// read, those of the last answers do. A read can show answers that came behind the task at its time,
 /// judged behind its ends (issue 122): the own entry stays ahead of theirs, but for one that [`KEPT`]
-/// or more refusals of its own group dropped. The group is told by [`grouped`]. Where the read-out
-/// does not tell it, as where its cap left versions out, and where the cap left answers out, of which
-/// this one can be, every refused entry at that time counts.
+/// or more refusals of its own group dropped. The group is told by [`grouped`]; where the read-out
+/// does not tell it, as where its cap left versions out, every refused entry at that time counts.
+/// Where the cap left answers out and none older than the task's time stands, the own entry can be
+/// among those left out, and no entry that stands is taken for it.
 pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let mut fields = Fields::parse(text.as_bytes())?;
     let left_out: BTreeMap<String, u64> = fields.take("left_out")?.unwrap_or_default();
@@ -2965,10 +2967,14 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
     let at = rfc3339(judged.at);
     let shown = || answers.iter().filter(|a| rfc3339(a.at.0) == at);
+    // The oldest are left out first, so an older entry that stands shows those of this time whole.
+    let older = |a: &Answer| a.at.0 < judged.at && rfc3339(a.at.0) != at;
+    if left_out.contains_key("answers") && !answers.iter().any(older) {
+        return Ok(Verdict::LeftOut);
+    }
     // Neither member's fault refuses the verdict: where the groups are not told, each reads as none.
-    let whole = |list: &str| !left_out.contains_key(list);
     let versions: Option<Vec<Version>> = listed(&mut fields, "versions").ok();
-    let versions = versions.filter(|_| whole("versions") && whole("answers"));
+    let versions = versions.filter(|_| !left_out.contains_key("versions"));
     let request = request_of(text).ok();
     let told = versions.zip(request.map(|request| request.pair().is_some()));
     let group = |name: Option<&str>| {

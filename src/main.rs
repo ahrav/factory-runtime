@@ -1638,10 +1638,10 @@ impl Answered<'_> {
                 told(1, line)
             }
             Ok(Verdict::LeftOut) => unread(format!(
-                "the read-out under its cap left entries of `answers` out and holds none of this \
-                 answer, so its verdict cannot be read there: {record} shows `open` and `result`, \
-                 which a read-out holds whole at any size, and `actions` beside them, and part 11 \
-                 of the contract says how each reads"
+                "the read-out under its cap left entries of `answers` out, and this answer's of that \
+                 moment can be among them, so its verdict cannot be read there: {record} shows `open` \
+                 and `result`, which a read-out holds whole at any size, and `actions` beside them, \
+                 and part 11 of the contract says how each reads"
             )),
             Ok(Verdict::Elsewhere) => unread(format!(
                 "the record holds no entry of it at that moment, as in an update that began under a \
@@ -4741,10 +4741,10 @@ mod tests {
             (
                 read(sent(at(2)), Ok(capped)),
                 format!(
-                    "{judged} the read-out under its cap left entries of `answers` out and holds \
-                     none of this answer, so its verdict cannot be read there: {record} shows \
-                     `open` and `result`, which a read-out holds whole at any size, and `actions` \
-                     beside them, and part 11 of the contract says how each reads"
+                    "{judged} the read-out under its cap left entries of `answers` out, and this \
+                     answer's of that moment can be among them, so its verdict cannot be read there: \
+                     {record} shows `open` and `result`, which a read-out holds whole at any size, \
+                     and `actions` beside them, and part 11 of the contract says how each reads"
                 ),
             ),
             (

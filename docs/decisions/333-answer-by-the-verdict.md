@@ -21,13 +21,15 @@ has judged yet at the time of the task before. The own entry then stays ahead of
 theirs, but where three or more refused ones of its own group stand there they
 can have pushed it out, and the end is 3: a refusal drops the earliest entry of
 its own group and of no other. The command tells the groups from the read-out's
-versions and request by the record's own rule. Where those do not tell them, as
-where the cap left versions out, and where the cap left answers out, of which
-the own one can be, every refused entry there counts. Two limits stay. Where
-eight or more answers meet inside the task and the read behind it, those that
-the task read hide those that came behind it. And two tasks that start in one
-millisecond would share a moment; the engine writes the first one's end ahead of
-the second one's start.
+versions and request by the record's own rule; where those do not tell them, as
+where the cap left versions out, every refused entry there counts. A cap leaves
+out the oldest answers. Where it left some out and none older than the task's
+time stands, the own entry can be among them and a later equal one can stand
+first in its place, so the end is 3; an older one that stands shows the entries
+of that time whole. Two limits stay. Where eight or more answers meet inside the
+task and the read behind it, those that the task read hide those that came
+behind it. And two tasks that start in one millisecond would share a moment; the
+engine writes the first one's end ahead of the second one's start.
 
 Three ends the ticket left to the change:
 
