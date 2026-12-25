@@ -1849,6 +1849,22 @@ fn the_walks_of_two_builds_are_called_with_the_stages_settings_and_its_base() {
     assert!(!run.calls.contains("two_builds.sh"), "{}", run.calls);
 }
 
+/// Under a commit that the variable names the stage looks the default's ref up as well, to tell
+/// whether that commit is the default's: a lookup that fails for another reason than an absent
+/// ref ends the command with git's line, as with no commit named. Rejects a stage that reads it
+/// as an absent ref there, takes `HEAD^1` for the default by a guess and builds.
+#[test]
+fn a_failed_lookup_of_the_ref_ends_the_command_under_a_named_commit_as_well() {
+    let mut world = world("lookup-named");
+    lay(&mut world, "lookup");
+    let named = ("FACTORY_RUNTIME_REPLAY_BASE", "HEAD^1".into());
+    world.vars.push(named);
+    let command = world.start("lookup", false, &[]);
+    let run = world.end(command);
+    let line = "git show-ref failed: error: a failed lookup";
+    ends_on("lookup-named", &run, 1, line, false, 1);
+}
+
 /// D1 under a caller's build target. Cargo lays a build's output under the triple's directory
 /// where `--target`, else `CARGO_BUILD_TARGET`, else `build.target` of a configuration file names
 /// one (the Cargo Book, "Build cache"; shown on cargo 1.99.0), and the stand-in lays it there.

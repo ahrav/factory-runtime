@@ -658,11 +658,15 @@ elif [ -n "${FACTORY_RUNTIME_REPLAY_BASE:-}" ]; then
         [[ $earlier =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] ||
         fail "FACTORY_RUNTIME_REPLAY_BASE names no commit: $FACTORY_RUNTIME_REPLAY_BASE"
     by="the commit that FACTORY_RUNTIME_REPLAY_BASE names"
-    # The default's commit, as the last branch finds it with the variable unset, a merge base that
-    # git fails to compute among it: a guess would name the base `hand` and hold no declaration.
+    # The default's commit, as the last branch finds it with the variable unset, a failed lookup or
+    # merge base among it: a guess would name the base `hand` and hold no declaration.
     default=
-    ! base=$(git show-ref --verify --hash refs/remotes/origin/main 2>/dev/null) ||
-        default=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
+    exists=0
+    git show-ref --exists refs/remotes/origin/main 2>"$scratch/base" || exists=$?
+    base=$(git show-ref --verify --hash refs/remotes/origin/main 2>>"$scratch/base") ||
+        [ "$exists" -eq 2 ] || [ "$exists" -eq 129 ] ||
+        fail "git show-ref failed: $(head -n 1 "$scratch/base")"
+    [ -z "$base" ] || default=$(git merge-base HEAD "$base" 2>"$scratch/merge-base") ||
         { [ $? -eq 1 ] && [ ! -s "$scratch/merge-base" ]; } ||
         fail "git merge-base failed: $(head -n 1 "$scratch/merge-base")"
     [ -n "$default" ] && [ "$default" != "$(git rev-parse --verify -q 'HEAD^{commit}')" ] ||

@@ -453,10 +453,10 @@ What the walks do not establish:
 - The tree of the earlier program. The script compares the paths and the bytes of the two trees that
   it lays itself with their commits, behind the plain tests and ahead of the stack's, and so finds a
   clone's own `info/attributes` that leaves a path out or rewrites a file; the stage then forgets
-  the earlier program, which was laid under the same file. The stage's own lay also follows the
-  caller's and the system's attributes files, `core.autocrlf`, `core.eol` and `TAR_OPTIONS`, which
-  the script sets aside, so what one of these changes in the earlier program is not found. Nor is it
-  for a program that a run ahead of this check built and kept.
+  the earlier program, which was laid under the same file. The stage's own lay sets aside what the
+  script sets aside, the caller's and the system's attributes files, `core.autocrlf`, `core.eol` and
+  `TAR_OPTIONS`, and compares its tree's paths with the commit's and no bytes, so what a commit's
+  own `.gitattributes` rewrites in a file is found in the script's two trees alone.
 
 ### The wait between two attempts
 
