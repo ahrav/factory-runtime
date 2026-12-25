@@ -4412,6 +4412,12 @@ fn reads_end(ended: &Read, first: u64) -> (Record, Vec<u64>) {
     let mut record = course(&[(passed, 0)]);
     let (mut now, mut dues) = (at(first), Vec::new());
     for number in 2.. {
+        let read = Open::Verify {
+            number,
+            version: 1,
+            closing: false,
+        };
+        assert_eq!(record::open(&record)[1..], [read], "{ended:?} from {first}");
         record = record::task(record, vec![verified(number, ended.clone())], now);
         let waits = |open: &Open| match open {
             Open::Timer {
