@@ -161,8 +161,8 @@ async fn a_room_that_fails_over_an_open_laying_takes_no_attempt_that_nothing_run
     );
 }
 
-/// How many layings fill one worker: its activity slots.
-const FULL: usize = 100;
+/// How many layings, or commands, fill one worker: its activity slots.
+pub(super) const FULL: usize = 100;
 
 /// How many updates the second case has wait at their application.
 const ASKED: usize = 4;

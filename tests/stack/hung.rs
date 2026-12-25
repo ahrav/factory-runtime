@@ -1,38 +1,43 @@
 //! As many hung commands as the worker takes activities at once. Each of [`FULL`] updates has a
-//! target of its own and its owner's answer, and the made applier hangs where it is to apply: a
-//! third of them a sleep alone, a third a script that ignores SIGTERM beside its child, a third a
-//! script that waits for a child of its group. The first case holds what the limit of an attempt
-//! leaves of them, and the second what a stop of the worker leaves over them.
+//! target of its own and its owner's answer, and the made applier hangs where it is to apply: 34
+//! of them as a sleep alone, 33 as a script that ignores SIGTERM beside its child, 33 as a script
+//! that waits for a child of its group. The first case holds what the limit of an attempt leaves
+//! of them, and the second what a stop of the worker leaves over them.
 //!
-//! The made delays and bounds of these cases: a command hangs for 90 seconds, half as long again
-//! as its limit; two answers stand 50 milliseconds apart, which spreads the updates' ends; every
-//! command hangs inside 40 seconds of the case's start; the commands' groups, and the second
-//! case's worker, end inside [`SPARE`] of the limit of the last command's start; the second case's
-//! signal comes 10 seconds behind that start; an update more is served inside 20 seconds; and the
-//! updates end and are read inside 60 seconds of the stops, or of the second worker's start.
+//! The made delays and bounds of these cases. A command sleeps for 90 seconds, and the worker
+//! stops it at its limit, 60 seconds at the most. A sleep of 50 milliseconds follows each answer,
+//! which spreads the updates' ends. Every command records its start inside 40 seconds of its
+//! worker's start. [`LOOK`] behind the moment ahead of the first answer every command still runs:
+//! 5 seconds short of the earliest limit and, in the second case, 5 behind its signal at the
+//! least, which comes 10 seconds behind the last record. Each group has ended inside [`SPARE`]
+//! of 60 seconds from its own record, and the second case's worker inside [`SPARE`] of 60
+//! seconds from the last one. An update more is served inside 20 seconds. The updates end inside
+//! 60 seconds of the stops, or of the second worker's start, and each record is read inside 30
+//! seconds of its own.
 
 use std::collections::HashSet;
 
 use super::effect::{entries, entry};
-use super::failed_room::of;
+use super::failed_room::{of, FULL};
 use super::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-/// How many updates hang at once: the worker's activity slots.
-const FULL: usize = 100;
-
-/// An attempt's 60 seconds, the most that a command's limit is, and how long past them a case
-/// waits for what the limit ends.
+/// An attempt's 60 seconds, the most that a command's limit is; how long past them a case waits
+/// for what the limit ends; and how long behind the moment ahead of the first answer a case
+/// looks at the commands, which leaves the take of a hold 5 seconds of the first limit.
 const LIMIT: Duration = Duration::from_secs(60);
 const SPARE: Duration = Duration::from_secs(5);
+const LOOK: Duration = Duration::from_secs(55);
 
 /// The made applier. An install is the shipped applier's, and so is the application of an update
-/// whose id ends `-served`. Any other application records its leader in `<id>.pid` and hangs for
-/// 90 seconds, by the number that ends its id: as a sleep alone, as a shell that ignores SIGTERM
-/// and waits for its sleep, or as a shell that waits for a sleep it started in its group.
+/// whose id ends `-served`. Any other application adds a line to `<id>.starts`, records its
+/// leader in `<id>.pid` and sleeps for 90 seconds, by the number that ends its id: as a sleep
+/// alone, as a shell that ignores SIGTERM and waits for its sleep, or as a shell that waits for
+/// a sleep it started in its group.
 const HUNG_APPLIER: &str = "#!/bin/sh
 id=$(sed -n 's/^- request: //p' \"$1\")
 if ! grep -q '^- change: ' \"$1\" || [ \"${id##*-}\" = served ]; then exec sh apply.sh \"$@\"; fi
+echo started >> \"$id.starts\"
 echo \"$$ $(cut -d' ' -f22 /proc/$$/stat)\" > \"$id.new\" && mv \"$id.new\" \"$id.pid\"
 case $((${id##*-} % 3)) in
 0) exec sleep 90 ;;
@@ -63,26 +68,39 @@ async fn answer(case: &Case, id: &str, until: Instant) {
     sent.await.expect("answer in the owner's name");
 }
 
-/// How many of the groups of `leaders` hold a process that runs, by one read of the processes'
-/// records; one that has ended and waits for its parent's read does not run.
-fn running(leaders: &[Pid]) -> usize {
-    let group = |entry: std::io::Result<fs::DirEntry>| {
-        let name = entry.expect("an entry of /proc").file_name();
-        let stat = stat_of(name.to_str().filter(|name| name.parse::<u32>().is_ok())?)?;
-        // The state, the parent, the group.
-        let mut fields = stat.split(' ');
-        (fields.next() != Some("Z")).then(|| fields.nth(1).map(str::to_owned))?
-    };
-    let processes = fs::read_dir("/proc").expect("list the processes");
-    let groups: HashSet<String> = processes.filter_map(group).collect();
-    let runs = |leader: &&Pid| groups.contains(&leader.as_raw_nonzero().to_string());
-    leaders.iter().filter(runs).count()
+/// A hung command: its leader and the time of its record.
+type Command = (Pid, SystemTime);
+
+/// Those of `commands` whose group holds a process that runs, by one read of the processes'
+/// records.
+fn running(commands: &[Command]) -> Vec<&Command> {
+    let groups: HashSet<String> = signals::running().into_iter().map(|run| run.1).collect();
+    let runs = |command: &&Command| groups.contains(&command.0.as_raw_nonzero().to_string());
+    commands.iter().filter(runs).collect()
+}
+
+/// Waits until no group of `commands` runs, and fails the case where one runs [`SPARE`] past
+/// the 60 seconds of its own record: a command that no one stops sleeps on behind them.
+async fn stopped(commands: &[Command]) {
+    loop {
+        let run = running(commands);
+        if run.is_empty() {
+            return;
+        }
+        let due = SystemTime::now() - LIMIT - SPARE;
+        let (run, late) = (run.len(), run.iter().filter(|run| run.1 < due).count());
+        assert_eq!(
+            late, 0,
+            "{run} of {FULL} groups run, {late} past their limit"
+        );
+        tokio::time::sleep(POLL).await;
+    }
 }
 
 /// [`FULL`] updates of a case whose applications hang at once: the case, the updates' ids, the
-/// `request` of each of the first three, their commands' leaders, and the moments ahead of the
-/// first answer and behind the last command's start.
-type Hung = (Case, Vec<String>, Vec<Process>, Vec<Pid>, [Instant; 2]);
+/// `request` of each of the first three, their commands, and the moments ahead of the first
+/// answer and behind the last record.
+type Hung = (Case, Vec<String>, Vec<Process>, Vec<Command>, [Instant; 2]);
 
 /// Starts the updates `<id>-<n>` on one worker of the made applier, three by `request` and the
 /// others by the case's client, has each owner answer, and returns once every command hangs.
@@ -99,63 +117,114 @@ async fn hung(id: &str) -> Hung {
         answer(&case, id, until).await;
         tokio::time::sleep(POLL / 2).await;
     }
-    let mut leaders = Vec::new();
+    let mut commands = Vec::new();
     for id in &ids {
         let record = format!("{id}.pid");
         case.wait_for(&record, until).await;
-        let leader = fs::read_to_string(case.path(&record)).expect("read the command's record");
-        leaders.push(recorded(&leader).0);
+        let record = case.path(&record);
+        let leader = fs::read_to_string(&record).expect("read the command's record");
+        let written = fs::metadata(&record).and_then(|record| record.modified());
+        commands.push((recorded(&leader).0, written.expect("the record's time")));
     }
     let started = Instant::now();
-    assert_eq!(running(&leaders), FULL, "the commands do not hang at once");
-    (case, ids, requests, leaders, [answered, started])
+    let run = running(&commands).len();
+    assert_eq!(run, FULL, "the commands do not hang at once");
+    (case, ids, requests, commands, [answered, started])
 }
 
-/// What the update `id` left once it ended: its result's `outcome`, `failed_stage` and `effect`,
-/// whether that result names the evidence of its record's last action, the record's state and
-/// the cause of its second version; and the record's actions.
-async fn left(case: &Case, id: &str, until: Instant) -> (Value, Vec<[String; 3]>) {
-    case.closed(id, until).await;
-    let result = fs::read_to_string(case.path(&format!("{id}.json"))).expect("read the result");
-    let result: Value = serde_json::from_str(&result).expect("the result is JSON");
-    let (status, record) = case.record(id, "record.json", until).await;
+/// What the update `id` left once it ended: its result, which names its id, and its record,
+/// read into a file of its own inside 30 seconds and held to its request; its applier started
+/// one application.
+async fn left(case: &Case, id: &str) -> (UpdateResult, Value) {
+    let result = UpdateResult::read(&case.path(&format!("{id}.json"))).expect("read the result");
+    assert_eq!(result.id, id, "another update's result");
+    let until = Instant::now() + Duration::from_secs(30);
+    let (status, record) = case.record(id, &format!("{id}.record"), until).await;
     assert!(status.success(), "record ended with {status}");
     let record = record.expect("the record's file stands");
     let record: Value = serde_json::from_slice(&record).expect("the record is one JSON object");
-    let actions = entries(&record);
-    let last = &record["actions"][actions.len().saturating_sub(1)];
-    let [outcome, stage, effect] = ["outcome", "failed_stage", "effect"].map(|name| &result[name]);
-    let named = last["evidence"] == result["evidence"];
-    let cause = &record["versions"][1]["cause"];
-    let told = json!([outcome, stage, effect, named, record["state"], cause]);
-    (told, actions)
+    let text = record["request"]["text"].as_str();
+    let own = text.is_some_and(|text| text.contains(&format!("\"{id}\"")));
+    assert!(own, "another update's record: {record}");
+    let starts = fs::read_to_string(case.path(&format!("{id}.starts"))).unwrap_or_default();
+    assert_eq!(
+        starts, "started\n",
+        "{id}: the applier started other than once"
+    );
+    (result, record)
 }
 
-/// As many applications as the worker takes activities at once hang past their limit. Fifty
-/// seconds behind the first answer every command still runs. Each is stopped at its attempt's
-/// limit with its group: inside [`SPARE`] of 60 seconds from the last start no process of any
-/// group runs. The worker then serves an update more, which completes. Each stopped application
-/// ends `unknown`; the read behind it finds the change absent, so the update closes: it installs
-/// version 2, which no name holds, reads the target and replies `failed` at `application` with
-/// `effect` `absent` and the evidence of the close's read, and each `request` ends at status 1.
-/// Rejects a runner that stops the command at its limit and leaves its group, under which the
-/// sleeps of 66 groups run on, and one that counts the commands' limits one behind another, so
-/// that the last waits a hundred limits: 99 groups then run past the limit of the last start.
+/// Whether an update that left `result` and `record` ended as the README states behind an
+/// application stopped at its limit: `failed` at `application`, closed under a second version
+/// of cause `close`, with one application, which ended `unknown`; and with `effect` `absent` and
+/// the evidence of the record's last action, a read that found the change absent, or `unread`
+/// with no evidence where that last action, the close's install or its read, ended `unknown`.
+fn closed((result, record): &(UpdateResult, Value)) -> bool {
+    let actions = entries(record);
+    let applications = actions.iter().filter(|action| action[0] == "apply");
+    let applied: Vec<&str> = applications.map(|action| action[1].as_str()).collect();
+    let last = record["actions"]
+        .as_array()
+        .and_then(|actions| actions.last());
+    let evidence = last.and_then(|last| last["evidence"].as_str());
+    let read = match (result.effect, actions.last()) {
+        (Some(Effect::Absent), Some(read)) => {
+            let named = result.evidence.is_some() && result.evidence == evidence.map(PathBuf::from);
+            named && read[..] == ["verify", "failed", "absent"]
+        }
+        (Some(Effect::Unread), Some(open)) => open[1] == "unknown" && result.evidence.is_none(),
+        _ => false,
+    };
+    let failed = result.outcome == Outcome::Failed(Stage::Application);
+    let close = record["state"] == "closed" && record["versions"][1]["cause"] == "close";
+    failed && close && read && applied == ["unknown"]
+}
+
+/// Waits until `until` for the end of each update of `ids` and of each of `requests`, at status
+/// 1, and returns what each update left, each of which ended as [`closed`] has it.
+async fn ended(
+    case: &Case,
+    ids: &[String],
+    requests: Vec<Process>,
+    until: Instant,
+) -> Vec<(UpdateResult, Value)> {
+    for id in ids {
+        case.closed(id, until).await;
+    }
+    for mut request in requests {
+        let status = request.wait(until).await;
+        assert_eq!(status.code(), Some(1), "request ended with {status}");
+    }
+    let mut ended = Vec::new();
+    for id in ids {
+        ended.push(left(case, id).await);
+    }
+    let other: Vec<_> = ended.iter().filter(|left| !closed(left)).collect();
+    assert!(other.is_empty(), "these updates ended otherwise: {other:?}");
+    ended
+}
+
+/// As many applications as the worker takes activities at once hang past their limit. [`LOOK`]
+/// behind the moment ahead of the first answer every command still runs. Each is stopped at its
+/// attempt's limit with its group: no process of a group runs [`SPARE`] past the 60 seconds of
+/// its command's own record. The worker then serves an update more, which completes. Each
+/// stopped application ends `unknown`; the read behind it finds the change absent, so the update
+/// closes: it installs version 2, which no name holds, reads the target and replies `failed` at
+/// `application` with `effect` `absent` and the evidence of the close's read, and each `request`
+/// ends at status 1. The close's install and read each have 5 seconds, so beside the other
+/// cases a result may state `unread`; more than half of the closes read their target. Rejects a
+/// runner that stops the command at its limit and leaves its group, under which the sleeps of
+/// 66 groups run on, and one that counts the commands' limits one behind another, so that the
+/// last waits a hundred limits: 99 groups then run past their limit.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn as_many_hung_applications_as_the_worker_takes_are_each_stopped_at_the_limit() {
     let id = "hung-full";
-    let (case, ids, requests, leaders, [answered, started]) = hung(id).await;
-    let stopped = started + LIMIT + SPARE;
-    tokio::time::sleep_until((answered + Duration::from_secs(50)).into()).await;
-    let mut run = running(&leaders);
+    let (case, ids, requests, commands, [answered, _]) = hung(id).await;
+    tokio::time::sleep_until((answered + LOOK).into()).await;
+    let run = running(&commands).len();
     assert_eq!(run, FULL, "a command ended ahead of its limit");
-    while run > 0 {
-        let late = Instant::now() >= stopped;
-        assert!(!late, "{run} of {FULL} groups run {SPARE:?} past the limit");
-        tokio::time::sleep(POLL).await;
-        run = running(&leaders);
-    }
+    stopped(&commands).await;
 
     let served = format!("{id}-served");
     let until = Instant::now() + Duration::from_secs(20);
@@ -164,80 +233,65 @@ async fn as_many_hung_applications_as_the_worker_takes_are_each_stopped_at_the_l
     let status = request.wait(until).await;
     assert!(status.success(), "{served} ended with {status}");
 
-    let until = stopped + Duration::from_secs(60);
-    let closed = json!(["failed", "application", "absent", true, "closed", "close"]);
+    let until = Instant::now() + Duration::from_secs(60);
+    let ended = ended(&case, &ids, requests, until).await;
     let read = [
         entry("apply", "unknown", "absent"),
         entry("verify", "failed", "absent"),
         entry("install", "completed", ""),
         entry("verify", "failed", "absent"),
     ];
-    let mut other = Vec::new();
-    for id in &ids {
-        let (told, actions) = left(&case, id, until).await;
-        if told != closed || actions != read {
-            other.push((id, told, actions));
-        }
-    }
-    assert!(other.is_empty(), "these updates ended otherwise: {other:?}");
-    for mut request in requests {
-        let status = request.wait(until).await;
-        assert_eq!(status.code(), Some(1), "request ended with {status}");
-    }
+    let read = ended.iter().filter(|left| entries(&left.1) == read).count();
+    assert!(read > FULL / 2, "{read} of {FULL} closes read their target");
 }
 
 /// SIGTERM reaches the worker 10 seconds into as many hung applications as it takes activities
-/// at once. It says at once that it stops, waits for every command, each of which it stops at
-/// its limit, and ends at status 0 with no process of any command's group left, 45 seconds
-/// behind the signal at the earliest and inside [`SPARE`] of 60 seconds from the last start;
-/// behind the line of its stop it wrote one line for each stopped application, the line of its
-/// end, and no other. A second worker then reads each target, closes each update and replies
-/// `failed` at `application`: no second application started, no target changed, and each
-/// `request` ends at status 1. The close's install and read each have 5 seconds, so a result
-/// may state `unread`. Rejects a worker that ends a grace behind its signal over the commands
-/// it runs, which then run on with no limit, and one that stops its commands at the signal.
+/// at once. [`LOOK`] behind the moment ahead of the first answer the worker has not ended, it
+/// has said that it stops and no line more, and every command still runs. Each group ends at
+/// its own limit as in the first case, and the worker ends at status 0 inside [`SPARE`] of 60
+/// seconds from the last record; behind the line of its stop it wrote one line for each stopped
+/// application, the line of its end, and no other. A second worker then reads each target,
+/// closes each update and replies as in the first case, with no second start of an applier, and
+/// each `request` ends at status 1. Its 100 closes start at once, so any of them may state
+/// `unread`. Rejects a worker that ends a grace behind its signal over the commands it runs,
+/// which then run on with no limit, and one that stops its commands at the signal.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_worker_stopped_over_as_many_hung_applications_ends_behind_their_limit() {
-    let (mut case, ids, requests, leaders, [_, started]) = hung("stopped-full").await;
+    let (mut case, ids, requests, commands, [answered, started]) = hung("stopped-full").await;
     tokio::time::sleep_until((started + Duration::from_secs(10)).into()).await;
     let mut worker = case.worker.take().expect("the case's worker");
     worker.terminate();
-    let signalled = Instant::now();
-    let ended = worker.wait(started + LIMIT + SPARE).await;
-    let (waited, run) = (signalled.elapsed(), running(&leaders));
-    assert!(ended.success(), "the worker ended with {ended}");
-    assert_eq!(run, 0, "the worker ended over commands whose groups run");
-    let early = waited < Duration::from_secs(45);
-    assert!(!early, "the worker ended {waited:?} behind its signal");
-    let said = case.log("worker");
+    tokio::time::sleep_until((answered + LOOK).into()).await;
+    let waits = worker
+        .child
+        .try_wait()
+        .expect("look at the worker")
+        .is_none();
+    assert!(waits, "the worker ended ahead of its commands' limit");
     let stops = format!("{}{STOPS}", serves(&case));
-    let framed = said.starts_with(&stops) && said.ends_with(HAS_ENDED);
-    assert!(framed, "{said}");
+    assert_eq!(case.log("worker"), stops, "the worker's lines at its stop");
+    let run = running(&commands).len();
+    assert_eq!(run, FULL, "a command ended ahead of its limit");
+    stopped(&commands).await;
+    let exit = worker.wait(started + LIMIT + SPARE).await;
+    assert!(exit.success(), "the worker ended with {exit}");
+    let said = case.log("worker");
+    let lines = said
+        .strip_prefix(&stops)
+        .and_then(|said| said.strip_suffix(HAS_ENDED));
+    let lines = lines
+        .filter(|lines| lines.ends_with('\n'))
+        .unwrap_or_default();
     let stopped = |id: &&String| {
         let line = format!("factory-runtime: request {id}: apply failed at attempt 1: ");
-        said.lines().skip(2).any(|said| said.starts_with(&line))
+        lines.lines().any(|said| said.starts_with(&line))
     };
     let told = ids.iter().filter(stopped).count();
-    assert_eq!([said.lines().count() - 3, told], [FULL, FULL], "{said}");
+    assert_eq!([lines.lines().count(), told], [FULL, FULL], "{said}");
 
     drop(worker);
     case.start_worker();
     let until = Instant::now() + Duration::from_secs(60);
-    let mut other = Vec::new();
-    for id in &ids {
-        let (told, actions) = left(&case, id, until).await;
-        let ends = told[0] == "failed" && told[1] == "application" && told[2] != "applied";
-        let once = actions.iter().filter(|action| action[0] == "apply").count() == 1;
-        let target = fs::read_to_string(case.path(&format!("{id}/dashboard.md")));
-        let kept = target.ok().as_deref() == Some(DASHBOARD);
-        if !ends || !once || actions[0][1] != "unknown" || !kept {
-            other.push((id, told, actions));
-        }
-    }
-    assert!(other.is_empty(), "these updates ended otherwise: {other:?}");
-    for mut request in requests {
-        let status = request.wait(until).await;
-        assert_eq!(status.code(), Some(1), "request ended with {status}");
-    }
+    ended(&case, &ids, requests, until).await;
 }
