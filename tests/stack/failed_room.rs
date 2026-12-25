@@ -19,6 +19,8 @@ use super::refused_writes::{takes_a_name, Mode};
 use super::signals::attempt;
 use super::*;
 
+use temporalio_client::WorkflowTerminateOptions;
+
 /// How many layings the first and the third case hold open ahead of the failure, and how many of
 /// the second's are for `ada`: with 24 of them over 4 rooms that run the activities, the room that
 /// fails holds one in 999 runs of 1,000, counted by hand as 1 - (3/4)^24.
@@ -277,9 +279,10 @@ const OPENED: Duration = Duration::from_secs(4);
 /// An application in a process whose rooms failed starts no applier behind its update's end. The
 /// update's directory of applications takes no name, so its application, which the first worker
 /// takes, makes its attempt's files again each second; that worker's rooms then fail, while 24
-/// layings wait for their turn. A second worker serves the update to its end at the request's
-/// deadline of 25 seconds, where it closes, `failed`. The directory takes names again 5 seconds
-/// behind that end, and in the 4 seconds behind that no applier of the update starts: the
+/// layings wait for their turn. The case then ends that update from outside, by a termination, so
+/// that no reply writes a result: no entry stands at the result's path, at which the application's
+/// own look would end it, and the engine's word is all that can. The directory takes names again 5
+/// seconds behind that end, and in the 4 seconds behind that no applier of the update starts: the
 /// application read the engine's word of the end, as the answer to its heartbeat tells it.
 /// Rejects a failed room whose actions hear no word of the engine, which the room's dropped run
 /// would hand them, where each room holds a laying in all but 4 runs of 1,000, counted by hand as
@@ -296,7 +299,7 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
     let apply = ActivityDefinition::name(&Activities::apply);
     let until = Instant::now() + Duration::from_secs(20);
     let asked = format!("{id}-asked");
-    let text = request(&asked, 20, 25)
+    let text = request(&asked, 100, 200)
         .replace("\"ada\"", "\"bea\"")
         .replace("result.json", &format!("{asked}.json"));
     case.start_carried(&asked, &text).await;
@@ -317,33 +320,24 @@ async fn an_application_in_a_failed_room_starts_no_applier_behind_its_updates_en
         tokio::time::sleep(POLL).await;
     }
     fail_each_room(read).await;
-    let serve = [
-        "worker",
-        "--verify",
-        "sh verify.sh",
-        "--apply",
-        "sh made-apply.sh",
-    ];
-    let _second = case.start("second-worker", &serve);
-
-    case.closed(&asked, Instant::now() + Duration::from_secs(40))
-        .await;
-    let result = UpdateResult::read(&case.path(&format!("{asked}.json")));
-    let result = result.expect("the update's result");
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(&asked);
+    let ended = handle.terminate(WorkflowTerminateOptions::default()).await;
+    ended.expect("the server ends the update");
     tokio::time::sleep(ENDED).await;
     let rode = !case.path("applications.log").exists();
     drop(closed);
     tokio::time::sleep(OPENED).await;
     let late = case.path("applications.log").exists();
+    let entry = fs::symlink_metadata(case.path(&format!("{asked}.json")));
     let worker = case.worker.take().expect("the first worker");
     ends(&case, worker, held, ROOM).await;
-    assert_eq!(result.outcome, Outcome::Failed(Stage::Application));
+    let absent = entry.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    assert!(absent, "an entry stands at the result's path");
     assert!(rode, "an applier started in a directory that took no name");
     assert!(
         !late,
-        "an applier of the update started more than 5 seconds behind the update's end, which \
-         the result states as {:?}; the target {}",
-        result.effect,
+        "an applier of the update started more than 5 seconds behind the update's end; the \
+         target {}",
         if case.dashboard() == DASHBOARD {
             "stands as it stood"
         } else {
