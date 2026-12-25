@@ -1135,13 +1135,13 @@ async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     assert_eq!(status.code(), Some(1), "request said {told:?}");
     assert_eq!(case.result(id).outcome, Outcome::Failed(Stage::Assignment));
     let line = format!(
-        "{id}: failed at assignment; result {}\n",
+        "{id}: ended: failed at assignment; read the result {}\n",
         case.path("result.json").display()
     );
     assert_eq!(case.out("request"), format!("request {line}"));
     let unclosed = format!(
-        "\nfactory-runtime: request {id}: the engine had not closed the update inside the wait of \
-         15 seconds; its reply has completed there, so the status is its result's, and \
+        "\nfactory-runtime: request {id}: ended: the engine had not closed the update inside the \
+         wait of 15 seconds; its reply has completed there, so the status is its result's, and \
          `factory-runtime record --request {id} --out <file>` shows how it stands\n"
     );
     assert!(told.ends_with(&unclosed), "{told}");
