@@ -6364,3 +6364,32 @@ fn a_text_that_breaks_one_rule_on_the_other_entries_is_refused_by_it() {
         assert_eq!(refused.field(), Some(field), "{refused}\n{broken}");
     }
 }
+
+/// Group 8, the moment that names the present laying comes back through the read-in: a duty that a
+/// transfer gave to a third name is held from the return of version 2's install at 2 seconds, and
+/// that task names the new holder's laying. A cancel request in a second task of that same moment
+/// stops naming a laying that no driver has started, so the duty fails with no entry of it; one a
+/// second later lists the laying as failed by the request. The record read in from the read-out
+/// gives what the record never read out gives, at both. Rejects a read-in that takes the first
+/// version's moment for the one that named the present laying, which lists an entry at the first.
+#[test]
+fn a_moved_duty_read_in_lists_no_laying_that_its_own_moment_named() {
+    let moving = record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let returned = installed(1, Acted::Completed(application()));
+    let held = record::task(moving, vec![returned], at(2));
+    assert!(record::open(&held).contains(&lay(STRANGER, 2)));
+    let read = Record::read_in(&held.read_out()).expect("the moved duty reads in");
+    for (seconds, listed) in [(2, 0), (3, 1)] {
+        let cancel = |record: &Record| {
+            record::task(record.clone(), vec![Event::Cancelled], at(seconds)).read_out()
+        };
+        let (kept, behind) = (cancel(&held), cancel(&read));
+        let out: Value = serde_json::from_str(&behind).expect("a read-out is JSON");
+        assert_eq!(
+            entries(&out, "instructions").len(),
+            listed,
+            "at {seconds} s"
+        );
+        assert_eq!(behind, kept, "at {seconds} s");
+    }
+}
