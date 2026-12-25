@@ -555,7 +555,8 @@ Behind `v0.2.1` these changes landed, which this document or REPLAY-BREAKS.md na
 `v0.2.1` does not hold: a request's paths judged where a making would reach (issue 286); a result's
 entry told under another spelling (issue 186); a laying left behind cancelled (issue 260); the
 refusal of a carried input (issue 292); the worker's lines at its start, stop and end (issue 297);
-`answer` ended by the record's verdict (issue 333).
+`answer` ended by the record's verdict (issue 333); the refusal of a record whose resume's mark
+stands ahead of a transfer's version (issue 355).
 
 The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
 `release/evidence/v0.2.1/rehearsal.md`, once its records are laid.

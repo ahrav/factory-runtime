@@ -16,23 +16,25 @@ record edited by hand to give that version to a transfer kept them all.
 The three causes are the ones that the version can have behind a resume's first task, by the
 writer's lines in `src/update/record.rs` at this change. `Record::reckon` raises it:
 
-- by `close` (line 2249, through `Record::fail`, which takes it at line 2706), at or behind the
+- by `close` (line 2260, through `Record::fail`, which takes it at line 2701), at or behind the
   request's deadline or on a cancel request;
-- by `deadline` (line 2256), at or behind the duty's deadline where no task had read it, the
+- by `deadline` (line 2267), at or behind the duty's deadline where no task had read it, the
   assignment is open and another than the successor holds the duty;
-- by `resume` (line 2263), where neither of those took one.
+- by `resume` (line 2274), where neither of those took one.
 
 The deadlines are read ahead of the task's answers and transfers. A cancel request is read behind
 them: it takes out the version that they met, whose install no driver started, and the close takes
 the same number, while an answer keeps the reason that it was refused by.
 
 The writer raises a resume's version by no fourth cause. A transfer in that task is judged behind
-`Record::reckon` (line 2344), and `Record::refusal` refuses it until the install has returned (line
-2364).
+`Record::reckon` (line 2355), and `Record::refusal` refuses it until the install has returned (line
+2375).
 
 This follows the entries of issue 326 (`326-read-in-one-pass.md`), whose one pass kept the former
 reader's rule, and of issue 332 (`332-resumed-record-reads-in.md`), whose rule of the completing
-read stays as it is. No writer, no read-out's form and no command of an update's workflow changes.
+read stays as it is. No writer and no read-out's form changes, and an update gets the same commands
+but for one that an earlier build resumed from a record edited so: the row of issue 355 in
+`docs/REPLAY-BREAKS.md` states that break.
 
 This change moves ten lines of `tests/transitions/read_in_verdicts`, as the entry of issue 326
 provides for a change that means to change a verdict. They move by 15 texts of the seeded courses,
