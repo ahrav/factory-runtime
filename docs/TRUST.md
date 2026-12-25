@@ -158,3 +158,16 @@ in that same merge.** Two things follow:
 **Nothing on the code host enforces a green check.** `main` has no branch protection, so any token that can
 push a branch can push to `main`, merge a red head, or report a status of its own. `.github/merge.sh`
 keeps an honest agent from merging a red, unfinished or moved head. It does not stop a stolen token.
+
+**A crate runs its author's code** in every build here and in every program that a build makes. `Cargo.lock`
+pins each crate to a checksum, so a crate changes only by a change of that file. Two checks cover such a
+change:
+
+- **A new version waits seven days.** `.github/crate-age.sh` refuses one that crates.io published later than that,
+  so a stolen publisher account has time to be found. A version that must come sooner, as one that repairs a
+  vulnerability, gets a line with its reason in `.github/young-crates`. crates.io's index gives the time and is
+  trusted for it.
+- **Known vulnerabilities are looked up each day and at each change of `Cargo.lock`.** `.github/advisories.sh`
+  asks the RustSec database and fails on a vulnerable, an unsound or a withdrawn version, and on a crate from any source
+  other than crates.io. A crate that nobody maintains counts only where this workspace names it itself. An
+  advisory that nobody has filed is not seen.
