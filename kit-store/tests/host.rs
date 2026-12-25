@@ -2629,12 +2629,7 @@ fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first
     assert_eq!(config["most"], 8);
     host.most(3);
     // The bound is for a join without links.
-    host.top(&["leave", "made", "tool"], 0);
-    let file = host.dir.join("made.json");
-    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    join["links"] = json!([]);
-    fs::write(&file, join.to_string()).unwrap();
-    host.top(&["join", &host.path("made.json")], 0);
+    without_links(&host);
     host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
@@ -3277,6 +3272,47 @@ fn no_tree_of_a_join_with_links_goes_ahead_of_its_time() {
     assert_eq!(host.releases(), 5);
     // The time and the newest that stay beyond it count as before.
     host.config(0, 1);
+    host.pass();
+    assert_eq!(host.releases(), 3);
+}
+
+/// Leaves the made campaign's join and joins again with no link.
+fn without_links(host: &Host) {
+    host.top(&["leave", "made", "tool"], 0);
+    let file = host.dir.join("made.json");
+    let mut join: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    join["links"] = json!([]);
+    fs::write(&file, join.to_string()).unwrap();
+    host.top(&["join", &host.path("made.json")], 0);
+}
+
+#[test]
+fn the_trees_of_a_join_that_was_left_with_links_keep_their_time_when_it_stands_without() {
+    let host = Host::new();
+    host.most(1);
+    for n in 1..6 {
+        host.ship(&format!("echo release {n} \"$@\""));
+        host.pass();
+    }
+    without_links(&host);
+    // The newest is in use again. A job that the old link started may read any of the other four.
+    host.pass();
+    assert_eq!(host.releases(), 5);
+    // A mark that does not read keeps them too.
+    let (mark, aside) = (
+        host.dir.join("store/store/made.tool/linked"),
+        host.dir.join("mark"),
+    );
+    fs::rename(&mark, &aside).unwrap();
+    std::os::unix::fs::symlink(&mark, &mark).unwrap();
+    host.pass();
+    assert_eq!(host.releases(), 5);
+    fs::rename(&aside, &mark).unwrap();
+    // Behind the configured time of that leave, the count binds them: the newest two stay beyond it.
+    let mark = fs::File::open(&mark).unwrap();
+    let days = Duration::from_secs(8 * 24 * 3600);
+    let aged = mark.set_modified(std::time::SystemTime::now() - days);
+    aged.unwrap();
     host.pass();
     assert_eq!(host.releases(), 3);
 }

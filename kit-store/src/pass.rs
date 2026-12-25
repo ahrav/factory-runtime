@@ -981,7 +981,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         let own = own.collect();
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
-        let most = if join.links.is_empty() {
+        // The same holds for a join that was left with links and stands again without them, for the
+        // configured time behind that leave.
+        let most = if join.links.is_empty() && !crate::host::linked(&store, keep.after) {
             keep.most
         } else {
             usize::MAX
