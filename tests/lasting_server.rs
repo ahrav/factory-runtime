@@ -1,6 +1,6 @@
 //! `stack/keep.sh`: a Temporal server on a database of its own that holds its state behind a kill.
-//! The ignored cases take PostgreSQL's programs from the PATH, as `./check.sh` does; the others run
-//! a copy of the script on stand-ins for those programs and for the fetch.
+//! One ignored case takes PostgreSQL's programs from the PATH, as `./check.sh` does; the other
+//! cases run a copy of the script on stand-ins for those programs and for curl.
 
 mod common;
 
@@ -43,8 +43,9 @@ fn ended(out: &Output) -> (Option<i32>, String) {
 }
 
 /// Lays under `$0` a copy of the script from `$1` in a tree whose `check.sh` pins a small archive,
-/// and stand-ins for a PATH: a fetch that copies that archive and counts its calls, the programs of
-/// PostgreSQL that `init` runs, and a `pg_dumpall` that says `$SAID` and ends at status 1.
+/// and stand-ins for a PATH: a curl that copies that archive and counts its calls, or with
+/// `$REFUSED` ends as a refused connection ends; the programs of PostgreSQL that `init` runs; and a
+/// `pg_dumpall` that says `$SAID` and ends at status 1.
 const LAY: &str = r#"set -e
 root=$0
 mkdir -p "$root/tree/stack" "$root/bin" "$root/pack"
@@ -54,7 +55,8 @@ for nothing in pack/temporal-server pack/temporal-sql-tool bin/pg_ctl; do lay "$
 lay bin/postgres 'echo "postgres (PostgreSQL) 19.0"'
 lay bin/initdb 'mkdir -p "$2"'
 lay bin/pg_dumpall 'echo "$SAID" >&2; exit 1'
-lay bin/curl "echo >>'$root/fetches'; until [ \"\$1\" = --output ]; do shift; done; cp '$root/archive' \"\$2\""
+lay bin/curl "[ -z \"\$REFUSED\" ] || exit 7; echo >>'$root/fetches'
+until [ \"\$1\" = --output ]; do shift || exit 2; done; cp '$root/archive' \"\$2\""
 tar -czf "$root/archive" -C "$root/pack" temporal-server temporal-sql-tool
 sum=$(sha256sum <"$root/archive") && sum=${sum%% *}
 printf '%s\n' TEMPORAL_VERSION=0.0.1 "TEMPORAL_SHA256_LINUX_ARM64=$sum" \
@@ -237,6 +239,17 @@ fn init_lays_a_fetched_archive_in_the_cache_and_the_next_init_fetches_none() {
     assert_eq!((ended(&third), fetches()), ((Some(0), line), 2));
     assert!(root.join("third/settings").is_file());
 
+    // An entry of the cache that misses the pin is named, since each later `init` reads it.
+    fs::write(cache.join(&name), "").unwrap();
+    let entry = cache.join(&name);
+    let line = format!(
+        "keep.sh: {name} is not at its pinned sha256: it is the copy of the cache's entry {}, \
+         which init leaves; remove that entry\n",
+        entry.display()
+    );
+    let (status, said) = ended(&init("fifth", &cache));
+    assert!(status == Some(1) && said.ends_with(&line), "{said}");
+
     fs::write(root.join("archive"), "another archive").unwrap();
     assert_eq!(init("fourth", &root.join("other")).status.code(), Some(1));
     assert!(
@@ -286,7 +299,7 @@ fn the_shell_s_line_gives_both_variables_to_a_command_and_a_plain_eval_gives_nei
 }
 
 /// Rejects a script that ends with `pg_dumpall`'s words alone, as the base's; one that names the
-/// server's directory at every failed dump; and one that leaves a part of a dump.
+/// server's directory at every failed dump; and one that leaves a part of a dump or no last dump.
 #[test]
 fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory() {
     let temp = TempDir::new();
@@ -296,6 +309,7 @@ fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory(
     assert!(init.status.success(), "{}", ended(&init).1);
     fs::create_dir(root.join("dumps")).unwrap();
     let file = root.join("dumps/dump.gz");
+    fs::write(&file, "the last dump").unwrap();
     let full = "pg_dump: error: query failed: ERROR:  could not extend file \"base/5/2619\": \
                 No space left on device";
     let away = "pg_dumpall: error: connection to server at \"127.0.0.1\", port 7230 failed";
@@ -312,24 +326,52 @@ fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory(
         );
         assert_eq!(ended(&dump), (Some(1), format!("{words}\n{last}")));
         let left = fs::read_dir(root.join("dumps")).unwrap().count();
-        assert_eq!(left, 0, "no part of a dump stays");
+        assert_eq!(left, 1, "no part of a dump stays");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "the last dump");
+    }
+}
+
+/// Rejects a script that reads a count with a leading zero as octal, as the base's, which takes
+/// 010 days for 8 and the base 07230 for 3736, and one that lets a count pass its arithmetic.
+#[test]
+fn a_count_with_a_leading_zero_is_refused_ahead_of_its_arithmetic() {
+    let temp = TempDir::new();
+    let root = made(&temp);
+    let dir = root.join("server");
+    let padded = copy(&root, "init", &dir, &["07230"], &[]);
+    let line = "keep.sh: PORT_BASE has no leading zero: 07230\n";
+    assert_eq!(ended(&padded), (Some(1), line.to_owned()));
+    assert!(copy(&root, "init", &dir, &[], &[]).status.success());
+    for days in ["010", "08", "100000"] {
+        let refused = [("REFUSED", "7")];
+        let out = copy(&root, "namespace", &dir, &["decisions", days], &refused);
+        let line = format!("keep.sh: DAYS has no leading zero and at most 5 digits: {days}\n");
+        assert_eq!(ended(&out), (Some(1), line));
     }
 }
 
 /// Rejects a script that ends at the first refused connection, as the base's, and one that names
-/// the port with no wait. The wait is the script's own 60 seconds, which no caller sets.
-/// `free_base` gives no base from 32000 on, so no case of this file listens at this one's ports.
+/// the port with no wait. The wait is the script's own 60 seconds, which no caller sets. The
+/// stand-in for curl ends as a refused connection ends, so the case reaches no port of the host;
+/// the port of the line is the default base 7230 and the HTTP port's place 3.
 #[test]
 #[ignore = "waits the script's 60 seconds; ./check.sh runs it"]
 fn a_namespace_with_no_server_at_its_port_waits_and_then_names_the_port() {
     let temp = TempDir::new();
     let root = made(&temp);
-    let init = copy(&root, "init", &root.join("server"), &["32740"], &[]);
+    let dir = root.join("server");
+    let init = copy(&root, "init", &dir, &[], &[]);
     assert!(init.status.success(), "{}", ended(&init).1);
     let start = Instant::now();
-    let out = keep("namespace", &root.join("server"), &["decisions"]);
+    let out = copy(
+        &root,
+        "namespace",
+        &dir,
+        &["decisions"],
+        &[("REFUSED", "7")],
+    );
     let waited = start.elapsed();
-    let line = "keep.sh: the server did not answer on the port 32743 in 60s\n";
+    let line = "keep.sh: the server did not answer on the port 7233 in 60s\n";
     assert_eq!(ended(&out), (Some(1), line.to_owned()));
     assert!(
         (Duration::from_secs(58)..BOUND).contains(&waited),

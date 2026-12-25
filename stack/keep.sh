@@ -81,7 +81,7 @@ server_serves() {
 case $command:$# in
 init:0 | init:1)
     base=${1:-7230}
-    case $base in '' | *[!0-9]*) fail "PORT_BASE is a number: $base" ;; esac
+    case $base in '' | *[!0-9]*) fail "PORT_BASE is a number: $base" ;; 0?*) fail "PORT_BASE has no leading zero: $base" ;; esac
     [ "$base" -ge 1024 ] && [ $((base + ${#PORTS[@]} - 1)) -le 32767 ] ||
         fail "PORT_BASE leaves its ${#PORTS[@]} ports outside 1024 to 32767: $base"
     tree=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -107,20 +107,24 @@ init:0 | init:1)
     mkdir "$made/bin"
     name=temporal_${version}_linux_$arch.tar.gz
     kept=${FACTORY_RUNTIME_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/factory-runtime}/$name
+    from=
     if [ -f "$kept" ]; then
         cp -- "$kept" "$made/archive"
+        from=": it is the copy of the cache's entry $kept, which init leaves; remove that entry"
     else
         curl --disable --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
             --connect-timeout 30 --max-time 900 --output "$made/archive" \
             "https://github.com/temporalio/temporal/releases/download/v$version/$name"
     fi
-    echo "$sum  $made/archive" | sha256sum --check --quiet || fail "$name is not at its pinned sha256"
+    echo "$sum  $made/archive" | sha256sum --check --quiet || fail "$name is not at its pinned sha256$from"
     # A fetched archive goes into the cache behind its check, as check.sh lays it: under a name beside
-    # its own and by a rename. A cache that takes no file is no failure of init.
+    # its own and by a rename, synced ahead of it as this script's other renames are. A cache that
+    # takes no file is no failure of init.
     [ -f "$kept" ] || { mkdir -p -- "${kept%/*}" && partial=$(mktemp "$kept.XXXXXX") &&
-        cp -- "$made/archive" "$partial" && mv -T -- "$partial" "$kept" && partial=; } 2>/dev/null ||
-        echo "keep.sh: the cache ${kept%/*} took no copy of $name, so the next init fetches it anew" >&2
-    rm -f -- "$partial"
+        cp -- "$made/archive" "$partial" && sync "$partial" &&
+        mv -T -- "$partial" "$kept" && partial=; } 2>/dev/null ||
+        echo "keep.sh: the cache ${kept%/*} took no copy of $name, so the next init fetches it anew" >&2 || :
+    rm -f -- "$partial" || :
     tar --no-same-owner -xzf "$made/archive" -C "$made/bin" temporal-server temporal-sql-tool
     rm -f -- "$made/archive"
     cp -- "$tree/stack/temporal.yaml" "$tree/stack/dynamic.yaml" "$made/"
@@ -173,7 +177,10 @@ server:0)
     ;;
 namespace:1 | namespace:2)
     settings
-    case ${2:-30} in *[!0-9]*) fail "DAYS is a number of days: $2" ;; esac
+    case ${2:-30} in
+    *[!0-9]*) fail "DAYS is a number of days: $2" ;;
+    0?* | ??????*) fail "DAYS has no leading zero and at most 5 digits: $2" ;;
+    esac
     asked=$((${2:-30} * 86400))s url=http://127.0.0.1:$STACK_FRONTEND_HTTP_PORT/api/v1/namespaces
     server_serves
     # The answer's last line is its HTTP status, and the lines ahead of it are the server's words.
@@ -183,8 +190,9 @@ namespace:1 | namespace:2)
         fail "the namespace $1 was not registered"
     case ${said##*$'\n'}:${said%$'\n'*} in
     2[0-9][0-9]:*) echo "${said%$'\n'*}" >&2 ;;
-    *:*NamespaceAlreadyExistsFailure*)
-        # A namespace that stands is no failure. It keeps what it holds, its retention among it.
+    # A namespace that stands is told by the status 409 with the failure's type among its details.
+    409:*'"@type":"type.googleapis.com/temporal.api.errordetails.v1.NamespaceAlreadyExistsFailure"'*)
+        # It is no failure. It keeps what it holds, its retention among it.
         stands=$(curl --disable --silent --noproxy '*' --max-time 30 "$url/$1" |
             sed -n 's/.*"workflowExecutionRetentionTtl":"\([0-9]*s\)".*/\1/p') || stands=
         line="keep.sh: the namespace $1 stands already"
@@ -207,7 +215,7 @@ dump:1)
     status=0
     said=$({ pg_dumpall -h 127.0.0.1 -p "$STACK_POSTGRES_PORT" -U "$STACK_POSTGRES_USER" \
         --no-role-passwords | gzip 2>&4 >"$staged"; } 4>&2 2>&1) || status=$?
-    [ -z "$said" ] || echo "$said" >&2
+    [ -z "$said" ] || echo "$said" >&2 || :
     if [ "$status" -ne 0 ]; then
         [[ $said != *'No space left on device'* ]] ||
             echo "keep.sh: the server's own directory $dir may be full: free space on its disk" >&2

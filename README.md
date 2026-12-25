@@ -1766,7 +1766,8 @@ the new version fences and what a result says.
 
    `init` takes the server's archive from the cache of `./check.sh` and lays one that it fetched
    there. `namespace` waits up to 60 seconds for the server's answer; a namespace that stands is no
-   failure and stays as it is, and the line says so, with a count of days that was not applied.
+   failure and stays as it is, and the line says so and names a count of days that differs from
+   the namespace's own as not applied.
    `env` prints three lines `NAME=value`. A service takes them as its environment file, which under
    systemd is `EnvironmentFile=`. A shell takes them for the commands it starts by
    `set -a; eval "$(stack/keep.sh env "$HOME/runtime-server" decisions)"; set +a`, since a plain
@@ -1780,18 +1781,21 @@ the new version fences and what a result says.
    (docs/TRUST.md).
 
    A database that is stopped alone and comes back, also minutes later, asks no restart of the
-   server or of the worker: the commands end with `no usable database connection found` meanwhile,
-   and each open update goes on behind its return. Where the directory's disk is full, `request`
-   comes to end at status 3 and `answer` at status 1, with the engine's words
-   `shard status unknown` and, once the database serves no more, as from its next checkpoint on,
-   with `no usable database connection found`. Neither names the disk. `No space left on device`
+   server or of the worker: an `answer` sent meanwhile ends at status 1 with
+   `no usable database connection found`, and each open update goes on behind its return, where a
+   deadline that passed meanwhile takes effect in the worker's next task. Where the directory's
+   disk is full, a `request` that waits comes to end at status 3 with its own line, that no word
+   of its update came from the server, and `answer` at status 1 with the engine's words, as
+   `shard status unknown` and, once the database serves no more,
+   `no usable database connection found`. Neither names the disk. `No space left on device`
    stands in the server's output and, while the disk still takes a line, in the database's log:
-   `cluster/log/postgresql-<weekday>.log` in the directory where the distribution's PostgreSQL
-   turns its log collector on, as that of Amazon Linux 2023 does, and the output of `postgres`
-   elsewhere. `dump` fails there as well, though its file stands on another disk: it leaves the
-   last dump, and its last line says that the server's directory may be full. So watch the free
-   space of the directory's disk. The way back is to free the space and to start `postgres` where
-   its service has ended, and nothing else, since every open update goes on.
+   under `cluster/log/` of the directory where the distribution's PostgreSQL turns its log
+   collector on, as `postgresql-<weekday>.log` on Amazon Linux 2023, and on the output of
+   `postgres` elsewhere. `dump` fails there as well, though its file stands on another disk: it
+   leaves the last dump, and where `pg_dumpall` says `No space left on device`, its last line says
+   that the server's directory may be full. So watch the free space of the directory's disk. The
+   way back is to free the space and to start `postgres` where its service has ended, and to
+   restart nothing else: every open update goes on, under its deadlines as above.
 
    Take a dump each hour and keep a copy on another disk: this server has one database and no second
    host. A dump goes into a new directory, ahead of its server's first start:
