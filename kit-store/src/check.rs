@@ -118,6 +118,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         channel: channel.clone(),
         keep_hours: 0,
         keep: 0,
+        most: 0,
         units: false,
         archive: None,
     };
