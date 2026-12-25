@@ -1611,7 +1611,8 @@ fn gone(namespace: &str, standing: &UpdateStanding, done: &str) -> Option<End> {
 /// Sends the answer of the asked lead `lead` in the name `name` to the namespace's allocation, and
 /// ends at 0 once the engine took it, ahead of the record's judgement. A name that no transfer
 /// takes ends it at 1 ahead of any connection; so do no open allocation, a refused call and no end
-/// of the call in `ALLOCATION_TIMEOUT`. No line names the namespace.
+/// of the call in `ALLOCATION_TIMEOUT`. The line at 0 names the server and the namespace that took
+/// the answer, as [`delivered`] does for a duty's, and no other line names the namespace.
 async fn answer_lead(lead: u64, name: &str) -> Result<ExitCode, String> {
     check_id("as", name).map_err(|e| format!("--as: {e}"))?;
     if let Some(long) = overlong(name) {
@@ -1640,8 +1641,10 @@ async fn answer_lead(lead: u64, name: &str) -> Result<ExitCode, String> {
     say(
         io::stdout(),
         &format!(
-            "lead {lead}: the server took the answer of {name}; it counts where lead {lead} is \
-             asked and no other serves as {name}, which allocation shows while it holds the lead"
+            "lead {lead}: the server at {} took the answer of {name} in the namespace {}; it counts \
+             where lead {lead} is asked and no other serves as {name}, which allocation shows while \
+             it holds the lead",
+            target.address, target.namespace
         ),
     );
     Ok(ExitCode::SUCCESS)

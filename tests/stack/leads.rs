@@ -285,8 +285,15 @@ async fn duties_move_ahead_of_an_ask_and_a_lead_retires_behind_its_duties_instal
         .expect("the answer's command")
         .replace("<name>", "noor");
     let words: Vec<&str> = command.split(' ').collect();
-    let answered = case.start("adapter", &words).wait(until).await;
+    let answered = case.start("answer-lead", &words).wait(until).await;
     assert!(answered.success(), "the answer ended with {answered}");
+    let took = format!(
+        "lead 1: the server at {} took the answer of noor in the namespace {}; it counts where lead 1 \
+         is asked and no other serves as noor, which allocation shows while it holds the lead\n",
+        address(),
+        case.namespace
+    );
+    assert_eq!(case.out("answer-lead"), took);
     for id in ["duty-5", HELD] {
         case.idle_at(id, "noor", 2, until).await;
     }

@@ -1753,7 +1753,8 @@ one on its way as the entry goes is not recalled.
 
       factory-runtime answer --lead 1 --as noor
 
-  The command ends at 0 once the server took the answer. The record judges it at its next task: it
+  The command ends at 0 once the server took the answer, and its line names the server and the
+  namespace that took it. The record judges it at its next task: it
   counts where the lead is asked and no other lead on record serves under the name, and
   `allocation` shows it under `answers`, counted or refused. One whose number names no lead on
   record changes nothing and shows nowhere; a retired lead's shows as refused until its
@@ -1889,8 +1890,9 @@ change whose `--expect` matches. The callers stop ahead of the end of the namesp
 from which the id is free and a waiting change that expects 0 would itself start the new allocation,
 and they stay stopped until the factory's first change stands at version 1.
 
-None of these commands prints the allocation's id in the engine, the namespace or a task queue's
-name, and neither the read-out nor a lead's instruction holds one. The namespace is the one
+None of these commands prints the allocation's id in the engine, a task queue's name or, but in the
+line of `answer --lead` at 0, the namespace, and neither the read-out nor a lead's instruction holds
+one. The namespace is the one
 `TEMPORAL_NAMESPACE` names, and it
 stands ahead of the first change: no command creates one. The directories a limits' file names are
 trusted as [docs/TRUST.md](docs/TRUST.md) states for those a request names, and no command admits a request
