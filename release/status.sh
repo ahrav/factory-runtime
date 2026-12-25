@@ -21,8 +21,13 @@ LC_ALL=C
 export LC_ALL
 # Set in the reader's environment, these have git match the check's paths by another rule.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
-# Exported by the reader, one of these would hand a whole file to each program, and none would start.
-unset text table records record found failures
+# It has `git config` read another file than the clone's, and a partial clone would not show as one.
+unset GIT_CONFIG
+# Exported by the reader, or by a shell that exports each name it sets, one of these would hand a
+# whole file or a cell of one to each program, and none would start.
+set +a
+unset text table records record found failures issues limits state skip file
+unset stated_commit made_at made_on stated_failure
 # A replacement object of the clone would stand for the object whose id the check reads.
 export GIT_NO_REPLACE_OBJECTS=1
 usage() {
@@ -75,6 +80,15 @@ false) ;;
 true) why "this clone is shallow, and the check reads a full one: git fetch --unshallow" ;;
 *) why "git does not say whether this clone is shallow, and git from 2.15 on does" ;;
 esac
+# In a partial clone git fetches what it reads and the clone lacks; with no remote in reach, a file
+# that stands at the view would read as missing.
+untold='git does not say whether this clone is partial'
+promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
+case $promisor in
+*' true'*) promisor=yes ;;
+*) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
+esac
+[ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
 # A graft of the clone gives a commit other parents, and a landing would be read along them.
 [ -n "$grafts" ] && [ ! -s "$grafts" ] ||
     why "$grafts holds a line, and the check reads no grafted history"
