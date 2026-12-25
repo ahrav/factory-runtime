@@ -3,12 +3,14 @@
 **Decision:** `docs/contract/v0/fence/cases.sh` runs any applier and its
 verifier through eight cases of part 4's rules of the target's side, and
 `tests/fence_cases.rs` runs it against the shipped example, against that
-applier less its lock and against a verifier that states no `absent`. The
-script stands among the contract's fixtures, so each release holds it and the
-manifest stays as it is. A case that rests on an item of the verifier's
-evidence reads `not judged` where the verifier left the item out, and never
-`ok`: part 4 lets a read state no finding and no revision. The script then ends
-at status 3.
+applier less its lock and against verifiers whose evidence reads another way,
+as one that states no `absent`. The script stands among the contract's
+fixtures, so each release holds it and the manifest stays as it is. A case that
+lacks an item of the verifier's evidence reads `not judged`, and never `ok`:
+part 4 lets a read state no finding and no revision. The script ends at status
+3 where a case reads so and none failed. A read that states no finding and ends
+above status 0 behind a completed application fails its case, also over a side
+of the target that lags.
 
 A clock places the moments at which cases 5 and 6 stop an application: they are
 spread evenly over one and a half times one measured run, and no state of the
@@ -22,11 +24,14 @@ that a pass of the two cases is no proof.
 
 **Reason:** the contract asks the fence of every target, and the repository's
 tests held it at the shipped one alone. Each case's expectation is a sentence
-of the contract, so the cases fail no pair that the contract admits for what
-the contract leaves to it. A state that the cases could read would have to be
-written by each party's applier, which the contract does not ask. A second
-directory under `examples/` would have read as a second example.
+of the contract. The cases still ask more of a pair than the contract does,
+such as a revision that moves with the target alone, and the fixtures' README
+lists where a pair that keeps part 4 fails one. A state that the cases could
+read would have to be written by each party's applier, which the contract does
+not ask. A second directory under `examples/` would have read as a second
+example.
 
-**What would change it:** a pair that keeps part 4 and fails a case; a wrong
-applier found at a party's target that passes all eight at every count of
-moments; or a sentence of part 4 that changes.
+**What would change it:** a pair that keeps part 4 and fails a case at a place
+that the README does not list; a wrong applier found at a party's target that
+passes all eight at every count of moments; or a sentence of part 4 that
+changes.
