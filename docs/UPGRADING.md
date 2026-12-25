@@ -450,7 +450,8 @@ From the present build to the next one:
    worker it stopped from starting again and starts no further worker of the present build
    until the move back. The status is its launcher's to read. This build's worker writes one line at
    the signal and, at a clean end, `factory-runtime: the worker has ended, at status 0: its polls are
-   ended and each command it started has ended`; at a failed end, its own and not a script's, it writes
+   ended and each command it started has ended`, which says nothing of a script that its runner lost,
+   whose attempt's own line names it; at a failed end, its own and not a script's, it writes
    `factory-runtime: the worker stopped: <cause>` and ends at status 1. A line can be lost, so the
    status is the sign. A worker started in a session of its own,
    with nothing that waits for it, leaves its status with nobody: the factory sees that the

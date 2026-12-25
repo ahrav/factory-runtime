@@ -106,7 +106,7 @@ of one update no longer hold the other updates' tasks in the worker's hands. A t
 costs the update's whole history, which its room replays for each, and the history grows with
 each move of the duty and with the request's text, which the input of each step carries. One
 task's time grows faster than the history's events do; inside the engine's bound of 2,000
-transfers of one duty an update still completes and no task is handed out twice where one replay
+transfers of one duty an update still completes and no task is handed out twice only where one replay
 of its history takes its worker less than the workflow task's timeout of 10 seconds, since an
 update's tasks end only so. A debug build or a loaded host stretches a replay, and more workers on
 the same cores do not shorten it. An update whose replay takes longer goes on once its worker is
