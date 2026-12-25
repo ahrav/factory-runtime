@@ -1171,6 +1171,15 @@ pub fn used(
     ask(&used, dir, (tree, generation, since), &scratch, READY)
 }
 
+pub fn waive(top: &Top, join: &Join) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    held.refusal = None;
+    files::save(&places.record, &held)
+}
+
 /// Notes a lay that did not happen, with its first time and its count.
 pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay) -> Res<()> {
     let (why, waits, both) = match lay {

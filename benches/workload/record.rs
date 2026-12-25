@@ -126,12 +126,11 @@ pub fn plain(path: &Path) -> io::Result<fs::Metadata> {
     }
 }
 
-/// The metadata of the file of an update at `path`, by [`plain`], in the directory that the run
-/// named. A run names its own directory as it resolved at its making, and each directory below it
-/// is new behind that, so where the file's directory resolves to another place now, a link took the
-/// place of one of them: an error that names it, also where the file it leads to is a regular one.
-pub fn in_place(path: &Path) -> io::Result<fs::Metadata> {
-    let dir = path.parent().unwrap_or(path);
+/// Holds the directory `dir` of an update's files to the place that the run named. A run names its
+/// own directory as it resolved at its making, and each directory below it is new behind that, so
+/// where `dir` resolves to another place now, a link took the place of one of them: an error that
+/// names it and that place.
+pub fn unmoved(dir: &Path) -> io::Result<()> {
     let now = fs::canonicalize(dir)?;
     if now != dir {
         let (dir, now) = (dir.display(), now.display());
@@ -139,6 +138,14 @@ pub fn in_place(path: &Path) -> io::Result<fs::Metadata> {
             "its directory {dir} resolves to {now}"
         )));
     }
+    Ok(())
+}
+
+/// The metadata of the file of an update at `path`, by [`plain`], in the directory that the run
+/// named, by [`unmoved`]: an error where a link took that directory's place, also where the file it
+/// leads to is a regular one.
+pub fn in_place(path: &Path) -> io::Result<fs::Metadata> {
+    unmoved(path.parent().unwrap_or(path))?;
     plain(path)
 }
 
@@ -170,13 +177,17 @@ pub fn oracle(updates: &[Update]) -> Result<Vec<Outcome>, Fault> {
                 return Err(fault(format!("its result names {}", result.id)));
             }
             if result.outcome == Outcome::Completed {
+                let path = update.target.display();
                 let text = in_place(&update.target)
                     .and_then(|_| fs::read_to_string(&update.target))
-                    .map_err(|e| fault(format!("its target does not read: {e}")))?;
+                    .map_err(|e| fault(format!("its target does not read at {path}: {e}")))?;
                 let held = text.lines().filter(|line| *line == update.line).count();
                 if held != 1 {
                     return Err(fault(format!(
-                        "completed with its line {held} times in its target, where once is due"
+                        "completed with the line `{}` {held} times in {path}, where once is due; \
+                         the harness lays that file and reads there the line that the example's \
+                         applier adds",
+                        update.line
                     )));
                 }
             }
