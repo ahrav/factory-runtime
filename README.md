@@ -2186,8 +2186,8 @@ on both, and rustfmt and clippy on arm64. The release v0.1.0 had no run on amd64
 
 ## Releases
 
-The package's version, `0.1.0`, names the release `v0.1.0`, whose tag a maintainer makes behind
-its landing and whose notes stand in [release/notes/v0.1.0.md](release/notes/v0.1.0.md);
+The package's version, `0.2.0`, names the release `v0.2.0`, whose tag a maintainer makes behind
+its landing and whose notes stand in [release/notes/v0.2.0.md](release/notes/v0.2.0.md);
 [docs/RELEASING.md](docs/RELEASING.md) says how a release is cut and checked, and
 [docs/UPGRADING.md](docs/UPGRADING.md) how an installation moves its workers and its clients
 between two pinned releases and back, and what must finish ahead of each move. A release's
@@ -2198,9 +2198,9 @@ remove. The request and
 result files carry `version` 0, which [docs/contract/v0.md](docs/contract/v0.md) states and which
 promises nothing from one release to the next, so a party pins a release. Of the binary's
 commands that contract holds five, `worker`, `request`, `answer`, `transfer` and `record`;
-the worker's holders file stands in this release, and `export`, `next` and the checkpoint's
-layout stand on `main` behind the tag `v0.1.0` and come with the release after it,
-`resume` stands on `main` beside them and in no release,
+the worker's holders file stands in both releases, and `export`, `next`, `resume` and the
+checkpoint's layout stand in the release `v0.2.0` and in none ahead of it, as do `allocate`,
+`allocation`, `updates` and the `kit` commands,
 and a caller relies on none of their forms,
 statuses or fields until a release of the duty contract states them (part 7 of the contract);
 the read-out that `record` writes is stated in part 11.
