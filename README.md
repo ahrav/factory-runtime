@@ -1136,7 +1136,9 @@ lock it compares the instruction's version with the stored one, none reading as 
 stored version by its file's path, and reads none only where a listing of the target names no
 such file either; a failed read or listing, a listing that names the file its path does not, or a
 stored version in anything but a plain file of at most 19 bytes, a link among them, ends it at
-status 1 with nothing written. On a target that folds case, two ids that differ by
+status 1 with nothing written, and so does a stored file that holds anything but one to eighteen
+digits and one line feed, byte for byte, as one that a copy or a restore of the target cut inside
+its number, which would read as a lower version. On a target that folds case, two ids that differ by
 case alone share one stored version, and the applier lowers no stored version. A lower
 version ends it at status 3, with evidence of both versions in the list items `- stated: <n>` and
 `- stored: <n>`, and leaves the dashboard and the stored version as they were. Else it writes the
