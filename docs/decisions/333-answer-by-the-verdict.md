@@ -16,12 +16,18 @@ Of equal answers in one task the first alone can count, since a refused one
 changes nothing that the next would meet otherwise. Where fewer refused entries
 stand than the task read, those that stand are the last ones. Where more stand,
 the further ones came behind the task: a read can show an answer that no task
-has judged yet at the time of the task before.
+has judged yet at the time of the task before. The own entry then stays ahead of
+theirs, but where three or more refused ones stand there they can have pushed it
+out, and the end is 3. Two limits stay. Where eight or more answers meet inside
+the task and the read behind it, those that the task read hide those that came
+behind it. And two tasks that start in one millisecond would share a moment; the
+engine writes the first one's end ahead of the second one's start.
 
 Three ends the ticket left to the change:
 
 - an answer whose entry later refusals pushed out was refused for a reason that
-  stands no longer, so its line, at status 1, takes none of the six words. An
+  stands no longer, so its line, at status 1, takes none of the six words. Only a
+  count of its own name's group or of all others' tells that. An
   entry of its name and version that counted behind the task could be its own in
   an update whose tasks were taken as one, so there the end is 3;
 - an update that the engine ended with no task that read the answer ends the
@@ -30,6 +36,11 @@ Three ends the ticket left to the change:
   answered to the call;
 - a record that the update refuses to give, as one whose request does not read,
   ends the call at 3 with that refusal, and its line names no later read.
+
+A call that failed with no word of whether the server took the answer looks for
+it by the same request id and ends by the verdict where it finds it. Where it
+finds none it ends at 1 as before, by a line with none of the six words: the
+answer may have been taken.
 
 `answer` and `transfer` behind a not-found read the history of an update that
 the engine holds as completed once, and say of one with no completed reply that

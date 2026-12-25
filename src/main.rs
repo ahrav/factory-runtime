@@ -1641,6 +1641,11 @@ impl Answered<'_> {
                  build which gives a task no time of its own: {record} shows the entries under \
                  `answers`"
             )),
+            Ok(Verdict::Crowded) => unread(format!(
+                "answers that came behind that task stand at its time in the record and can have \
+                 pushed its entry out, so its verdict cannot be told from theirs: {record} shows the \
+                 entries under `answers`"
+            )),
             Err(Unread::Refused(why)) => unread(format!(
                 "no record came: {why}: {record} is refused alike and shows no verdict"
             )),
@@ -4460,6 +4465,7 @@ mod tests {
             name: "ada".to_owned(),
             version: None,
             at,
+            read: 1,
             of: 1,
             ahead: 0,
         }
@@ -4661,7 +4667,8 @@ mod tests {
     /// The ends at 3, each line by hand, one for each way in which no verdict was read: no
     /// completed task inside the bound, a made 50 milliseconds, and none before the engine ended the
     /// update; a read-out under a made cap that keeps no entry; an entry at another moment
-    /// alone, as where two tasks were taken as one; and a query that gave no value. Rejects a wait
+    /// alone, as where two tasks were taken as one; more answers at the task's time than it read, which
+    /// can have pushed the own entry out; and a query that gave no value. Rejects a wait
     /// that never ends, `refused` for an answer that can have counted, and a line that offers the
     /// same command as the read of the verdict.
     #[tokio::test]
@@ -4680,6 +4687,9 @@ mod tests {
         let held = accepted(r#""owner": "ada", "successor": "lin","#, start);
         let counted = record::task(held, vec![answers("ada", None)], at(2));
         let capped = counted.read_out_within(0);
+        let crowded = record::task(counted.clone(), vec![], at(121));
+        let further = (0..4).map(|_| answers("ada", None)).collect();
+        let crowded = record::task(crowded, further, at(122));
         let read = |judged: Sent, text| by_ada(None, |t| t.judged(&judged, text));
         let judged = "the task of 2026-12-21T10:00:02.000Z judged it, and";
         let record = "`factory-runtime record --request u-1 --out -`";
@@ -4715,6 +4725,15 @@ mod tests {
                     "the task of 2026-12-21T10:00:01.000Z judged it, and the record holds no entry \
                      of it at that moment, as in an update that began under a build which gives a \
                      task no time of its own: {record} shows the entries under `answers`"
+                ),
+            ),
+            (
+                read(sent(at(122)), Ok(crowded.read_out())),
+                format!(
+                    "the task of 2026-12-21T10:02:02.000Z judged it, and answers that came behind \
+                     that task stand at its time in the record and can have pushed its entry out, so \
+                     its verdict cannot be told from theirs: {record} shows the entries under \
+                     `answers`"
                 ),
             ),
             (

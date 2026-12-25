@@ -2914,7 +2914,9 @@ pub struct Sent {
     pub version: Option<u64>,
     /// The task's time, which the entry of each answer that the task read states.
     pub at: SystemTime,
-    /// How many answers of that name and version the task read, and how many of them ahead of it.
+    /// How many answers the task read, how many of them in that name and version, and how many of
+    /// those ahead of it.
+    pub read: usize,
     pub of: usize,
     pub ahead: usize,
 }
@@ -2932,6 +2934,9 @@ pub enum Verdict {
     LeftOut,
     /// No entry stands at the task's time, and none was dropped or left out that can be this one.
     Elsewhere,
+    /// More entries stand at the task's time than answers that it read, and enough refused ones to
+    /// have dropped this answer's.
+    Crowded,
 }
 
 /// The verdict of the answer `judged` by the read-out `text`, whose other fields are passed over.
@@ -2939,7 +2944,9 @@ pub enum Verdict {
 /// and version at its task's time, to the millisecond. A task's first such answer alone can count:
 /// a refused one changes nothing that a second of the same words would meet otherwise. The record
 /// drops and the cap leaves out the earliest entries, a counted one by the cap alone, so where
-/// fewer refused ones stand than the task read, those of the last answers do.
+/// fewer refused ones stand than the task read, those of the last answers do. A read can show answers
+/// that came behind the task at its time, judged behind its ends (issue 122): the own entry stays
+/// ahead of theirs, but for one that so many refusals of theirs dropped.
 pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     #[derive(Deserialize)]
     struct Lists {
@@ -2953,6 +2960,11 @@ pub fn verdict_of(text: &str, judged: &Sent) -> Result<Verdict, FormatError> {
     let read: Lists = serde_json::from_str(text).map_err(FormatError::Json)?;
     let same = |a: &&Answer| a.name.as_ref() == Some(&judged.name) && a.version == judged.version;
     let at = rfc3339(judged.at);
+    let shown = || read.answers.iter().filter(|a| rfc3339(a.at.0) == at);
+    let refused = shown().filter(|a| a.verdict == "refused").count();
+    if shown().count() > judged.read && refused as u64 >= KEPT {
+        return Ok(Verdict::Crowded);
+    }
     let same = read.answers.iter().filter(same);
     let (own, others): (Vec<_>, Vec<_>) = same.partition(|a| rfc3339(a.at.0) == at);
     let counts = |a: &&Answer| a.verdict == "counted";

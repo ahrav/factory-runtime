@@ -103,14 +103,16 @@ fn judged_in(events: &[HistoryEvent], request: &str) -> Option<Sent> {
     let start = starts().find(|start| *start > sent)?;
     let earlier = starts().filter(|start| *start < sent).max().unwrap_or(0);
     let started = events.iter().rfind(|event| event.event_id == start)?;
+    let read = |(n, _): &(i64, Event)| (earlier..start).contains(n);
     let same: Vec<i64> = answers()
-        .filter(|(n, answer)| (earlier..start).contains(n) && *answer == own)
+        .filter(|answer| read(answer) && answer.1 == own)
         .map(|(n, _)| n)
         .collect();
     Some(Sent {
         name: name.clone(),
         version: *authority,
         at: SystemTime::try_from(started.event_time?).ok()?,
+        read: answers().filter(read).count(),
         of: same.len(),
         ahead: same.iter().filter(|n| **n < sent).count(),
     })
@@ -219,6 +221,7 @@ mod tests {
                 name: "ada".to_owned(),
                 version: None,
                 at,
+                read: 1,
                 of: 1,
                 ahead: 0,
             })
@@ -325,7 +328,7 @@ mod tests {
         let (_, text) = read_out(12, &[LIN, ADA, ADA, ADA, ADA, ADA]);
         let told = |request| {
             let judged = judged_in(&events, request).unwrap();
-            assert_eq!(judged.at, at(12), "{request}");
+            assert_eq!((judged.at, judged.read), (at(12), 6), "{request}");
             verdict_of(&text, &judged).unwrap()
         };
         let refused = |reason: &str| Verdict::Refused(reason.to_owned());
@@ -339,8 +342,9 @@ mod tests {
     }
 
     /// A read that reaches the worker behind the task can show a later answer of the same words at
-    /// the task's time, judged behind that task's ends (issue 122). The own entry stays the first.
-    /// Rejects an answer that was refused read as counted by that later one's entry.
+    /// the task's time, judged behind that task's ends (issue 122). The own entry stays the first; once
+    /// three further refusals came the same way they have dropped it, and the verdict is told as
+    /// unknown. Rejects an answer that was refused read as counted by a later one's entry.
     #[test]
     fn a_later_equal_answer_shown_at_the_tasks_time_is_not_the_own_one() {
         let (record, _) = read_out(2, &[]);
@@ -355,6 +359,7 @@ mod tests {
             name: "kai".to_owned(),
             version: None,
             at: at(6),
+            read: 1,
             of: 1,
             ahead: 0,
         };
@@ -362,5 +367,9 @@ mod tests {
         let own = Verdict::Refused(moves.to_owned());
         assert_eq!(verdict_of(&read.read_out(), &judged).unwrap(), own);
         assert!(read.read_out().contains("\"counted\""));
+        let crowded = record::task(read, vec![answer(), answer(), answer()], at(6));
+        let text = crowded.read_out();
+        assert!(!text.contains(moves), "the own entry is dropped: {text}");
+        assert_eq!(verdict_of(&text, &judged).unwrap(), Verdict::Crowded);
     }
 }
