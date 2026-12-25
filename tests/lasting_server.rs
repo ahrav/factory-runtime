@@ -130,6 +130,27 @@ fn a_kept_server_holds_its_namespace_behind_a_kill_of_the_server_and_of_the_data
     let text = String::from_utf8_lossy(&text);
     assert!(text.contains("\\connect temporal_visibility") && text.contains("decisions"));
 
+    // The dump goes into a new directory ahead of its server's first start, and into no other.
+    let file = dump.to_str().unwrap();
+    let used = keep("load", &dir, &[file]);
+    let said = String::from_utf8_lossy(&used.stderr).into_owned();
+    assert_eq!(used.status.code(), Some(1), "{said}");
+    assert!(said.contains("a server has started"), "{said}");
+    let further = temp.path().join("further");
+    let made = keep("init", &further, &[&free_base().to_string()]);
+    assert!(made.status.success());
+    let _further_database = Part::start("postgres", &further);
+    let loaded = keep("load", &further, &[file]);
+    let said = String::from_utf8_lossy(&loaded.stderr).into_owned();
+    assert!(loaded.status.success(), "{said}");
+    let _further_server = Part::start("server", &further);
+    let stood = register(&further, "decisions");
+    assert_eq!(
+        stood.status.code(),
+        Some(1),
+        "the namespace came with the dump"
+    );
+
     let env = keep("env", &dir, &["decisions"]);
     let port = base.parse::<u16>().unwrap() + 1;
     assert!(String::from_utf8_lossy(&env.stdout).starts_with(&format!(
