@@ -143,7 +143,8 @@ change nothing else) and an application's as well, and for its
 report, which have no bound of their own. That
 grace does not lengthen the engine's attempt: its 60 seconds run from the attempt's start, ahead
 of the script's, and hold the dispatch, an application's take of its hold (the file under `holds/`
-that keeps the result's path to one update, below), the syncs and the report as well, so the engine
+that keeps the result's path to one request's id, in a result directory that one namespace serves:
+"Attempts, the close and a rerun"), the syncs and the report as well, so the engine
 can refuse the report of a script that
 ended in time, and a drained worker can end at status 0 behind an application whose attempt the
 engine ended at its timeout, which the record reads `unknown`, as one that passed its bound. A
