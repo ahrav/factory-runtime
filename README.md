@@ -241,8 +241,11 @@ where its `request` ends ahead of the reply, and its result
 stands at the request's `result` path once a worker has replied, save where the reply's own
 writing meets an end that no further try changes, as another request's result at that path: a
 `request` that waited ends then at status 3, no outcome of this run, with a line that says what
-stands there, how the engine ended the update and by what cause, that a result need not stand at
-that path, and that `record` shows what the update did to the target, which can hold the change.
+stands there. Where another request has that path, the line says that this update wrote nothing
+there and to read by `record` what it did to the target, ahead of a request under a new `id` with
+another `result` where the target lacks the change; else it says how the engine ended the update
+and by what cause, that a result need not stand at that path, and that `record` shows what the
+update did. The target can hold the change behind each.
 The owner `ada` finds an
 instruction in `assignments/ada/dashboard-update-1.md` and answers with the third command once it
 stands. By hand, the owner answers inside the request's `duty_deadline_seconds`, 20 in the
@@ -943,7 +946,9 @@ handoff or by another transfer, the same command again reads the record's versio
 shows the version `--expect` names, the command says so, sends the transfer again under one
 further id for that `--expect` and name, and ends with the second outcome. Where it shows a later
 version, the command asks once for the outcome that stands under the further id, which starts no
-update, and prints it behind `replayed`; where none stands, it prints the first refusal. So a
+update, and prints it behind `replayed`; where that look brings no outcome inside its 15 seconds,
+an error of the call among them, it ends as the first refusal does, with the word `stale`, and
+that end does not say that the further call was not taken: the record tells. So a
 transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
 value is one of the 2,000 updates while a refusal at the door is none. Behind a refusal of the
 further id what remains is the record and a move at the version that stands, or the way round: a
@@ -1404,7 +1409,9 @@ moment, 1 or 2 seconds behind that failure. It takes the record by the query tha
 uses, twice, so an export needs a running worker of the namespace, also for a closed update. Where
 no worker answers either read within its call timeout of 15 seconds, it ends at status 3 with
 `record`'s line, which says that a running worker returns the record, and leaves nothing new at
-`--to`.
+`--to`. Where a worker does not serve the update's history, as one of another build, it ends as
+`record` does there as well, at status 1 or at status 3, with a line that gives the way back
+([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds serve one queue").
 It writes `record.json`, a copy of each instruction and evidence file the record
 names and the manifest in a new directory beside `--to`, which one rename puts in place. It
 ends at status 0 with one line that names `--to`. Outside a safe pause,
@@ -1623,9 +1630,10 @@ the new version fences and what a result says.
    - **How it shows.** `updates` lists it with a `task` whose `taken` is true and whose `at` moves on
      at each of the engine's tries, so it reads as a task in a worker's hands. `request` ends at
      status 3, and a `transfer` may have ended at status 0 with its line that the duty moves.
-     `record` ends at status 3 with the engine's words `Workflow Task in failed state`, or at some
-     tries with the line that no worker gave the record in 15 seconds; the end of either line, which
-     names a running worker, does not help here, since a worker runs. The worker's log can hold lines
+     `record` ends at status 3 with the engine's words `Workflow Task in failed state` in a line that
+     gives the way back of an update that another build took, or at some tries with the line that no
+     worker gave the record in 15 seconds, whose end, which names a running worker, does not help
+     here, since a worker runs. The worker's log can hold lines
      of the update's last commands; it holds no line of the stop. For an update of the earlier names
      the same signs are read with that build's own commands and at the engine; v0.1.0 has no
      `updates`, its `request` waits with no limit, and its `record` ends at status 1.

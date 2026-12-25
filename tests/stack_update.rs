@@ -50,7 +50,8 @@
 //! installations in `stack/checkpoint.rs` starts and removes two servers of its own, one behind
 //! the other, each of which has 30 seconds to serve. In
 //! `stack/rehearsal.rs` the made delay of 2 seconds ahead of its second worker's start, inside its
-//! request's deadline of 30 seconds.
+//! request's deadline of 30 seconds, and in `stack/replay.rs` the second between a worker's signal
+//! and the end of the application it holds.
 //! The outage's case of
 //! `stack/outage.rs` is the one that runs alone, in a step of its own behind the others, since it
 //! stops for 18 seconds the cluster they share and a case beside it would fail by that outage.
@@ -713,7 +714,8 @@ fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
          SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by \
-         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`\n",
+         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`; \
+         the server ends a stopped worker's polls\n",
         case.namespace,
         address(),
         version(),

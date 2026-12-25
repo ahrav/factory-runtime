@@ -4,6 +4,10 @@
 //! `FACTORY_RUNTIME_REPLAY_PROGRAM`; with it the runs of a case are each build alone and the two
 //! crossings, in which the first worker, `request` and each command ahead of the stop are one
 //! build's and the second worker and its answer the other's. With none the head runs alone.
+//!
+//! A further case of issue #188 has the head's worker meet an update that it cannot replay, and
+//! holds what the head's commands say of it and the way back. With no earlier build it runs
+//! nothing.
 
 use super::*;
 use driver::history;
@@ -816,4 +820,185 @@ async fn an_update_behind_a_failed_install_ends_under_the_other_build() {
              replay that docs/VERIFICATION.md states under \"The wait between two attempts\""
         );
     }
+}
+
+/// A made applier that holds the application open until the file `go-apply` stands, 30 seconds at
+/// most, ahead of the shipped applier.
+const GATED_APPLIER: &str = "#!/bin/sh\n\
+    n=0\nwhile [ ! -e go-apply ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done\n\
+    exec sh apply.sh \"$@\"\n";
+
+const GATED_WORKER: [&str; 5] = [
+    "worker",
+    "--apply",
+    "sh made-apply.sh",
+    "--verify",
+    "sh verify.sh",
+];
+
+/// The task queue on which the update of `events` was started.
+fn queue(events: &[HistoryEvent]) -> Option<&str> {
+    match events.first()?.attributes.as_ref()? {
+        Attributes::WorkflowExecutionStartedEventAttributes(started) => {
+            started.task_queue.as_ref().map(|queue| queue.name.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// The pair's own course: under a worker of `earlier` the owner's instruction of the update `id` is
+/// laid, an answer that repeats its name comes from a client of the server, and the application it
+/// started ends as that worker stops, so the next task waits for a worker. A build ahead of the
+/// change of issue #182 counts the answer by its last value; the head refuses it and schedules no
+/// application, a declared break of replay. Returns whether the next task is one that the head
+/// takes and cannot replay, and says in one line why not where nothing crosses.
+async fn left_to_the_head(case: &Case, earlier: &Path, id: &str, until: Instant) -> bool {
+    let (dir, namespace) = (case.dir.path(), &case.namespace);
+    let mut worker = Process::start(earlier, "worker-1", dir, namespace, &GATED_WORKER);
+    case.instruction(id, OWNER, until).await;
+    if queue(&checked(case, id).await) != Some(TASK_QUEUE) {
+        println!("{id}: the head polls another queue than the earlier build, so nothing crosses");
+        return false;
+    }
+    let twice = r#"{"name": "noor", "name": "ada"}"#;
+    case.signal_answer_with(id, &[("json/plain", twice)]).await;
+    if !case.applied_by_signal(id, 1, until).await {
+        println!("{id}: the earlier build refuses the answer as the head does, so nothing crosses");
+        return false;
+    }
+    let begun = format!("runs/{id}/apply/attempt-1/instruction.md");
+    case.wait_for(&begun, until).await;
+    worker.terminate();
+    // Behind the signal the worker's polls end ahead of the application.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    case.dir.write("go-apply", "");
+    let status = worker.wait(until).await;
+    assert!(
+        status.success(),
+        "{id}: the earlier worker ended with {status}"
+    );
+    true
+}
+
+/// The act of the lines below, as `docs/UPGRADING.md` tells it (issue #188).
+const WAY_BACK: &str = "stop each worker of the build that cannot replay the update, and start a \
+                        worker of the build that carried it last, which is the one that started it \
+                        unless it had crossed before";
+
+/// Two builds meet over one update against the rule of every move, up to the way back (issue #188).
+/// The earlier build leaves an update whose history the head does not replay ([`left_to_the_head`]),
+/// and the head's worker fails each try of the next task. The head's `request` of the same file
+/// then says that the pending task was tried before and what to start, in the place of a result to
+/// come; its `record` and `export` end at 3 with the server's refusal and the act; a worker of the
+/// earlier build, behind the stop of the head's, carries the update to `completed` with the change
+/// once; and under a worker of the head `record` and `export` of the ended update end at 1 with the
+/// library's line and the act. Rejects a promise of a result under a worker that cannot carry the
+/// update, a line that sends its reader to a running worker, and one that names no act.
+///
+/// With no earlier build, or one between which and the head nothing crosses, as v0.1.0, whose
+/// updates stand on another queue, the case says so in one line and holds nothing more.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn an_update_that_the_head_cannot_replay_is_told_with_the_way_back() {
+    let Some(earlier) = std::env::var_os(EARLIER).map(PathBuf::from) else {
+        return println!("no earlier build: no update crosses to the head");
+    };
+    let id = "not-replayed";
+    let case = Case::without_worker(Some(&request(id, 60, 100)), Some(GATED_APPLIER)).await;
+    let start = |program: &Path, name: &str, args: &[&str]| {
+        Process::start(program, name, case.dir.path(), &case.namespace, args)
+    };
+    let head = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let file = case.path("request.json");
+    let file = file.to_str().expect("a UTF-8 path");
+    let until = Instant::now() + case.deadlines().1;
+    let mut request = start(&earlier, "request", &["request", file]);
+    if !left_to_the_head(&case, &earlier, id, until).await {
+        return;
+    }
+
+    let mut worker = start(head, "worker-2", &GATED_WORKER);
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    loop {
+        let told = handle.describe(WorkflowDescribeOptions::default()).await;
+        let told = told.expect("describe the update");
+        let task = told.raw().pending_workflow_task.as_ref();
+        if task.is_some_and(|task| task.attempt >= 3) {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "{id}: no third try of the task: {task:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    let failed = failed_task(&history(&case, id).await).expect("a failed task");
+    assert!(failed.contains("NON_DETERMINISTIC_ERROR"), "{failed}");
+
+    let later = start(head, "request-later", &["request", file]);
+    let status = { later }.wait(until).await;
+    let told = case.log("request-later");
+    assert_eq!(status.code(), Some(3), "{told}");
+    let stands = format!(
+        "; the update of this id is open, and the pending task of request {id} stands at attempt "
+    );
+    assert!(
+        told.contains(&stands) && !told.contains("will stand"),
+        "{told}"
+    );
+    let act = format!(
+        ", so its last task failed or was not returned on the worker that took it: \
+         `factory-runtime record --request {id} --out <file>` says why, and where that worker \
+         cannot replay the update, {WAY_BACK}\n"
+    );
+    assert!(told.ends_with(&act), "{told}");
+    let refused = format!(
+        "factory-runtime: request {id}: no record came: a worker that runs cannot serve this \
+         update, whose last tasks failed or were not returned (Unable to query workflow due to \
+         Workflow Task in failed state.); where that worker does not replay the history, {WAY_BACK}; \
+         where its tasks fail under that build as \
+         well, the update has stopped, and item 8 of \"Operating a worker\" in the README says \
+         what ends it\n"
+    );
+    let reads = [
+        ["record", "--request", id, "--out", "record.json"],
+        ["export", "--request", id, "--to", "checkpoint"],
+    ];
+    for args in reads {
+        let name = format!("{}-open", args[0]);
+        let status = start(head, &name, &args).wait(until).await;
+        assert_eq!((status.code(), case.log(&name)), (Some(3), refused.clone()));
+    }
+
+    worker.terminate();
+    let status = worker.wait(until).await;
+    assert!(
+        status.success(),
+        "{id}: the head's worker ended with {status}"
+    );
+    let worker = start(&earlier, "worker-3", &GATED_WORKER);
+    let status = request.wait(until).await;
+    assert!(status.success(), "{id}: request ended with {status}");
+    assert_eq!(case.dashboard(), format!("{DASHBOARD}{}\n", line(id)));
+    let result = case.result(id);
+    assert_eq!(result.outcome, Outcome::Completed);
+    assert_eq!(result.answered_by.as_deref(), Some(OWNER));
+    case.closed(id, until).await;
+    drop(worker);
+
+    let _worker = start(head, "worker-4", &GATED_WORKER);
+    let begins = format!(
+        "factory-runtime: request {id}: invalid: no record came: the worker that answered does not \
+         replay this update's history ("
+    );
+    for args in reads {
+        let name = format!("{}-ended", args[0]);
+        let status = start(head, &name, &args).wait(until).await;
+        let told = case.log(&name);
+        assert_eq!(status.code(), Some(1), "{told}");
+        let act = format!("); {WAY_BACK}\n");
+        assert!(told.starts_with(&begins) && told.ends_with(&act), "{told}");
+        assert!(told.contains("[TMPRL1100]"), "{told}");
+    }
+    assert!(!case.path("record.json").exists() && !case.path("checkpoint").exists());
 }

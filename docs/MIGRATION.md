@@ -729,7 +729,12 @@ worker answers the query within the call timeout it ends as `record` does, at st
 same line, which says that a running worker of the namespace returns the record
 (`an_export_at_each_safe_pause_holds_the_list_and_none_is_written_over_an_application`, which
 reads the export's two streams from their own logs, for the three; in `src/main.rs`,
-`an_export_with_no_record_ends_as_record_does_where_no_worker_answers`). The line of a record
+`an_export_with_no_record_ends_as_record_does_where_no_worker_answers`). Where a worker does not
+serve the update's history, as one of another build, it ends as `record` does there as well, with
+the line that gives the way back and with no word of the engine's end of the update: at status 1
+where the worker that answers does not replay the history, and at status 3 where the server
+refuses the query over the update's failed task (in `src/main.rs`,
+`a_history_that_a_worker_does_not_serve_names_the_request_and_the_act`). The line of a record
 outside a safe pause shows each control character
 of the open item's path escaped, as `next` shows it
 (`an_export_s_refusal_outside_a_safe_pause_is_one_line`, by the export's function). The
@@ -739,7 +744,8 @@ that is missing, does not read or is no plain file, a named pipe or a link among
 (`an_export_refuses_an_evidence_path_that_holds_no_plain_file_at_once`), two read-outs that
 differ, and a second read that fails
 (`an_export_across_a_change_outside_a_safe_pause_or_of_a_missing_file_leaves_nothing`); the
-command ends at status 1 on each, but at 3 where no worker answers that second read
+command ends at status 1 on each, but at 3 where no worker answers that second read or the server
+refuses it over the update's failed task
 (no case runs the command on these). It ends at status 2 with the usage for other arguments (in
 `tests/command.rs`, `an_unknown_subcommand_prints_the_usage_and_ends_at_status_2`).
 

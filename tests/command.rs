@@ -272,38 +272,53 @@ fn request_refuses_a_result_that_names_no_file_by_the_staging_prefix() {
 }
 
 /// An entry at the result's path that is no result of this id stays, and the refusal names
-/// the next step with the request file to take it in.
+/// the reader's reason and the next step with the request file to take it in. Each reason is
+/// written by hand: a text that is no JSON, one that is none and holds an escape and a line feed,
+/// and a result with a field whose name holds both. Rejects a refusal that says no reason, and a
+/// file's control character that reaches the terminal.
 #[test]
 fn request_refuses_a_file_that_stands_at_the_result_path() {
-    let (dir, file) = request(r#""ada""#, r#""ada""#);
-    let standing = dir.write("result.json", "an earlier result\n");
-    let output = run(&["request", &file]);
-    assert_eq!(output.status.code(), Some(3));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let told = format!(
-        "factory-runtime: {}: a file stands at the result's path, and the runtime replaces no \
-         result: move it away, or name another `result` in {file}\n",
-        standing.display()
-    );
-    assert_eq!(stderr, told);
-    assert_eq!(
-        fs::read_to_string(&standing).expect("read the standing file"),
-        "an earlier result\n"
-    );
+    let named = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
+        "failed_stage": "assignment", "live_adoption": "pending", "a\u001b[2J\nb": 1}"#;
+    let no_json = "not one JSON object: expected value at line 1 column 1";
+    for (text, why) in [
+        ("an earlier result\n", no_json),
+        ("\u{1b}[2J\nfactory-runtime: completed\n", no_json),
+        (named, r"field `a\u{1b}[2J\nb`: unknown field"),
+    ] {
+        let (dir, file) = request(r#""ada""#, r#""ada""#);
+        let standing = dir.write("result.json", text);
+        let output = run(&["request", &file]);
+        assert_eq!(output.status.code(), Some(3));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let told = format!(
+            "factory-runtime: {}: a file stands at the result's path and reads as no result: \
+             {why}, and the runtime replaces no result: move it away, or name another `result` in \
+             {file}\n",
+            standing.display()
+        );
+        assert_eq!(stderr, told);
+        assert_eq!(
+            fs::read_to_string(&standing).expect("read the standing file"),
+            text
+        );
+    }
 }
 
 /// The refusal reports the update's outcome when the result matches the request's id, and reads
 /// a file of exactly 64 KiB. Behind a failed result it names the effect that the result states;
 /// behind `absent` and behind a failed assignment also what a further update of the change takes, a
 /// new `id` among it, and behind `applied` and `unread` that the target is read ahead of any
-/// further request, with no new `id` as a step. A different id, a symlink to the matching result, or a file one
-/// byte over 64 KiB yields the plain refusal. The runs of the id stand beside each entry, as
+/// further request, with no new `id` as a step. A result of a different id is named as that
+/// request's, with no word of moving it away; a symlink to the matching result yields the plain
+/// refusal, and a file one byte over 64 KiB that refusal with the reader's reason. The runs of
+/// the id stand beside each entry, as
 /// behind an update that ran from this directory: the entry at the result's path is looked at
 /// first. Rejects a bound that leaves a file of exactly 64 KiB unread, a look at the runs
 /// ahead of the result, which tells the caller of a completed update that it may be open, a
 /// refusal behind a failed update that names no next step, and one that names a further update of
 /// a new `id` over a change that the target holds or that nobody read, which a reader followed to
-/// a target changed twice (issue #195).
+/// a target changed twice (issue #195), and one that has another request's result moved away.
 #[test]
 fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
     let completed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "completed",
@@ -336,15 +351,26 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
                 applier of that update can write, ahead of any further request, which under a new \
                 `id` applies the change again where it stands";
     let cases = [
-        (completed, false, Some(("completed", false))),
-        (failed, false, Some((absent, true))),
-        (applied.as_str(), false, Some((held, false))),
-        (unread, false, Some((unknown, false))),
-        (unanswered, false, Some(("failed at assignment", true))),
-        (other.as_str(), false, None),
-        (completed, true, None),
-        (bound.as_str(), false, Some(("completed", false))),
-        (past.as_str(), false, None),
+        (completed, false, Ok(("completed", false))),
+        (failed, false, Ok((absent, true))),
+        (applied.as_str(), false, Ok((held, false))),
+        (unread, false, Ok((unknown, false))),
+        (unanswered, false, Ok(("failed at assignment", true))),
+        (
+            other.as_str(),
+            false,
+            Err((": the result of request another-update", "")),
+        ),
+        (completed, true, Err(("", "move it away, or "))),
+        (bound.as_str(), false, Ok(("completed", false))),
+        (
+            past.as_str(),
+            false,
+            Err((
+                " and reads as no result: field `text`: expected at most 65536 bytes, found 65537",
+                "move it away, or ",
+            )),
+        ),
     ];
     for (standing, linked, ended) in cases {
         let (dir, file) = request(r#""ada""#, r#""ada""#);
@@ -365,20 +391,36 @@ fn request_tells_how_the_update_of_its_id_ended_where_its_result_stands() {
              another `result` there or this one moved away"
         );
         let told = match ended {
-            Some((ended, next)) => format!(
+            Ok((ended, next)) => format!(
                 "factory-runtime: {}: a file stands at the result's path: the result of \
                  request dashboard-update-1, which {ended}{}\n",
                 result.display(),
                 if next { &further } else { "" }
             ),
-            None => format!(
-                "factory-runtime: {}: a file stands at the result's path, and the runtime \
-                 replaces no result: move it away, or name another `result` in {file}\n",
+            Err((what, away)) => format!(
+                "factory-runtime: {}: a file stands at the result's path{what}, and the runtime \
+                 replaces no result: {away}name another `result` in {file}\n",
                 result.display()
             ),
         };
         assert_eq!(stderr, told, "linked: {linked}, {} bytes", standing.len());
     }
+}
+
+/// A result of this id as the release v0.1.0 wrote it for a failed application, which states no
+/// `effect`, stands at the result's path: the refusal names the field by which the entry reads as
+/// no result. Rejects a line that tells the caller of an earlier release's failed update no more
+/// than to move the file away.
+#[test]
+fn request_names_the_field_by_which_an_earlier_releases_failed_result_reads_as_no_result() {
+    let failed = r#"{"version": 0, "id": "dashboard-update-1", "outcome": "failed",
+        "failed_stage": "application", "answered_by": "ada", "live_adoption": "pending"}"#;
+    let (dir, file) = request(r#""ada""#, r#""ada""#);
+    dir.write("result.json", failed);
+    let output = run(&["request", &file]);
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("field `effect`"), "{stderr}");
 }
 
 /// The runs of the id beside the result, with no result, read as an update that ran or runs
