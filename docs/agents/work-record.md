@@ -27,6 +27,8 @@ shows another risk.
   answered, by `.github/merge.sh NUMBER`, which refuses a head that is not green at that
   moment. Keep a pull request that should wait as a draft, and land a change of `.github/`
   by that command yourself.
+- No merge waits for the owner. A change of `AGENTS.md`, of a decision or of a guide lands by
+  the same road, and its entry says what was decided and why.
 - Tests are sized by risk, with expectations taken from the requirement, an
   independent model or observable effects.
 - For a critical check the pull request's body shows that a plausible broken
