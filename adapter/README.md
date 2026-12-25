@@ -322,7 +322,7 @@ holder's time (part 4). A delivered instruction stays in its place as it came, a
 further instruction comes there, so a place shows the same files for a duty that waits for its
 answer, for one that went on and for an update that has ended. No file there says that a moment has
 passed: the holder holds the instruction's moments, which the server's clock judges, against its
-own clock.
+own clock, and what its clock runs behind the server's comes off its time.
 
 **The answer** is a file `<id>.<n>.answer` beside it. It holds, as text, the instruction's line
 under `The answer:`, with no blank ahead of it, one line feed behind it and
@@ -376,7 +376,8 @@ other case the line reads as any other answer's, as where the duty had moved and
 version was laid yet. That the server took an answer is no verdict on it: the update's record lists
 the answers that counted and the last few that it refused in a holder's name, each with its reason,
 less the oldest where a read-out passes its cap (part 11 of the contract; part 7 says which read of
-it can show a verdict that no task gave). The result of an update that has ended names no answer
+it can show a verdict that no task gave); an answer that it does not list has no verdict by that.
+The result of an update that has ended names no answer
 that was refused, and names whose answer counted last only where part 3 of the contract has it name
 one: a result that failed at `assignment` names none, also where an answer counted.
 
@@ -436,8 +437,9 @@ factory's own outside the places leads through them, since that is held by where
 **What the adapter never does.** It writes no answer file. It reads no receipt, result or
 instruction as an answer. It starts an update from a duty's line alone. It calls neither the
 runtime's `transfer` nor its `record`. It changes no file under `run/` and writes nothing in a
-target. A brought answer means that the server took it: the result's `answered_by` names whose
-answer counted, and an update completes by the verifier's read of the target alone. A duty whose
+target. A brought answer means that the server took it: the result's `answered_by`, where the
+result holds one, names whose answer counted last, and an update completes by the verifier's read
+of the target alone. A duty whose
 instruction nobody answers goes to the successor at its deadline, and the update fails at
 `assignment` at the request's.
 
