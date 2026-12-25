@@ -1918,6 +1918,10 @@ Hosted CI runs all of this on each pull request and on each commit of `main`
 where every other job passed. `.github/merge.sh NUMBER` merges a pull request where that job and every
 other check on its exact head are green at that moment, and refuses any other.
 
+A new version of a crate waits seven days from its publication (`.github/crate-age.sh`), and
+`Cargo.lock` is held to the RustSec advisories each day and at each change of it
+(`.github/advisories.sh`).
+
 Among the plain tests, the walk of the update's two functions holds the model of the two
 transitions at every delivery, with its counts ("The two transitions" in
 [docs/VERIFICATION.md](docs/VERIFICATION.md)).
