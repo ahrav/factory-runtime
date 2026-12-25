@@ -40,9 +40,9 @@ cancel request or a
 read that ended the update came over an open laying, but for a laying that the
 first task moved past and that ended by the next. No path reads the earlier
 form (`docs/UPGRADING.md`, and the row of issue 260 in
-`docs/REPLAY-BREAKS.md`). The walk's model of the driver changed with it, and
-one walk plays both builds in `tests/replay_walk/two_builds.sh`, so the script
-finds the two builds equal; the kind was read by each build's own walk.
+`docs/REPLAY-BREAKS.md`). The walk's model of the driver changed with it.
+`tests/replay_walk/two_builds.sh` plays each build by its own walk (issue 224)
+and finds `command` between `main` behind the tag `v0.2.1` and this change.
 
 Three limits stay. An attempt that the engine ended by itself while the worker
 still ran it, at its 60 seconds, at the deadline that bounds its laying or past a
