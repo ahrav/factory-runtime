@@ -1394,7 +1394,7 @@ statuses stand in part 7 of [docs/contract/v0.md](docs/contract/v0.md).
 `export` writes the update's checkpoint at the directory `--to` names, which must not stand, in
 a directory that stands already,
 while the update is at a safe pause: its instruction stands and its answer is awaited, it moves
-to a version whose installs are spent and each ended `failed`, or it has ended, its duty `closed`
+to a version whose installs are spent and each ended `failed`, or its record is `closed`
 with no reply open, whatever an earlier attempt read. An open update is at none while an attempt
 that ended `unknown` still owes a read that states the change present or absent or, for an
 application, a
@@ -1457,8 +1457,9 @@ not absolute.
 The resumed update installs its version at the target ahead of anything else, reads the target,
 and goes on as the checkpoint had it. `resume` ends at status 0 once that install returned, also
 behind the request's deadline, or
-with nothing started where the checkpoint's update has ended; at status 1 with one line where it
-refuses, where the server holds an update of the id, where the target stores a higher version, since
+with nothing started where the checkpoint's record is `closed` with no reply open; at status 1 with
+one line where it refuses, where the server holds an update of the id, where the target stores a
+higher version, since
 the checkpoint is then behind, or where it saw the record closed with no result, as the request's
 deadline closes it once no install is open and none has returned, and with
 one line for each instruction beside the result that states a version above the set's, which a
