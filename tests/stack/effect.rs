@@ -193,7 +193,7 @@ async fn a_delayed_reply_is_read_before_a_retry_and_completes_once() {
 
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     case.signalled("signalled", until).await;
     tokio::time::sleep(RESUME_AFTER).await;
     let worker = case.worker.as_ref().expect("a worker runs");
@@ -220,7 +220,7 @@ async fn a_crash_behind_the_effect_is_read_before_a_retry_and_completes_once() {
 
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     case.signalled("signalled", until).await;
     let worker = case.worker.as_mut().expect("a worker runs");
     let killed = worker.wait(until).await;

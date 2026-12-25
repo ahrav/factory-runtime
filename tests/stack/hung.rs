@@ -64,8 +64,7 @@ fn requested(case: &Case, id: &str) -> Process {
 async fn answer(case: &Case, id: &str, until: Instant) {
     let instruction = format!("assignments/ada/{id}.md");
     case.wait_for(&instruction, until).await;
-    let sent = factory_runtime::workflow::answer(&case.client, id, "ada".into(), None);
-    sent.await.expect("answer in the owner's name");
+    case.send_answer(id, "ada", None).await;
 }
 
 /// A hung command: its leader and the time of its record.
