@@ -1978,8 +1978,8 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - an update that another request's hold excludes, whose handoff still installs its version;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
-- fifty open updates and six ended ones read by `updates`, beside the namespace's allocation,
-  with a worker and with every worker killed;
+- `updates` over fifty open updates, which it lists, and six ended ones and the namespace's
+  allocation, which it leaves out, with a worker and with every worker killed;
 - the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds
   that item's calls, and each word of it that the case sends or reads, to the ones this case runs.
 
