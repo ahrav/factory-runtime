@@ -2370,14 +2370,17 @@ async fn record(id: &str, out: &Path) -> Result<ExitCode, String> {
         Some(name) => {
             apart_from_result(&request, id, out)?;
             let inside = request.in_trees(out).map_err(|e| {
-                let compared = format!(
-                    "not compared with the directories the runtime writes beside its result: {e}"
-                );
                 // Its lookup found no directory of `--out`, where the path has an absolute form.
-                match e.kind() == ErrorKind::NotFound && std::path::absolute(out).is_ok() {
-                    true => no_directory(out).line(id),
-                    false => apart(out, &compared).line(id),
+                if e.kind() == ErrorKind::NotFound && std::path::absolute(out).is_ok() {
+                    return no_directory(out).line(id);
                 }
+                apart(
+                    out,
+                    &format!(
+                        "not compared with the directories the runtime writes beside its result: {e}"
+                    ),
+                )
+                .line(id)
             })?;
             if inside {
                 let conflict = "--out lies in a directory the runtime writes beside its result";
