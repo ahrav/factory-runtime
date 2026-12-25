@@ -7,7 +7,8 @@
 //! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
 //! application, a read or no activity: they pass a laying and a reply that the engine holds as
 //! started for 60 seconds. Three cases more hold a living worker at a look-up of its laying's
-//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them.
+//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them. The
+//! last one kills a worker ahead of its laying's first heartbeat and starts the next behind it.
 
 use super::driver::history;
 use super::signals::attempt;
@@ -224,36 +225,45 @@ const INSIDE_THE_INTERVAL: &str = "400ms";
 /// that sends no heartbeat, and the readings alone tell of one.
 const PAST_TWO_INTERVALS: &str = "2600ms";
 
+/// A time of the engine's clock, `seconds` and `nanos`, in nanoseconds.
+fn stamp(seconds: i64, nanos: i32) -> i128 {
+    i128::from(seconds) * 1_000_000_000 + i128::from(nanos)
+}
+
+/// The laying of the update `id` where the engine describes it as started: its attempt's start,
+/// by [`stamp`], and how far behind that start the last heartbeat stands that the engine
+/// recorded, both of them times of the engine's clock, or `None` where it has recorded none.
+async fn open_laying(case: &Case, id: &str) -> Option<(i128, Option<Duration>)> {
+    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
+    let described = handle.describe(WorkflowDescribeOptions::default()).await;
+    let assign = ActivityDefinition::name(&Activities::assign);
+    let pending = described.ok()?.raw_description.pending_activities;
+    let open = pending.into_iter().find(|open| {
+        let laying = open.activity_type.as_ref();
+        let laying = laying.is_some_and(|kind| kind.name == assign);
+        laying && open.state() == PendingActivityState::Started
+    })?;
+    let start = open.last_started_time.expect("a started attempt's start");
+    let start = stamp(start.seconds, start.nanos);
+    let beat = open.last_heartbeat_time.map(|beat| {
+        let behind = u64::try_from(stamp(beat.seconds, beat.nanos) - start);
+        Duration::from_nanos(behind.expect("a heartbeat behind its attempt's start"))
+    });
+    Some((start, beat))
+}
+
 /// What each description of the update `id` showed of its laying, open on a living worker whose
-/// look-up of the target's path takes `held`: how far behind the attempt's start the last
-/// heartbeat stood that the engine had recorded, both of them times of the engine's clock, or
-/// `None` where it had recorded none. A description is read each [`POLL`] until the instruction
-/// stands.
+/// look-up of the target's path takes `held`: the heartbeat that [`open_laying`] reads, each
+/// [`POLL`] until the instruction stands.
 async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duration>> {
     let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
     case.start_held("/^readlink", &case.path("dashboard"), held);
     let (duty, _) = case.deadlines();
     let (_request, started, _) = case.request();
-    let handle = case.client.get_workflow_handle::<TargetUpdate>(id);
-    let assign = ActivityDefinition::name(&Activities::assign);
-    let nanos = |seconds: i64, nanos: i32| i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
     let mut shown = Vec::new();
     while !case.path(&format!("assignments/ada/{id}.md")).exists() {
         assert!(started.elapsed() < duty, "the laying did not end in time");
-        let described = handle.describe(WorkflowDescribeOptions::default()).await;
-        let pending = described.map(|d| d.raw_description.pending_activities);
-        for open in pending.unwrap_or_default() {
-            let laying = open.activity_type.as_ref();
-            let laying = laying.is_some_and(|kind| kind.name == assign);
-            if laying && open.state() == PendingActivityState::Started {
-                let start = open.last_started_time.expect("a started attempt's start");
-                let start = nanos(start.seconds, start.nanos);
-                shown.push(open.last_heartbeat_time.map(|beat| {
-                    let behind = u64::try_from(nanos(beat.seconds, beat.nanos) - start);
-                    Duration::from_nanos(behind.expect("a heartbeat behind its attempt's start"))
-                }));
-            }
-        }
+        shown.extend(open_laying(&case, id).await.map(|(_, beat)| beat));
         tokio::time::sleep(POLL).await;
     }
     shown
@@ -275,12 +285,12 @@ async fn a_laying_that_ends_inside_its_first_interval_sends_no_heartbeat() {
 }
 
 /// A laying whose look-up of the target's path takes [`PAST_TWO_INTERVALS`] on a living worker
-/// heartbeats each second behind its first one: of the whole seconds of its attempt, counted
-/// from 0 at the attempt's start, the engine records a heartbeat inside the second and inside
-/// each one behind it that the laying stood open in, the third among them, and none inside the
-/// first. Rejects a first heartbeat that never comes or comes later than a second behind the
-/// start, which a write that ends inside the timeout would hide, heartbeats that end behind the
-/// first, and a heartbeat at the attempt's start.
+/// heartbeats each second behind its first one: counting the seconds of its attempt from its
+/// start, the engine records no heartbeat inside the first, one inside the second, one inside the
+/// third, and one inside each later one up to the last that shows any. Rejects a first heartbeat
+/// that never comes or comes later than a second behind the start, which a write that ends
+/// inside the timeout would hide, heartbeats that end behind the first, and a heartbeat at the
+/// attempt's start.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_laying_past_two_intervals_heartbeats_in_each_second_behind_its_first() {
@@ -288,10 +298,65 @@ async fn a_laying_past_two_intervals_heartbeats_in_each_second_behind_its_first(
     let beats = shown.iter().flatten().map(Duration::as_secs);
     let seconds: std::collections::BTreeSet<u64> = beats.collect();
     let last = seconds.last().copied().unwrap_or_default();
+    let each = seconds.iter().copied().eq(1..=last);
     assert!(
-        last >= 2,
+        last >= 2 && each,
         "the attempt's seconds with a heartbeat: {seconds:?}"
     );
-    let each = seconds.iter().copied().eq(1..=last);
-    assert!(each, "the attempt's seconds with a heartbeat: {seconds:?}");
+}
+
+/// A worker killed ahead of its laying's first heartbeat loses the attempt to the heartbeat
+/// timeout, which the engine counts from the attempt's start where it recorded no heartbeat: a
+/// worker started behind the kill takes the second attempt, no sooner than 4 seconds behind the
+/// first one's start, the timeout's 3 and the 1 second ahead of a second try, and the update
+/// completes inside 15 seconds of the kill. Rejects an engine, or options of the laying, under
+/// which an attempt with no heartbeat stands for its 60 seconds, and an attempt given up ahead of
+/// its timeout.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_worker_killed_ahead_of_its_layings_first_heartbeat_loses_the_attempt_at_the_timeout() {
+    let (id, name) = ("killed-ahead-of-a-heartbeat", "ada");
+    let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
+    let holder = case.path(&format!("assignments/{name}"));
+    fs::create_dir_all(&holder).expect("make the holder's directory");
+    let turn = fs::File::open(&holder).expect("open the holder's directory");
+    turn.lock().expect("take the turn of its layings");
+    case.start_worker();
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    while !waits_for_a_lock(&case.worker_id()) {
+        assert!(started.elapsed() < deadline, "no laying waits for its turn");
+        tokio::time::sleep(POLL).await;
+    }
+    drop(case.worker.take());
+    let killed = Instant::now();
+    let open = open_laying(&case, id).await;
+    let (first, beat) = open.expect("the laying open behind the kill");
+    assert_eq!(beat, None, "a heartbeat ahead of the kill");
+    drop(turn);
+    case.start_worker();
+
+    let until = killed + Duration::from_secs(15);
+    case.wait_for(&format!("assignments/{name}/{id}.md"), until)
+        .await;
+    assert!(case.answer(id, name, until).await.success());
+    let status = request.wait(until).await;
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Completed);
+    let assign = ActivityDefinition::name(&Activities::assign);
+    case.taken_over(id, assign).await;
+    let events = history(&case, id).await;
+    let second = events.iter().find_map(|event| match &event.attributes {
+        Some(Attributes::ActivityTaskStartedEventAttributes(start)) if start.attempt == 2 => {
+            event.event_time.as_ref()
+        }
+        _ => None,
+    });
+    let second = second.expect("the second attempt's start");
+    let apart = stamp(second.seconds, second.nanos) - first;
+    println!("the second attempt started {apart} ns behind the first");
+    assert!(
+        apart >= 4_000_000_000,
+        "the attempts' starts: {apart} ns apart"
+    );
 }
