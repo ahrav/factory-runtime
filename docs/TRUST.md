@@ -237,7 +237,7 @@ change:
   that, so a stolen publisher account has time to be found. A version that must come sooner, as one that
   repairs a vulnerability, gets a line with its reason in `.github/young-crates`. crates.io's index gives the
   time and is trusted for it.
-- **Known vulnerabilities are looked up each day and at each change of `Cargo.lock`.** `.github/advisories.sh`
+- **Known vulnerabilities are looked up twice a day and at each change of `Cargo.lock`.** `.github/advisories.sh`
   asks the RustSec database and fails on a vulnerable, an unsound or a withdrawn version, and on a crate from
   any source other than crates.io. A crate that nobody maintains counts only where this workspace names it
   itself. An advisory that nobody has filed is not seen.
