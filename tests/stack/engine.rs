@@ -5,11 +5,13 @@
 //! nothing of them is read from the README: the README is held to them, by the test that reads its
 //! item 7, so a call that the README names is one that the case makes on the stack. Item 10 of
 //! that section, on a duty that passed to its successor, is held the same way to the case that
-//! reads two such duties by its words.
+//! reads two such duties by its words. The lines that the README gives an operator of many
+//! updates, in item 10 and in "Every open update in one read", are cut from the README as it
+//! stands and run as written, one case for each, on one namespace's updates.
 
 use super::allocation::limits;
 use super::*;
-use factory_runtime::update::parse_rfc3339;
+use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde_json::{json, Value};
 
 /// How far the port of the stack's HTTP interface stands above the port of its server, and the
@@ -53,16 +55,21 @@ const ALLOCATION: [&str; 3] = [
     "factory-runtime-allocation",
 ];
 
+/// The address of the engine's HTTP interface, [`HTTP_ABOVE`] the port of the stack's server.
+fn root() -> String {
+    let address = address();
+    let (host, port) = address.rsplit_once(':').expect("a host and a port");
+    let port = port.parse::<u16>().expect("a port") + HTTP_ABOVE;
+    format!("http://{host}:{port}")
+}
+
 /// Makes `call`, a method and a path in the form of the nine above, of the namespace `namespace`
 /// and the id `id`, by `curl` with `args`, and returns the JSON object that the engine answers; a
 /// call with no connection, or with a status outside the 200s, fails the case.
 fn engine(call: &str, namespace: &str, id: &str, args: &[&str], until: Instant) -> Value {
-    let address = address();
-    let (host, port) = address.rsplit_once(':').expect("a host and a port");
-    let port = port.parse::<u16>().expect("a port") + HTTP_ABOVE;
     let (method, path) = call.split_once(' ').expect("a method and a path");
     let path = path.replace("...", UNDER).replace("<namespace>", namespace);
-    let url = format!("http://{host}:{port}{}", path.replace("<id>", id));
+    let url = format!("{}{}", root(), path.replace("<id>", id));
     let left = until.saturating_duration_since(Instant::now()).as_secs();
     let ran = Command::new("curl")
         .args(["--disable", "--silent", "--show-error", "--noproxy", "*"])
@@ -326,6 +333,13 @@ const TOOK: [&str; 7] = [
     "input",
     "eventTime",
 ];
+/// The two events of the task that reads an answer, and the member by which its start names its
+/// schedule.
+const WAITED: [&str; 3] = [
+    "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+    "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+    "scheduledEventId",
+];
 
 /// Item 10 of the README names, between backquotes, the line of `request`, the call of the
 /// update's history and each word by which the case below reads a passed duty. Rejects a README
@@ -348,7 +362,7 @@ fn item_10_of_the_readme_names_the_line_the_call_and_the_words_that_the_case_rea
         "owner",
     ];
     let lists = VERSIONS.iter().chain(&ANSWERS).chain(&DUE).chain(&TOOK);
-    for word in words.iter().chain(lists) {
+    for word in words.iter().chain(lists).chain(&WAITED) {
         assert!(
             item.contains(&format!("`{word}`")),
             "item 10 names no {word}"
@@ -488,4 +502,270 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     let [due, handed, read, took] = read.await;
     let task = [took < due, due + away.as_millis() <= handed, handed <= read];
     assert_eq!(task, [true; 3], "{took} {due} {handed} {read}");
+}
+
+/// The seconds of the deadline of the two duties that pass in the fixture below, how long behind
+/// it their worker starts again, a made delay, and the seconds of the request that fails.
+const PASSES: u64 = 8;
+const AWAY: Duration = Duration::from_secs(1);
+const FAILS: u64 = 16;
+
+/// The updates of one namespace that the README's lines are run on, made by the runtime's own
+/// commands in the case's directory, where each result stands: `kept-1` and `kept-2`, which their
+/// owner answered in time; `passed`, whose owner answered in time while no worker ran, whose duty
+/// passed at its deadline, in the first task of a worker started [`AWAY`] behind it, and which
+/// the successor answered; `failed`, whose duty passed the same way and which nobody answered
+/// up to its request's deadline; and `open`, which a transfer handed to `kai`, whose answer it
+/// waits for. Each former holder's file is a notice by then. Returns the case, its worker
+/// running, and the bound of its waits, 60 seconds from its start.
+async fn many(open: &str) -> (Case, Instant) {
+    let mut case = Case::new(Some(&request(open, 14_400, 28_800)), None).await;
+    let until = Instant::now() + Duration::from_secs(60);
+    let start = |case: &Case, id: &str, duty, deadline| {
+        let result = format!("{id}-result.json");
+        let text = request(id, duty, deadline).replace("result.json", &result);
+        case.dir.write(&format!("{id}.json"), &text);
+        case.start(id, &["request", &format!("{id}.json")])
+    };
+    let laid = |name: &str, id: &str| format!("assignments/{name}/{id}.md");
+    let _waits = case.start(open, &["request", "request.json"]);
+    let mut kept = ["kept-1", "kept-2"].map(|id| start(&case, id, 14_400, 28_800));
+    for id in ["kept-1", "kept-2", open] {
+        case.wait_for(&laid("ada", id), until).await;
+    }
+    for id in ["kept-1", "kept-2"] {
+        assert!(case.answer(id, "ada", until).await.success());
+    }
+    let to = ["--to", "kai", "--expect", "1"];
+    let moves = [&["transfer", "--request", open], &to[..]].concat();
+    assert!(case.start("transfer", &moves).wait(until).await.success());
+    for request in &mut kept {
+        assert!(request.wait(until).await.success());
+    }
+    case.wait_for(&laid("kai", open), until).await;
+
+    let mut ends = [("passed", 60), ("failed", FAILS)].map(|(id, deadline)| {
+        let request = start(&case, id, PASSES, deadline);
+        (id, request)
+    });
+    for (id, _) in &ends {
+        case.wait_for(&laid("ada", id), until).await;
+    }
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(worker.wait(until).await.success());
+    assert!(case.answer("passed", "ada", until).await.success());
+    let behind = Duration::from_secs(PASSES) + AWAY;
+    case.sleep_behind_start("passed", behind, until).await;
+    case.start_worker();
+    for id in ["passed", "failed", open] {
+        let notice = case.path(&laid("ada", id));
+        while !fs::read_to_string(&notice).is_ok_and(|laid| laid.starts_with(NOTICE)) {
+            assert!(Instant::now() < until, "{id}: no notice in time");
+            tokio::time::sleep(POLL).await;
+        }
+    }
+    assert!(case.answer("passed", "lin", until).await.success());
+    for (id, request) in &mut ends {
+        let failed = i32::from(*id == "failed");
+        assert_eq!(request.wait(until).await.code(), Some(failed), "{id}");
+    }
+    (case, until)
+}
+
+/// What the README holds from `begins`, which it holds once, up to the next backquote or blank
+/// line: a command between backquotes, which stands on one line, or a block of lines, each less
+/// the indentation of the block's first line.
+fn cut(begins: &str) -> String {
+    let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
+    let [ahead, behind] = readme.split(begins).collect::<Vec<_>>()[..] else {
+        panic!("the README holds not once: {begins}");
+    };
+    let ends = [behind.find('`'), behind.find("\n\n")]
+        .into_iter()
+        .flatten();
+    let lines = &behind[..ends.min().expect("an end of the lines")];
+    let indent = ahead.rsplit('\n').next().expect("the line's begin");
+    format!("{begins}{lines}").replace(&format!("\n{indent}"), "\n")
+}
+
+/// Runs `lines` as an operator pastes them: by `sh` in the case's directory, where the results
+/// stand, with the build under test as `factory-runtime` on the `PATH`, the case's namespace and
+/// `http`, the engine's HTTP address of that namespace as item 7 gives it. Returns what they
+/// printed; a status above 0 or a line on the standard error fails the case.
+fn pasted(case: &Case, lines: &str, id: &str) -> String {
+    let program = Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let path = std::env::var("PATH").expect("a PATH");
+    let path = format!(
+        "{}:{path}",
+        program.parent().expect("its directory").display()
+    );
+    let http = format!(
+        "{}{}",
+        root(),
+        UNDER.replace("<namespace>", &case.namespace)
+    );
+    let ran = Command::new("sh")
+        .args(["-c", lines])
+        .current_dir(case.dir.path())
+        .env("PATH", path)
+        .env("TEMPORAL_NAMESPACE", &case.namespace)
+        .envs([("http", http.as_str()), ("id", id)])
+        .output()
+        .expect("sh runs");
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        ran.status.success() && said.is_empty(),
+        "{lines}{}: {said}",
+        ran.status
+    );
+    String::from_utf8(ran.stdout).expect("UTF-8 text")
+}
+
+/// Item 10's `grep` over the laid files, run in the results' directory, lists the notice of each
+/// of the three duties that left their owner: the failed update's, the open one's and the
+/// completed one's, in the order of their names; and its count of the line of `request` over the
+/// files of standard error, the case's logs, is one sum, 1: of the three, `passed` alone completed
+/// under another name than its owner's. Rejects a `grep` of the instruction's own heading, or one
+/// with no `-x`, each of which lists the instructions that stand as well, and a `grep -c` given the
+/// files, which prints one count a file.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_notices_list_each_duty_that_left_a_holder_and_the_lines_of_request_sum_to_one() {
+    let open = "notices-listed";
+    let (case, _) = many(open).await;
+    let listed = pasted(&case, &cut("grep -lx '# Assignment moved on'"), "");
+    let notices = ["failed", open, "passed"].map(|id| format!("assignments/ada/{id}.md\n"));
+    assert_eq!(listed, notices.concat());
+    let sum = cut("cat <files> | grep -c").replace("<files>", "*.log");
+    assert_eq!(pasted(&case, &sum, ""), "1\n");
+}
+
+/// Item 10's lines for one passed duty, run for `passed`, print the handoff and the owner's
+/// answer in milliseconds behind the due moment, each as the case reads it by item 10's words on
+/// its own, and the successor's answer behind them: the handoff as late as the worker was away,
+/// and the owner's answer below 0, ahead of the due moment. The history holds how long that
+/// answer's task waited for a worker, as the README says of this course: scheduled right behind
+/// the answer, ahead of the due moment, and started behind it, once the worker ran again.
+/// Rejects lines that count from another member, as the request's `deadline_seconds`, or that
+/// print the answer's `at` of the record, the time of the task that read it.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_lines_of_item_10_print_the_handoff_and_each_answer_against_the_due_moment() {
+    let (case, until) = many("due-moment").await;
+    let [due, handed, _, took] = passed(&case, "passed", "passed.json", "passed", until).await;
+    let printed = pasted(&case, &cut("ms() {"), "passed");
+    let behind = |moment: u128| moment as i128 - due as i128;
+    let lines: Vec<&str> = printed.lines().collect();
+    let read = [
+        format!("handed to lin: {}", behind(handed)),
+        format!("answer of ada taken: {}", behind(took)),
+    ];
+    assert_eq!(lines[..2], read, "{printed}");
+    let last = lines[2..].concat();
+    let last = last.strip_prefix("answer of lin taken: ").expect(&printed);
+    let course = [
+        behind(took) < 0,
+        AWAY.as_millis() as i128 <= behind(handed),
+        behind(handed) < last.parse().expect(&printed),
+    ];
+    assert_eq!(course, [true; 3], "{printed}");
+
+    let history = engine(HISTORY, &case.namespace, "passed", &[], until);
+    let events = history["history"]["events"].as_array().expect("the events");
+    let [scheduled, started, names] = WAITED;
+    let of = |event: &Value| event[TOOK[2]][TOOK[5]][0]["name"] == "ada";
+    let answer = events.iter().position(of).expect("the owner's answer");
+    let task = &events[answer + 1];
+    assert_eq!(task[TOOK[0]], scheduled, "{task}");
+    let start = |event: &&Value| {
+        let named = &event["workflowTaskStartedEventAttributes"][names];
+        event[TOOK[0]] == started && *named == task["eventId"]
+    };
+    let start = events.iter().find(start).expect("the task's start");
+    let [at, ran] = [task, start].map(|event| millis(&event[TOOK[6]]));
+    assert!(
+        at < due && due + AWAY.as_millis() <= ran,
+        "{at} {due} {ran}"
+    );
+}
+
+/// The lines behind `updates` in "Every open update in one read" print one line, the open
+/// update's: its id, `held`, its holder `kai` under version 2, `kai` as the name asked, and the
+/// request's and the duty's timers, each due at the acceptance plus its seconds in the request.
+/// Rejects lines that read the holder from another member, as the request's `owner` or the
+/// record's `successor`, and lines that print an ended update.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_lines_behind_updates_print_who_is_asked_for_each_open_update() {
+    let open = "who-is-asked";
+    let (case, until) = many(open).await;
+    let accepted = case.accepted(open, until).await;
+    let due = |seconds| rfc3339(accepted + Duration::from_secs(seconds));
+    let timers = format!("request {}, duty {}", due(28_800), due(14_400));
+    let lines = cut("factory-runtime updates | jq -r 'select(.id) |");
+    let printed = pasted(&case, &lines, "");
+    assert_eq!(printed, format!("{open}\theld\tkai\t2\tkai\t{timers}\n"));
+}
+
+/// With the worker stopped, the lines over the laid files in that section print one file, the
+/// open update's instruction under its holder's name. Rejects lines that read every file of
+/// `assignments`, which print the instructions of the four ended updates as well, and lines
+/// that take the former holder's notice for an instruction.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn with_no_worker_the_laid_instruction_of_each_open_update_names_who_is_asked() {
+    let open = "laid-files-tell";
+    let (mut case, until) = many(open).await;
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(worker.wait(until).await.success());
+    let printed = pasted(&case, &cut("for id in $(factory-runtime updates"), "");
+    assert_eq!(printed, format!("assignments/kai/{open}.md\n"));
+}
+
+/// Item 10's lines over the engine's list of the ended updates print one line for each of the
+/// four, once the list holds them, since it trails an end: its id, its close as the engine
+/// describes it, to the millisecond, its outcome, its failed stage, whose answer counted last
+/// and what moved its duty. A page of one entry names the page behind. Rejects a query that
+/// lists the running updates, which prints the open one alone, and lines that read another
+/// member, as the entry's `startTime`.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn the_lines_over_the_ended_updates_print_how_each_ended_and_what_moved_its_duty() {
+    let (case, until) = many("ended-read").await;
+    let ended = [
+        ("failed", "failed\tassignment\t-\tdeadline to lin"),
+        ("kept-1", "completed\t-\tada\t"),
+        ("kept-2", "completed\t-\tada\t"),
+        ("passed", "completed\t-\tlin\tdeadline to lin"),
+    ];
+    let closed = |id: &str| {
+        let described = engine(DESCRIBE, &case.namespace, id, &[], until);
+        millis(&described["workflowExecutionInfo"]["closeTime"])
+    };
+    let lines = cut("curl -sS -G");
+    loop {
+        let printed = pasted(&case, &lines, "");
+        let read = printed.lines().map(|line| line.splitn(3, '\t').collect());
+        let mut read: Vec<Vec<&str>> = read.collect();
+        read.sort();
+        let reads = |(line, (id, end)): (&Vec<&str>, &(&str, &str))| {
+            line[0] == *id && millis(&json!(line[1])).abs_diff(closed(id)) <= 1 && line[2] == *end
+        };
+        if read.len() == ended.len() && read.iter().zip(&ended).all(reads) {
+            break;
+        }
+        assert!(Instant::now() < until, "{printed}");
+        tokio::time::sleep(POLL).await;
+    }
+    let query = "query=WorkflowType=\"TargetUpdate\" AND ExecutionStatus!=\"Running\"";
+    let one = [
+        "--get",
+        "--data-urlencode",
+        query,
+        "--data-urlencode",
+        "pageSize=1",
+    ];
+    assert!(engine(RUNNING, &case.namespace, "", &one, until)[NEXT].is_string());
 }

@@ -1504,6 +1504,32 @@ open updates, with what answers each:
    part of its queue, so a worker that polls another part leaves that moment as it stood. A recent
    one does not tell that one polls now.
 
+Questions 3 and 5 take one `record` for each open update, one at a time ("The record"), and a
+worker that runs. With `jq`, one line for each open update, with its id, its state, its holder
+and version, the name whose answer it waits for, empty where it waits for none, and its timers
+with their due moments:
+
+    factory-runtime updates | jq -r 'select(.id) | .id' | while read -r id; do
+      factory-runtime record --request "$id" --out - | jq -r --arg id "$id" '[$id, .state,
+        .holder // "-", .authority_version,
+        ([.open[]? | select(.kind == "answer") | .name] | join(",")),
+        ([.open[]? | select(.kind == "timer") | .deadline + " " + .due] | join(", "))] | @tsv'
+    done
+
+With no worker each `record` waits its 15 seconds and ends at status 3, and the laid files tell
+who is asked. In the directory of the results, these lines print, for each open update with
+nothing pending, the instruction that stands for it, `assignments/<holder>/<id>.md`:
+
+    for id in $(factory-runtime updates | jq -r 'select(.id and .pending == []) | .id'); do
+      grep -lx '# Assignment' assignments/*/"$id".md
+    done
+
+That holder's answer is what the update waits for, but where the answer has counted and the
+update waits between two attempts on the target, and where the duty went on to a holder whose
+instruction is not laid, as behind a version whose installs are spent. A holder's directory
+alone does not tell what is owed, since the instruction of an ended update reads as it was
+laid: the ids of `updates` tell which are open.
+
 The read is a scan and no snapshot: an update that starts or ends meanwhile may be missed, and so
 may one that started a moment ahead of the read, since the engine's list trails its record of a
 start. A last line tells that the list was read to its end. The read ends at the first line that
@@ -1835,7 +1861,9 @@ the new version fences and what a result says.
       <owner>, so the duty moved on; `factory-runtime record --request <id> --out -` shows each
       version with its cause``. `grep -c 'so the duty moved on; '` over the standard error of
       many requests counts those lines, one for each `request` that met such a result, a later
-      `request` of the same file among them; the usage's text holds no such words. The line
+      `request` of the same file among them; the usage's text holds no such words. Given
+      several files, `grep -c` prints one count a file, and
+      `cat <files> | grep -c 'so the duty moved on; '` prints the one sum of them. The line
       marks a completed result whose last counted answer is another name's than the owner's, as
       the request's file names the owner at that call, and is no list of every move: a failed
       result gets none, nor does a request that names no `owner`, nor a duty that moved and
@@ -1844,7 +1872,11 @@ the new version fences and what a result says.
       namespace's retention keeps the update ("The record"). In the files, the instruction of
       the version's holder stands at `assignments/<holder>/<id>.md` once it is laid, and the
       former holder's file, where one was laid, becomes a notice that opens
-      `# Assignment moved on`.
+      `# Assignment moved on`. So `grep -lx '# Assignment moved on' assignments/*/*.md`, in the
+      directory of the results, lists one file for each holder that a duty left, where its
+      notice was laid, of an open update, a completed one and a failed one alike: it names the
+      passed duties that the line of `request` leaves out, those still open and those that
+      failed.
     - **Why.** `factory-runtime record --request <id> --out -` lists the versions under
       `versions`, less the oldest where `left_out` counts some. Each version behind the first
       reads its `cause`, `deadline` for a duty that fell due and `transfer` for one that was
@@ -1871,10 +1903,66 @@ the new version fences and what a result says.
       on the server for a free room ("The record"). `accepted_at` holds no fraction of a
       millisecond, so an `eventTime` inside the due moment's own millisecond tells neither. The
       event's names are the engine's and stand outside the contract, as item 7 says of its own.
+      With the update's id in `id` and the engine's HTTP address of item 7 in `http`, which on
+      the stack of `./check.sh stack` with its default ports is
+      `http://127.0.0.1:17233/api/v1/namespaces/default`, these lines print the moment of the
+      handoff and the moment at which the server took each answer, in milliseconds behind the
+      due moment, a number below 0 for a moment ahead of it. They read a history's first page,
+      by `jq`, `curl` and GNU `date`, and need no request file, since the record holds the
+      request's text:
+
+      ```sh
+      ms() { date -u -d "$1" +%s%3N; }
+      record=$(factory-runtime record --request "$id" --out -)
+      due=$(( $(ms "$(printf %s "$record" | jq -r .accepted_at)") + 1000 * $(printf %s "$record" |
+        jq -r '.request.text | fromjson | .duty_deadline_seconds') ))
+      printf %s "$record" | jq -r '.versions[] | select(.cause == "deadline") | .at + " " + .holder' |
+        while read -r at name; do echo "handed to $name: $(( $(ms "$at") - due ))"; done
+      curl -sS "$http/workflows/$id/history" | jq -r '.history.events[]
+        | select(.eventType == "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED")
+        | select(.workflowExecutionSignaledEventAttributes.signalName == "answer")
+        | .eventTime + " " + .workflowExecutionSignaledEventAttributes.input[0].name' |
+        while read -r at name; do echo "answer of $name taken: $(( $(ms "$at") - due ))"; done
+      ```
+
+      How long an answer's task waited for a worker stands in that history as well. In a run
+      whose worker was stopped across the due moment, the event right behind the answer's was
+      an `EVENT_TYPE_WORKFLOW_TASK_SCHEDULED`, ahead of the due moment as the answer was, and the
+      `EVENT_TYPE_WORKFLOW_TASK_STARTED` that names it, by its `scheduledEventId`, came behind
+      the due moment, once the next worker had started: the time between those two is how long
+      the answer's task waited for a worker.
     - **What the runtime does not give.** No command lists the updates that have ended: `updates`
       lists the open ones alone, so which ended updates passed is read from the lines of their
-      requests, or by a `record` of each id inside the namespace's retention. No line of the
-      worker tells a handoff: of an update it writes a line for a failed attempt alone (item 1).
+      requests, or by a `record` of each id inside the namespace's retention. The engine lists
+      them inside that retention (item 7): `GET .../workflows` with the `query`
+      `WorkflowType="TargetUpdate" AND ExecutionStatus!="Running"` gives each ended update's id
+      as `.executions[].execution.workflowId`, with its `closeTime`, a list of many in pages as
+      a history is. Its `status` reads alike for an update that ended by its reply whatever the
+      result says (item 7): the `result` of its `record`, or the result's file, says how it
+      ended, and `versions` whether its duty passed. With `http` as above and a worker that
+      runs, which returns the record of an ended update as well, these lines print one line
+      for each ended update of the list's first page, with its id, its end, its outcome, its
+      failed stage, whose answer counted last and each move of its duty:
+
+      ```sh
+      curl -sS -G "$http/workflows" \
+        --data-urlencode 'query=WorkflowType="TargetUpdate" AND ExecutionStatus!="Running"' |
+        jq -r '.executions[]? | .execution.workflowId + " " + .closeTime' |
+        while read -r id closed; do
+          factory-runtime record --request "$id" --out - |
+            jq -r --arg id "$id" --arg closed "$closed" '[$id, $closed,
+              .result.outcome // "no result", .result.failed_stage // "-",
+              .result.answered_by // "-", ([.versions[]?
+              | select(.cause == "deadline" or .cause == "transfer")
+              | .cause + " to " + .holder] | join(", "))] | @tsv'
+        done
+      ```
+
+      Of an update whose first `request` is gone, a later `request` of the same file says how
+      it ended, from the result's file and at status 3, behind the line above where the duty
+      moved on: `the result of request <id>, which completed`, or `which failed at <stage>`.
+      No line of the worker tells a handoff: of an update it writes a line for a failed attempt
+      alone (item 1).
 
    Take a dump each hour and keep a copy on another disk: this server has one database and no second
    host. A dump goes into a new directory, ahead of its server's first start:
@@ -2257,7 +2345,12 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - two duties that passed to their successor, read by the words of item 10 of "Operating a
   worker": one whose holder answered late, and one whose answer the server took in time and a
   stopped worker's next task read late; a plain test holds that item's line, call and words to
-  the ones this case reads by.
+  the ones this case reads by;
+- the lines that this README gives an operator of many updates, each cut from it and run as
+  written, a case for each, on two updates answered in time, one that passed while its worker
+  was away, one that passed and failed and one open behind a transfer: the former holders'
+  notices, the handoff and each answer against the due moment, who is asked for each open
+  update, by the record and with no worker by the laid files, and how each ended update ended.
 
 The cases of the authority version:
 
