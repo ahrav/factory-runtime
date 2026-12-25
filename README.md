@@ -1309,9 +1309,12 @@ directory that differs from the result's by case alone, whether or not that dire
 The entry is told by its directory, as the `record`
 process reads the result's path, and by its name: the same bytes; in a directory set to fold
 case, the result's name lowercased alike; or a name at which a result that stands is found, no
-link followed, as one file of one link, which tells a published result and no pending one, nor a
-published one that a staging file left behind still links. Not
-refused: a name that the file system's folding joins to such a result's and lowercasing does
+link followed, which tells a published result and no pending one. Where that result holds more
+than one link, as where the staging name it was published from stayed, such a name is another
+entry only where the directory's listing holds it and the result's final name, each byte for byte;
+any other is refused as the result, and a listing that fails ends `record` at status 1 with the
+line of a comparison that failed, as above. Not
+refused: a name that the file system's folding joins to a pending result's and lowercasing does
 not, such as another normal form of a letter, and the entry the worker writes where its process
 reads that path to another directory, as through a per-process link. Part 11 of
 [the contract's document](docs/contract/v0.md) states the read-out in a table for the object,
