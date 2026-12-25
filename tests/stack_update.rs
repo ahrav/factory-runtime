@@ -26,7 +26,8 @@
 //! deadline and the 20 seconds in which its second request lays its instruction, and the seconds
 //! for which the cases of refused writes close a directory or let the worker open no file, and
 //! the interval cases' faults, and in `stack/updates.rs` the 60 seconds of a case whose requests'
-//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends. In
+//! deadlines lie hours ahead and the 15 seconds in which each of its reads ends, and the 30
+//! seconds from its start in which the `request` of its case with no worker ends. In
 //! `stack/overlapping_reads.rs` the 5 seconds between its readers' start and the example's are a
 //! made delay, and in `stack/transfer.rs` the waits and delays that its constants and its made
 //! applier name, and in `stack/cancel.rs` the two seconds ahead of its worker's second start; its
@@ -733,13 +734,15 @@ fn runs_in_the_record(id: &str) -> String {
 }
 
 /// The worker's line at its start, on its standard error, in the case's namespace, with the build
-/// it is, its working directory and its two commands as it starts them, each with the paths of an
-/// attempt's instruction and evidence behind its words (part 5 of the contract).
+/// it is, its working directory, its two commands as it starts them, each with the paths of an
+/// attempt's instruction and evidence behind its words (part 5 of the contract), and that it was
+/// given no holders file, by [`UNHELD`].
 fn serves(case: &Case) -> String {
     format!(
         "factory-runtime: the worker serves the namespace {} of the server at {}; SIGTERM, \
          SIGINT or SIGHUP stops it; it is version {}, works in {}, applies by \
-         `sh {} <instruction> <evidence>` and verifies by `sh verify.sh <instruction> <evidence>`\n",
+         `sh {} <instruction> <evidence>` and verifies by \
+         `sh verify.sh <instruction> <evidence>`{UNHELD}",
         case.namespace,
         address(),
         version(),
@@ -747,6 +750,9 @@ fn serves(case: &Case) -> String {
         case.applier
     )
 }
+
+/// The end of that line for a worker given no holders file.
+const UNHELD: &str = ", and was given no holders file, so it resolves no address\n";
 
 /// The version of the build under test: the package's, with the commit that the environment of
 /// this test's build named, which is the binary's as well.
@@ -757,10 +763,19 @@ fn version() -> String {
     }
 }
 
-/// The worker's line at the signal that stops it, on its standard error.
+/// The worker's line at the signal that stops it, on its standard error, where it runs a command.
 const STOPS: &str = "factory-runtime: the worker stops: it polls for no new task, runs one that a \
                      poll standing at the signal still hands it, and waits for the commands it \
                      runs, each of which it stops at its attempt's limit of 60 seconds\n";
+
+/// That line where it runs none.
+const STOPS_IDLE: &str = "factory-runtime: the worker stops: it runs no command now, takes no new \
+                          task but one that a poll standing at the signal still hands it, and \
+                          ends once the server has ended its polls\n";
+
+/// The last line of a worker that ends at status 0.
+const HAS_ENDED: &str = "factory-runtime: the worker has ended, at status 0: its polls are ended \
+                         and each command it started has ended\n";
 
 /// The log `name` of a process that ran in `dir`: its standard error, or with the name
 /// `<process>.out` its standard output.
@@ -1554,7 +1569,8 @@ async fn a_failed_appliers_output_stands_in_its_log_and_not_in_the_history() {
 /// the program and the reason, and the worker says each in one line by that directory's number;
 /// each read behind it finds the change absent, and the update fails at its application. The
 /// lines are written by hand. Rejects a worker that says nothing of an attempt that its own code
-/// ended outside the command's run, as one whose program cannot start.
+/// ended outside the command's run, as one whose program cannot start, and one that starts with
+/// no word of that program.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
@@ -1596,7 +1612,13 @@ async fn an_applier_that_cannot_start_is_told_by_its_attempts_directory() {
         )
     });
     let serves = serves(&case).replace("`sh apply.sh ", &format!("`{program} "));
-    assert_eq!(case.worker_log(7, until).await, serves + &lines.concat());
+    let absent = format!(
+        "factory-runtime: the worker cannot start the program `{program}` of --apply: it finds no \
+         file at that path that it may execute; it serves on, and each run of that command fails \
+         until one stands\n"
+    );
+    let said = serves + &absent + &lines.concat();
+    assert_eq!(case.worker_log(8, until).await, said);
 }
 
 /// An application whose request the worker's reader refuses, here since the directory that the
@@ -1818,7 +1840,10 @@ exec sh apply.sh \"$1\" \"$2\"
 /// `id` while its applier waits at its gate, which the case opens once it has read what the worker
 /// says at the signal. The worker ends at status 0 behind the application, with the
 /// target changed, and a second worker carries the update to `completed` on the one
-/// application.
+/// application. That worker, whose read has ended, is then stopped, and each worker's log holds
+/// three lines, by hand from the contract's part 6: the start's, the stop's form for what it ran
+/// and the last one. Rejects a clean end with no line, and a stop behind a command's end that
+/// says that the worker waits for it.
 async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     let mut case = Case::new(Some(&request(id, 20, 120)), Some(GATED_APPLIER)).await;
     let (_, deadline) = case.deadlines();
@@ -1870,8 +1895,9 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
         format!("{DASHBOARD}{}\n", line(id)),
         "the worker ended ahead of its application"
     );
-    // The stopped worker said its two lines and no other.
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    // The stopped worker said its three lines and no other.
+    let first = format!("{}{STOPS}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first);
     // The engine holds no open application behind the worker's end and ahead of the second
     // worker's start, so it took the first one's report. Rejects a worker that ends at status 0
     // with its application unreported, over which the second reads the change and completes.
@@ -1897,10 +1923,20 @@ async fn a_stop_over_an_open_application(id: &str, signal: Signal) {
     assert_eq!(result.outcome, Outcome::Completed);
     assert_eq!(result.answered_by.as_deref(), Some("ada"));
     assert_eq!(case.status(id).await, WorkflowExecutionStatus::Completed);
+    let mut second = case.worker.take().expect("the second worker");
+    second.signal(signal);
+    let ended = second.wait(until).await;
+    assert_eq!(
+        ended.code(),
+        Some(0),
+        "the second worker ended with {ended}"
+    );
+    let second = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), first + &second);
 }
 
-/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops, ends
-/// at status 0 and says no other line. Rejects a worker that leaves SIGINT at its default,
+/// A worker stopped by SIGINT, with no update open: it says at the signal that it stops and runs
+/// no command, ends at status 0 and says so, and says no other line. Rejects a worker that leaves SIGINT at its default,
 /// which ends it by the signal with no line and loses the outcome of a command it runs, and one
 /// that takes SIGINT and runs on, which fails this case at its 30 seconds, a working value.
 #[tokio::test]
@@ -1918,7 +1954,8 @@ async fn a_worker_stopped_by_sigint_says_that_it_stops_and_ends_at_status_0() {
     let ended = worker.wait(until).await;
 
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
-    assert_eq!(case.log("worker"), format!("{}{STOPS}", serves(&case)));
+    let said = format!("{}{STOPS_IDLE}{HAS_ENDED}", serves(&case));
+    assert_eq!(case.log("worker"), said);
     assert_eq!(case.out("worker"), "");
 }
 

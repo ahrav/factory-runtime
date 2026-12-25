@@ -403,6 +403,6 @@ async fn a_stop_while_the_polls_for_activities_are_refused_ends_the_worker_with_
     let ended = worker.wait(Instant::now() + STOPPED_REFUSED).await;
     let said = case.log("worker");
     assert_eq!(ended.code(), Some(1), "{said}");
-    let lines = format!("{STOPS}{FAILED_RUN}activity polling failed\n");
+    let lines = format!("{STOPS_IDLE}{FAILED_RUN}activity polling failed\n");
     assert!(said.ends_with(&lines), "{said}");
 }

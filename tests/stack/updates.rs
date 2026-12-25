@@ -287,3 +287,40 @@ async fn updates_lists_what_is_open_and_what_no_worker_has_taken_with_every_work
         assert_eq!(polled(&read), polled(&stopped), "{prefix}");
     }
 }
+
+/// A `request` that no worker serves: with no worker in its namespace it waits out its request's
+/// deadline of 2 seconds and 12 more and ends at status 3. Its standard output holds the one
+/// line of an end that the wait did not see, as it read before, and its standard error closes
+/// with the line that names the command which asks the engine alone, each written here by hand; that
+/// command then shows the update's first task, which no worker has taken, and no poll of the
+/// namespace. Rejects a `request` that ends with no step, one that writes the step into the
+/// standard output's line, and a step that names a command which shows nothing with no worker.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_request_that_no_worker_serves_ends_on_the_command_that_asks_the_engine_alone() {
+    let id = "no-worker-serves";
+    let case = Case::without_worker(Some(&request(id, 1, 2)), None).await;
+    let (mut requester, started, _) = case.request();
+    let status = requester.wait(started + Duration::from_secs(30)).await;
+    let (out, said) = (case.out("request"), case.log("request"));
+    assert_eq!(status.code(), Some(3), "{out}{said}");
+    let unseen = format!(
+        "request {id}: started, and it may still be running: its end was not seen inside its \
+         wait of 14 seconds; its result will stand at {}\n",
+        case.path("result.json").display()
+    );
+    assert_eq!(out, unseen, "the standard output");
+    let step = format!(
+        "factory-runtime: request {id}: `factory-runtime updates --prefix {id}` shows, with no \
+         worker, what the update waits on and when a worker of the namespace last polled"
+    );
+    assert_eq!(said.lines().last(), Some(&*step), "{said}");
+    let read = case.updates(&["--prefix", id], &[]).await;
+    assert_eq!(pending(&read.lines[id]), [("task", false)], "{}", read.last);
+    assert_eq!(
+        read.last.get("polled_at"),
+        Some(&Value::Null),
+        "{}",
+        read.last
+    );
+}
