@@ -252,8 +252,9 @@ has its name, whoever made it, and a lay that goes back brings it back as it was
 link. One that a job puts in the place of a file or a directory during a lay stays, also where the lay goes back.
 
 **A lay takes a moment, and the campaign's jobs go on through it.** It renames one finished copy behind the
-other, the programs last. A job that starts between two renames can read files of both releases. Where a
-pass is killed there, the next pass takes the lay back, a minute later or behind the host's next start.
+other, the programs last. A job that starts between two renames can read files of both releases. Where a pass is
+killed there, its unit takes the lay back at once. A pass that a call by hand ran, such as `setup`, and a host that
+goes down leave that to the next pass: a minute later, or behind the host's next start.
 While `after` runs, jobs start on the new files, and its failure takes them back. No way back asks `ready`. A campaign that cannot
 bear this names its safe moment in `ready`. A program that starts through `units` or `programs` always
 comes from one sealed release.
@@ -342,6 +343,21 @@ program in use, whose starts and passes then go through the new build. It must a
 as the program in use does. It then runs the next pass. If
 that pass fails, a second unit returns to the previous program and that build is not taken again.
 
+Behind its first pass that ended well, a new program brings the store's units to its own form, and its test of the
+next build too. No pass stops for that. The second line of each unit holds the SHA-256 of the lines below it. A unit
+that reads otherwise was changed by hand: `status` names it, and it stays until a `setup` lays it anew. Where an
+earlier build takes the program's place again, it finds its own units ahead of its first pass.
+
+An update leaves what follows as `setup` or `join` wrote it. Each later build has to work with it.
+
+| What | What renews it |
+|---|---|
+| `config.json`: the channel, the least serial, how long and how many releases stay | `setup`. A change of the publisher's key renews the key alone |
+| the search path in the unit, with the place where `setup` found `aws` | `setup` |
+| a campaign's scripts and the drop-in of its unit | `setup` or `join` with its file |
+| the launcher in the place of a campaign's program | `leave`, and then `join` |
+| `bin/kit-store-first`, the program that the first `setup` laid | a `setup` by a later build, where the program in use cannot read the head (below) |
+
 ### Builds of different age
 
 Hosts run different builds of the store for days, so each build meets files that a later one wrote.
@@ -372,4 +388,6 @@ whose last name is also the name of its units.
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
+`kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
+under each.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

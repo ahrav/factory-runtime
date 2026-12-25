@@ -246,9 +246,16 @@ worker of the activities read it once, at their start, as a capability of its na
 key stands ahead of the workers' start.
 Without the key the worker ends its polls at the signal, and an activity task that the engine
 handed to one of them in that moment can be lost: the worker ends at status 0 with the task
-neither run nor given back, and the engine holds the attempt as started for its timeout, 60
-seconds for a script; behind it a verification takes its next attempt where one is left, and an
-application, which has one attempt, fails the update with no applier run. With the key the
+neither run nor given back, and the engine holds the attempt as started for its timeout, for a
+script its heartbeat timeout, counted from the attempt's recorded start, since no heartbeat came:
+3 seconds for an install or a read of the verifier, which is then tried again inside its count,
+and 30 seconds for an application, which has one attempt: it ends `unknown`, and where the read
+behind it and the close's read find the change absent, the update, its answer counted, ends
+`failed` at `application` with the effect `absent` and no application's command run. Two more
+courses lose an application so beside a worker that serves on, its heartbeat timeout due 30
+seconds behind its recorded start: the worker's link cut in the moment of the hand-out, and a
+server that ends behind its record of the application's start and ahead of the worker's receipt.
+Behind a result with the effect `absent` the requester's way on is a new request. With the key the
 server ends the worker's polls, and the worker runs and reports a task that reached it through
 one of them. A task handed out in the moment in which the server ends the polls can still be
 lost, since the SDK takes the first poll for the activities that the server ended as the end of them
@@ -344,7 +351,10 @@ and says on standard error that the update had not ended at the engine inside th
 engine gave the wait no word of its end; where it has not, or the read gives no word in that time,
 it ends at status 3 and says that the result is not taken as this workflow run's, since the same
 file started in another
-namespace writes at the same path. The server bounds how many such waits of one namespace each of
+namespace writes at the same path. Each look of `request` takes the read ahead of its 12 seconds,
+so a completed reply that it reads in the look that also finds them spent counts: it then ends at
+the result's status, 0 or 1, on a true proof, and not at status 3. The server bounds how many such
+waits of one namespace each of
 its frontends holds at once, 1,200 by the default of its setting `frontend.namespaceCount`: a
 `request` whose wait it refuses past that bound ends as one whose wait saw no end or got no word of
 it, and its update goes on. An `answer` holds one such wait as well, for up to 15 seconds behind the
@@ -1659,7 +1669,9 @@ the new version fences and what a result says.
    an install or an application, and its report have no bound. An
    open update waits for the next worker of the namespace, which replays its history: its
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
-   effect in that worker's first task on it. A worker that is killed loses the outcome of the
+   effect in that worker's first task on it, ahead of each such answer: an answer that the server
+   took inside a duty whose deadline passed with no worker counts for nothing, and the duty goes
+   to the successor. A worker that is killed loses the outcome of the
    scripts it ran, which run on with no bound: the open application ends `unknown`, and no
    application starts behind it ahead of a read of the target. The worker started again runs in
    the directory and with the commands of the worker it takes the place of. Commands that do not start
@@ -1711,7 +1723,13 @@ the new version fences and what a result says.
    proof: look up each id that was sent, also one whose start the server did not confirm, and go on
    once each has ended. Then stop every worker of the namespace, keep each from being started again,
    and start the other build's once the process of each has ended (item 2); "The order of a move" in
-   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. The namespace's
+   [docs/UPGRADING.md](docs/UPGRADING.md) gives each step. Two releases of which a section of that
+   document says that an open update crosses in both directions need no such wait, each program
+   built from its release's tag: read that section, start the next release's worker beside the
+   present one, as item 4 has it, and stop the present one (item 2) once the engine lists the next
+   one's polls for workflow tasks and for activities (item 7), so that a worker polls at each
+   moment. A task handed out in the moment of that stop can still be lost ("The worker and its
+   stop"): a factory that cannot take that loss keeps the wait. The namespace's
    allocation stays open across the change, and the other build's workers serve it where that build
    holds one ("The allocation"), but for the two cases that "Two builds in one namespace" there names:
    a workflow run on a queue that they do not poll, as the duties' queue of the earlier name, and a
@@ -2345,7 +2363,8 @@ The cases of the stop:
 
 - a hangup over an open application;
 - an applier whose leader a signal ends while its child works;
-- an activity task in the worker's hands at the stop.
+- an activity task in the worker's hands at the stop;
+- a workflow task that the engine hands the worker at the stop, lost for its timeout or run.
 
 Each case runs in namespaces of its own, and the cases run side by side.
 
