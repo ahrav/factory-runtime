@@ -35,6 +35,9 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
     let Subscription { campaign, kit } = &asked.subscription;
     let own = top.checks(campaign, kit).join("own");
     let back: Option<u64> = files::optional(&top.checks(campaign, kit).join("back"))?;
+    let spared: Option<(u64, BTreeSet<String>)> =
+        files::optional(&top.checks(campaign, kit).join("spared"))?;
+    let (revision, spared) = spared.unwrap_or_default();
     let scratch = top.at("tmp").join(format!("check-{}", std::process::id()));
     let home = std::env::var_os("HOME").unwrap_or_default();
     // A release that lacks a program which the campaign starts from it would send each start back to
@@ -58,6 +61,10 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             .collect();
         if tests.is_empty() && back == Some(asked.generation) {
             // The stopped release brought this check, and the tree that ran ahead of it knows none.
+            return Ok(());
+        }
+        // When `tests` is empty, the matching revision inherits its base's pass for checks in `spared`.
+        if tests.is_empty() && revision == asked.generation && spared.contains(name) {
             return Ok(());
         }
         if tests.is_empty() {

@@ -2,7 +2,7 @@
   "profile": 0,
   "runtime": {
     "binary": "factory-runtime",
-    "release": "v0.2.0",
+    "release": "v0.2.1",
     "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
   },
   "table": {"file": "duties.tsv", "responsibility": "owed", "role": "holder role", "successor": "successor role", "change": "outcome"},

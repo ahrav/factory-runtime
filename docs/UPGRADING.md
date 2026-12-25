@@ -438,6 +438,19 @@ The database moves as well: `v0.1.0` pins PostgreSQL 17 and `v0.2.0` pins 19
 The stack of `./check.sh stack` starts anew at each start and carries nothing over. An installation
 that keeps its histories moves its cluster by PostgreSQL's own means, with the server stopped.
 
+## From v0.2.0 to v0.2.1 and back
+
+No change behind `v0.2.0` breaks a replay, so an open update crosses in both directions, and
+[REPLAY-BREAKS.md](REPLAY-BREAKS.md) has no row between the two. The engine's names, the pins of the
+server and of PostgreSQL and the files of `version` 0 are the same. The order below still holds
+whole for a factory that keeps to the rule of every move. A factory that lets updates stay open
+stops a worker of `v0.2.0` by SIGTERM, waits for its end and starts the worker of `v0.2.1`, and the
+other way round in a rollback. The adapter's profile names the release and the binary's sum, so a
+round of the adapter over an open update takes the profile of the release whose adapter it runs.
+
+The two records of `v0.2.1` that hold this stand on `main`, `release/evidence/v0.2.1/rollback.md` and
+`release/evidence/v0.2.1/rehearsal.md`, once its records are laid.
+
 ## The order of a move
 
 "v0.1.0" is the release's tag, whose program has no `--version` and whose worker writes no line at
