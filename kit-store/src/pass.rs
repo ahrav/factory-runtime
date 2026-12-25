@@ -668,7 +668,8 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let store = top.store(&join.campaign, &join.kit);
     let seen = observed(top, &key)?.ok_or("no release has arrived to revise")?;
     let mut base = deployment::pin(&store, &key).at("the release in use")?;
-    if let Some((generation, digest)) = in_use(top, join)?.filter(|(_, d)| *d != base.digest) {
+    // Two releases can share one tree, so the digest alone does not tell which of them the directory holds.
+    if let Some((generation, digest)) = in_use(top, join)?.filter(|(n, _)| *n != base.generation) {
         base = PinnedRelease {
             tree: whole(&store, &join.kit, &digest)?,
             generation,

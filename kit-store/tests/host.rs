@@ -5757,6 +5757,37 @@ fn a_program_of_the_store_whose_stop_cannot_be_written_does_not_come_into_use() 
     assert!(said.contains("in stop of this-host/kit-store: "), "{said}");
 }
 
+/// The second release has the tree of the first and one more check. Rejects a base that is chosen by its digest.
+#[test]
+fn a_revision_behind_a_stop_is_one_of_the_release_that_is_laid_also_where_both_share_a_tree() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.publish(&["sign"]);
+    let tree = whole.made(&[lead, tick, ("a", "1")]);
+    let ship = |checks: &str| {
+        whole.publish(&["ship", "camp", "v1", tree.to_str().unwrap(), checks]);
+    };
+    ship("reads");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let before = fs::read(&record).unwrap();
+    script(&whole.host.dir.join("more"), "exit 0");
+    whole.renew(&[("checks", json!({"reads": null, "more": "more"}))]);
+    ship("reads,more");
+    whole.host.pass();
+    // A kill behind the checks leaves the record of the first release.
+    fs::write(&record, before).unwrap();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    whole.host.pass();
+    assert_eq!(json_at(&record)["generation"], 1000);
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.host.top(&["revise", "whole", "camp"], 0);
+    let said = whole.host.pass();
+    assert!(said.contains("It is a revision of release 1"), "{said}");
+    assert_eq!(json_at(&record)["generation"], 2001, "{said}");
+}
+
 #[test]
 fn a_stop_lets_a_campaign_that_still_waits_have_the_release_that_stood() {
     let whole = driven();
