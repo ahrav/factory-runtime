@@ -74,6 +74,9 @@ not read is a fault as well. The run joins every answer that the owner has decid
 its line. Requests and answers go by the library calls
 behind `request` and `answer` on one client. No agent and no model is called. A run works in a
 directory of its own under the scratch directory of `./check.sh`, which the teardown removes.
+A run that ends with no line, by a fault that names an update, first prints on the error stream the
+last 20 lines of each `output.log` of that update's attempts, and of those at most the file's last
+4,096 bytes, since the worker's lines name those files and the directory is removed with the run.
 Behind each worker's end the teardown stops every process of the run that outlived it, with the
 group each leads:
 the run reaps the orphans of its processes, so each script of an ended worker, and each process
@@ -86,7 +89,8 @@ directory, with one file, `dashboard.md`, whose content is the one line `# Dashb
 the example's own target directory is laid in it. An update that ends `completed` must leave its
 request's line, `- <change> (request <id>)`, exactly once in that file, as a whole line, where
 `<change>` is the `change` of the example's request and `<id>` the update's id, as `warm` or `u-1`;
-the line in another file alone, or in another form, ends the run with no figure. The worker starts
+the line in another file alone, or in another form, ends the run with no figure, behind the lines of
+that update's `output.log` files that the paragraph above names. The worker starts
 the example's applier and verifier as `sh example/apply.sh` and `sh example/verify.sh`: the two
 names are fixed, and `sh` runs them, so a script's first line chooses no interpreter, and a program
 of another kind under one of these names is read by `sh` as a script. Of the example's

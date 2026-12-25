@@ -447,6 +447,81 @@ fn a_result_or_a_target_that_is_no_regular_file_is_a_fault_of_its_update() {
     }
 }
 
+/// Ahead of the fault of an update the run prints the end of each `output.log` of that update's
+/// attempts, laid here as the worker lays them, with the text for `u-1` written by hand. Rejects a
+/// build that prints a file's first lines, one that prints every update's files, one that prints
+/// each path whole, as the system holds it, and one that hands an escape character through; and, by
+/// `u-3`, whose last 4,096 bytes start inside its first line, one that has no bound of bytes. An
+/// update with no directory of attempts, and a fault that names no update, give no text.
+#[test]
+fn a_fault_of_an_update_shows_the_end_of_each_output_log_of_its_attempts() {
+    let dir = TempDir::new();
+    let long = |letter: &str| letter.repeat(1_999) + "\n";
+    let lines: String = (1..=25).map(|n| format!("line {n}\n")).collect();
+    for (path, text) in [
+        (
+            "u-1/runs/u-1/apply/attempt-1/output.log",
+            "the first line\napply.sh: no dashboard at dashboard/status.md\n",
+        ),
+        ("u-1/runs/u-1/verify/attempt-1/output.log", &lines),
+        ("u-1/runs/u-1/verify/attempt-2/output.log", ""),
+        (
+            "u-1/runs/u-1/verify/attempt-3/output.log",
+            "a \u{1b}[2J and a\ttab\n",
+        ),
+        ("u-2/runs/u-2/apply/attempt-1/output.log", "of u-2\n"),
+        ("u-1/runs/u-1/apply/attempt-1/other.log", "of other.log\n"),
+        (
+            "u-3/runs/u-3/apply/attempt-1/output.log",
+            &["a", "b", "c"].map(long).concat(),
+        ),
+    ] {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("make the attempt");
+        dir.write(path, text);
+    }
+    let shown = |fault: &str| drive::outputs(dir.path(), &Fault(fault.into()));
+    let expected = "\
+workload: update u-1: u-1/runs/u-1/apply/attempt-1/output.log, its last 2 of 2 lines:
+    the first line
+    apply.sh: no dashboard at dashboard/status.md
+workload: update u-1: u-1/runs/u-1/verify/attempt-1/output.log, its last 20 of 25 lines:
+    line 6
+    line 7
+    line 8
+    line 9
+    line 10
+    line 11
+    line 12
+    line 13
+    line 14
+    line 15
+    line 16
+    line 17
+    line 18
+    line 19
+    line 20
+    line 21
+    line 22
+    line 23
+    line 24
+    line 25
+workload: update u-1: u-1/runs/u-1/verify/attempt-2/output.log, its last 0 of 0 lines:
+workload: update u-1: u-1/runs/u-1/verify/attempt-3/output.log, its last 1 of 1 lines:
+    a \\u{1b}[2J and a\ttab
+";
+    assert_eq!(shown("update u-1: it did not complete"), expected);
+    let bounded = shown("update u-3: no result");
+    let (head, kept) = bounded.split_once('\n').expect("a head line");
+    assert_eq!(
+        head,
+        "workload: update u-3: u-3/runs/u-3/apply/attempt-1/output.log, its last 2 of 3 lines:"
+    );
+    assert_eq!(kept, format!("    {}    {}", long("b"), long("c")));
+    assert_eq!(shown("update u-4: it did not start: refused"), "");
+    assert_eq!(shown("the worker ended, exit status: 1"), "");
+}
+
 /// A recovery run reads the times worked by hand from the kill. Two updates stand open, each
 /// with a task a second ahead of the kill: one has its next task 0.2 seconds behind the kill and its
 /// result half a second behind, the other its next task 0.3 seconds behind and its result 1.5

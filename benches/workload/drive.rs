@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::connection::Target;
-use factory_runtime::update::{read_text, Outcome, Request};
+use factory_runtime::update::{read_text, shown, Outcome, Request};
 use factory_runtime::workflow::{self, Activities, TargetUpdate};
 use serde_json::{json, Map, Value};
 use temporalio_client::errors::WorkflowInteractionError;
@@ -891,6 +891,17 @@ impl Driver {
         warmed(update)
     }
 
+    /// Hands on what the run on this driver gave. Ahead of a fault it prints what [`outputs`] reads
+    /// for it on the error stream, since the run's directory goes with the driver; a write that
+    /// fails leaves the fault as it is.
+    fn ended(&self, ran: Result<String, Fault>) -> Result<String, Fault> {
+        if let Err(fault) = &ran {
+            let text = outputs(&self.work.0, fault);
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+        }
+        ran
+    }
+
     /// The updates `u-1` to `u-<count>`, each answered `after` behind its instruction.
     fn prepare_all(&self, count: u64, after: Duration) -> Result<Vec<Prepared>, Fault> {
         (1..=count)
@@ -936,6 +947,72 @@ pub fn warmed(update: Update) -> Result<(), Fault> {
         figures: Map::new(),
     };
     line(&run).map(drop)
+}
+
+/// How many of an `output.log`'s last lines [`outputs`] gives.
+const OUTPUT_LINES: usize = 20;
+
+/// The most bytes of an `output.log`'s end that those lines hold, their line feeds among them.
+const OUTPUT_BYTES: usize = 4096;
+
+/// The end of each `output.log` of the update that `fault` names, as the error stream gets it: a
+/// head line with the file's path in the run's directory `work`, then its last lines, each control
+/// character but the tab escaped; empty where the fault names no update. A fault of an update
+/// begins `update <id>: `. The worker keeps that update's attempts below `<id>/runs/<id>`, as
+/// `<stage>/attempt-<n>/output.log`; every regular file of the name below it counts, no link is
+/// followed, and the files stand in the order of their paths. What does not read gives one line
+/// with the reason, and what does not stand gives none.
+pub fn outputs(work: &Path, fault: &Fault) -> String {
+    use std::io::{Error, ErrorKind, Read};
+    let named = fault.0.strip_prefix("update ");
+    let Some((id, _)) = named.and_then(|named| named.split_once(": ")) else {
+        return String::new();
+    };
+    let mut parts = BTreeMap::new();
+    let mut found = vec![Path::new(id).join("runs").join(id)];
+    while let Some(path) = found.pop() {
+        let at = work.join(&path);
+        let mut read = || {
+            let entry = fs::symlink_metadata(&at)?;
+            let mut bytes = None;
+            if entry.is_dir() {
+                for entry in fs::read_dir(&at)? {
+                    found.push(path.join(entry?.file_name()));
+                }
+            } else if entry.is_file() && path.ends_with("output.log") {
+                // A process that left its command's group can write on, so the read has an end.
+                let file = fs::File::open(&at)?;
+                file.take(entry.len())
+                    .read_to_end(bytes.insert(Vec::new()))?;
+            }
+            Ok::<_, Error>(bytes)
+        };
+        let read = read();
+        let mut part = format!("workload: update {id}: {}", shown(&path.to_string_lossy()));
+        match read {
+            Ok(Some(bytes)) => {
+                let lines = || bytes.split_inclusive(|byte| *byte == b'\n');
+                let mut held = 0;
+                let fits = |line: &&[u8]| {
+                    held += line.len();
+                    held <= OUTPUT_BYTES
+                };
+                let last = lines().rev().take(OUTPUT_LINES).take_while(fits);
+                let last: Vec<&[u8]> = last.collect();
+                part += &format!(", its last {} of {} lines:\n", last.len(), lines().count());
+                for line in last.iter().rev() {
+                    let line = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line));
+                    let line: Vec<String> = line.split('\t').map(shown).collect();
+                    part += &format!("    {}\n", line.join("\t"));
+                }
+            }
+            Ok(None) => continue,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => part += &format!(" was not read: {e}\n"),
+        }
+        parts.insert(path, part);
+    }
+    parts.into_values().collect()
 }
 
 /// The name of the copy of the example's directory in the run's directory, which no update's
@@ -1477,6 +1554,17 @@ pub async fn load(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = load_on(&mut driver, arrivals, stack, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`load`] on the run's driver.
+async fn load_on(
+    driver: &mut Driver,
+    arrivals: &Arrivals,
+    stack: Option<&Stack>,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared)?;
@@ -1547,6 +1635,17 @@ pub async fn idle(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = idle_on(&mut driver, seconds, stack, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`idle`] on the run's driver.
+async fn idle_on(
+    driver: &mut Driver,
+    seconds: u64,
+    stack: &Stack,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(Duration::from_millis(LOAD_ANSWER_MS)).await?;
     let open = driver.prepare("idle", seconds, Duration::ZERO)?;
     let parameters = with_deadlines(parameters, std::slice::from_ref(&open))?;
@@ -1628,6 +1727,16 @@ pub async fn recovery(
     parameters: Value,
 ) -> Result<String, Fault> {
     let mut driver = Driver::new(namespace, example).await?;
+    let ran = recovery_on(&mut driver, arrivals, parameters).await;
+    driver.ended(ran)
+}
+
+/// [`recovery`] on the run's driver.
+async fn recovery_on(
+    driver: &mut Driver,
+    arrivals: &Arrivals,
+    parameters: Value,
+) -> Result<String, Fault> {
     driver.warm(arrivals.answer).await?;
     let prepared = driver.prepare_all(arrivals.count, arrivals.answer)?;
     let parameters = with_deadlines(parameters, &prepared)?;
