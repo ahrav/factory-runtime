@@ -174,7 +174,9 @@ same file starts nothing and says how the update stands. A request on a result's
 another update holds, or under a hold that an ended update left, starts nothing and names the
 holder or the hold's file to remove, and one whose id's instruction stands beside the result
 starts nothing. Beside the result, the files of a failed application or verification stand
-under runs/<id>/, and any instruction that a failed assignment laid under assignments/.
+under runs/<id>/, and any instruction that a failed assignment laid under assignments/. Beside a
+completed result whose answered_by is another name than the request's owner, request says on
+standard error that the duty moved on, and names record, which shows each version's cause.
 answer: status 0 and its line say that the server took the answer, and not that the answer
 counts; the line names the server and the namespace that took it. Once a worker's task has read
 the answer, factory-runtime record --request <id> --out - shows it under answers, counted or
@@ -686,6 +688,9 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
         )))
     });
     if let Some(refusal) = refusal {
+        if let Some(moved) = moved_on(&request, &standing_of(&request)) {
+            say(io::stderr(), &format!("factory-runtime: {moved}"));
+        }
         // The connection and the look behind it end at one moment, so a server that stalls holds
         // no refusal: where no word came by then, the refusal has none of the update.
         let by = tokio::time::Instant::now() + REPLY_MARGIN;
@@ -749,9 +754,10 @@ async fn request(file: &Path) -> Result<ExitCode, String> {
     );
     let end = handle.get_result(WorkflowGetResultOptions::default());
     let end = tokio::time::timeout_at(limit, end).await.ok();
+    let end = end.map(|end| end.map(|_| ()));
     let history = handle.fetch_history(Default::default());
     let replied = replied(REPLY_MARGIN, history.into_events());
-    report(&request, end.map(|end| end.map(|_| ())), wait, replied).await
+    report(&request, end, wait, replied, io::stderr()).await
 }
 
 /// A working value: how long `request` waits for the update's end behind the request's deadline,
@@ -861,7 +867,8 @@ const NO_OUTCOME: u8 = 3;
 /// `None` where the wait reached its limit, and an error that is no end of the update is a
 /// failure to observe it. Behind the update's reply, the result of the request's own id gives the
 /// line and the status, 0 where it reads `completed` and 1 where it reads `failed`, behind which
-/// it names on its standard error where the failed stage's files stand; with no such result it
+/// it names on `err`, its standard error, where the failed stage's files stand, and behind a
+/// completed one the line of [`moved_on`]; with no such result it
 /// says what stands there as its error, which ends it at `NO_OUTCOME`. Behind an end with no reply
 /// it takes no result, and says how the update ended, by [`unreplied`]. Where the wait saw no end
 /// by its limit, or the server gave no answer to the wait, a result of the id can be that of
@@ -873,6 +880,7 @@ async fn report(
     end: Option<Result<(), WorkflowGetResultError>>,
     wait: Duration,
     replied: impl Future<Output = bool>,
+    mut err: impl Write,
 ) -> Result<ExitCode, String> {
     let (id, path, seconds) = (request.id(), request.result().display(), wait.as_secs());
     let record =
@@ -922,6 +930,7 @@ async fn report(
                 false => standing.ended(request),
             };
             let line = format!("request {id}: {line}");
+            let moved = taken.then(|| moved_on(request, &standing)).flatten();
             let (code, failed) = match standing {
                 Standing::Own(result) if taken => match result.outcome {
                     Outcome::Completed => (ExitCode::SUCCESS, None),
@@ -934,11 +943,14 @@ async fn report(
                 }
             };
             say(io::stdout(), &line);
+            if let Some(moved) = moved {
+                say(&mut err, &format!("factory-runtime: {moved}"));
+            }
             // Each line behind a failed result opens as that result's does.
             let word = failed.map_or("", |_| "ended: ");
             if let Some((stage, effect)) = failed {
                 say(
-                    io::stderr(),
+                    &mut err,
                     &format!(
                         "factory-runtime: request {id}: {word}{}",
                         reasons(request, stage, effect)
@@ -954,11 +966,28 @@ async fn report(
                 };
                 let why = "its reply has completed there, so the status is its result's";
                 let line = format!("request {id}: {word}the engine {unseen}; {why}, and {record}");
-                say(io::stderr(), &format!("factory-runtime: {line}"));
+                say(&mut err, &format!("factory-runtime: {line}"));
             }
             Ok(code)
         }
     }
+}
+
+/// The line of a `request` beside its own completed result, `standing`, whose `answered_by` is
+/// another name than the request's `owner`: the duty moved on, by its deadline or a transfer. A
+/// request that names no owner has no such line, since a worker resolves its owner.
+fn moved_on(request: &Request, standing: &Standing) -> Option<String> {
+    let (id, owner) = (request.id(), &request.pair()?.owner);
+    let by = match standing {
+        Standing::Own(result) if result.outcome == Outcome::Completed => &result.answered_by,
+        _ => &None,
+    };
+    let by = by.as_ref().filter(|by| *by != owner)?;
+    Some(format!(
+        "request {id}: {}'s answer counted, and the request's owner is {owner}, so the duty moved \
+         on; `factory-runtime record --request {id} --out -` shows each version with its cause",
+        shown(by)
+    ))
 }
 
 /// Whether the history that `read` gives inside `bound` holds the update's reply as completed. A
@@ -3416,7 +3445,13 @@ mod tests {
         end: Option<Result<(), WorkflowGetResultError>>,
         wait: Duration,
     ) -> Result<ExitCode, String> {
-        futures::executor::block_on(super::report(request, end, wait, async { false }))
+        futures::executor::block_on(super::report(
+            request,
+            end,
+            wait,
+            async { false },
+            io::stderr(),
+        ))
     }
 
     /// A start that the server answered with `ResourceExhausted` says that it answered, in the
@@ -3514,7 +3549,7 @@ mod tests {
         };
         let asked = |end, replied: Option<bool>| {
             let replied = async move { replied.expect("the history is not read here") };
-            futures::executor::block_on(super::report(&request, end, wait, replied))
+            futures::executor::block_on(super::report(&request, end, wait, replied, io::stderr()))
         };
         let nothing = report(&request, ended(), wait).expect_err("no result");
         let unobserved = asked(silent(), None);
@@ -3715,6 +3750,66 @@ mod tests {
             [free, own],
             [nothing.clone(), nothing].map(|n| n + unreplied)
         );
+    }
+
+    /// `request` says at its end that the duty moved on: beside its own completed result whose
+    /// `answered_by` is the successor, one line on its standard error, written here by hand, at
+    /// the end that its wait saw and at the one that the engine's history alone gave, where it
+    /// stands ahead of the line on that end, and the status stays 0. It writes none where the
+    /// owner answered, none beside a failed result in the successor's name, none for a request
+    /// that names no owner, and none beside a result that it does not take as its run's. Rejects
+    /// a line written for every completed result, one written where the two names are equal, and
+    /// one written at one of the two ends alone.
+    #[test]
+    fn request_says_at_its_end_that_the_duty_moved_on() {
+        let dir =
+            std::env::temp_dir().join(format!("factory-runtime-moved-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let pair = r#" "owner": "ada", "successor": "lin","#;
+        let said = |pair: &str, result: &str, end: Option<()>, replied: bool| {
+            let text = format!(
+                r#"{{"version": 0, "id": "update-7", "scope": "reports", "responsibility": "board",
+                "target": "board", "change": "Add a row",{pair} "duty_deadline_seconds": 5,
+                "deadline_seconds": 30, "result": "result.json"}}"#
+            );
+            fs::write(dir.join("request.json"), text).unwrap();
+            let result = format!(
+                r#"{{"version": 0, "id": "update-7", {result}, "live_adoption": "pending"}}"#
+            );
+            fs::write(dir.join("result.json"), result).unwrap();
+            let request = Request::read(&dir.join("request.json")).unwrap();
+            let (mut err, wait) = (Vec::new(), Duration::from_secs(42));
+            let ends = super::report(&request, end.map(Ok), wait, async { replied }, &mut err);
+            let code = futures::executor::block_on(ends).expect("a status");
+            (code, String::from_utf8(err).unwrap())
+        };
+        let completed = |by: &str| {
+            format!(r#""outcome": "completed", "answered_by": "{by}", "evidence": "/evidence.md""#)
+        };
+        let failed = r#""outcome": "failed", "failed_stage": "application", "answered_by": "lin",
+            "effect": "unread""#;
+        let moved = "factory-runtime: request update-7: lin's answer counted, and the request's \
+                     owner is ada, so the duty moved on; `factory-runtime record --request \
+                     update-7 --out -` shows each version with its cause\n";
+        let seen = said(pair, &completed("lin"), Some(()), false);
+        let (status, unseen) = said(pair, &completed("lin"), None, true);
+        let untaken = said(pair, &completed("lin"), None, false);
+        let owner = said(pair, &completed("ada"), Some(()), false);
+        let unnamed = said("", &completed("lin"), Some(()), false);
+        let (failure, failed) = said(pair, failed, Some(()), false);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seen, (ExitCode::SUCCESS, moved.to_owned()));
+        let engine = unseen.strip_prefix(moved).expect(&unseen);
+        assert!(
+            engine.contains("the engine had not closed the update"),
+            "{engine}"
+        );
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(untaken, (ExitCode::from(NO_OUTCOME), String::new()));
+        assert_eq!(owner, (ExitCode::SUCCESS, String::new()));
+        assert_eq!(unnamed, (ExitCode::SUCCESS, String::new()));
+        assert_eq!(failure, ExitCode::FAILURE);
+        assert!(!failed.contains("the duty moved on"), "{failed}");
     }
 
     thread_local!(static RIVAL: Cell<Option<u32>> = const { Cell::new(None) });
