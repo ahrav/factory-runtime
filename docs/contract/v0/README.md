@@ -103,7 +103,8 @@ names the last section below. What the commands print goes to its standard error
 
 Ended by a HUP, an INT, a QUIT, a PIPE or a TERM, it ends at 128 and that signal's number. At each
 of these ends it kills the commands that still run and removes what it made, the targets among it;
-where a file system is mounted there it removes nothing and names the directory.
+where a file system is mounted there it removes nothing and names the directory. It signals no
+process that took the number of an ended command: `/proc` gives the start that tells the two apart.
 
 A case reads `not judged` where the verifier stated no item that the case rests on, which its line
 names: part 4 lets a read state no finding and no revision. The pair is then not shown to keep the

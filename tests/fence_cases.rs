@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{example, stat_of, tree, TempDir};
+use common::{example, start_of, stat_of, tree, TempDir};
 use factory_runtime::update::{
     applier_instruction, install_instruction, verifier_instruction, Request,
 };
@@ -17,6 +17,7 @@ use rustix::process::{kill_process, Pid, Signal};
 use serde_json::{json, Value};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{PoisonError, RwLock};
@@ -576,4 +577,51 @@ fn a_term_ends_the_cases_at_143_with_no_command_and_no_directory_left() {
         .filter(|name| name.starts_with("fence-cases."))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// The shell reads a command's end as soon as it ends, and the kernel can then give the command's
+/// number to another process. The script's `signal`, and `finish`, which signals at a command's
+/// end, are run as they stand there over a process of this test's, alone and as the leader of a
+/// group: named by its number with another start than its own, or with none, it runs on, and with
+/// its own start it is killed. Rejects a script that signals whatever process has the number.
+#[test]
+fn a_number_that_another_process_took_gets_no_signal() {
+    let script = tree().join("docs/contract/v0/fence/cases.sh");
+    let script = fs::read_to_string(script).expect("read the script");
+    let function = |name: &str| {
+        let begins = format!("\n{name}() {{\n");
+        let (_, body) = script.split_once(&begins).expect("the function");
+        let (body, _) = body.split_once("\n}\n").expect("its end");
+        format!("{begins}{body}\n}}\n")
+    };
+    let functions = ["born", "signal", "finish"].map(function).concat();
+    let ends = |command: &str| {
+        let words = format!(
+            "set -uf\nroot='' running=' {command} '\n{functions}\
+             signal KILL '{command}'\nfinish '{command}:1'\n"
+        );
+        let ran = Command::new("sh").args(["-c", &words]).output();
+        let ran = ran.expect("run the functions");
+        assert!(ran.stderr.is_empty(), "{ran:?}");
+    };
+    for leads in [false, true] {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("30");
+        if leads {
+            sleep.process_group(0);
+        }
+        let mut sleep = sleep.spawn().expect("start a process");
+        let pid = Pid::from_child(&sleep);
+        let (number, start) = (pid.as_raw_nonzero(), start_of(pid).expect("its start"));
+        for another in [format!("{number}.{start}0"), format!("{number}.")] {
+            ends(&another);
+            // A signal sent has ended the process well inside this time.
+            std::thread::sleep(Duration::from_millis(100));
+            let ended = sleep.try_wait().expect("look at the process");
+            assert_eq!(ended, None, "signaled as the command {another:?}");
+        }
+        ends(&format!("{number}.{start}"));
+        let ended = sleep.wait().expect("wait for the process");
+        assert_eq!(ended.signal(), Some(Signal::KILL.as_raw()), "{ended:?}");
+    }
 }

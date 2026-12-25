@@ -23,6 +23,14 @@ applier that releases its lock behind the store is stated with its placement,
 moments a fixed step apart, which this script does not use. The documents say
 that a pass of the two cases is no proof.
 
+The script signals no process that has a command's number and, by `/proc`,
+another start. The shell reads a command's end as soon as it ends, and case 6 holds
+an ended application's number across an install and a read, so the kernel can
+give the number to another process in between. The look leaves two gaps open:
+the moment between it and the signal, and a group that such a process made and
+left. A process of the script's own that keeps each group's number would close
+both, at the cost of one more process for each command.
+
 **Reason:** the contract asks the fence of every target, and the repository's
 tests held it at the shipped one alone. Each case's expectation is a sentence
 of the contract. The cases still ask more of a pair than the contract does,

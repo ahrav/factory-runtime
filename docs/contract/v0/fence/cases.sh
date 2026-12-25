@@ -43,11 +43,26 @@ esac
 root='' running=' ' begun='' count=0
 passed=0 failed=0 unjudged=0 bad='' lacks=''
 
-# signal <name> <pid> signals the group that a command leads, or the command alone where it has
-# yet to make its group, and then the group once more, which can have come between the two.
+# born <pid> leaves in $born when the process of that number started, as /proc gives it: the
+# twentieth field behind the name, which stands in brackets. It is empty where none has the number.
+born() {
+    born=''
+    { read -r born <"/proc/$1/stat"; } 2>/dev/null || return
+    # shellcheck disable=SC2086 # the fields split at their blanks
+    set -- ${born##*') '}
+    born=${20-unread}
+}
+
+# signal <name> <command> signals the group that a command leads, or the command alone where it has
+# yet to make its group, and then the group once more, which can have come between the two. The
+# command is its number and, behind a point, its start: the shell reads a command's end as soon as
+# it ends, the kernel can then give the number to another process, and that one gets no signal
+# unless the number passes on between the look and the signal.
 signal() {
-    kill -s "$1" -- "-$2" 2>/dev/null ||
-        { kill -s "$1" "$2" && kill -s "$1" -- "-$2"; } 2>/dev/null
+    born "${2%.*}"
+    [ -z "$born" ] || [ "$born" = "${2#*.}" ] || return
+    kill -s "$1" -- "-${2%.*}" 2>/dev/null ||
+        { kill -s "$1" "${2%.*}" && kill -s "$1" -- "-${2%.*}"; } 2>/dev/null
 }
 
 # clear removes what the cases made, but where the list of mounts names a directory of theirs or
@@ -62,10 +77,13 @@ clear() {
 # between a command's start and its entry in the list.
 cleanup() {
     trap '' HUP INT QUIT PIPE TERM
-    [ "${!:-}" = "$begun" ] || running="$running$! "
+    [ "${!:-}" = "$begun" ] || {
+        born "$!"
+        running="$running$!.$born "
+    }
     for each in $running; do
         signal KILL "$each"
-        wait "$each" 2>/dev/null
+        wait "${each%.*}" 2>/dev/null
     done
     [ -z "$root" ] || clear || { sleep 1 && clear; } ||
         echo "cases.sh: $root is left, since a file system is mounted there or a removal failed" >&2
@@ -89,22 +107,23 @@ mkdir -- "$root/here" "$root/elsewhere" "$root/tmp" || exit 2
 export TMPDIR="$root/tmp"
 
 # start <directory> <word>... starts a command there in a group of its own, as the worker does,
-# under the 60 seconds that part 4 gives a command, and names it in $last. The group's leader is
-# the program that holds that limit, where the worker's is the command.
+# under the 60 seconds that part 4 gives a command, and names it in $last, by its number and its
+# start. The group's leader is the program that holds that limit, where the worker's is the command.
 start() {
     where=$root/$1
     shift
     (cd -- "$where" && exec setsid timeout -s KILL 60 "$@") </dev/null >&2 &
-    begun=$! running="$running$! "
-    last=$begun:$count
+    born "$!"
+    begun=$! running="$running$!.$born "
+    last=$begun.$born:$count
 }
 
 # finish <last> waits for that command, kills what is left of its group, as the worker does, and
 # leaves its status in $status and its evidence path in $ev.
 finish() {
-    wait "${1%:*}" 2>/dev/null
+    wait "${1%.*}" 2>/dev/null
     status=$?
-    kill -s KILL -- "-${1%:*}" 2>/dev/null
+    signal KILL "${1%:*}"
     running="${running%%" ${1%:*} "*} ${running#*" ${1%:*} "}"
     ev=$root/${1#*:}/evidence.md
 }
@@ -347,7 +366,7 @@ while [ "$moment" -lt "$trials" ]; do
     fresh
     begin here apply five "$change" 1
     pause $((moment * apart))
-    signal KILL "$begun"
+    signal KILL "${last%:*}"
     finish "$last"
     act here apply five "$change" 1
     ended "$at the second application" 0
@@ -374,11 +393,11 @@ while [ "$moment" -lt "$trials" ]; do
     signal STOP "${former%:*}"
     begin elsewhere install six '' 2
     install=$last waited=0
-    while kill -0 "${install%:*}" 2>/dev/null && [ "$waited" -lt 20 ]; do
+    while kill -0 "${install%.*}" 2>/dev/null && [ "$waited" -lt 20 ]; do
         sleep 0.05
         waited=$((waited + 1))
     done
-    if kill -0 "${install%:*}" 2>/dev/null; then
+    if kill -0 "${install%.*}" 2>/dev/null; then
         signal CONT "${former%:*}"
     else
         returned=$((returned + 1))
