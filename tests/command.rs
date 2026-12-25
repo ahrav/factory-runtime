@@ -26,6 +26,11 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     command(args).output().expect("run the binary")
 }
 
+/// The line of a command that connects where `TEMPORAL_ADDRESS` is unset, written here by hand.
+const UNSET_ADDRESS: &str =
+    "factory-runtime: TEMPORAL_ADDRESS is unset, empty or not Unicode; set \
+                             it to the address of the Temporal server, as host:port\n";
+
 /// The usage as a call for help prints it, each line written here by hand.
 const USAGE: &str = "usage:
   factory-runtime worker --apply <command> --verify <command> [--holders <file>]
@@ -43,8 +48,9 @@ const USAGE: &str = "usage:
   factory-runtime --help
   factory-runtime --version
 The server is the one TEMPORAL_ADDRESS names, in the namespace TEMPORAL_NAMESPACE names; the
-server holds the namespace already, since no command creates one. The two options of worker
-and of answer go in either order, ahead of the optional one.
+server holds the namespace already, since no command creates one. The two options of worker,
+of answer and of record go in either order, as --request and --to of transfer do, ahead of
+the optional one and of --expect.
 worker: each command is split into words at blank space and started with no shell, so no word
 of it holds a blank: name a script by a path free of blanks. The update counts up to 3 runs of
 the applier and up to 3 of the verifier under an authority version, each run one attempt with a
@@ -57,7 +63,8 @@ worker sends SIGKILL to the process group of a run that reaches its 60 seconds, 
 makings of its attempt and an application's take of its hold took, and of a run whose command ends,
 and waits with no deadline for its own process alone, SIGCHLD ignored or not. Behind a run that failed, the next of its kind starts 1 second
 later, and 2 seconds behind the second such failure; a read that states no finding counts as failed,
-so an update over a target that shows a change up to about 3 seconds late completes on a later read.
+so an update over a target that shows a change up to about 3 seconds late completes on a later read
+where the request's deadline leaves time for it.
 Behind an application that failed or whose end the update did
 not see, the verifier reads the target once any install that is due has run and ahead of any further
 application, which runs only behind a read that found the change absent, and not at all behind an
@@ -907,7 +914,7 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         "verify.sh",
     ];
     let updates = "updates takes [--prefix <text>]";
-    let cases: [(Vec<&OsStr>, &str); 21] = [
+    let cases: [(Vec<&OsStr>, &str); 26] = [
         (vec![], "no command was given"),
         (
             vec![OsStr::new("deliver")],
@@ -956,6 +963,27 @@ fn a_misuse_is_named_on_the_last_line_behind_the_usage() {
         (
             ["record", "--out", "r.json"].map(OsStr::new).to_vec(),
             "record takes --request <id> --out <file>",
+        ),
+        // An option given twice, and one left out, in the orders that the commands now take.
+        (
+            words("record --out r.json --out s.json"),
+            "record takes --request <id> --out <file>",
+        ),
+        (
+            words("record --request an-id --request an-id"),
+            "record takes --request <id> --out <file>",
+        ),
+        (
+            words("transfer --to kai --to lin --expect 1"),
+            "transfer takes --request <id> --to <name> --expect <n>",
+        ),
+        (
+            words("transfer --to kai --request an-id"),
+            "transfer takes --request <id> --to <name> --expect <n>",
+        ),
+        (
+            words("transfer --to kai --expect 1 --request an-id"),
+            "transfer takes --request <id> --to <name> --expect <n>",
         ),
         (
             ["next", "--at", "2026-01-01T00:00:00.000Z"]
@@ -1082,20 +1110,43 @@ fn the_version_is_told_ahead_of_the_runtimes_start() {
     assert!(misuse.stderr.starts_with(b"usage:"), "{misuse:?}");
 }
 
-/// The two options of `worker` and of `answer` are taken in either order, and `updates` with its
+/// The two options of `worker`, of `answer` and of `record` are taken in either order, as
+/// `--request` and `--to` of `transfer` are ahead of `--expect`, and `updates` with its
 /// option, of every kind of character that an id holds, or without: each command goes on
 /// to the connection, which the unset address ends at status 1. Rejects a command that takes
 /// the options in the usage's order alone, which ends at status 2, and a prefix's rule narrower
 /// than an id's.
 #[test]
 fn the_options_of_a_command_are_taken_in_either_order() {
-    let cases: [&[&str]; 8] = [
+    let cases: [&[&str]; 12] = [
         &["updates"],
         &["updates", "--prefix", "_North-1"],
         &["worker", "--apply", "true", "--verify", "true"],
         &["worker", "--verify", "true", "--apply", "true"],
         &["answer", "--request", "an-id", "--as", "ada"],
         &["answer", "--as", "ada", "--request", "an-id"],
+        // A file's name with a dot and a holder's with a blank are no ids: an order that hands
+        // either to `--request` is refused ahead of the connection.
+        &["record", "--request", "an-id", "--out", "r.json"],
+        &["record", "--out", "r.json", "--request", "an-id"],
+        &[
+            "transfer",
+            "--request",
+            "an-id",
+            "--to",
+            "kai b",
+            "--expect",
+            "1",
+        ],
+        &[
+            "transfer",
+            "--to",
+            "kai b",
+            "--request",
+            "an-id",
+            "--expect",
+            "1",
+        ],
         &[
             "answer",
             "--request",
@@ -1119,10 +1170,39 @@ fn the_options_of_a_command_are_taken_in_either_order() {
         let output = run(args);
         assert_eq!(output.status.code(), Some(1), "{args:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(
-            stderr, "factory-runtime: TEMPORAL_ADDRESS is unset, empty or not Unicode\n",
-            "{args:?}"
-        );
+        assert_eq!(stderr, UNSET_ADDRESS, "{args:?}");
+    }
+    // Each option of `record` and of `transfer` binds its own value in either order: the id that
+    // is none is named as `--request`'s. Rejects an order that swaps the two values.
+    let cases: [&[&str]; 4] = [
+        &["record", "--request", "an id", "--out", "an-id"],
+        &["record", "--out", "an-id", "--request", "an id"],
+        &[
+            "transfer",
+            "--request",
+            "an id",
+            "--to",
+            "kai",
+            "--expect",
+            "1",
+        ],
+        &[
+            "transfer",
+            "--to",
+            "kai",
+            "--request",
+            "an id",
+            "--expect",
+            "1",
+        ],
+    ];
+    for args in cases {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let told =
+            "factory-runtime: --request: field `id`: expected ASCII letters, digits, - and _ \
+                    alone, found \"an id\"\n";
+        assert_eq!(String::from_utf8_lossy(&output.stderr), told, "{args:?}");
     }
     // Each option of `worker` binds its own value in either order, with `--holders` behind them
     // or without: the empty command is named by its option ahead of the connection and the
@@ -1590,6 +1670,142 @@ fn a_record_with_no_connection_ends_at_3_and_writes_nothing() {
     }
     let left = fs::read_dir(dir.path()).expect("read the directory");
     assert_eq!(left.count(), 0, "an entry stands beside --out");
+}
+
+/// `record` at an `--out` in a directory that does not stand, with no name of the runtime's trees
+/// in its path, ends at status 1 ahead of any connection, at an address where nothing listens,
+/// with the line that says so and its step, written here by hand, and makes no directory. Under
+/// `Runs`, a tree's name in another case, the request's trees decide, so the command goes on to
+/// its connection. Rejects a look behind the connection, which ends at status 3 with the server
+/// named; a line that sends the caller to another file, which the caller named already; and a
+/// look that takes a path under a tree's name, whose line is the tree's.
+#[test]
+fn a_record_into_a_directory_that_does_not_stand_is_refused_ahead_of_any_connection() {
+    let dir = TempDir::new();
+    let address = nothing_listens().to_string();
+    let read = |out: &str| {
+        let output = run_at(&address, &["record", "--request", "an-id", "--out", out]);
+        assert!(output.stdout.is_empty(), "{out}");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.code(), stderr)
+    };
+    let out = format!("{}/gone/record.json", dir.path().display());
+    let line = format!(
+        "factory-runtime: request an-id: invalid: {out}: the directory of --out does not stand, \
+         and no record was written; make that directory, or name an --out in a directory that \
+         stands\n"
+    );
+    // Under a temporary directory whose own path holds a tree's name, every path is the
+    // request's trees' to decide, and the refusal ahead of the connection is passed over.
+    let trees = ["assignments", "runs", "holds"];
+    let tree = |name: &OsStr| trees.iter().any(|tree| name.eq_ignore_ascii_case(tree));
+    let base = dir
+        .path()
+        .canonicalize()
+        .expect("the temporary directory resolves");
+    if base.iter().any(tree) {
+        eprintln!("{}: under a tree's name: passed over", base.display());
+    } else {
+        assert_eq!(read(&out), (Some(1), line));
+    }
+    let connection = format!(
+        "factory-runtime: no connection to the Temporal server at {address}: Connection refused \
+         (os error 111); the commands need a server that listens at the address \
+         TEMPORAL_ADDRESS names\n"
+    );
+    let tree = format!("{}/Runs/an-id/record.json", dir.path().display());
+    assert_eq!(read(&tree), (Some(3), connection));
+    let left = fs::read_dir(dir.path()).expect("read the directory");
+    assert_eq!(left.count(), 0, "a directory came to stand");
+}
+
+/// Eight commands that connect tell an unset `TEMPORAL_ADDRESS`, and then an unset
+/// `TEMPORAL_NAMESPACE`, with what the variable holds, in one text written here by hand: at
+/// status 1, and `request`, on a copy of the shipped request in a directory of the case's own,
+/// at 3. Rejects a line that names the variable alone, the address's words under the
+/// namespace's name, and a command of the eight with a text of its own.
+#[test]
+fn an_unset_address_or_namespace_is_told_with_what_the_variable_holds() {
+    let namespace =
+        "factory-runtime: TEMPORAL_NAMESPACE is unset, empty or not Unicode; set it to \
+                     the name of a namespace that the server holds\n";
+    let dir = TempDir::new();
+    let request = dir.path().join("request.json");
+    fs::copy(example("request.json"), &request).expect("copy the shipped request");
+    let request = request.to_str().expect("a UTF-8 path");
+    let set = dir.path().join("set");
+    let set = set.to_str().expect("a UTF-8 path");
+    let cases: [(&[&str], i32); 8] = [
+        (&["worker", "--apply", "true", "--verify", "true"], 1),
+        (&["request", request], 3),
+        (&["answer", "--request", "an-id", "--as", "ada"], 1),
+        (
+            &[
+                "transfer",
+                "--request",
+                "an-id",
+                "--to",
+                "kai",
+                "--expect",
+                "1",
+            ],
+            1,
+        ),
+        (&["record", "--request", "an-id", "--out", "-"], 1),
+        (&["export", "--request", "an-id", "--to", set], 1),
+        (&["allocation", "--out", "-"], 1),
+        (&["updates"], 1),
+    ];
+    for (args, status) in cases {
+        let told = |output: Output| {
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status.code(), stderr)
+        };
+        let unset = told(run(args));
+        assert_eq!(unset, (Some(status), UNSET_ADDRESS.to_owned()), "{args:?}");
+        let mut addressed = command(args);
+        addressed.env("TEMPORAL_ADDRESS", "127.0.0.1:7233");
+        let unset = told(addressed.output().expect("run the binary"));
+        assert_eq!(unset, (Some(status), namespace.to_owned()), "{args:?}");
+    }
+}
+
+/// A request file that misspells `successor` is refused by the missing field's name, the
+/// reader's order (part 2 of the contract), and one clause behind it names the field that a
+/// request does not have, each line written here by hand: of several such fields the first in the
+/// file's order, with the count of the others; and with none, the refusal as it was. Rejects a
+/// refusal that names the missing field alone, one that names the unknown field first, and a
+/// clause that takes the first such name by the names' order, `alpha` here, for the file's.
+#[test]
+fn a_missing_field_is_told_with_the_field_that_a_request_does_not_have() {
+    let dir = TempDir::new();
+    let file = dir.path().join("request.json");
+    let path = file.to_str().expect("a UTF-8 path");
+    let cases = [
+        (
+            r#""sucessor": "lin", "#,
+            "; the file holds `sucessor`, a field that a request does not have",
+        ),
+        (
+            r#""zeta": 1, "sucessor": "lin", "alpha": null, "#,
+            "; the file holds `zeta`, a field that a request does not have, and 2 more such",
+        ),
+        ("", ""),
+    ];
+    for (fields, clause) in cases {
+        let text = format!(
+            r#"{{"version": 0, "id": "an-id", "scope": "reports", "responsibility": "board",
+            "target": "board", "change": "Add a row", "owner": "ada", {fields}
+            "duty_deadline_seconds": 5, "deadline_seconds": 30, "result": "result.json"}}"#
+        );
+        fs::write(&file, text).expect("lay the request");
+        let output = run(&["request", path]);
+        let told = format!(
+            "factory-runtime: {path}: field `successor`: missing beside the owner{clause}\n"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!((output.status.code(), &*stderr), (Some(3), &*told));
+    }
 }
 
 /// A limits' file that the reader refuses, for a bound of 0, ends `allocate` at 1 with the file and
