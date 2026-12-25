@@ -3,10 +3,13 @@
 //! call, each word that the case sends with one and what each answers stand here by hand, from the
 //! pinned interface's definition, the messages of `workflowservice/v1` at the server's version, and
 //! nothing of them is read from the README: the README is held to them, by the test that reads its
-//! item 7, so a call that the README names is one that the case makes on the stack.
+//! item 7, so a call that the README names is one that the case makes on the stack. Item 10 of
+//! that section, on a duty that passed to its successor, is held the same way to the case that
+//! reads two such duties by its words.
 
 use super::allocation::limits;
 use super::*;
+use factory_runtime::update::parse_rfc3339;
 use serde_json::{json, Value};
 
 /// How far the port of the stack's HTTP interface stands above the port of its server, and the
@@ -298,4 +301,191 @@ async fn each_call_that_the_readme_names_reads_or_ends_an_update_at_the_engine()
     ask(REGISTER, "", &["--header", json, "--data", &body]);
     let described = engine(NAMESPACE, &further, "", &[], until);
     assert_eq!(described["namespaceInfo"]["name"], further.as_str());
+}
+
+/// What the README's "Operating a worker", item 10, reads a passed duty by, written here by hand:
+/// the line of `request`, with `<id>`, `<name>` and `<owner>` where the id and the two names
+/// stand; the first line of the former holder's notice and the reason of its refused answer; and
+/// the members of the record, of the request and of the event by which the server took an answer,
+/// each list in the order in which the case below reads it.
+const MOVED: &str =
+    "request <id>: <name>'s answer counted, and the request's owner is <owner>, so \
+                     the duty moved on; `factory-runtime record --request <id> --out -` shows each \
+                     version with its cause";
+const NOTICE: &str = "# Assignment moved on";
+const REASON: &str = "the duty is <successor>'s";
+const VERSIONS: [&str; 4] = ["versions", "cause", "deadline", "at"];
+const ANSWERS: [&str; 4] = ["answers", "verdict", "refused", "reason"];
+const DUE: [&str; 2] = ["accepted_at", "duty_deadline_seconds"];
+const TOOK: [&str; 7] = [
+    "eventType",
+    "EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED",
+    "workflowExecutionSignaledEventAttributes",
+    "signalName",
+    "answer",
+    "input",
+    "eventTime",
+];
+
+/// Item 10 of the README names, between backquotes, the line of `request`, the call of the
+/// update's history and each word by which the case below reads a passed duty. Rejects a README
+/// whose line, call, event or member is another than the one that the case reads on the stack.
+#[test]
+fn item_10_of_the_readme_names_the_line_the_call_and_the_words_that_the_case_reads() {
+    let readme = fs::read_to_string(tree().join("README.md")).expect("read the README");
+    let (_, item) = readme
+        .split_once("\n10. **Why a duty passed to its successor.**")
+        .expect("the README's item 10");
+    let (item, _) = item.split_once("\n## ").expect("the section behind it");
+    let item = item.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = format!("`factory-runtime: {MOVED}`");
+    let words = [
+        line.as_str(),
+        NOTICE,
+        REASON,
+        HISTORY,
+        "answered_by",
+        "owner",
+    ];
+    let lists = VERSIONS.iter().chain(&ANSWERS).chain(&DUE).chain(&TOOK);
+    for word in words.iter().chain(lists) {
+        assert!(
+            item.contains(&format!("`{word}`")),
+            "item 10 names no {word}"
+        );
+    }
+}
+
+/// A moment in milliseconds since 1970, of the record's form or of the engine's, whose fraction
+/// of a second holds any count of digits, cut here to three.
+fn millis(moment: &Value) -> u128 {
+    let text = moment.as_str().expect("a moment").trim_end_matches('Z');
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let at = parse_rfc3339(&format!("{whole}.{fraction:0<3.3}Z")).expect("a moment's form");
+    let since = at.duration_since(SystemTime::UNIX_EPOCH);
+    since.expect("a moment behind 1970").as_millis()
+}
+
+/// What item 10 reads of the passed duty `id`, whose request is `file` and whose `request` wrote
+/// its standard error to the log `log`, in milliseconds: the due moment, the `at` of the version
+/// that the deadline took, the `at` of the former holder's answer in the record, and the
+/// `eventTime` of the event by which the server took that answer. On the way it holds what the
+/// item says of each passed duty: the one line of `request`, the result's `answered_by`, one
+/// version by the deadline, and the former holder's one answer, refused with its reason.
+async fn passed(case: &Case, id: &str, file: &str, log: &str, until: Instant) -> [u128; 4] {
+    let json = |text: String| serde_json::from_str::<Value>(&text).expect("JSON");
+    let read = |file: &str| json(fs::read_to_string(case.path(file)).expect("read the file"));
+    let request = read(file);
+    let name = |field: &str| request[field].as_str().expect("a name").to_owned();
+    let (owner, successor) = (name("owner"), name("successor"));
+    let line = MOVED.replace("<id>", id).replace("<name>", &successor);
+    let line = format!("factory-runtime: {}\n", line.replace("<owner>", &owner));
+    let said = case.log(log);
+    assert!(said.ends_with(&line), "{said}");
+    assert_eq!(said.matches("so the duty moved on; ").count(), 1, "{said}");
+    assert_eq!(read(&name("result"))["answered_by"], successor.as_str());
+
+    let reads = format!("record-{id}");
+    let record = ["record", "--request", id, "--out", "-"];
+    assert!(case.start(&reads, &record).wait(until).await.success());
+    let record = json(case.out(&reads));
+    let [versions, cause, deadline, at] = VERSIONS;
+    let taken = record[versions].as_array().expect("the versions").iter();
+    let taken: Vec<&Value> = taken.filter(|version| version[cause] == deadline).collect();
+    let [second] = taken[..] else {
+        panic!("one version by the deadline: {record}");
+    };
+    let [answers, verdict, refused, reason] = ANSWERS;
+    let answers = record[answers].as_array().expect("the answers").iter();
+    let named: Vec<&Value> = answers
+        .filter(|answer| answer["name"] == owner.as_str())
+        .collect();
+    let [refusal] = named[..] else {
+        panic!("one answer of the former holder: {record}");
+    };
+    assert_eq!(refusal[verdict], refused, "{record}");
+    assert_eq!(refusal[reason], REASON.replace("<successor>", &successor));
+
+    let [accepted, seconds] = DUE;
+    let due = millis(&record[accepted]) + 1000 * u128::from(request[seconds].as_u64().unwrap());
+    let history = engine(HISTORY, &case.namespace, id, &[], until);
+    let [kind, signaled, of, signal, answer, input, time] = TOOK;
+    let events = history["history"]["events"].as_array().expect("the events");
+    let named = |event: &&Value| {
+        let of = &event[of];
+        event[kind] == signaled && of[signal] == answer && of[input][0]["name"] == owner.as_str()
+    };
+    let took = events.iter().find(named).expect("the event of the answer");
+    [
+        due,
+        millis(&second[at]),
+        millis(&refusal[at]),
+        millis(&took[time]),
+    ]
+}
+
+/// Two duties that passed to their successor on one worker, each read as item 10 of the README
+/// reads it, by `record --out -` and the history's call. For the first the worker runs, and the
+/// owner answers once the successor's instruction stands, behind the duty's deadline. For the
+/// second the owner's instruction stands, the worker is stopped, the owner answers ahead of the
+/// deadline, and a worker starts a second behind it; the owner's file is then a notice, which the
+/// case waits for ahead of the successor's answer. Both records read alike: one version by the
+/// deadline, and the owner's answer refused at a moment behind the due one. The event's
+/// time tells them apart: behind the due moment and behind the handoff for the first, a holder
+/// that answered late; ahead of the due moment for the second, whose handoff came as late as the
+/// worker was away. Each side of each comparison is the case's own course: when it answered, and
+/// how long it kept the worker away. Rejects a reading that gives the same verdict for both
+/// courses, as one by the answer's `at`, the time of the task, does; the README's words are held
+/// to this case's by the plain test above, and their sense by no test.
+#[tokio::test]
+#[ignore = "needs the stack that ./check.sh starts"]
+async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_late() {
+    let (late, unread) = ("passed-late-holder", "passed-late-task");
+    let (short, long, away) = (2, 8, Duration::from_secs(1));
+    let mut case = Case::new(Some(&request(late, short, 60)), None).await;
+    let text = request(unread, long, 60).replace("result.json", "second.json");
+    case.dir.write("second-request.json", &text);
+    let (mut first, started, _) = case.request();
+    let until = started + Duration::from_secs(60);
+    let instruction = |name: &str, id: &str| format!("assignments/{name}/{id}.md");
+    case.wait_for(&instruction("lin", late), until).await;
+    assert!(case.answer(late, "ada", until).await.success());
+    assert!(case.answer(late, "lin", until).await.success());
+    assert!(first.wait(until).await.success());
+
+    let started = Instant::now();
+    let until = started + Duration::from_secs(60);
+    let mut second = case.start("second", &["request", "second-request.json"]);
+    case.wait_for(&instruction("ada", unread), until).await;
+    let mut worker = case.worker.take().expect("the case's worker");
+    worker.terminate();
+    assert!(worker.wait(until).await.success());
+    assert!(case.answer(unread, "ada", until).await.success());
+    let in_time = started.elapsed() < Duration::from_secs(long);
+    assert!(
+        in_time,
+        "the owner's answer went out behind the duty's deadline"
+    );
+    let behind = Duration::from_secs(long) + away;
+    case.sleep_behind_start(unread, behind, until).await;
+    case.start_worker();
+    case.wait_for(&instruction("lin", unread), until).await;
+    let notice = case.path(&instruction("ada", unread));
+    while !fs::read_to_string(&notice).is_ok_and(|laid| laid.starts_with(NOTICE)) {
+        assert!(
+            Instant::now() < until,
+            "the owner's file is no notice in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    assert!(case.answer(unread, "lin", until).await.success());
+    assert!(second.wait(until).await.success());
+
+    let [due, handed, read, took] = passed(&case, late, "request.json", "request", until).await;
+    let holder = [due <= handed, handed < took, took <= read];
+    assert_eq!(holder, [true; 3], "{due} {handed} {took} {read}");
+    let read = passed(&case, unread, "second-request.json", "second", until);
+    let [due, handed, read, took] = read.await;
+    let task = [took < due, due + away.as_millis() <= handed, handed <= read];
+    assert_eq!(task, [true; 3], "{took} {due} {handed} {read}");
 }

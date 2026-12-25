@@ -40,7 +40,7 @@ for n in $hosts; do
     s start "$name-tick-$n.timer"
 done
 ship() { # WORD BODY [OPTION ...]: a release whose job writes WORD into its campaign's log and then runs BODY
-    t=$dir/tree-$1; mkdir -p "$t/bin"
+    t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n%s\n' "$1" "$1" "$2" > "$t/bin/tool"
     chmod 755 "$t/bin/tool"; "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
 }

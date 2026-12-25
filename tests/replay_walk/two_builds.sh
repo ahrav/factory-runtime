@@ -114,13 +114,14 @@ for at in 0 1; do
         tar -x -m -C "$scratch/$build"
     # A path of both the commit and the laid tree stands twice in the sorted list. A path whose name
     # is line feeds alone passes this compare, and the test of the bytes behind it ends the script at
-    # 2 for every commit that holds a line feed in a path's name.
+    # 2 where the laid tree lacks such a path of the commit. That test names each path as git quotes
+    # it, which is how `hash-object --stdin-paths` reads a line that begins with a double quote.
     differs=$({ git -C "$repo" ls-tree -r -z --name-only "$commit" &&
         find "$scratch/$build" ! -type d -printf '%P\0'; } |
         LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\0' '\n')
     [ -z "$differs" ] ||
         { echo "the $build tree is not the commit's at the path ${differs%%$'\n'*}" >&2; exit 2; }
-    laid=$(git -C "$repo" ls-tree -r -z --name-only "$commit" | tr '\0' '\n' |
+    laid=$(git -C "$repo" ls-tree -r --name-only "$commit" |
         git -C "$scratch/$build" --git-dir="$git" hash-object --no-filters --stdin-paths) &&
         [ "$laid" = "$(git -C "$repo" ls-tree -r "$commit" | awk '{ print $3 }')" ] ||
         { echo "the $build tree holds other bytes than the commit's" >&2; exit 2; }

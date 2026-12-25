@@ -68,7 +68,7 @@ them:
     set -e
     id=dashboard-update-1
     export FACTORY_RUNTIME_COMMIT="$(git rev-parse --verify HEAD)"
-    cargo build
+    cargo build --target-dir target
     export PATH="$PWD/target/debug:$PATH"
     demo=$(mktemp -d)
     cp -R examples/dashboard-update/. "$demo"
@@ -101,16 +101,21 @@ space, so a script is named by a path free of blanks. It keeps no run of a workf
 each workflow task replays the update's history whole, at the tasks' own times, so an answer, a
 timer's end or an activity's end is judged in the task that reads it also where a read of the
 record reached a worker ahead of that task. The price is time on a long history. The worker serves
-up to 4 runs at once, each in a room of its own that takes one workflow task or read at a time
-and keeps its run only for that task or read. A room takes its next task as it reports the last,
-so a task taken in that moment waits in the room for the last run's eviction alone, and the
+up to 4 workflow runs at once, each in a room of its own. A room is one of the worker's 4 inner
+workers of the client library: it takes one workflow task or read at a time and keeps its workflow
+run only for that task or read. A room takes its next task as it reports the last,
+so a task taken in that moment waits in the room for the last workflow run's eviction alone, and the
 others wait on the server for a free room, where no start-to-close timeout of theirs runs: reads
 of one update's record no longer hold the other updates' tasks in the worker's hands. A task or a
 read of the record costs the update's whole history, which its room replays for each, and the
 history grows with each move of the duty and with the request's text, which the input of each step
 carries. One
 task's time grows faster than the history's events do; inside the engine's bound of 2,000
-transfers of one duty an update still completes and no task is handed out twice. An answer's task
+transfers of one duty an update still completes and no task is handed out twice only where one replay
+of its history takes its worker less than the workflow task's timeout of 10 seconds, since an
+update's tasks end only so. A debug build or a loaded host stretches a replay, and more workers on
+the same cores do not shorten it. An update whose replay takes longer goes on once its worker is
+fast enough again, and nothing is lost meanwhile, while its deadlines run on. An answer's task
 waits for a free room inside the duty's deadline, so on a worker whose rooms long updates fill an
 answer given in time can be read behind the deadline, where it counts for nothing; an operator
 who moves many duties under large requests starts more workers. A read of the record costs its
@@ -299,7 +304,11 @@ ends where
 the worker or `request` ends first: it asks for each of the two by a `kill -0` of its own, since a
 shell's `kill` of two processes can succeed while one of them lives. Its second trap turns a HUP,
 an INT or a TERM into an exit, since a shell such as dash ends on such a signal without its EXIT
-trap, and `request`, started in the background, takes no INT. Where the assignment is still open
+trap, and `request`, started in the background, takes no INT. The script names its worker and
+`request` by their process ids, in its trap and in the `kill -0` of its waits: where one of the
+two has ended and the host has given its id to another process that the script's user may signal,
+a `kill -0` of the id succeeds, so the script takes the one that ended for running, and the
+trap's TERM reaches that process. Where the assignment is still open
 when the duty's deadline takes effect in a worker's task, the deadline hands the duty to the
 successor `lin` under the next authority version, with an instruction of its own. Both deadlines
 count from the moment the server accepts the request, and the line of `request` behind its start
@@ -1224,8 +1233,9 @@ line; where no worker answers the query within its call timeout of 15 seconds it
 status 3 behind the engine's question below, and says that a running worker returns the record, of an ended update as well;
 where the update refused its request's file, as an update started under another id than the
 request's does, it ends at status 1 behind that question with the line `request <id>: invalid: no
-record came: <the refusal>; the same command again is refused alike`; in each case it writes
-nothing.
+record came: <the refusal>; the same command again is refused alike`; where a later build started the
+update's workflow run from a carried record, it ends at status 3 with the line that part 6 of
+[docs/contract/v0.md](docs/contract/v0.md) gives; in each case it writes nothing.
 Where the record that came is of another request than `--request`, it ends at status 1 with the word
 `invalid` and both ids named, and writes nothing.
 Behind the query, whatever it gave, it asks the engine once, within
@@ -1517,7 +1527,14 @@ where `--to` lies in the staging directory of another export, told by its name, 
 that came is of another request than `--request`, where a file the record names does not
 read, where the read-out leaves entries out under its cap, since a checkpoint needs the whole
 record, or where the two read-outs differ, with the first place where they do named,
-it ends at status 1 with one line and leaves nothing new at `--to`. It changes nothing in the
+it ends at status 1 with one line and leaves nothing new at `--to`. It ends at status 3, also where no
+worker answers, where a later build started the update's workflow run from a carried record, which
+this build does not read, and leaves nothing new at `--to`: the
+line is `request <id>: a later build started this update's run from a carried record, which this
+build does not read; a worker of that build carries it on`, with which `record` ends at status 3 as well
+(part 6 of [docs/contract/v0.md](docs/contract/v0.md)). Where the update's refusal of the query says
+so itself, `export` asks no further question, and behind each other query that brought no record it
+takes the start from the server, inside 15 seconds more. It changes nothing in the
 update and neither waits for a pause nor holds the update at one.
 The set's two directories, its `record.json` and its manifest take the request file's bits, as a
 new read-out does.
@@ -1608,7 +1625,12 @@ the new version fences and what a result says.
    behind the engine's end of the attempt, and a `request` that waits can end at status 3 with the
    outcome not known. `record`, which that line names, ends at status 3 as well until the server
    listens again. A worker stopped while the server is away does not end: its drain waits for the
-   server to end its polls, and behind the server's return for as long as a poll stands. A kill ends
+   server to end its polls, and behind the server's return for as long as a poll stands. Where no
+   script ran at the signal, its line there says so: `the worker stops: it runs no command now, takes
+   no new task but one that a poll standing at the signal still hands it, and ends once the server has
+   ended its polls`; it says nothing of a script that ended whose report the server has not taken,
+   nor of a laying or reply that is open then, for which the worker waits as well. A
+   kill ends
    it, and loses the outcome of a script that runs, which `ps --ppid <the worker's process id>` shows,
    and of one that ended while the server was away, whose report the worker sends again for about ten
    seconds, its client library's default, and that list does not show; an open laying or reply loses
@@ -1624,7 +1646,12 @@ the new version fences and what a result says.
    and the first line of an attempt's `output.log` names the worker's process. The worker's line at
    its start shows both commands whole, so a credential belongs in the worker's environment or in a
    file that a command reads, not among a command's arguments; `<instruction> <evidence>` stands
-   there for the two paths that the worker adds to each.
+   there for the two paths that the worker adds to each. Behind them it names the holders file by the
+   path that the worker was given, or says that it was given none, so the lines of a namespace's
+   workers show one that differs. Where a start would find no program of a command, by its path or,
+   where `PATH` is set, by its name, the worker says so
+   in a line of its own behind that one, `the worker cannot start the program ...`, and serves on:
+   each run of that command fails until the program stands.
 5. **Another build.** `factory-runtime --version`, the worker's line at its start and the build id
    at the engine name the build: the version, and behind a `+` the commit where the build was
    given one.
@@ -1650,13 +1677,29 @@ the new version fences and what a result says.
    A worker ends at the first read, by `record` or `export`, of a workflow run that its build cannot
    create, on a queue it polls, once that workflow run's first task has completed: a workflow of a
    type that the build does not hold. On the updates' queue it ends at status 1 with the line
-   `the worker stopped: workflow activation processing failed`, and a supervisor that starts it again
-   meets the next such read; on the allocation's queue it says that it serves the allocation no
+   `the worker stopped: a read reached run <run id>, whose workflow this build cannot create; a worker
+   of the build that started that run serves it, and the engine names the run's workflow and type:
+   workflow activation processing failed`, and a supervisor that starts it again
+   meets the next such read. The engine's list of workflows (item 7) finds that workflow run's workflow
+   and its type by the query `RunId="<run id>"`. On the allocation's queue the worker says, with the
+   run named the same way, that it serves the allocation no
    longer, and serves its duties on. A `transfer` to such a workflow run does not end the worker: by
    its pinned client library the worker fails that workflow task and polls on, and where no outcome
    comes in 15 seconds the command ends at status 3 with its line that says so. In a run against the
    pinned server it ended with that line, and the server's history held the failed task and its next
    try.
+
+   `record` and `export` of an update whose workflow run started from an input that this build does
+   not know end no worker, a payload that the worker's library takes as a reference to its external
+   storage aside, which it refuses ahead of the workflow's own code: that workflow run waits with its
+   input whole for a worker of the build
+   that started it. For a carried record, from which a later build may start one, each ends at
+   status 3 with the line that says so
+   ([docs/UPGRADING.md](docs/UPGRADING.md), "Two builds that share one queue"). A start that is not one JSON
+   payload is no carried record, whatever its first payload holds: `record` and `export` of it end
+   at status 1 with the worker's refusal, which says that the input does not read, or, where no record
+   came, as by the engine's refusal of the query, at status 3 with `record`'s line, and never with a
+   carried record's.
 6. **Ending an update.** An update ends by its reply, and no command withdraws it. A deadline settles
    the result, and the update stays open while its reply cannot be written.
    A termination that a client of the server sends ends it at once with no reply. A cancel request is
@@ -1779,6 +1822,55 @@ the new version fences and what a result says.
    each new start and no limit on their count. Under systemd that is `RestartSec=2` and
    `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+10. **Why a duty passed to its successor.** A duty passes at its deadline or by a `transfer`.
+    - **That it passed.** Beside a result that reads `completed` and whose `answered_by` is
+      another name than the request's `owner`, `request` writes one line more on its standard
+      error, at the end of its wait and, ahead of its refusal, where a later `request` of the
+      file finds the result:
+      ``factory-runtime: request <id>: <name>'s answer counted, and the request's owner is
+      <owner>, so the duty moved on; `factory-runtime record --request <id> --out -` shows each
+      version with its cause``. `grep -c 'so the duty moved on; '` over the standard error of
+      many requests counts those lines, one for each `request` that met such a result, a later
+      `request` of the same file among them; the usage's text holds no such words. The line
+      marks a completed result whose last counted answer is another name's than the owner's, as
+      the request's file names the owner at that call, and is no list of every move: a failed
+      result gets none, nor does a request that names no `owner`, nor a duty that moved and
+      whose result names the owner all the same (part 3 of the contract says whose name
+      `answered_by` holds). `versions` of `record` shows each move, for as long as the
+      namespace's retention keeps the update ("The record"). In the files, the instruction of
+      the version's holder stands at `assignments/<holder>/<id>.md` once it is laid, and the
+      former holder's file, where one was laid, becomes a notice that opens
+      `# Assignment moved on`.
+    - **Why.** `factory-runtime record --request <id> --out -` lists the versions under
+      `versions`, less the oldest where `left_out` counts some. Each version behind the first
+      reads its `cause`, `deadline` for a duty that fell due and `transfer` for one that was
+      handed on, and its `at`, when the record took it. Under `answers`, an answer of the former
+      holder that a task read behind that moment has the `verdict` `refused` and a `reason`,
+      which read `the duty is <successor>'s` behind a deadline's handoff and ahead of the
+      successor's answer; a reason's words stand outside the contract.
+    - **A holder that answered late, or an answer in time that a task read late.** This reading
+      holds for the version whose `cause` is `deadline`, `versions[1]` where no transfer came
+      ahead of it, and for an answer of the holder that it took the duty from. The record reads
+      alike for both: an answer's `at` is the time of the task that read it, behind the deadline
+      in each. The duty fell due at `accepted_at` plus the request's `duty_deadline_seconds`,
+      and that version's `at` less that moment is how late the task that handed the duty on
+      came. The moment at which the server took an answer stands in the update's history (item
+      7, `GET .../workflows/<id>/history`, page by page): it is the `eventTime` of the event
+      whose `eventType` is `EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED` and whose
+      `workflowExecutionSignaledEventAttributes` hold the `signalName` `answer` and an `input`
+      with the name in its first item, as `[{"name":"ada"}]`; each answer in a name is one such
+      event. An `eventTime` behind the due moment is a holder that answered late. One ahead of
+      it, on an answer that reads `refused` at or behind that version's `at`, is an answer in
+      time that the worker read late: its task came late, as where the worker was stopped, since
+      a deadline that passed meanwhile takes effect in the next worker's first task on the
+      update (item 2), or where its rooms were full, since the tasks of other updates then wait
+      on the server for a free room ("The record"). `accepted_at` holds no fraction of a
+      millisecond, so an `eventTime` inside the due moment's own millisecond tells neither. The
+      event's names are the engine's and stand outside the contract, as item 7 says of its own.
+    - **What the runtime does not give.** No command lists the updates that have ended: `updates`
+      lists the open ones alone, so which ended updates passed is read from the lines of their
+      requests, or by a `record` of each id inside the namespace's retention. No line of the
+      worker tells a handoff: of an update it writes a line for a failed attempt alone (item 1).
 
    A database that is stopped alone and comes back, also minutes later, asks no restart of the
    server or of the worker: an `answer` sent meanwhile ends at status 1 with
@@ -2130,7 +2222,8 @@ the commit hook on a scratch repository, so it needs `git`. Enable the commit ho
 
     git config core.hooksPath hooks
 
-Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, of
+Among its tests, `cargo test` runs `check.sh` itself on stand-ins of `cargo`, of `git`, save in
+the one case of a caller's git configuration, of
 `flock`, of `rustc`, of the PostgreSQL programs, of `strace` and of the server. For these it
 needs the programs of the last two of the prerequisites below, `mkfifo` and `setpriv`
 (util-linux), and neither PostgreSQL, Temporal nor `strace`.
@@ -2168,10 +2261,16 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - an update that another request's hold excludes, whose handoff still installs its version;
 - holds that an ended update or an unknown id left;
 - a checkpoint exported at each safe pause and refused over the running application;
+- an update's workflow run that a later build started from a carried record, asked for by `record`,
+  `export` and `transfer` beside an update that goes on;
 - `updates` over fifty open updates, which it lists, and six ended ones and the namespace's
   allocation, which it leaves out, with a worker and with every worker killed;
 - the engine's own view by each call that item 7 of "Operating a worker" names; a plain test holds
-  that item's calls, and each word of it that the case sends or reads, to the ones this case runs.
+  that item's calls, and each word of it that the case sends or reads, to the ones this case runs;
+- two duties that passed to their successor, read by the words of item 10 of "Operating a
+  worker": one whose holder answered late, and one whose answer the server took in time and a
+  stopped worker's next task read late; a plain test holds that item's line, call and words to
+  the ones this case reads by.
 
 The cases of the authority version:
 
@@ -2257,7 +2356,8 @@ The prerequisites of `./check.sh`:
   it on first use. A C compiler and linker for the build of the dependencies; no `protoc`.
 - `strace` 6.6 or later (LGPL-2.1-or-later) on the `PATH`, with a kernel that lets a process
   trace its children, for the stack cases of a loss of power, of a worker killed over the reply
-  and of a slow look-up: where it is absent, older or cannot trace a child, `./check.sh` fails
+  and of a slow look-up, of a request's paths or of a command's program: where it is absent, older or
+  cannot trace a child, `./check.sh` fails
   at its step "the tracer", naming it; where it traces a child and refuses a case's filter of
   calls alone, the case fails.
 - `setpriv` (util-linux), for the two-build runs, which fail ahead of the earlier build on a
@@ -2268,7 +2368,8 @@ The prerequisites of `./check.sh`:
   `PATH`, with the contributed module `btree_gin` (on Amazon Linux 2023, the packages
   `postgresql19-server` and `postgresql19-contrib`).
 - `git`, for the test that the tree holds no Python, the test of a release's status, the test of
-  the commit hook and the
+  the commit hook, the two cases of a caller's git configuration, which run `check.sh` and
+  `bench.sh` on the host's git, and the
   two-build runs.
 - The programs and the access below:
   - `bash`;
@@ -2319,12 +2420,33 @@ uses:
   took 79 seconds with the dependencies on an arm64 host, and more where commits of other
   dependencies were built there. A build behind a changed commit rebuilds the package alone (16
   seconds), and the dependencies where they changed (24 seconds where one dependency's features
-  did); one of the same commit, machine and compiler is kept.
+  did); one of the same commit, machine, compiler, compiler's host and settings is kept, where
+  the stage recorded it behind its compare of the laid tree's paths, with the SHA-256 of its
+  copy of the program, which named that commit as its version, and the copy still has those
+  bytes. The settings are the caller's compiler flags (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`,
+  `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<host>_RUSTFLAGS` of the compiler's host), its
+  compiler wrappers (`RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER` and the two of those names
+  behind `CARGO_BUILD_`), the host's linker (`CARGO_TARGET_<host>_LINKER`), `CARGO_INCREMENTAL`,
+  `CARGO_BUILD_INCREMENTAL` and each `CARGO_PROFILE_DEV_*` variable, so a run under another
+  value of one of them builds anew; cargo's configuration files, and the variables that a
+  dependency's build script reads, as `CC` and `CFLAGS`, are no part of the record. A clone
+  whose own attributes file (`info/attributes` of its git directory)
+  holds a byte or is no plain file fails the command ahead of the earlier build, since
+  `git archive` obeys that file.
 - `FACTORY_RUNTIME_REPLAY_BASE`: the commit of the earlier build, default HEAD's merge base with
   `refs/remotes/origin/main` where it is not HEAD, else `HEAD^1`; empty reads as unset. A value
-  that names no commit fails the command. With a command given in the place of the ignored tests
+  that names no commit fails the command, and so does a lookup of that ref that fails for
+  another reason than an absent ref, which `git show-ref --exists` of git 2.43 or later tells
+  apart, where an older git reads each failed lookup as an absent ref; a line of the stage names
+  which of the three gave the commit. With a command given in the place of the ignored tests
   there is no default: the earlier build is made where the variable names its commit, and the
   command gets its program. The word `stack` and `./bench.sh` make none.
+
+It and `./bench.sh` read no `CDPATH`, no `TAR_OPTIONS` and no variable of the caller's
+environment that names a repository to git, as `GIT_DIR`, and archive a commit by no attributes
+file of the caller's git configuration or of the system's and with no line end converted by a
+setting of the caller's; each ends where a tree that it lays would lack a path of its commit,
+and where the clone's own attributes file holds a byte or is no plain file.
 
 The platforms: Linux on arm64 or amd64. Hosted CI runs the checks on arm64 for a pull request and on both
 for `main`. The release v0.1.0 had no run on amd64, as its notes say.

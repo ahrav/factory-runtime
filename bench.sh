@@ -13,6 +13,14 @@
 set -euo pipefail
 # A caller's options of tar would filter what is laid and what it is compared with alike.
 unset TAR_OPTIONS
+# A CDPATH of the caller's would lead the cd into the script's directory, by a relative word
+# where the script is called by a relative path, into a directory of that name under one of
+# its parts, whose check.sh would then run.
+unset CDPATH
+# Clearing inherited git paths lets git find the repository from the tree itself, as in
+# ./check.sh: a GIT_DIR of the caller's would name the repository whose commit is laid and built.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_SHALLOW_FILE \
+    GIT_GRAFT_FILE
 # Replacement refs are off, as in ./check.sh, so git archives the commit that the report names.
 export GIT_NO_REPLACE_OBJECTS=1
 
@@ -77,7 +85,10 @@ keep_trees() {
 # have their content there, and the tree has the archive's names and no other, the mark and the
 # build directory apart. A mode, an owner and a time that differ are passed over: git archives
 # modes and an owner of its own. It runs in the C locale, since it reads tar's words. The
-# archive's names drop their leading ./, and its top's own entry goes. A program of it that fails
+# archive's names drop their leading ./, and its top's own entry goes; the tree's names are cut
+# line by line as the archive's are, so a name with a line feed behind a slash reads alike in
+# both, and one whose lines read otherwise in the two refuses the tree. A program of
+# it that fails
 # or is ended leaves the tree unproved, which reads as a tree that differs, and so does a text that
 # the shell cannot hand to one, which ends at 1; tar alone ends at 1 where all is well.
 as_committed() (
@@ -90,9 +101,28 @@ as_committed() (
     due=$(tar --quoting-style=literal -tf "$2" | sed '1{/^\.\/$/d}; s|^\./||; s|/$||' | sort) ||
         exit 1
     held=$(find . -mindepth 1 \( -path ./target -o -path "./$MARK" \) -prune -o -printf '%P\n' |
-        sort) || exit 1
+        sed 's|^\./||; s|/$||' | sort) || exit 1
     [ "$due" = "$held" ]
 )
+
+# odd_paths prints each path that the commit $1 holds and the tree $2 lacks, or the other way,
+# the mark and the build directory apart, with ? for a line feed in it: a path of both stands
+# twice in the sorted list, by its whole name. The attributes files of the
+# commit, which git still reads, can leave a path out of an archive. What they rewrite in a
+# file is not compared.
+odd_paths() {
+    { git ls-tree -r -z --name-only "$1" && cd -- "$2" && find . -mindepth 1 \
+        \( -path ./target -o -path "./$MARK" \) -prune -o ! -type d -printf '%P\0'; } |
+        LC_ALL=C sort -z | LC_ALL=C uniq -z -u | tr '\n\0' '?\n'
+}
+
+# no_odd_paths ends the command where odd_paths of the commit $1 and the tree $2 fails, or prints
+# a path: at the first it prints.
+no_odd_paths() {
+    local differs
+    differs=$(odd_paths "$1" "$2") || fail "the paths of $1 and of its tree were not compared"
+    [ -z "$differs" ] || fail "the tree of $1 is not the commit's at the path ${differs%%$'\n'*}"
+}
 
 # The caller's relative paths are read against the caller's directory, before the cd, and
 # ./check.sh gets them absolute.
@@ -129,10 +159,24 @@ if [ "${1:-}" = --against ]; then
         fail "the revision $revision names no commit"
     git cat-file -e "$commit:benches/workload" 2>/dev/null ||
         fail "the revision $revision ($commit) holds no workload"
+    # git archive obeys the clone's own attributes file, which can leave a path out of the tree
+    # and rewrite a file in it under the commit's id. So a file there that holds a byte, or that
+    # is no plain file, which an open can wait on, or a symbolic link, behind which a file can come
+    # to stand, ends the command ahead of the archive, as in ./check.sh. git names the file, a
+    # linked work tree's too.
+    attributes=$(git rev-parse --git-path info/attributes) ||
+        fail "git names no attributes file of the clone"
+    [ ! -L "$attributes" ] &&
+        { [ ! -e "$attributes" ] || { [ -f "$attributes" ] && [ ! -s "$attributes" ]; }; } ||
+        fail "the clone's attributes file $attributes holds lines that git archive obeys, or is" \
+            "no plain file; no tree is laid under it"
     tree=$CACHE/bench/$commit
     archive=$(mktemp) partial=
     trap 'rm -rf -- "$archive" ${partial:+"$partial"}' EXIT
-    git archive "$commit" >"$archive"
+    # No attributes file of the system's or of the caller's configuration filters the archive,
+    # the clone's own holds no byte, and no setting of the caller's converts a line's end in it.
+    GIT_ATTR_NOSYSTEM=1 git -c core.attributesFile=/dev/null -c core.autocrlf=false \
+        -c core.eol=lf archive "$commit" >"$archive"
     # The build can read through a link, out of the commit. tar's verbose listing starts a link's
     # line with an l, and sets an arrow and the link's target behind its path, which may hold an
     # arrow itself; the plain listing holds the same entries in the same order, a path a line.
@@ -147,9 +191,11 @@ if [ "${1:-}" = --against ]; then
     mkdir -p -- "$CACHE/bench"
     exec {lay}>>"$CACHE/bench.lay.lock" {use}<>"$CACHE/bench.use.lock"
     flock "$lay" || fail "the lock $CACHE/bench.lay.lock was not taken"
-    # A tree that does not stand as its commit holds it goes with its build, and is laid again.
+    # A tree that does not stand as its commit holds it, or whose paths are not its commit's,
+    # goes with its build, and is laid again.
     # Another comparison's shared lock prevents the removal, because its runs may use $tree.
-    if ! as_committed "$commit" "$archive"; then
+    if ! as_committed "$commit" "$archive" || ! differs=$(odd_paths "$commit" "$tree") ||
+        [ -n "$differs" ]; then
         [ ! -e "$tree" ] || flock -n "$use" ||
             fail "the tree of $commit does not stand as its commit holds it, and another comparison runs"
         remove_tree "$commit" || [ ! -e "$tree" ] ||
@@ -167,13 +213,17 @@ if [ "${1:-}" = --against ]; then
         # names in the comparison, as the build is.
         [ ! -e "$partial/target" ] ||
             fail "the revision $revision ($commit) holds the path target, where its build stands"
+        # No tree comes to stand under its commit's name that lacks a path of the commit.
+        no_odd_paths "$commit" "$partial"
         printf '%s\n' "$commit" >"$partial/$MARK"
         # An earlier revision's run, which takes no lock, may have laid the tree first; its tree
-        # stands, where it is one.
+        # stands, where it is one: as the archive holds it and, since an archive can lack a path of
+        # its commit and the look above read the part alone, with the commit's paths.
         mv -T -- "$partial" "$tree" 2>/dev/null || [ -d "$tree" ] ||
             fail "the tree of $commit was not laid"
         as_committed "$commit" "$archive" ||
             fail "the tree of $commit does not stand as its commit holds it"
+        no_odd_paths "$commit" "$tree"
     fi
     rm -rf -- "$archive" ${partial:+"$partial"}
     trap - EXIT HUP TERM
