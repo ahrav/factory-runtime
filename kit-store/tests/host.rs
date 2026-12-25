@@ -3022,6 +3022,11 @@ fn a_way_back_that_a_kill_cut_leaves_each_directory_as_the_lay_found_it() {
         whole.close(name, 0o710);
     }
     whole.close("config", 0o710);
+    // The campaign's test holds the file in its place until this case has seen it.
+    let [laid, back] = ["laid", "back"].map(|name| whole.host.path(name));
+    let hold = format!("until [ -e {back} ]; do sleep 0.02; done");
+    let word = "echo the lead text is poisoned; exit 3";
+    whole.test("after", &format!(": > {laid}; {hold}; {word}"));
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
     let mut pass = whole
         .host
@@ -3029,15 +3034,18 @@ fn a_way_back_that_a_kill_cut_leaves_each_directory_as_the_lay_found_it() {
         .args(["pass", &whole.host.path("store")])
         .spawn()
         .unwrap();
-    for directory in [false, true] {
-        while !whole
-            .at("config")
-            .symlink_metadata()
-            .is_ok_and(|kind| kind.is_dir() == directory)
-        {
-            assert!(pass.try_wait().unwrap().is_none(), "the pass ended early");
+    let mut until = |reached: &dyn Fn() -> bool| loop {
+        // The pass can reach it and end between two looks, so the look comes second.
+        let ended = pass.try_wait().unwrap().is_some();
+        if reached() {
+            break;
         }
-    }
+        assert!(!ended, "the pass ended early");
+    };
+    until(&|| Path::new(&laid).exists());
+    assert!(whole.at("config").is_file());
+    fs::write(&back, "").unwrap();
+    until(&|| whole.at("config").is_dir());
     pass.kill().unwrap();
     pass.wait().unwrap();
     let said = whole.host.pass();

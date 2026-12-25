@@ -78,7 +78,10 @@ async fn a_request_with_no_pair_completes_under_the_holder_its_file_names() {
     for field in ["holder", "versions", "successor", "instructions"] {
         assert!(waiting.get(field).is_none(), "{field}: {waiting}");
     }
-    case.answer_as(id, "noor", 1, until).await;
+    assert_eq!(
+        case.answer_under(id, "noor", 1, until).await.code(),
+        Some(1)
+    );
     let refused = read_out(&case, id, |out| answers(out).len() == 1, until).await;
     assert_eq!(answers(&refused), [("noor".into(), "refused".into())]);
     assert_eq!(refused["answers"][0]["reason"], "the duty is unassigned");
@@ -269,7 +272,7 @@ async fn an_address_the_file_lacks_fails_the_assignment_at_once() {
     let until = started + deadline;
     let accepted = case.accepted(id, until).await;
 
-    case.answer_as(id, "noor", 1, until).await;
+    case.send_answer(id, "noor", Some(1)).await;
     case.worker = Some(case.start("worker", &WORKER));
     let status = request.wait(until).await;
 

@@ -163,7 +163,7 @@ async fn of_two_requests_answered_ahead_of_the_worker_exactly_one_changes_the_ta
 
     for id in [north, south] {
         case.accepted(id, until).await;
-        assert!(case.answer(id, "ada", until).await.success());
+        case.send_answer(id, "ada", None).await;
     }
     case.start_worker();
     let statuses = [first.wait(until).await, second.wait(until).await];
