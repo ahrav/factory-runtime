@@ -1815,7 +1815,7 @@ the new version fences and what a result says.
       on the server for a free room ("The record"). `accepted_at` holds no fraction of a
       millisecond, so an `eventTime` inside the due moment's own millisecond tells neither. The
       event's names are the engine's and stand outside the contract, as item 7 says of its own.
-    - **What the runtime does not give.** No read lists the updates that have ended: `updates`
+    - **What the runtime does not give.** No command lists the updates that have ended: `updates`
       lists the open ones alone, so which ended updates passed is read from the lines of their
       requests, or by a `record` of each id inside the namespace's retention. No line of the
       worker tells a handoff: of an update it writes a line for a failed attempt alone (item 1).
