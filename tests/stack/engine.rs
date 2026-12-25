@@ -343,11 +343,11 @@ fn millis(moment: &Value) -> u128 {
 }
 
 /// What item 10 reads of the passed duty `id`, whose request is `file` and whose `request` wrote
-/// its standard error to the log `log`, in milliseconds: the due moment, the second version's
-/// `at`, the `at` of the former holder's answer in the record, and the `eventTime` of the event by
-/// which the server took that answer. On the way it holds what the item says of each passed duty:
-/// the one line of `request`, the result's `answered_by`, the former holder's notice, the second
-/// version's cause, and the refused answer with its reason.
+/// its standard error to the log `log`, in milliseconds: the due moment, the `at` of the version
+/// that the deadline took, the `at` of the former holder's answer in the record, and the
+/// `eventTime` of the event by which the server took that answer. On the way it holds what the
+/// item says of each passed duty: the one line of `request`, the result's `answered_by`, one
+/// version by the deadline, and the former holder's one answer, refused with its reason.
 async fn passed(case: &Case, id: &str, file: &str, log: &str, until: Instant) -> [u128; 4] {
     let json = |text: String| serde_json::from_str::<Value>(&text).expect("JSON");
     let read = |file: &str| json(fs::read_to_string(case.path(file)).expect("read the file"));
@@ -358,23 +358,27 @@ async fn passed(case: &Case, id: &str, file: &str, log: &str, until: Instant) ->
     let line = format!("factory-runtime: {}\n", line.replace("<owner>", &owner));
     let said = case.log(log);
     assert!(said.ends_with(&line), "{said}");
-    assert_eq!(said.matches("the duty moved on").count(), 1, "{said}");
+    assert_eq!(said.matches("so the duty moved on; ").count(), 1, "{said}");
     assert_eq!(read(&name("result"))["answered_by"], successor.as_str());
-    let laid = case.path(&format!("assignments/{owner}/{id}.md"));
-    let laid = fs::read_to_string(laid).expect("the former holder's file");
-    assert!(laid.starts_with(NOTICE), "{laid}");
 
     let reads = format!("record-{id}");
     let record = ["record", "--request", id, "--out", "-"];
     assert!(case.start(&reads, &record).wait(until).await.success());
     let record = json(case.out(&reads));
     let [versions, cause, deadline, at] = VERSIONS;
-    let second = &record[versions][1];
-    assert_eq!(second[cause], deadline, "{record}");
+    let taken = record[versions].as_array().expect("the versions").iter();
+    let taken: Vec<&Value> = taken.filter(|version| version[cause] == deadline).collect();
+    let [second] = taken[..] else {
+        panic!("one version by the deadline: {record}");
+    };
     let [answers, verdict, refused, reason] = ANSWERS;
-    let mut answers = record[answers].as_array().expect("the answers").iter();
-    let named = |answer: &&Value| answer["name"] == owner.as_str();
-    let refusal = answers.find(named).expect("the former holder's answer");
+    let answers = record[answers].as_array().expect("the answers").iter();
+    let named: Vec<&Value> = answers
+        .filter(|answer| answer["name"] == owner.as_str())
+        .collect();
+    let [refusal] = named[..] else {
+        panic!("one answer of the former holder: {record}");
+    };
     assert_eq!(refusal[verdict], refused, "{record}");
     assert_eq!(refusal[reason], REASON.replace("<successor>", &successor));
 
@@ -400,13 +404,15 @@ async fn passed(case: &Case, id: &str, file: &str, log: &str, until: Instant) ->
 /// reads it, by `record --out -` and the history's call. For the first the worker runs, and the
 /// owner answers once the successor's instruction stands, behind the duty's deadline. For the
 /// second the owner's instruction stands, the worker is stopped, the owner answers ahead of the
-/// deadline, and a worker starts a second behind it. Both records read alike: the second version
-/// by the deadline, and the owner's answer refused at a moment behind the due one. The event's
+/// deadline, and a worker starts a second behind it; the owner's file is then a notice, which the
+/// case waits for ahead of the successor's answer. Both records read alike: one version by the
+/// deadline, and the owner's answer refused at a moment behind the due one. The event's
 /// time tells them apart: behind the due moment and behind the handoff for the first, a holder
 /// that answered late; ahead of the due moment for the second, whose handoff came as late as the
 /// worker was away. Each side of each comparison is the case's own course: when it answered, and
-/// how long it kept the worker away. Rejects an item whose reading gives the same verdict for
-/// both courses, as one that reads the answer's `at`, the time of the task, does.
+/// how long it kept the worker away. Rejects a reading that gives the same verdict for both
+/// courses, as one by the answer's `at`, the time of the task, does; the README's words are held
+/// to this case's by the plain test above, and their sense by no test.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_late() {
@@ -424,6 +430,7 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     assert!(first.wait(until).await.success());
 
     let started = Instant::now();
+    let until = started + Duration::from_secs(60);
     let mut second = case.start("second", &["request", "second-request.json"]);
     case.wait_for(&instruction("ada", unread), until).await;
     let mut worker = case.worker.take().expect("the case's worker");
@@ -439,6 +446,14 @@ async fn a_passed_duty_reads_as_a_late_holder_or_as_an_answer_that_a_task_read_l
     case.sleep_behind_start(unread, behind, until).await;
     case.start_worker();
     case.wait_for(&instruction("lin", unread), until).await;
+    let notice = case.path(&instruction("ada", unread));
+    while !fs::read_to_string(&notice).is_ok_and(|laid| laid.starts_with(NOTICE)) {
+        assert!(
+            Instant::now() < until,
+            "the owner's file is no notice in time"
+        );
+        tokio::time::sleep(POLL).await;
+    }
     assert!(case.answer(unread, "lin", until).await.success());
     assert!(second.wait(until).await.success());
 
