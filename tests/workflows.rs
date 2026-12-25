@@ -402,7 +402,8 @@ fn jobs() -> Vec<(String, String)> {
 }
 
 /// A pull request's head gets the job `checks` alone, so nothing can fail beside it and `checks` read
-/// green. It runs each of the README's checks, starts always, and passes over no step's failure.
+/// green. It runs each of the README's checks whatever the change, starts always, and passes over no step's
+/// failure.
 #[test]
 fn the_job_checks_is_the_whole_run_of_a_pull_request() {
     let jobs = jobs();
@@ -420,6 +421,10 @@ fn the_job_checks_is_the_whole_run_of_a_pull_request() {
     for word in ["continue-on-error", "|| true"] {
         assert!(!steps.contains(word), "a step holds {word}");
     }
+    // Only a push to `main` has a step of its own: it saves the cache.
+    for line in steps.lines().filter(|line| line.contains(" if:")) {
+        assert!(line.contains("github.event_name == 'push'"), "{line}");
+    }
     let steps = steps.replace("\\\n", " ");
     let words = steps.split_whitespace().collect::<Vec<_>>().join(" ");
     for check in [
@@ -436,88 +441,4 @@ fn the_job_checks_is_the_whole_run_of_a_pull_request() {
     ] {
         assert!(words.contains(check), "checks runs {check}");
     }
-}
-
-fn git(dir: &std::path::Path, args: &[&str]) {
-    let run = Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-        .args(["-c", "core.hooksPath=/dev/null"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .expect("git runs");
-    assert!(run.status.success(), "git {args:?}: {run:?}");
-}
-
-/// What `.github/reach.sh` says where a commit changes `files` and, with `based`, is given the
-/// commit ahead of it: the parts reached, apart by a blank.
-fn reached(files: &[&str], based: bool) -> String {
-    let dir = TempDir::new();
-    let root = dir.path();
-    git(root, &["init", "-q"]);
-    fs::create_dir(root.join(".github")).expect(".github");
-    let script = ".github/reach.sh";
-    fs::copy(common::tree().join(script), root.join(script)).expect("the script");
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-qm", "base"]);
-    for file in files {
-        let path = root.join(file);
-        fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-        fs::write(path, "changed\n").expect("a file");
-    }
-    git(root, &["add", "-A"]);
-    git(root, &["commit", "-q", "--allow-empty", "-m", "change"]);
-    let run = Command::new("bash")
-        .arg(root.join(script))
-        .args(based.then_some("HEAD^1"))
-        .output()
-        .expect("bash runs");
-    assert!(run.status.success(), "{run:?}");
-    let said = String::from_utf8(run.stdout).expect("text");
-    let parts = said.lines().map(|line| line.split_once('=').expect(line));
-    let parts: Vec<_> = parts.collect();
-    let names: Vec<_> = parts.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, ["stack", "walks", "kit"]);
-    assert!(parts.iter().all(|(_, on)| ["true", "false"].contains(on)));
-    let on = parts.iter().filter(|(_, on)| *on == "true");
-    on.map(|(name, _)| *name).collect::<Vec<_>>().join(" ")
-}
-
-/// A file that the table of `.github/reach.sh` does not name reaches every part, and so does a run
-/// with no base and a change of no file. The rest is what each part reads.
-#[test]
-fn a_change_starts_each_part_that_it_can_reach() {
-    let every = "stack walks kit";
-    for (files, parts) in [
-        (
-            &["docs/DECISIONS.md", "docs/decisions/1-a.md", "REVIEW.md"][..],
-            "",
-        ),
-        (&["release/status.tsv", "release/notes/v1.0.0.md"], ""),
-        (&["docs/TRUST.md", "README.md"], "stack"),
-        (&["docs/VERSIONS.md"], "stack"),
-        (&["adapter/example/board/dashboard.md"], "stack"),
-        (&["tests/stack/turn.rs"], "stack"),
-        (&["check.sh"], "stack"),
-        (&["kit-store/src/lay.rs", "kit-store/README.md"], "kit"),
-        (&["tests/transitions/model.rs"], "walks"),
-        (&["tests/replay_walk/kept"], "stack walks"),
-        (&["tests/common/mod.rs"], "stack walks"),
-        (
-            &["tests/transitions.rs", "kit-store/tests/host.rs"],
-            "walks kit",
-        ),
-        (&["src/update/record.rs"], every),
-        (&["Cargo.lock"], every),
-        (&["kit-store/Cargo.toml"], every),
-        (&["docs/contract/v0/record/a.json"], every),
-        (&[".github/workflows/checks.yml"], every),
-        (&["docs/DECISIONS.md", "new/file.md"], every),
-        (&["a \"name\"\nof two lines.md"], every),
-        (&[], every),
-    ] {
-        assert_eq!(reached(files, true), parts, "{files:?}");
-    }
-    assert_eq!(reached(&["docs/DECISIONS.md"], false), every);
 }
