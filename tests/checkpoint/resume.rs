@@ -974,7 +974,7 @@ fn a_duty_paused_in_the_verification_is_read_by_next_and_not_resumed() {
     let copies = [ADA_MD, APPLIED_MD, VERIFIED_MD];
     let dir = placed(&place, &paused.read_out(), &copies);
     let lines = "request: form-1\nnext: moving to kai version 2, whose install failed in actions \
-        3, 4, 5 and spent its attempts; a transfer to another name or the request's deadline at \
+        3, 4, 5 and spent its attempts; a transfer or the request's deadline at \
         2026-01-01T00:02:00.000Z moves it on\nrevision: 4f2c\n\
         open: timer request 2026-01-01T00:02:00.000Z\n";
     printed(

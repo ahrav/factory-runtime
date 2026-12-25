@@ -804,9 +804,15 @@ impl Rules {
     }
 
     /// Whether a transfer to `to` that expects `expect` is taken: over an open stage of a duty
-    /// that does not close, at the present version, to another than the holder.
+    /// that does not close, at the present version, to another than the holder, or to the holder
+    /// (the addition to D2 of issue 220) where the duty is moving and all three installs of that
+    /// version have ended, none of them with a return.
     fn takes(&self, to: &str, expect: u64) -> bool {
-        self.running().is_some() && expect == self.version() && Some(to) != self.holds()
+        let ours = |e: &&Entry| (e.kind, e.version) == ("install", self.version());
+        let ended = |e: &&Entry| ours(e) && e.outcome != "open";
+        let spent = !self.held() && self.actions.iter().filter(ended).count() == 3;
+        let named = Some(to) != self.holds() || spent;
+        self.running().is_some() && expect == self.version() && named
     }
 
     /// The place of the latest application among the entries, where one started.
@@ -3067,6 +3073,53 @@ fn every_order_of_the_ends_behind_the_successors_counted_answer_holds_the_rules(
     );
 }
 
+/// Group 1, a transfer to the holder that stands (the addition to D2 of issue 220): the duty's
+/// deadline hands the duty to the successor, whose three installs fail at 20, 21 and 23 s, and from
+/// there every order of the messages and the ends holds the rules. The walk reaches a record at a
+/// safe pause whose versions 2 and 3 are both the successor's, the second by a transfer. Rejects a
+/// record that refuses that transfer, one that keeps the spent installs' count for version 3, and one
+/// that takes it a second time while the install of version 3 is open.
+#[test]
+fn every_order_behind_the_successors_spent_installs_holds_the_rules() {
+    let failed = |number| installed(number, Acted::Failed(None));
+    let timer = Event::Due(Deadline::Attempt);
+    let course = [
+        (Event::Due(Deadline::Duty), at(20)),
+        (failed(1), at(20)),
+        (timer.clone(), at(21)),
+        (failed(2), at(21)),
+        (timer, at(23)),
+        (failed(3), at(23)),
+    ];
+    let walk = Walk {
+        messages: true,
+        moments: vec![
+            at(23),
+            at(30),
+            ahead(DEADLINE_SECONDS),
+            at(DEADLINE_SECONDS),
+        ],
+        retries: false,
+    };
+    let report = self::walk(&walk, &course).unwrap_or_else(|broken| panic!("{broken}"));
+    eprintln!(
+        "the walk behind spent installs: {} nodes, {} deliveries",
+        report.nodes, report.deliveries
+    );
+    let again = |(record, _): &(Record, SystemTime)| {
+        let out = read_out(record);
+        let versions = entries(&out, "versions");
+        let of = |v: &Value| (v["holder"] == SUCCESSOR, v["cause"].clone());
+        versions.get(1..3).is_some_and(|two| {
+            [of(&two[0]), of(&two[1])] == [(true, json!("deadline")), (true, json!("transfer"))]
+        })
+    };
+    assert!(
+        report.paused.iter().any(again),
+        "no pause under the version taken again"
+    );
+}
+
 /// The laying of `name`'s instruction under `version`.
 fn lay(name: &str, version: u64) -> Open {
     Open::Lay {
@@ -3919,6 +3972,103 @@ fn a_transfer_in_a_later_task_at_the_same_moment_leaves_the_application_unknown(
         "{:?}",
         record::open(&held)
     );
+}
+
+/// Group 2, the addition to D2 of issue 220, each row worked by hand: a transfer to the holder that
+/// stands, under the standing version, is taken where the duty is moving and the three installs of
+/// that version ended `failed` or `unknown`, also behind the duty's deadline's handoff. It takes the
+/// next version for that holder with an install of its own open, leaves the spent ones as they stood
+/// and names nobody former. Ahead of the third install's end, in the wait for the next one, over a
+/// held duty and once the version is taken it is refused by the holder's name, at another version by
+/// the version, and a resumed duty whose installs are spent by the words of the resume, for that
+/// holder as for every name; a refused one changes nothing. Rejects a refusal by the name alone, a
+/// rule that reads the count of the installs alone, which takes the version over an open third
+/// install, one that asks for three `failed` ends, and one that moves a resumed duty.
+#[test]
+fn a_transfer_to_the_holder_that_stands_is_taken_over_its_spent_installs_alone() {
+    let failed = || Acted::Failed(None);
+    let lost = || Acted::Unknown(LOST.to_owned());
+    // The duty behind `ends`, the ends of the installs from the first on, each 3 s behind the last,
+    // and the task 2 s behind each, which opens the next one that is due.
+    let behind = |mut record: Record, first: usize, from: u64, ends: &[Acted]| {
+        for (n, ended) in ends.iter().enumerate() {
+            let s = from + 3 * n as u64;
+            record = record::task(record, vec![installed(first + n, ended.clone())], at(s));
+            record = record::task(record, Vec::new(), at(s + 2));
+        }
+        record
+    };
+    let noor = || record::task(accepted(), vec![transfer(STRANGER, 1)], at(1));
+    let moving = |ends: &[Acted]| behind(noor(), 1, 3, ends);
+    let spent = moving(&[failed(), failed(), failed()]);
+    let mut taken = spent.clone();
+    assert_eq!(taken.transfer(STRANGER, 2, at(12)), Ok(()));
+    let waiting = record::task(noor(), vec![installed(1, failed())], at(3));
+    let handed = record::task(accepted(), Vec::new(), at(DUTY_SECONDS));
+    let handed = behind(handed, 1, 20, &[failed(), lost(), failed()]);
+    let resumes = record::task(resumed(), Vec::new(), at(4));
+    let resumes = behind(resumes, 2, 5, &[failed(), failed(), failed()]);
+    let holds = "noor holds the duty at version 2";
+    for (name, record, (to, expect), refused) in [
+        ("failed", spent.clone(), (STRANGER, 2), None),
+        ("unknown", moving(&[lost(), lost(), lost()]), (STRANGER, 2), None),
+        ("both", moving(&[failed(), lost(), failed()]), (STRANGER, 2), None),
+        ("the handoff's", handed, (SUCCESSOR, 2), None),
+        (
+            "ahead of the version",
+            spent,
+            (STRANGER, 3),
+            Some("expected version 3, the duty stands at version 2"),
+        ),
+        (
+            "behind the version",
+            taken.clone(),
+            (STRANGER, 2),
+            Some("expected version 2, the duty stands at version 3"),
+        ),
+        (
+            "taken",
+            taken,
+            (STRANGER, 3),
+            Some("noor holds the duty at version 3"),
+        ),
+        ("the third open", moving(&[failed(), lost()]), (STRANGER, 2), Some(holds)),
+        ("a wait open", waiting, (STRANGER, 2), Some(holds)),
+        (
+            "held",
+            moving(&[failed(), failed(), Acted::Completed(application())]),
+            (STRANGER, 2),
+            Some(holds),
+        ),
+        (
+            "resumed",
+            resumes,
+            (OWNER, 2),
+            Some(
+                "the duty resumes at version 2 and takes no other until its install returns: action 4 \
+                 (install) reads failed",
+            ),
+        ),
+    ] {
+        let mut moved = record.clone();
+        let outcome = moved.transfer(to, expect, at(if to == SUCCESSOR { 30 } else { 13 }));
+        assert_eq!(outcome.err().as_deref(), refused, "{name}");
+        assert_eq!(record.refusal(to, expect).as_deref(), refused, "{name}");
+        if refused.is_some() {
+            assert_eq!(moved, record, "{name}");
+            continue;
+        }
+        assert_eq!((moved.holder(), moved.version()), (Some(to), 3), "{name}");
+        let install = Open::Install {
+            number: 4,
+            version: 3,
+            closing: false,
+        };
+        assert_eq!(record::open(&moved).last(), Some(&install), "{name}");
+        assert_eq!(moved.terms().former, None, "{name}");
+        let (stood, stands) = (read_out(&record), read_out(&moved));
+        assert_eq!(entries(&stands, "actions")[..3], *entries(&stood, "actions"), "{name}");
+    }
 }
 
 /// Group 2: a transfer to a name that is no id of a request's form, such as one that leaves its

@@ -1789,7 +1789,10 @@ fn gone(namespace: &str, standing: &UpdateStanding, done: &str) -> Option<End> {
 /// `expect`, the call polls once, within `TRANSFER_TIMEOUT`, for the outcome under that id, which
 /// then ends the call behind the mark `replayed`; with none, the replayed refusal ends it at 1.
 /// Behind a refusal since `to` holds the duty already, and behind no other, it reads the record
-/// once, by [`record_query`], and ends as [`same`] says.
+/// once, by [`read_behind`]. Where the record names `to` at `expect` with that version's installs
+/// spent, the transfer is sent once more, whose outcome ends the call. Where no record came or the
+/// duty has moved on, and the refusal is the first id's outcome, the call polls for the outcome
+/// under the further id in the same way. Any other end is [`same`]'s. No call sends a third time.
 /// Exit status 0 confirms that the record advanced to `expect` + 1 with `to` as its holder.
 async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
     check_id("id", id).map_err(|e| format!("--request: {e}"))?;
@@ -1818,28 +1821,49 @@ async fn transfer(id: &str, to: &str, expect: u64) -> Result<ExitCode, String> {
         expect,
         token: token(),
     };
-    Ok(tell(match moved(&client, &target, &call).await {
-        Ok(told) => told,
-        Err(end) if end.word == Word::Same => {
-            let text = came(record_query(&client, id).await).ok();
-            let record = text.and_then(|text| Record::read_in(&text).ok());
-            Told::refused(id, &same(&call, end, record.as_ref()))
-        }
-        Err(end) => Told::refused(id, &end),
-    }))
+    let told = moved(&client, &target, &call).await;
+    Ok(tell(told.unwrap_or_else(|end| Told::refused(id, &end))))
 }
 
-/// Sends the transfer of `call`, and once more where [`transfer`] says so: what the call tells,
-/// or the end of a refused one.
+/// Sends the transfer of `call`, and at most once more where [`transfer`] says so: what the call
+/// tells, or the end of a refused one. Whether the update keeps the refusal of the first sending is
+/// told here alone, by what the engine gives of the update under that id and never by the refusal's
+/// words: a refusal by value is that id's outcome, for good, so the second sending goes under the
+/// call's [`further`] id; one at the door is an error with no outcome and no event, so that id is
+/// free and the second sending takes it, by which the same command again returns the first outcome.
 async fn moved(client: &Client, target: &Target, call: &Call<'_>) -> Result<Told, End> {
     let (id, to, expect) = (call.id, call.to, call.expect);
     let handle = client.get_workflow_handle::<TargetUpdate>(id);
-    let first = match send(&handle, call, format!("transfer-{expect}-{to}")).await {
+    let own = format!("transfer-{expect}-{to}");
+    let first = match send(&handle, call, own.clone()).await {
         Ok(outcome) => outcome,
-        Err(unsettled) => return unsettle(client, target, call, unsettled).await,
+        Err(unsettled) => {
+            let told = unsettle(client, target, call, unsettled).await;
+            return match told {
+                Err(end) if end.word == Word::Same => {
+                    match holding(call, read_behind(client, call).await.as_ref()) {
+                        Holding::Spent => again_over_spent(client, target, call, own).await,
+                        holding => Err(same(call, end, &holding)),
+                    }
+                }
+                told => told,
+            };
+        }
     };
+    let further = further(expect, to);
     let (at, end) = match judge(call, &first, false) {
         Judged::Told(told) => return Ok(told),
+        Judged::Refused(end) if end.word == Word::Same => {
+            let holding = holding(call, read_behind(client, call).await.as_ref());
+            return match holding {
+                Holding::Spent => again_over_spent(client, target, call, further).await,
+                Holding::Stands => Err(same(call, end, &holding)),
+                Holding::Away(_) => match further_outcome(&handle, call).await {
+                    Some(outcome) => settled(call, &outcome, true),
+                    None => Err(same(call, end, &holding)),
+                },
+            };
+        }
         Judged::Refused(end) => return Err(end),
         Judged::Below { judged, end } => (judged, end),
     };
@@ -1848,7 +1872,7 @@ async fn moved(client: &Client, target: &Target, call: &Call<'_>) -> Result<Told
         .await
         .ok()
         .and_then(Result::ok);
-    let second = match stands.map(|stands| stands.cmp(&expect)) {
+    match stands.map(|stands| stands.cmp(&expect)) {
         Some(Ordering::Equal) => {
             say(
                 io::stderr(),
@@ -1858,22 +1882,13 @@ async fn moved(client: &Client, target: &Target, call: &Call<'_>) -> Result<Told
                      again, once, under its further id"
                 ),
             );
-            send(&handle, call, further(expect, to)).await
+            second(client, target, call, further).await
         }
-        // The poll retrieves an existing update's outcome by its `further` id.
-        Some(Ordering::Greater) => {
-            let update = handle.get_update_handle(TargetUpdate::transfer, further(expect, to));
-            let asked = update.get_result(RpcOptions::default());
-            match tokio::time::timeout(TRANSFER_TIMEOUT, asked).await {
-                Ok(Ok(outcome)) => Ok(outcome),
-                _ => return Err(overtaken(end)),
-            }
-        }
-        _ => return Err(end),
-    };
-    match second {
-        Ok(outcome) => settled(call, &outcome),
-        Err(unsettled) => unsettle(client, target, call, unsettled).await,
+        Some(Ordering::Greater) => match further_outcome(&handle, call).await {
+            Some(outcome) => settled(call, &outcome, true),
+            None => Err(overtaken(end)),
+        },
+        _ => Err(end),
     }
 }
 
@@ -1886,43 +1901,113 @@ fn overtaken(end: End) -> End {
     }
 }
 
-/// The end of the transfer of `call` that `end` refused since the call's holder holds the duty, by
-/// the `record` read behind that refusal, where one came: nothing is to do where the record still
-/// names that holder at the refusal's version, the last word of what stands, but for a version
-/// whose installs are spent, which no repeat moves: a transfer to another name takes the next
-/// version and its install. With no record, with the record of another request by [`of_id`], which
-/// shows nothing of this duty, or once the duty moved on, the next step is the record.
-fn same(call: &Call<'_>, end: End, record: Option<&Record>) -> End {
-    let (id, to, stands) = (call.id, call.to, end.stands);
-    let record = record.filter(|record| of_id(id, record.request()).is_ok());
-    let judged = stands.rsplit(' ').next().and_then(|n| n.parse().ok());
-    let holds = |record: &&Record| record.holder() == Some(to) && Some(record.version()) == judged;
-    let unread = match record {
-        None => "the record was not read behind that",
-        Some(record) if !holds(&record) => "the duty has moved on since",
-        Some(record) if record.install_spent() => {
-            let version = record.version();
-            return End::new(
-                Word::Invalid,
-                format!("{to} holds the duty at version {version}, whose installs failed"),
-                format!(
-                    "a transfer to another name takes version {} and its install, and one from \
-                     that name gives the duty back to {to}",
-                    version + 1
-                ),
-            );
-        }
-        Some(_) => return End::new(Word::Same, stands, "nothing is to do"),
-    };
-    let next = format!("`factory-runtime record --request {id} --out -` shows how it stands");
-    End::new(Word::Same, format!("{stands}, and {unread}"), next)
+/// Sends the transfer of `call` once more under `id`, over a version of its own holder whose
+/// installs are spent: the record takes there what it refused while they ran. It says so first.
+async fn again_over_spent(
+    client: &Client,
+    target: &Target,
+    call: &Call<'_>,
+    id: String,
+) -> Result<Told, End> {
+    let (request, to, expect) = (call.id, call.to, call.expect);
+    let sent = format!(
+        "factory-runtime: request {request}: {to} holds the duty at version {expect}, whose \
+         installs failed; the transfer is sent again, once, for the version behind it"
+    );
+    say(io::stderr(), &sent);
+    second(client, target, call, id).await
 }
 
-/// The end of a call by the `outcome` that stands under its further id, which the call sent or
-/// asked for: that outcome's own end by [`judge`], where a refusal says that the further id is
-/// spent, and nothing is sent behind it.
-fn settled(call: &Call<'_>, outcome: &Transferred) -> Result<Told, End> {
-    match judge(call, outcome, true) {
+/// The second and last sending of the transfer of `call`, under `id`: its outcome ends the call, and
+/// so does its refusal, behind which nothing is sent.
+async fn second(
+    client: &Client,
+    target: &Target,
+    call: &Call<'_>,
+    id: String,
+) -> Result<Told, End> {
+    let handle = client.get_workflow_handle::<TargetUpdate>(call.id);
+    let again = id == further(call.expect, call.to);
+    match send(&handle, call, id).await {
+        Ok(outcome) => settled(call, &outcome, again),
+        Err(unsettled) => match unsettle(client, target, call, unsettled).await {
+            Err(end) if end.word == Word::Same => {
+                let record = read_behind(client, call).await;
+                Err(same(call, end, &holding(call, record.as_ref())))
+            }
+            told => told,
+        },
+    }
+}
+
+/// The record read once behind a refusal that names the holder of `call`, where one came and reads
+/// in.
+async fn read_behind(client: &Client, call: &Call<'_>) -> Option<Record> {
+    let text = came(record_query(client, call.id).await).ok()?;
+    Record::read_in(&text).ok()
+}
+
+/// The outcome that stands under the [`further`] id of `call`, asked for once inside
+/// `TRANSFER_TIMEOUT`, which starts no transfer.
+async fn further_outcome(
+    handle: &WorkflowHandle<Client, TargetUpdate>,
+    call: &Call<'_>,
+) -> Option<Transferred> {
+    let further = further(call.expect, call.to);
+    let update = handle.get_update_handle(TargetUpdate::transfer, further);
+    let asked = update.get_result(RpcOptions::default());
+    let outcome = tokio::time::timeout(TRANSFER_TIMEOUT, asked).await;
+    outcome.ok()?.ok()
+}
+
+/// What the record read behind a refusal that names the call's holder tells of the duty: that holder
+/// still holds it at the version the call expects, with an install that can return or has, or with its
+/// installs spent; or why it tells neither.
+#[derive(Debug, PartialEq)]
+enum Holding {
+    Stands,
+    Spent,
+    Away(&'static str),
+}
+
+/// Reads `record`, where one came, for the transfer of `call`: one of another request by [`of_id`]
+/// shows nothing of this duty.
+fn holding(call: &Call<'_>, record: Option<&Record>) -> Holding {
+    let record = record.filter(|record| of_id(call.id, record.request()).is_ok());
+    let holds = |r: &&Record| r.holder() == Some(call.to) && r.version() == call.expect;
+    match record {
+        None => Holding::Away("the record was not read behind that"),
+        Some(record) if !holds(&record) => Holding::Away("the duty has moved on since"),
+        Some(record) if record.install_spent() => Holding::Spent,
+        Some(_) => Holding::Stands,
+    }
+}
+
+/// The end of the transfer of `call` that `end` refused since the call's holder holds the duty, by
+/// what the record read behind it tells: nothing is to do; or, where it tells no such thing, the
+/// next step is the record; or, over spent installs that the call's last sending met ahead of their
+/// end, the same command again.
+fn same(call: &Call<'_>, end: End, holding: &Holding) -> End {
+    let (id, stands) = (call.id, end.stands);
+    let (why, next) = match holding {
+        Holding::Stands => return End::new(Word::Same, stands, "nothing is to do"),
+        Holding::Spent => (
+            "that version's installs have failed since",
+            "the same command again takes the version behind it".to_owned(),
+        ),
+        Holding::Away(why) => (
+            *why,
+            format!("`factory-runtime record --request {id} --out -` shows how it stands"),
+        ),
+    };
+    End::new(Word::Same, format!("{stands}, and {why}"), next)
+}
+
+/// The end of a call by the `outcome` of its second sending, or by the one that stands under its
+/// further id where `again`, which the call sent or asked for: that outcome's own end by [`judge`],
+/// where a refusal of the further id says that it is spent, and nothing is sent behind it.
+fn settled(call: &Call<'_>, outcome: &Transferred, again: bool) -> Result<Told, End> {
+    match judge(call, outcome, again) {
         Judged::Told(told) => Ok(told),
         Judged::Refused(end) | Judged::Below { end, .. } => Err(end),
     }
@@ -2110,12 +2195,7 @@ fn judge(call: &Call<'_>, outcome: &Transferred, again: bool) -> Judged {
                 ),
             };
             let (word, step) = class(call, reason);
-            // [`same`] gives its word the next step, by the record read behind it.
-            let next = if again && word != Word::Same {
-                SPENT.to_owned()
-            } else {
-                step
-            };
+            let next = if again { SPENT.to_owned() } else { step };
             let end = End::new(word, stands, next);
             if replayed && !again && *version < call.expect {
                 Judged::Below {
@@ -4652,7 +4732,7 @@ mod tests {
                      version 3: expected version 2, the duty stands at version 3; what remains is \
                      the record, and a move at the version that stands";
         let again = refused("expected version 2, the duty stands at version 3", "t-1", 3);
-        let settled = |outcome| settled(&call(2), outcome).unwrap_err().line("u-1");
+        let settled = |outcome| settled(&call(2), outcome, true).unwrap_err().line("u-1");
         assert_eq!(settled(&again), spent);
         let spent = "request u-1: early: replayed: an earlier call spent the further id of this \
                      transfer, refused at version 1, where the record said: expected version 2, \
@@ -4797,16 +4877,20 @@ mod tests {
         (start, record)
     }
 
-    /// The line of a transfer to kai that the record refused at version 2, since kai holds the
-    /// duty, by the record read behind it.
+    /// What a transfer to kai that the record refused at version 2, since kai holds the duty, comes
+    /// to by the record read behind it: its line, or `sent again`.
     fn to_its_holder(record: Option<&Record>) -> String {
         let holds = "kai holds the duty at version 2";
         let (word, next) = class(&call(2), holds);
-        same(&call(2), End::new(word, holds, next), record).line("u-1")
+        let end = End::new(word, holds, next);
+        match holding(&call(2), record) {
+            Holding::Spent => "sent again".to_owned(),
+            holding => same(&call(2), end, &holding).line("u-1"),
+        }
     }
 
     /// A transfer to the holder that stands, while its version's install can still return or once
-    /// it has: nothing is to do. Rejects a word that a failed install alone makes `invalid`.
+    /// it has: nothing is to do. Rejects a second sending over a failed install alone.
     #[test]
     fn a_transfer_to_the_holder_leaves_nothing_to_do_while_its_install_can_return() {
         let line = "request u-1: same: kai holds the duty at version 2; nothing is to do";
@@ -4821,20 +4905,95 @@ mod tests {
         assert_eq!(to_its_holder(Some(&held)), line);
     }
 
-    /// A transfer to the holder of a version whose three installs failed is `invalid`, and its line
-    /// names the holder, the version, the failed installs and the way on. Rejects a word taken
-    /// from the refusal's text alone, which says that nothing is to do over a duty that no repeat of
-    /// the call moves.
+    /// The corner that issue 220 opens: the refusal that kai holds the duty at version 2, which the
+    /// record's own handler kept as the outcome of this transfer's id, is judged at the version the
+    /// call expects, so by itself it is sent no further; once the record, also as its read-out reads
+    /// in, shows that version's three installs spent, the transfer is sent again, and the record then
+    /// takes it at its door. Rejects a command that ends there, and one that tells the state from the
+    /// refusal's text alone.
     #[test]
-    fn a_transfer_to_the_holder_is_invalid_once_its_versions_installs_are_spent() {
+    fn a_transfer_to_the_holder_is_sent_again_once_its_versions_installs_are_spent() {
+        let (_, running) = moved_to_kai(0);
+        let kept = Transferred::Refused {
+            reason: running.refusal("kai", 2).expect("kai holds the duty"),
+            token: "t-0".to_owned(),
+            version: 2,
+        };
+        let Judged::Refused(end) = judge(&call(2), &kept, false) else {
+            panic!("a refusal judged at the expected version is sent no further by itself");
+        };
+        assert_eq!(end.word, Word::Same);
         let (_, record) = moved_to_kai(3);
-        let line =
-            "request u-1: invalid: kai holds the duty at version 2, whose installs failed; a \
-                    transfer to another name takes version 3 and its install, and one from that \
-                    name gives the duty back to kai";
-        assert_eq!(to_its_holder(Some(&record)), line);
+        assert_eq!(to_its_holder(Some(&record)), "sent again");
         let read = Record::read_in(&record.read_out()).expect("the read-out reads in");
-        assert_eq!(to_its_holder(Some(&read)), line);
+        assert_eq!(to_its_holder(Some(&read)), "sent again");
+        // Where the last sending met the installs ahead of their end, nothing is sent behind it.
+        let holds = "kai holds the duty at version 2";
+        let end = End::new(Word::Same, holds, "read the record");
+        assert_eq!(
+            same(&call(2), end, &Holding::Spent).line("u-1"),
+            "request u-1: same: kai holds the duty at version 2, and that version's installs have \
+             failed since; the same command again takes the version behind it"
+        );
+        assert_eq!(workflow::door(&record, "kai", 2), Ok(()));
+    }
+
+    /// A duty whose moves are counted out, under a request of 180,000 bytes that are quotes for the
+    /// most part, whose history holds 55 moves by the count that `tests/moves.rs` works by hand. With
+    /// one move left, behind 54 installs, the last three of them the holder's spent ones, the holder's
+    /// own transfer is taken, so no pair of moves is named as the way on; at the count, behind 55, it
+    /// is refused at the door, and the line says what remains in the words of the refusal and names no
+    /// transfer. Rejects a line that names a move which the door refuses.
+    #[test]
+    fn at_the_count_the_line_of_a_transfer_to_the_holder_names_no_transfer() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_797_847_200);
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let pair = r#""owner": "ada", "successor": "lin","#;
+        let short = accepted(pair, start).request().file().clone();
+        let short = serde_json::to_value(short).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let quotes = r#"\""#.repeat((180_000 - short.len()) / 2);
+        let text = short.replace("Add a row", &format!("Add a row{quotes}"));
+        let carried = serde_json::json!({ "path": "/r/request.json", "text": text });
+        let request = Request::parse(serde_json::from_value(carried).unwrap()).unwrap();
+        for (moves, taken) in [(52, true), (53, false)] {
+            let mut record = Record::accept(request.clone(), start).unwrap();
+            for n in 1..=moves {
+                let to = if n % 2 == moves % 2 { "kai" } else { "rue" };
+                record.transfer(to, n, at(1)).unwrap();
+            }
+            for (n, seconds) in [(0, 2), (1, 4), (2, 7)] {
+                let number = moves as usize + n;
+                let ended = record::Acted::Failed(None);
+                let failed = record::Event::Installed { number, ended };
+                record = record::task(record, vec![failed], at(seconds));
+                record = record::task(record, vec![], at(seconds + 2));
+            }
+            assert_eq!(record.opened_actions(), [moves as usize + 2, 0, 0]);
+            assert_eq!(
+                (record.holder(), record.install_spent()),
+                (Some("kai"), true)
+            );
+            let door = workflow::door(&record, "kai", moves + 1);
+            assert_eq!(door.is_ok(), taken, "{moves} moves");
+            let Err(reason) = door else { continue };
+            let call = call(moves + 1);
+            let (word, next) = class(&call, &reason);
+            let line = End::new(word, reason, next).line("u-1");
+            assert!(
+                line.starts_with("request u-1: invalid: no further move: "),
+                "{line}"
+            );
+            let remains =
+                "what remains is the deadline of the request alone, as the install of that \
+                           version failed; the same command again is refused alike";
+            assert!(
+                line.ends_with(remains) && !line.contains("transfer"),
+                "{line}"
+            );
+        }
     }
 
     /// A transfer to the holder behind which no record came, or one whose duty another holds or
@@ -4864,8 +5023,8 @@ mod tests {
     /// A transfer to the holder behind which the record of another request came, with the
     /// refusal's holder at the refusal's version: the line is that of a record not read, whatever
     /// that record's installs, and the step is the record. Rejects a record taken by its holder
-    /// and version alone, whose installs then give `invalid` or nothing to do over a duty it does
-    /// not show, and an id compared with no regard to case.
+    /// and version alone, whose spent installs then bring a second sending, or nothing to do, over a
+    /// duty it does not show, and an id compared with no regard to case.
     #[test]
     fn a_transfer_to_the_holder_takes_no_record_of_another_request() {
         let holds = "kai holds the duty at version 2";
@@ -4880,7 +5039,13 @@ mod tests {
             let (_, record) = moved_to_kai(failed);
             assert_eq!(record.request().id(), "u-1");
             let (word, next) = class(&asked, holds);
-            let end = same(&asked, End::new(word, holds, next), Some(&record));
+            let end = End::new(word, holds, next);
+            let holding = holding(&asked, Some(&record));
+            assert!(
+                matches!(holding, Holding::Away(_)),
+                "{holding:?} by another's record"
+            );
+            let end = same(&asked, end, &holding);
             assert_eq!(end.line("U-1"), line, "{failed} failed");
         }
     }

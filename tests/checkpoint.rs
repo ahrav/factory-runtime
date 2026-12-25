@@ -4155,7 +4155,7 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     assert_eq!(exported, Ok(()));
     let at = |moment| ["--at", moment];
     let kai = "request: form-1\nnext: moving to kai version 2, whose install failed in actions \
-        1, 2, 3 and spent its attempts; a transfer to another name or the duty's deadline at \
+        1, 2, 3 and spent its attempts; a transfer or the duty's deadline at \
         2026-01-01T00:00:20.000Z moves it on\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n\
         open: timer duty 2026-01-01T00:00:20.000Z\n";
@@ -4193,13 +4193,80 @@ async fn a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it
     let held = history.iter().fold(start, task);
     let dir = checkpoint(&held.read_out(), &[ADA_MD]);
     let lin = "request: form-1\nnext: moving to lin version 3, whose install failed in actions \
-        4, 5, 6 and spent its attempts; a transfer to another name or the request's deadline at \
+        4, 5, 6 and spent its attempts; a transfer or the request's deadline at \
         2026-01-01T00:02:00.000Z moves it on\nrevision: none read\n\
         open: timer request 2026-01-01T00:02:00.000Z\n";
     let duty = "open: timer duty 2026-01-01T00:00:20.000Z\n";
     let both = format!("{lin}{duty}");
     printed(&next(dir.path(), &at("2026-01-01T00:00:13.000Z")), &both);
     printed(&next(dir.path(), &at("2026-01-01T00:00:20.000Z")), lin);
+}
+
+/// Group 1, two versions in a row of one holder by a transfer (issue 220), on histories built by the
+/// driver's steps. Behind `kai`'s three failed installs of version 2 a transfer at 9 s gives the duty
+/// to `kai` again: the record reads in as itself with that version's install open, and at the safe
+/// pause behind its return and `kai`'s laying, and so it does over installs of unknown end. A
+/// transfer to `lin` whose entries are rewritten to name `kai` is refused at `versions` where one
+/// install of version 2 failed, where the third was still open, and where one returned. Rejects a
+/// read-in that takes no such pair, one that takes each, and one that counts an install which the
+/// transfer itself cut off as one that ended.
+#[test]
+fn a_transfer_to_the_holder_before_reads_in_over_its_three_spent_installs_alone() {
+    let to = |to: &str, expect| Event::Transfer {
+        to: to.to_owned(),
+        expect,
+    };
+    let ended = |number, ended| Event::Installed { number, ended };
+    let failed = || Acted::Failed(None);
+    let lost = || Acted::Unknown("it passed its bound".to_owned());
+    let back = || Acted::Completed(INSTALLED_MD.0.into());
+    // The installs of version 2 by their ends, each 2 s behind the last, from the transfer at 2 s.
+    let moving = |ends: &[Acted]| {
+        let start = Record::read_in(&awaiting()).expect("the awaited answer reads in");
+        let ends = ends.iter().cloned().zip(1..);
+        let ends = ends.map(|(end, number)| ended(number, end));
+        let steps = [to("kai", 1)].into_iter().chain(ends);
+        steps
+            .zip((2..).step_by(2))
+            .fold(start, |record, (event, second)| {
+                let at = |s: u64| moment(&format!("2026-01-01T00:00:{s:02}.000Z"));
+                record::task(
+                    record::task(record, vec![event], at(second)),
+                    vec![],
+                    at(second + 2),
+                )
+            })
+    };
+    let task = |record, event, at: &str| {
+        record::task(
+            record,
+            vec![event],
+            moment(&format!("2026-01-01T00:00:{at}.000Z")),
+        )
+    };
+    for ends in [[failed(), failed(), failed()], [lost(), failed(), lost()]] {
+        let again = task(moving(&ends), to("kai", 2), "12");
+        let held = task(again.clone(), ended(4, back()), "13");
+        let laid = Event::Laid {
+            name: "kai".to_owned(),
+            version: 3,
+            ended: Laying::Laid,
+        };
+        let laid = task(held, laid, "14");
+        assert_eq!((again.version(), again.holder()), (3, Some("kai")));
+        for record in [again, laid] {
+            let text = record.read_out();
+            let read = Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            assert_eq!(read.read_out(), text);
+        }
+    }
+    for ends in [&[failed()][..], &[failed(), failed()], &[failed(), back()]] {
+        let text = task(moving(ends), to("lin", 2), "12").read_out();
+        Record::read_in(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let text = text.replace("\"holder\": \"lin\"", "\"holder\": \"kai\"");
+        let refusal = Record::read_in(&text).expect_err(&text);
+        assert_eq!(refusal.field(), Some("versions"), "{refusal}\n{text}");
+    }
 }
 
 /// Group 3, spent installs by the driver's steps, 2 s apart, each duty refused with what action 1

@@ -948,7 +948,8 @@ impl Record {
     /// request its reader refuses, or one with the member `left_out`, whose lists are not whole,
     /// and it holds the entries to one another, each refusal by its
     /// field, as `docs/MIGRATION.md` states them one by one: `versions` to the first holding and
-    /// then the next number by a transfer to a name that a transfer takes, by the duty's
+    /// then the next number by a transfer to a name that a transfer takes, the name before it only
+    /// over three installs of its version that ended without success, by the duty's
     /// deadline to the successor, by a resume to the same holder, or, last, by the close with no
     /// holder, at moments that follow
     /// one another, with each later one's install's return between its step and the next; each
@@ -1011,7 +1012,8 @@ impl Record {
             record.hold(holding, at);
         }
         let (duty, close) = (record.due(Deadline::Duty), record.due(Deadline::Request));
-        // Each later version is another name's, at no moment ahead of the one before and none
+        // Each later version is another name's, but for a resume's and a transfer's over spent
+        // installs, which the actions tell below, at no moment ahead of the one before and none
         // behind the request's deadline, which ends the duty; the deadline's is the successor's,
         // at or behind the duty's deadline, and once; a transfer's is a name that a transfer
         // takes. The close's names nobody and stands last, at the moment the duty ended.
@@ -1020,8 +1022,11 @@ impl Record {
             let moment = before.at.0 <= entry.at.0 && (closing || entry.at.0 <= close);
             let holder = match entry.holder {
                 None => closing && n + 2 == versions.len(),
-                // A resume alone keeps the holder.
-                Some(_) => !closing && (entry.cause == "resume") == (entry.holder == before.holder),
+                // A resume keeps the holder, and a transfer may.
+                Some(_) => {
+                    let kept = entry.holder == before.holder;
+                    !closing && (entry.cause == "transfer" || kept == (entry.cause == "resume"))
+                }
             };
             let handed =
                 entry.cause != "deadline" || record.successor == entry.holder && duty <= entry.at.0;
@@ -1058,7 +1063,9 @@ impl Record {
         {
             let problem = "expected the first version of the request's pair at the acceptance, or \
                 of its address's resolution beside the successor, then each next one by a \
-                transfer to another name that a transfer takes or by the duty's deadline to the \
+                transfer to a name that a transfer takes, another than the one before or the same \
+                over three installs of its version that ended without success, or by the duty's \
+                deadline to the \
                 successor, once and at or behind that deadline, each at no moment ahead of the one \
                 before and none behind the request's deadline, or, last, the close's with no \
                 holder, and an install's return on a later version alone, at or behind its step \
@@ -1091,6 +1098,30 @@ impl Record {
         let mut answers: Vec<Answer> = listed(&mut fields, "answers")?;
         let counts: Counts = fields.take("refused")?.unwrap_or_default();
         let actions: Vec<Action> = listed(&mut fields, "actions")?;
+        // A transfer keeps the holder only where the installs of the version before are spent, by
+        // the rule of [`Record::refusal`]: three, each ended `failed` or `unknown` by an end of its
+        // own.
+        let moved = |v: &Version, next: &Version| {
+            let of = |a: &&Action| a.kind == "install" && a.version == v.version;
+            let installs: Vec<&Action> = actions.iter().filter(of).collect();
+            let spent = |a: &&Action| {
+                a.outcome == "failed"
+                    || a.outcome == "unknown" && a.reason.as_deref() != Some(MOVED)
+            };
+            next.cause != "transfer"
+                || next.holder != v.holder
+                || installs.len() == ATTEMPTS && installs.iter().all(spent)
+        };
+        if !record
+            .versions
+            .windows(2)
+            .all(|two| moved(&two[0], &two[1]))
+        {
+            let problem =
+                "expected a transfer to the holder that stood only over three installs of \
+                that holder's version that ended without success";
+            return Err(refuse("versions", problem));
+        }
         let written = fields.take::<Value>("result")?.is_some();
         // What the record derives and the comparison below holds to the record it builds.
         for derived in ["holder", "authority_version", "target_revision"] {
@@ -2313,7 +2344,9 @@ impl Record {
     }
 
     /// Why the record as it stands refuses a transfer to `to` that expects `expect`, in one
-    /// line, or none where it takes it: a closing duty is closed. A transfer's validator reads
+    /// line, or none where it takes it: a closing duty is closed. The holder that stands takes the
+    /// next version only once the installs of its version are spent ([`Record::install_spent`]). A
+    /// transfer's validator reads
     /// the record as the earlier messages of its task left it, ahead of that task's deadlines;
     /// [`Record::transfer`] reads it again behind them.
     pub fn refusal(&self, to: &str, expect: u64) -> Option<String> {
@@ -2333,7 +2366,7 @@ impl Record {
             Some(format!(
                 "expected version {expect}, the duty stands at version {version}"
             ))
-        } else if Some(to) == self.holder.as_deref() {
+        } else if Some(to) == self.holder.as_deref() && !self.install_spent() {
             Some(format!("{to} holds the duty at version {version}"))
         } else {
             unnameable(to)
@@ -2488,8 +2521,8 @@ impl Record {
     }
 
     /// A duty that moves to a version whose installs spent their attempts, in words: the holder
-    /// and the version, the failed installs by number, and what moves it on, a transfer to
-    /// another name or a deadline at its due moment. The duty's deadline moves it only where it
+    /// and the version, the failed installs by number, and what moves it on, a transfer or a
+    /// deadline at its due moment. The duty's deadline moves it only where it
     /// hands the duty to another name, so elsewhere the request's is named.
     pub(crate) fn stalled(&self) -> String {
         let (holder, version) = (self.holder().unwrap_or_default(), self.version());
@@ -2504,8 +2537,7 @@ impl Record {
         let deadline = deadline.name();
         format!(
             "moving to {holder} version {version}, whose install failed in actions {numbers} and \
-             spent its attempts; a transfer to another name or the {deadline}'s deadline at {due} \
-             moves it on"
+             spent its attempts; a transfer or the {deadline}'s deadline at {due} moves it on"
         )
     }
 

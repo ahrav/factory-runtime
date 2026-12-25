@@ -75,8 +75,10 @@ holds each entry to the others, and refuses a text by the field where one does n
 - `versions`: the first is the one of the request's pair at the acceptance or, for a request
   that names no pair, the one its address resolved to, at or behind the acceptance, with a
   `successor` beside it under the pair's rules; each later one takes the next number, by a
-  transfer to another name than the holder before, one that a transfer takes (an id of at most
-  200 bytes), or by the duty's deadline to the successor,
+  transfer to a name that a transfer takes (an id of at most
+  200 bytes), the holder before only where the three installs of that holder's version each ended
+  `failed` or `unknown` ahead of it
+  (`a_transfer_to_the_holder_before_reads_in_over_its_three_spent_installs_alone`), or by the duty's deadline to the successor,
   once and at or behind that deadline, in the first task at or behind it that found the duty
   held, so that no entry of a later millisecond than the deadline's stands ahead of it, but for
   those of the time in which the version a resume raised waited for its install's return
@@ -86,7 +88,7 @@ holds each entry to the others, and refuses a text by the field where one does n
   handoff's (`a_claimed_handoff_stands_behind_no_transfer_behind_the_duty_deadlines_millisecond`),
   each at no moment ahead of the one before and none behind
   the request's deadline; a version by the cause `resume` keeps the holder of the one before it,
-  and a version by any other cause never does (`resume::the_read_in_holds_what_a_resume_writes`);
+  and a version by the duty's deadline never does (`resume::the_read_in_holds_what_a_resume_writes`);
   last, the close may take the next number with no holder, at the
   moment the duty ended (issue 30), and no version follows it
   (`each_kind_of_issue_30s_entries_reads_in_as_its_history_writes_it`). The holder is the last
@@ -478,7 +480,7 @@ prints:
   moves to a version whose installs are spent and each failed, and none of whose earlier entries
   owes anything, is at a safe pause and has no action to
   take: the line reads `moving to` with the holder's name and that version, the failed installs
-  by their numbers in `actions`, and what moves the duty on, a transfer to another name or a
+  by their numbers in `actions`, and what moves the duty on, a transfer or a
   deadline with its due moment, the duty's where it hands the duty to the successor, else the
   request's (`a_duty_whose_installs_are_spent_is_exported_and_next_says_what_moves_it_on`);
 - one line `revision: ` with the target's revision, or `none read`

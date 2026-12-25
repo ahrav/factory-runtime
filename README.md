@@ -962,16 +962,22 @@ token of its own, which the outcome carries back, so the same command again retu
 outcome behind the mark `replayed`, in the past tense; an outcome under the transfer's id that
 moves the duty to another holder or version is none of this transfer's and ends it at status 3.
 It ends at status 1 with the reason in one line where the update refused it, with the version it
-was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already or is no name of a
+was judged at where the handler refused it by value: another version stands, the duty is closed, the duty is unassigned, `--to` holds the duty already, but for a version whose installs are spent (below), or is no name of a
 request's form, the duty's moves are spent (below), or a resume took the duty up and no install behind that resume has returned, also
 while a failed one waits for its retry; at status 1 as well where no open update of the id stands, saying whether it
 ended by its reply, the engine ended it, or the namespace holds none of the id; and at status 3
 where no outcome came: no connection to the server was made, the server's rate limit held the
 call back, its call timeout of 15 seconds, a working value, passed, or the call ended with
-another error. Behind the refusal that `--to` holds the duty already, and no other, it reads the
+another error. **The holder that stands.** Where the duty is `moving` and the three installs of its
+version have ended with none returned, `--to` may name the holder that stands: the transfer takes
+the next version for that holder and its install, below the count of the duty's moves. At that
+count `transfer` refuses it as any other move, and the line names what remains. Behind the refusal
+that `--to` holds the duty already, and no other, it reads the
 record once, which costs a worker a replay of the update's history: over a version whose installs
-are spent the line says so and names the way on, a transfer to another name and one from that name
-back; where the record still names that holder at that version, that nothing is to do; and where
+are spent by then the command says so and sends the transfer once more, and at most once: under
+the same id where the refusal came from the door, which keeps no outcome, so that the same command
+again returns the outcome, and under the further id where it is by value
+(below); where the record still names that holder at that version, the line says that nothing is to do; and where
 no record was read, or the record reads another holder or version by then, the line says so and
 its next step is the record. A sent transfer is then taken when a worker returns, unless the
 server lost it,
@@ -987,7 +993,8 @@ reader's bound, whose carried form is twice its bytes; a move is refused where t
 that the record opened, each further try among them, plus its applications and its reads reach
 twice that count, so a holder that answers ahead of each move leaves about half as many. The
 duty's deadline still hands such a duty to the successor, and the holder's answer completes it,
-but for a version whose install spent its attempts: no answer counts and no transfer moves it on,
+but for a version whose install spent its attempts: no answer counts there, the door refuses each
+further transfer at the count, the holder's own among them,
 and the refusal names the deadlines alone.
 Under a small request the count is the server's bound of 2,000 transfers, compared with the
 installs alone.
@@ -1035,7 +1042,10 @@ further id for that `--expect` and name, and ends with the second outcome. Where
 version, the command asks once for the outcome that stands under the further id, which starts no
 transfer, and prints it behind `replayed`; where that look brings no outcome, a failed call or its
 15 seconds among them, it prints the first refusal, and that line does not say that the further
-call was not taken. So a
+call was not taken. The refusal that `--to` holds the duty, kept by value as the outcome of the
+transfer's id, is sent again under that further id once the record shows that version's installs
+spent, and once the duty has moved on or no record is read, the command asks for the outcome there in
+the same way. So a
 transfer spends at most two of the server's ids for an `--expect` and a name, and a refusal by
 value is one of the 2,000 transfers while a refusal at the door is none. Behind a refusal of the
 further id what remains is the record and a move at the version that stands, or the way round: a
@@ -1565,7 +1575,7 @@ the request's deadline is due, or `none` and how a closed duty ended, with the t
 or that none was read, and each item the record keeps open. For a duty that moves to a version
 whose installs are spent, where no entry of unknown end owes anything, it names the holder, the
 version and the failed installs, and
-what moves the duty on: a transfer to another name, below the count of the duty's moves, or the deadline that moves it with its due
+what moves the duty on: a transfer, to that holder as well, below the count of the duty's moves, or the deadline that moves it with its due
 moment. It refuses a set with a file missing or
 changed with that file named, one whose `files` is a link or no directory,
 and a record outside a safe pause with the open item and the way on
