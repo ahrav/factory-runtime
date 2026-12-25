@@ -4,10 +4,12 @@
 //! there. Only the holder of the private key can make a release that a host takes.
 
 use crate::files::{self, At, Res};
+use crate::head::{self, Named, Plan, Staged};
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use factory_runtime::checkpoint::sha256;
 use factory_runtime::deployment::{self, bundle};
 use factory_runtime::update::{check_id, rfc3339};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -29,6 +31,10 @@ pub struct Channel {
     pub aws: Vec<String>,
     /// The publisher's public key in lowercase hexadecimal.
     pub key: String,
+    /// The least serial of a head that a new host takes. Setup moves it to the store's own settings, since
+    /// an earlier build reads no such field here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub least: Option<u64>,
 }
 
 /// The release as the store reads it.
@@ -94,11 +100,11 @@ pub fn make_key(path: &Path) -> Res<String> {
     Ok(hex(pair.public_key().as_ref()))
 }
 
-fn sealed(key: &Path, parcel: &Parcel) -> Res<Vec<u8>> {
-    let pair = Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
-    let body = serde_json::to_string(parcel).at("parcel")?;
-    let signature = hex(pair.sign(body.as_bytes()).as_ref());
-    serde_json::to_vec(&Envelope { body, signature }).at("parcel")
+/// One publisher works at a time, on whichever host holds the key.
+pub fn turn(key: &Path) -> Res<File> {
+    let turn = File::open(key).at(key.display())?;
+    turn.lock().at(key.display())?;
+    Ok(turn)
 }
 
 fn run(command: &mut Command) -> Res<Vec<u8>> {
@@ -130,11 +136,23 @@ fn pack(tree: &Path, archive: &Path) -> Res<()> {
 }
 
 /// What an object must be for a write of it to count.
-enum When<'a> {
+pub enum When {
     Always,
     Absent,
     /// The version that a read named.
-    Still(&'a str),
+    Still(String),
+}
+
+impl When {
+    /// A write over what SEEN read. The late write of an earlier call that was killed finds another version
+    /// then and changes nothing. What does not read is no object of the publisher's and gives way.
+    pub fn over<T>(seen: &Res<Option<(T, String)>>) -> When {
+        match seen {
+            Ok(None) => When::Absent,
+            Ok(Some((_, version))) => When::Still(version.clone()),
+            Err(_) => When::Always,
+        }
+    }
 }
 
 impl Channel {
@@ -204,7 +222,7 @@ impl Channel {
 
     /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and
     /// the object then stays.
-    fn put(&self, from: &Path, name: &str, when: When) -> Res<bool> {
+    pub fn put(&self, from: &Path, name: &str, when: When) -> Res<bool> {
         let Some((bucket, prefix)) = self.bucket() else {
             let to = Path::new(&self.source).join(name);
             fs::metadata(&self.source).at(&self.source)?;
@@ -220,6 +238,7 @@ impl Channel {
         let from = from.to_string_lossy();
         let mut words = vec!["s3api", "put-object", "--bucket", bucket, "--key", &key];
         words.extend(["--body", &from]);
+        let version;
         match when {
             When::Always => {
                 let to = format!("s3://{bucket}/{key}");
@@ -228,7 +247,10 @@ impl Channel {
                     .map(|_| true);
             }
             When::Absent => words.extend(["--if-none-match", "*"]),
-            When::Still(version) => words.extend(["--if-match", version]),
+            When::Still(seen) => {
+                version = seen;
+                words.extend(["--if-match", &version]);
+            }
         }
         match self.aws(&words) {
             Ok(_) => Ok(true),
@@ -243,36 +265,103 @@ impl Channel {
         }
     }
 
-    /// The newest release of KIT, its signature checked. SCRATCH holds the download.
-    pub fn newest(&self, kit: &str, scratch: &Path) -> Res<Option<Parcel>> {
-        Ok(self.newest_version(kit, scratch)?.map(|(parcel, _)| parcel))
+    fn pair(&self, key: &Path) -> Res<Ed25519KeyPair> {
+        let pair =
+            Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
+        if hex(pair.public_key().as_ref()) != self.key {
+            return Err(format!(
+                "{}: it is not the key whose public half the channel's file holds",
+                key.display()
+            ));
+        }
+        Ok(pair)
     }
 
-    fn newest_version(&self, kit: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
-        let file = scratch.join(format!("{kit}.latest"));
-        let Some(version) = self.get(&format!("{kit}/latest.json"), &file, MAX_ENVELOPE)? else {
+    /// Signs VALUE with the key in the file KEY and writes it to TO.
+    pub fn seal(&self, key: &Path, value: &impl Serialize, to: &Path) -> Res<()> {
+        let pair = self.pair(key)?;
+        let body = serde_json::to_string(value).at("description")?;
+        let signature = hex(pair.sign(body.as_bytes()).as_ref());
+        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        if sealed.len() as u64 > MAX_ENVELOPE {
+            return Err("its description is too long to ship; name fewer revisions".into());
+        }
+        files::write(to, &sealed, 0o600)
+    }
+
+    /// The signed text in the object NAME with the version that was read. WHAT names it in an error.
+    pub fn signed<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        what: &str,
+        scratch: &Path,
+    ) -> Res<Option<(T, String)>> {
+        let file = scratch.join(name.replace('/', "."));
+        let Some(version) = self.get(name, &file, MAX_ENVELOPE)? else {
             return Ok(None);
         };
         if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
-            return Err(format!("{kit}: the newest release is no signed release"));
+            return Err(format!("{what} is no signed release"));
         }
         let envelope: Envelope = files::read(&file)?;
         let key = UnparsedPublicKey::new(&ED25519, unhex(&self.key)?);
         key.verify(envelope.body.as_bytes(), &unhex(&envelope.signature)?)
-            .map_err(|_| format!("{kit}: the newest release is not signed by the publisher"))?;
-        let parcel: Parcel = serde_json::from_str(&envelope.body).at(kit)?;
-        if parcel.release.kit != kit {
-            return Err(format!(
-                "{kit}: the channel holds a release of another kit there"
-            ));
+            .map_err(|_| format!("{what} is not signed by the publisher"))?;
+        let value = serde_json::from_str(&envelope.body).at(what)?;
+        Ok(Some((value, version)))
+    }
+
+    /// The newest release of KIT, its signature checked. SCRATCH holds the download.
+    pub fn newest(&self, kit: &str, scratch: &Path) -> Res<Option<Parcel>> {
+        let seen = self.parcel(kit, "latest", scratch)?;
+        Ok(seen.map(|(parcel, _)| parcel))
+    }
+
+    /// The release that the head names.
+    pub fn numbered(&self, kit: &str, named: &Named, scratch: &Path) -> Res<Parcel> {
+        let object = format!("releases/{}", named.generation);
+        match self.parcel(kit, &object, scratch)? {
+            Some((parcel, _)) if parcel.release.digest == named.digest => Ok(parcel),
+            _ => Err(format!(
+                "{kit}: the channel lacks release {} as its head names it",
+                named.generation
+            )),
         }
-        if parcel.source != self.source {
-            return Err(format!(
-                "{kit}: the newest release was signed for {}",
-                parcel.source
-            ));
+    }
+
+    pub fn parcel(&self, kit: &str, object: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
+        let what = match object {
+            "latest" => format!("{kit}: the newest release"),
+            _ => format!("{kit}: {object}"),
+        };
+        let seen = self.signed::<Parcel>(&format!("{kit}/{object}.json"), &what, scratch)?;
+        if let Some((parcel, _)) = &seen {
+            if parcel.release.kit != kit {
+                return Err(format!(
+                    "{kit}: the channel holds a release of another kit there"
+                ));
+            }
+            if parcel.source != self.source {
+                return Err(format!("{what} was signed for {}", parcel.source));
+            }
         }
-        Ok(Some((parcel, version)))
+        Ok(seen)
+    }
+
+    /// Signs PARCEL and lays it under the next free number. The answer is the signed file.
+    pub fn number(&self, key: &Path, parcel: &mut Parcel, scratch: &Path) -> Res<PathBuf> {
+        let kit = parcel.release.kit.clone();
+        let file = scratch.join("numbered");
+        loop {
+            self.seal(key, parcel, &file).at(&kit)?;
+            // A numbered object is made once and stays as the history. A number that an
+            // interrupted call took is passed over.
+            let numbered = format!("{kit}/releases/{}.json", parcel.release.generation);
+            if self.put(&file, &numbered, When::Absent)? {
+                return Ok(file);
+            }
+            parcel.release.generation += 1;
+        }
     }
 
     /// Unpacks the parcel's tree below SCRATCH and returns its directory.
@@ -291,7 +380,7 @@ impl Channel {
                 "{kit}: the archive differs from the signed release"
             ));
         }
-        let tree = scratch.join(format!("{kit}.tree"));
+        let tree = scratch.join(format!("{kit}.{}.tree", parcel.release.generation));
         files::remove(&tree)?;
         files::directory(&tree)?;
         run(Command::new("tar")
@@ -304,7 +393,15 @@ impl Channel {
     }
 
     /// Ships TREE as the next generation of KIT. The same tree again ships nothing new.
-    pub fn ship(&self, key: &Path, wanted: Shipment<'_>, scratch: &Path) -> Res<(Release, bool)> {
+    /// Where a head is in force the release goes on trial at the first stage of PLAN. Without one it is every
+    /// host's at once.
+    pub fn ship(
+        &self,
+        key: &Path,
+        wanted: Shipment<'_>,
+        plan: &Plan,
+        scratch: &Path,
+    ) -> Res<(Release, bool)> {
         let Shipment {
             kit,
             contract,
@@ -313,8 +410,6 @@ impl Channel {
             from,
             holds,
         } = wanted;
-        let pair =
-            Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
         // What a host would refuse ends here, ahead of the channel.
         for (value, what) in [(kit, "kit"), (contract, "contract")]
             .into_iter()
@@ -325,12 +420,7 @@ impl Channel {
                 return Err(format!("ship: the {what} {value} has more than 96 letters"));
             }
         }
-        if hex(pair.public_key().as_ref()) != self.key {
-            return Err(format!(
-                "{}: it is not the key whose public half the channel's file holds",
-                key.display()
-            ));
-        }
+        self.pair(key)?;
         let inside = fs::canonicalize(key).at(key.display())?;
         if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
             return Err(format!(
@@ -338,16 +428,41 @@ impl Channel {
                 key.display()
             ));
         }
-        // One publisher ships at a time, on whichever host holds the key.
-        let turn = File::open(key).at(key.display())?;
-        turn.lock().at(key.display())?;
+        let _turn = turn(key)?;
         let tree = &fs::canonicalize(tree).at(tree.display())?;
         let digest = bundle::digest(tree).at(tree.display())?;
-        let (newest, version) = self.newest_version(kit, scratch)?.unzip();
+        let (mut head, over) = head::current(self, key, scratch)?;
+        // Where the head names the kit, its newest release is of no concern here.
+        let latest = match head.as_ref().is_some_and(|h| h.kits.contains_key(kit)) {
+            true => Ok(None),
+            false => self.parcel(kit, "latest", scratch),
+        };
+        let when = When::over(&latest);
+        let latest = latest?.map(|(parcel, _)| parcel);
+        let row = head.as_mut().map(|head| {
+            // A kit that the head does not name yet stands at its newest release.
+            let stands = latest.as_ref().map(|p| Named::of(&p.release));
+            let row = head.kits.entry(kit.to_owned()).or_default();
+            row.stands = row.stands.take().or(stands);
+            row
+        });
+        if row.is_some() == plan.stages.is_empty() {
+            return Err(format!(
+                "{kit}: the channel's head changed meanwhile. Ship this one again"
+            ));
+        }
+        // The last one that any host was given, a stopped one among them.
+        let (last, stopped) = row.as_ref().map_or((None, false), |row| row.last());
+        let newest = match last {
+            Some(n) => self
+                .parcel(kit, &format!("releases/{n}"), scratch)?
+                .map(|(p, _)| p),
+            None => latest,
+        };
         let last = newest.as_ref().map(|p| p.release.clone());
         if let (Some(last), Some(parcel)) = (&last, &newest) {
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
-            if same && holds.is_subset(&parcel.holds) {
+            if same && !stopped && holds.is_subset(&parcel.holds) {
                 return Ok((last.clone(), false));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {
@@ -357,7 +472,7 @@ impl Channel {
                 ));
             }
         }
-        let mut release = Release {
+        let release = Release {
             kit: kit.to_owned(),
             contract: contract.to_owned(),
             generation: last.map_or(1, |l| l.generation + 1),
@@ -382,35 +497,29 @@ impl Channel {
             When::Always,
         )?;
         fs::remove_file(&archive).at("archive")?;
-        let file = scratch.join(format!("{kit}.latest"));
-        loop {
-            let parcel = Parcel {
-                release: release.clone(),
-                archive: sum.clone(),
-                bytes,
-                source: self.source.clone(),
-                from: from.to_owned(),
-                holds: holds.clone(),
-            };
-            let sealed = sealed(key, &parcel)?;
-            if sealed.len() as u64 > MAX_ENVELOPE {
-                return Err(format!(
-                    "{kit}: its description is too long to ship; name fewer revisions"
-                ));
-            }
-            files::write(&file, &sealed, 0o600)?;
-            // A numbered object is made once and stays as the history. A number that an
-            // interrupted call took is passed over.
-            let numbered = format!("{kit}/releases/{}.json", release.generation);
-            if self.put(&file, &numbered, When::Absent)? {
-                break;
-            }
-            release.generation += 1;
+        let mut parcel = Parcel {
+            release,
+            archive: sum,
+            bytes,
+            source: self.source.clone(),
+            from: from.to_owned(),
+            holds,
+        };
+        let file = self.number(key, &mut parcel, scratch)?;
+        let release = parcel.release;
+        if let (Some(row), Some((hosts, then))) = (row, plan.stages.split_first()) {
+            row.staged = Some(Staged {
+                release: Named::of(&release),
+                hosts: hosts.clone(),
+                then: then.to_vec(),
+                since: release.ready_at.clone(),
+                uses: plan.uses,
+            });
+            let mut head = head.unwrap_or_default();
+            head::sign(self, key, &mut head, over, scratch)?;
+            return Ok((release, true));
         }
-        // The write of an earlier call that was killed can still arrive. It finds another version here and
-        // changes nothing.
-        let still = version.as_deref().map_or(When::Absent, When::Still);
-        let taken = self.put(&file, &format!("{kit}/latest.json"), still)?;
+        let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.
         match self.newest(kit, scratch)? {
             Some(seen) if seen.release == release => Ok((release, true)),

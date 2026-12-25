@@ -1,0 +1,681 @@
+//! The head of a channel is one signed text that says what is in force: for each kit the release that
+//! stands, and the one on trial with the hosts that may take it. A host that has seen a head takes
+//! nothing without a valid one. The publisher moves a release on once every host of its stage has used
+//! it in ordinary work, and takes it back where one of them has not.
+
+use crate::channel::{turn, Channel, Release, When};
+use crate::files::{self, At, Res};
+use crate::host::{Config, Top, SELF};
+use crate::trial::{Trial, Verdict};
+use factory_runtime::update::{parse_rfc3339, rfc3339};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const HEAD: &str = "head.json";
+/// A writer of the channel can hold a host on an old head for this long.
+const LASTS: Duration = Duration::from_secs(72 * 3600);
+/// How old a head is when the publisher signs it anew.
+const RENEW: Duration = Duration::from_secs(3600);
+/// The word of a stage for every host that has the kit.
+const ALL: &str = "*";
+/// The least ordinary uses at each host of a stage. The store's own are its passes.
+const USES: u64 = 5;
+const PASSES: u64 = 10;
+
+/// A field that this build does not know can narrow what a host may take, so it refuses such a head.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Head {
+    pub serial: u64,
+    pub at: String,
+    pub expires: String,
+    pub source: String,
+    pub kits: BTreeMap<String, Row>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    pub generation: u64,
+    pub digest: String,
+}
+
+impl Named {
+    pub fn of(release: &Release) -> Named {
+        Named {
+            generation: release.generation,
+            digest: release.digest.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    /// The last release that passed its last stage. A new kit has none.
+    pub stands: Option<Named>,
+    #[serde(default)]
+    pub staged: Option<Staged>,
+    /// The way back from the last release that was stopped.
+    #[serde(default)]
+    pub back: Option<Back>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Staged {
+    pub release: Named,
+    /// The hosts of every stage so far.
+    pub hosts: BTreeSet<String>,
+    pub then: Vec<BTreeSet<String>>,
+    pub since: String,
+    pub uses: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Back {
+    /// The release that stands, under a number above the stopped one.
+    pub generation: u64,
+    pub of: u64,
+    pub at: String,
+    pub why: String,
+}
+
+/// What a host takes now. BACK is the stopped release that it leaves.
+pub struct Want {
+    pub release: Named,
+    pub back: Option<u64>,
+}
+
+impl Staged {
+    pub fn lists(&self, host: &str) -> bool {
+        self.hosts.contains(ALL) || self.hosts.contains(host)
+    }
+}
+
+impl Row {
+    pub fn stands_at(&self) -> u64 {
+        self.stands.as_ref().map_or(0, |named| named.generation)
+    }
+
+    /// Whether RELEASE has passed its last stage, or is the way back from one that did not.
+    pub fn stood(&self, release: u64) -> bool {
+        let back = self.back.as_ref().map(|back| back.generation);
+        release <= self.stands_at() || back == Some(release)
+    }
+
+    /// The last release that any host was given, and whether it was stopped.
+    pub fn last(&self) -> (Option<u64>, bool) {
+        match (&self.staged, &self.back) {
+            (Some(staged), _) => (Some(staged.release.generation), false),
+            (None, Some(back)) => (Some(back.of), true),
+            _ => (self.stands.as_ref().map(|named| named.generation), false),
+        }
+    }
+
+    /// What HOST takes, which has release HAS of this kit.
+    pub fn wants(&self, host: &str, has: u64) -> Option<Want> {
+        let staged = self.staged.as_ref().filter(|staged| staged.lists(host));
+        let named = staged
+            .map(|staged| &staged.release)
+            .or(self.stands.as_ref());
+        if let Some(named) = named.filter(|named| named.generation > has) {
+            return Some(Want {
+                release: named.clone(),
+                back: None,
+            });
+        }
+        let back = self.back.as_ref();
+        let back = back.filter(|back| self.stands_at() < has && has < back.generation)?;
+        Some(Want {
+            release: Named {
+                generation: back.generation,
+                digest: self.stands.as_ref()?.digest.clone(),
+            },
+            back: Some(back.of),
+        })
+    }
+
+    /// Why a host with release HAS has another one than the head names for every host.
+    pub fn sentence(&self, has: u64) -> Option<String> {
+        let back = self.back.as_ref()?;
+        let known = (back.of..=back.generation).contains(&has);
+        known.then(|| {
+            format!(
+                "Release {} was stopped at {}: {}",
+                back.of, back.at, back.why
+            )
+        })
+    }
+}
+
+/// The head that is in force for this host. None: the channel has none, and this host has seen none.
+pub fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
+    let least = seen(top, config)?;
+    let Some((head, _)) = read(&config.channel, &top.scratch())? else {
+        return match least {
+            0 => Ok(None),
+            _ => Err(format!(
+                "the channel has no head, and this host has seen its head {least}"
+            )),
+        };
+    };
+    if head.serial < least {
+        return Err(format!(
+            "the channel shows its head {}, and this host has seen its head {least}",
+            head.serial
+        ));
+    }
+    if parse_rfc3339(&head.expires).is_none_or(|end| end <= SystemTime::now()) {
+        return Err(format!(
+            "the channel's head {} ended at {}",
+            head.serial, head.expires
+        ));
+    }
+    if head.serial > least {
+        files::save(&seen_at(top), &head.serial)?;
+    }
+    Ok(Some(head))
+}
+
+/// It stands beside the records of the joins, where an earlier build of the store reads only `.json` and
+/// a removal takes it along.
+fn seen_at(top: &Top) -> PathBuf {
+    top.at("joins").join("head")
+}
+
+/// The greatest serial that this host has seen, or the least one that its setup gave.
+pub fn seen(top: &Top, config: &Config) -> Res<u64> {
+    let seen: Option<u64> = files::optional(&seen_at(top))?;
+    Ok(seen.unwrap_or(0).max(config.least))
+}
+
+pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
+    let seen = channel.signed::<Head>(HEAD, "the channel's head", scratch)?;
+    match &seen {
+        Some((head, _)) if head.source != channel.source => {
+            Err(format!("the channel's head was signed for {}", head.source))
+        }
+        _ => Ok(seen),
+    }
+}
+
+// The publisher's own copy, beside its key. A writer of the channel can put an older head back, and the next
+// one is never signed on top of that.
+fn copy_at(channel: &Channel, key: &Path) -> PathBuf {
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let name = key.file_name().unwrap_or_default().to_string_lossy();
+    let source: String = channel.source.chars().map(plain).collect();
+    key.with_file_name(format!("{name}.head{source}"))
+}
+
+/// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
+pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
+    let own: Option<Head> = files::optional(&copy_at(channel, key))?;
+    let shown = read(channel, scratch);
+    let when = When::over(&shown);
+    let shown = match shown {
+        Err(why) if own.is_none() => return Err(why),
+        shown => shown.ok().flatten().map(|(head, _)| head),
+    };
+    let head = own.into_iter().chain(shown).max_by_key(|head| head.serial);
+    Ok((head, when))
+}
+
+/// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
+/// call goes on from here where this one ends before the channel has it.
+pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch: &Path) -> Res<()> {
+    let now = SystemTime::now();
+    head.serial += 1;
+    head.at = rfc3339(now);
+    head.expires = rfc3339(now + LASTS);
+    head.source.clone_from(&channel.source);
+    let file = scratch.join("head.new");
+    channel.seal(key, head, &file).at("head")?;
+    files::save(&copy_at(channel, key), head)?;
+    if !channel.put(&file, HEAD, over)? {
+        return Err("another call changed the channel's head meanwhile. Run this one again".into());
+    }
+    Ok(())
+}
+
+/// Signs each channel's head, the first one among them. Each of KITS that it does not name yet stands at
+/// its newest release from now on.
+pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) -> Res<Vec<String>> {
+    let _turn = turn(key)?;
+    let mut said = Vec::new();
+    for channel in channels {
+        let (head, over) = current(channel, key, scratch)?;
+        let mut head = head.unwrap_or_default();
+        for kit in kits
+            .iter()
+            .filter(|kit| !head.kits.contains_key(**kit))
+            .collect::<Vec<_>>()
+        {
+            let newest = channel.newest(kit, scratch)?;
+            let newest =
+                newest.ok_or_else(|| format!("{}: no release of {kit}", channel.source))?;
+            let stands = Named::of(&newest.release);
+            channel.numbered(kit, &stands, scratch)?;
+            let row = Row {
+                stands: Some(stands),
+                ..Row::default()
+            };
+            head.kits.insert((*kit).to_owned(), row);
+        }
+        sign(channel, key, &mut head, over, scratch)?;
+        said.push(format!(
+            "{}: head {} holds until {}",
+            channel.source, head.serial, head.expires
+        ));
+    }
+    Ok(said)
+}
+
+/// The hosts that take a release one stage behind the other.
+#[derive(Default)]
+pub struct Plan {
+    pub stages: Vec<BTreeSet<String>>,
+    pub uses: u64,
+}
+
+/// One channel as a call finds it.
+struct Seen {
+    head: Option<Head>,
+    reports: Vec<Res<Value>>,
+}
+
+fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
+    Ok(Seen {
+        head: read(channel, scratch)?.map(|(head, _)| head),
+        reports: channel.reports(scratch)?,
+    })
+}
+
+fn host_of(report: &Value) -> &str {
+    report["host"].as_str().unwrap_or_default()
+}
+
+fn has_kit(report: &Value, kit: &str) -> bool {
+    let rows = |name: &str| report[name].as_array().into_iter().flatten();
+    // An earlier build reports the kits by their releases alone.
+    rows("kits").any(|name| name == kit)
+        || rows("campaigns").any(|row| row["subscription"]["kit"] == kit)
+}
+
+/// The stages of a release of KIT: the words of `--stages`, or every host at once where one alone has the kit.
+/// Channels without a head know no stages.
+pub fn plan(
+    channels: &[Channel],
+    kit: &str,
+    stages: Option<&str>,
+    uses: Option<u64>,
+    scratch: &Path,
+) -> Res<Plan> {
+    let (mut reports, mut unread) = (Vec::new(), "");
+    let mut without = Vec::new();
+    for channel in channels {
+        let seen = look(channel, scratch)?;
+        if seen.head.is_none() {
+            without.push(channel.source.as_str());
+        }
+        for report in seen.reports {
+            match report {
+                Ok(report) => reports.push(report),
+                Err(_) => unread = " and one whose report does not read",
+            }
+        }
+    }
+    if without.len() == channels.len() && stages.is_none() {
+        return Ok(Plan::default());
+    }
+    if !without.is_empty() {
+        return Err(format!(
+            "{}: it has no head yet, and `sign` makes it",
+            without.join(", ")
+        ));
+    }
+    let known: BTreeSet<_> = reports.iter().map(host_of).collect();
+    let with: BTreeSet<_> = reports
+        .iter()
+        .filter(|r| has_kit(r, kit))
+        .map(host_of)
+        .collect();
+    let stages = match stages {
+        Some(stages) => stages,
+        None if with.len() < 2 && unread.is_empty() => ALL,
+        None => {
+            let with: Vec<_> = with.into_iter().collect();
+            return Err(format!(
+                "{kit} runs on {}{unread}. Name its stages, such as --stages \"HOST / {ALL}\"",
+                with.join(", ")
+            ));
+        }
+    };
+    let stages: Vec<BTreeSet<String>> = (stages.split('/'))
+        .map(|stage| stage.split_whitespace().map(str::to_owned).collect())
+        .collect();
+    let strange = |host: &&String| *host != ALL && !known.contains(host.as_str());
+    if let Some(host) = stages.iter().flatten().find(strange) {
+        return Err(format!("--stages: no host {host} has reported here"));
+    }
+    if stages.iter().any(BTreeSet::is_empty) {
+        return Err("--stages: a stage names no host".into());
+    }
+    let uses = uses.unwrap_or(if kit == SELF { PASSES } else { USES });
+    Ok(Plan { stages, uses })
+}
+
+enum Stage {
+    Passed,
+    Waits(Vec<String>),
+    Failed(String),
+}
+
+fn age(report: &Value) -> Option<Duration> {
+    parse_rfc3339(report["at"].as_str()?)?.elapsed().ok()
+}
+
+/// What the hosts of STAGED say of it, in every channel that has it on trial. ALL is each host with the kit whose
+/// store reads a head and that has reported within the life of one.
+fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
+    let everyone = staged.hosts.contains(ALL);
+    let mut absent: BTreeSet<&str> = staged.hosts.iter().map(String::as_str).collect();
+    absent.remove(ALL);
+    let mut waits: Vec<_> = all
+        .iter()
+        .filter_map(|seen| seen.as_ref().err().cloned())
+        .collect();
+    let mut found = false;
+    for seen in all.iter().flatten() {
+        let row = seen
+            .head
+            .as_ref()
+            .and_then(|head| head.kits.get(kit)?.staged.as_ref());
+        // Each channel counts its releases by itself, and the tree is the same.
+        let here = row.filter(|row| row.release.digest == staged.release.digest);
+        for report in &seen.reports {
+            let report = match report {
+                Ok(report) => report,
+                Err(why) => {
+                    if everyone {
+                        waits.push(format!("a report does not read: {why}"));
+                    }
+                    continue;
+                }
+            };
+            let (host, age) = (host_of(report), age(report));
+            let reads = report.get("head").is_some();
+            let one_of_all =
+                everyone && reads && has_kit(report, kit) && age.is_some_and(|a| a < LASTS);
+            if !absent.remove(host) && !one_of_all {
+                continue;
+            }
+            found = true;
+            let trials: Vec<Trial> =
+                serde_json::from_value(report["trials"].clone()).unwrap_or_default();
+            let release = here.map(|here| here.release.generation);
+            let trials: Vec<_> = (trials.iter())
+                .filter(|trial| trial.kit == kit && Some(trial.release) == release)
+                .collect();
+            if let Some(trial) = trials.iter().find(|t| t.verdict == Verdict::Failed) {
+                return Stage::Failed(format!("{host}: {}", trial.why));
+            }
+            let open = trials.iter().find(|t| t.verdict == Verdict::Waits);
+            if !reads {
+                waits.push(format!(
+                    "{host}: its store reads no head and takes no release on trial"
+                ));
+            } else if age.is_none_or(|age| age >= crate::pass::QUIET) {
+                let at = report["at"].as_str().unwrap_or_default();
+                waits.push(format!("{host}: no report since {at}"));
+            } else if trials.is_empty() {
+                waits.push(format!("{host}: no word on this release yet"));
+            } else if let Some(trial) = open {
+                waits.push(format!("{host}: {}", trial.why));
+            }
+        }
+    }
+    waits.extend(absent.iter().map(|host| format!("{host}: no report")));
+    if !found && absent.is_empty() {
+        waits.push(format!("no host with {kit} has reported"));
+    }
+    if waits.is_empty() {
+        Stage::Passed
+    } else {
+        Stage::Waits(waits)
+    }
+}
+
+pub fn names(hosts: &BTreeSet<String>) -> String {
+    hosts
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Moves each release on whose stage has passed, takes back each that failed at a host, and signs a head anew once
+/// it is an hour old. The publisher's timer calls it. The second value holds each channel that did not go.
+pub fn advance(
+    channels: &[Channel],
+    key: &Path,
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    let _turn = turn(key)?;
+    let all: Vec<_> = channels
+        .iter()
+        .map(|channel| look(channel, scratch))
+        .collect();
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    for channel in channels {
+        if let Err(why) = step(channel, key, &all, &mut said, &mut faults, scratch) {
+            faults.push(format!("{}: {why}", channel.source));
+        }
+    }
+    Ok((said, faults))
+}
+
+// A kit that cannot go on holds no other kit and no head.
+fn step(
+    channel: &Channel,
+    key: &Path,
+    all: &[Res<Seen>],
+    said: &mut Vec<String>,
+    faults: &mut Vec<String>,
+    scratch: &Path,
+) -> Res<()> {
+    let (head, over) = current(channel, key, scratch)?;
+    let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
+    let mut changed = false;
+    for (kit, row) in &mut head.kits {
+        let Some(staged) = &row.staged else {
+            continue;
+        };
+        let name = format!("{kit} release {}", staged.release.generation);
+        let mut new = row.clone();
+        let moved = match judge(all, kit, staged) {
+            Stage::Waits(waits) => {
+                let hosts = names(&staged.hosts);
+                said.push(format!("{name} waits at {hosts}: {}", waits.join("; ")));
+                continue;
+            }
+            Stage::Failed(why) => stop_row(channel, key, kit, &mut new, &why, scratch)
+                .map(|()| format!("is stopped: {why}")),
+            Stage::Passed => go_on(channel, kit, &mut new, scratch),
+        };
+        match moved {
+            Ok(word) => {
+                said.push(format!("{name} {word}"));
+                *row = new;
+                changed = true;
+            }
+            Err(why) => faults.push(format!("{name}: {why}")),
+        }
+    }
+    let shown = read(channel, scratch).ok().flatten();
+    let shown = shown.map(|(shown, _)| shown.serial);
+    let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
+    if changed || shown != Some(head.serial) || old.is_none_or(|old| old >= RENEW) {
+        sign(channel, key, &mut head, over, scratch)?;
+        let (source, serial) = (&channel.source, head.serial);
+        said.push(format!("{source}: head {serial} is signed"));
+    }
+    Ok(())
+}
+
+// Behind its last stage a release stands for every host. An earlier build of the store reads `latest.json` alone,
+// so it meets no release on trial.
+fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<String> {
+    let Some(mut staged) = row.staged.take() else {
+        return Ok("is on no trial".into());
+    };
+    if !staged.then.is_empty() {
+        let next = staged.then.remove(0);
+        let word = format!("goes on to {}", names(&next));
+        staged.hosts.extend(next);
+        staged.since = rfc3339(SystemTime::now());
+        row.staged = Some(staged);
+        return Ok(word);
+    }
+    channel.numbered(kit, &staged.release, scratch)?;
+    let file = format!("{kit}.releases.{}.json", staged.release.generation);
+    channel.put(
+        &scratch.join(file),
+        &format!("{kit}/latest.json"),
+        When::Always,
+    )?;
+    *row = Row {
+        stands: Some(staged.release),
+        ..Row::default()
+    };
+    Ok("stands".into())
+}
+
+/// Takes the release of KIT back that is on trial, by the publisher's own word.
+pub fn stop(
+    channels: &[Channel],
+    key: &Path,
+    kit: &str,
+    why: &str,
+    scratch: &Path,
+) -> Res<Vec<String>> {
+    let _turn = turn(key)?;
+    let mut said = Vec::new();
+    for channel in channels {
+        let (head, over) = current(channel, key, scratch)?;
+        let mut head = head.unwrap_or_default();
+        let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
+            continue;
+        };
+        stop_row(channel, key, kit, row, why, scratch)?;
+        sign(channel, key, &mut head, over, scratch)?;
+        said.push(format!("{}: {kit} is stopped", channel.source));
+    }
+    if said.is_empty() {
+        return Err(format!("no release of {kit} is on trial"));
+    }
+    Ok(said)
+}
+
+// A host counts upward alone, so what stood gets a number above the stopped release. The hosts that took none of
+// it stay where they are.
+fn stop_row(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    row: &mut Row,
+    why: &str,
+    scratch: &Path,
+) -> Res<()> {
+    let Some(staged) = row.staged.take() else {
+        return Ok(());
+    };
+    let of = staged.release.generation;
+    let at = rfc3339(SystemTime::now());
+    let mut generation = of;
+    if let Some(stands) = &row.stands {
+        let mut parcel = channel.numbered(kit, stands, scratch)?;
+        parcel.release.generation = of + 1;
+        parcel.release.ready_at.clone_from(&at);
+        parcel.from = format!("release {} again, behind release {of}", stands.generation);
+        channel.number(key, &mut parcel, scratch)?;
+        generation = parcel.release.generation;
+    }
+    row.back = Some(Back {
+        generation,
+        of,
+        at,
+        why: why.chars().take(500).collect(),
+    });
+    Ok(())
+}
+
+/// What is in force in each channel and what each release on trial waits for, in sentences.
+pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
+    let all: Vec<_> = channels
+        .iter()
+        .map(|channel| look(channel, scratch))
+        .collect();
+    let mut said = Vec::new();
+    for (channel, seen) in channels.iter().zip(&all) {
+        let source = &channel.source;
+        let head = match seen.as_ref().map(|seen| &seen.head) {
+            Err(why) => {
+                said.push(format!("{source}: {why}"));
+                continue;
+            }
+            Ok(None) => {
+                said.push(format!(
+                    "{source}: no head, so each release is every host's at once"
+                ));
+                continue;
+            }
+            Ok(Some(head)) => head,
+        };
+        let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
+        let late = old.is_none_or(|old| old > RENEW * 3);
+        said.push(format!(
+            "{source}: head {} of {} holds until {}{}",
+            head.serial,
+            head.at,
+            head.expires,
+            if late {
+                ". LATE: the publisher's `advance` does not run"
+            } else {
+                ""
+            }
+        ));
+        for (kit, row) in &head.kits {
+            if let Some(back) = &row.back {
+                said.push(format!(
+                    "  {kit} release {} was stopped at {}: {}",
+                    back.of, back.at, back.why
+                ));
+            }
+            let Some(staged) = &row.staged else { continue };
+            let release = staged.release.generation;
+            let then: Vec<_> = staged.then.iter().map(names).collect();
+            let what = match judge(&all, kit, staged) {
+                Stage::Passed => "it has passed there and goes on".to_owned(),
+                Stage::Failed(why) => format!("it failed at {why}"),
+                Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
+            };
+            said.push(format!(
+                "  {kit} release {release} is on trial at {} since {}, then at {}: {what}",
+                names(&staged.hosts),
+                staged.since,
+                if then.is_empty() {
+                    "none".into()
+                } else {
+                    then.join(" / ")
+                }
+            ));
+        }
+    }
+    said
+}
