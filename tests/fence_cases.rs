@@ -1,22 +1,25 @@
 //! The fence's cases, `docs/contract/v0/fence/cases.sh`, run as an adopter runs them: against the
-//! shipped example, which passes all eight, and against one wrong applier and verifiers whose
-//! evidence reads another way. The cases' expectations are sentences of part 4 of
-//! `docs/contract/v0.md`, which the script names; the lines expected here are written by hand.
+//! shipped example, which passes all eight, against wrong appliers, each of which fails the cases
+//! of the sentence it breaks, and against verifiers whose evidence reads another way. The cases'
+//! expectations are sentences of part 4 of `docs/contract/v0.md`, which the script names; the
+//! lines expected here are written by hand.
 //!
 //! Each command names its script by a path, which the cases split at white space, so a tree or a
 //! temporary directory whose path holds a blank fails these tests.
 
 mod common;
 
-use common::{example, tree, TempDir};
+use common::{example, stat_of, tree, TempDir};
 use factory_runtime::update::{
     applier_instruction, install_instruction, verifier_instruction, Request,
 };
+use rustix::process::{kill_process, Pid, Signal};
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// How each case's line begins behind its verdict.
 const CASES: [&str; 8] = [
@@ -66,6 +69,12 @@ fn cases(dir: &TempDir, fresh: &str, apply: &str, verify: &str, trials: &str) ->
     (output.status.code().expect("a status"), printed)
 }
 
+/// Whether `line` is the line of `case` under `verdict`.
+fn reads(line: &str, verdict: &str, case: &str) -> bool {
+    let named = line.strip_prefix(verdict).map(str::trim_start);
+    named.is_some_and(|named| named.starts_with(case))
+}
+
 /// Runs the cases against the dashboard's `apply` and `verify` at 12 moments and holds them to
 /// the status, to each case's verdict in turn, to the line of counts, and to the line that a
 /// failed case brings, which no other run prints.
@@ -76,9 +85,8 @@ fn hold(dir: &TempDir, apply: &Path, verify: &Path, status: i32, verdicts: [&str
     let failed = verdicts.contains(&"FAILED");
     assert_eq!(lines.len(), 9 + usize::from(failed), "{printed}");
     for ((line, verdict), case) in lines.iter().zip(verdicts).zip(CASES) {
-        let named = line.strip_prefix(verdict).map(str::trim_start);
         assert!(
-            named.is_some_and(|named| named.starts_with(case)),
+            reads(line, verdict, case),
             "expected {verdict:?} of {case:?} in\n{printed}"
         );
     }
@@ -100,16 +108,20 @@ fn the_shipped_example_passes_the_eight_cases() {
     );
 }
 
-/// The shipped applier less the one line that takes its lock lets another applier's comparison,
-/// store and change fall between its own. Rejects a script that passes an applier with no
-/// exclusion.
-#[test]
-fn an_applier_with_no_lock_fails_the_three_cases_of_the_exclusion() {
-    let dir = TempDir::new();
+/// The shipped applier less the one line that takes its lock, which lets another applier's
+/// comparison, store and change fall between its own.
+fn unlocked(dir: &TempDir) -> PathBuf {
     let shipped = fs::read_to_string(example("apply.sh")).expect("read the applier");
     let unlocked: Vec<&str> = shipped.lines().filter(|line| *line != "flock 9").collect();
     assert_eq!(unlocked.len() + 1, shipped.lines().count());
-    let apply = dir.write("apply.sh", &(unlocked.join("\n") + "\n"));
+    dir.write("apply.sh", &(unlocked.join("\n") + "\n"))
+}
+
+/// Rejects a script that passes an applier with no exclusion.
+#[test]
+fn an_applier_with_no_lock_fails_the_three_cases_of_the_exclusion() {
+    let dir = TempDir::new();
+    let apply = unlocked(&dir);
     let (ok, failed) = ("ok", "FAILED");
     hold(
         &dir,
@@ -121,15 +133,19 @@ fn an_applier_with_no_lock_fails_the_three_cases_of_the_exclusion() {
     );
 }
 
+/// A verifier that runs the shipped one with its evidence at `$2.whole` and its status in
+/// `$status`, and then the shell's words `then`.
+fn then(dir: &TempDir, then: &str) -> PathBuf {
+    let verify = sh(&example("verify.sh"));
+    let wrapped = format!("status=0\n{verify} \"$1\" \"$2.whole\" || status=$?\n{then}\n");
+    dir.write("verify.sh", &wrapped)
+}
+
 /// A verifier that runs the shipped one, hands its evidence through the shell's words `filter`
 /// and ends at its status.
 fn behind(dir: &TempDir, filter: &str) -> PathBuf {
-    let verify = sh(&example("verify.sh"));
-    let wrapped = format!(
-        "status=0\n{verify} \"$1\" \"$2.whole\" || status=$?\n\
-         LC_ALL=C {filter} \"$2.whole\" >\"$2\"\nexit \"$status\"\n"
-    );
-    dir.write("verify.sh", &wrapped)
+    let through = format!("LC_ALL=C {filter} \"$2.whole\" >\"$2\"\nexit \"$status\"");
+    then(dir, &through)
 }
 
 /// A verifier may state no finding (part 4), and behind one that never states the change absent
@@ -169,6 +185,160 @@ fn evidence_whose_lines_end_in_a_carriage_return_reads_as_the_shipped_one() {
     let verify = behind(&dir, r"sed 's/$/\r/'");
     let last = "cases.sh: 8 ok, 0 failed, 0 not judged";
     hold(&dir, &example("apply.sh"), &verify, 0, ["ok"; 8], last);
+}
+
+/// The three verdicts of a case's line, and a case that a pair is not held to.
+const FAILED: &str = "FAILED";
+const OK: &str = "ok";
+const NOT: &str = "not judged";
+const ANY: &str = "";
+
+/// One pair of which one command is wrong: what is wrong with it; the texts of the shipped
+/// applier that are replaced, each by the text beside it, none for the shipped applier; the
+/// shell's words behind the shipped verifier's run, none for the shipped verifier; the count of
+/// moments; and the verdicts of the eight cases.
+type Pair<'a> = (
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    &'a str,
+    &'a str,
+    [&'a str; 8],
+);
+
+/// The words that leave an applier's evidence blank, in the place of the words that write it.
+const BLANK: &str = r#">/dev/null; echo >"$evidence""#;
+/// The verifier's words that hand its evidence on with no revision.
+const BARE: &str = r#"grep -v -e '^- revision: ' "$2.whole" >"$2"; exit "$status""#;
+/// The applier's words that drop the directory which stands for its exclusion.
+const DROP: &str = r#"rmdir "$target/dashboard.held""#;
+
+/// The wrong pairs. `BLANK`, `DROP` and `LONG`, 250 letters, stand in a row for those words. Each
+/// wrong applier breaks one sentence of part 4 at every moment or through most of its run, and
+/// none has a fault of a narrow window. A verdict is held where it does not rest on one moment's
+/// place: cases 1 to 4 stop nothing and start no two commands at once; case 5 is held where every
+/// later application fails it, or the exclusion is left through most of a run; case 6 where every
+/// install fails it, or every moment ahead of the application's change; and cases 7 and 8 where
+/// every run of their commands fails them.
+#[rustfmt::skip]
+const PAIRS: [Pair; 22] = [
+    ("a second application appends its line again, and the verifier states no revision",
+        &[(r#"if [ "$held" -gt 0 ]; then"#, "if false; then")], BARE, "1",
+        [FAILED, NOT, OK, OK, ANY, ANY, ANY, ANY]),
+    ("an application reports its line and writes none",
+        &[(r#"mv -fT -- "$staged" "$dashboard""#, r#"rm -f -- "$staged""#)], "", "1",
+        [FAILED, OK, FAILED, FAILED, FAILED, ANY, FAILED, ANY]),
+    ("an application that appended its line leaves its evidence blank",
+        &[(r#""$line" >"$evidence""#, r#""$line" BLANK"#)], "", "1",
+        [FAILED, OK, FAILED, FAILED, ANY, ANY, FAILED, FAILED]),
+    ("an application that found its line leaves its evidence blank",
+        &[(r#""$dashboard" "$id" >"$evidence""#, r#""$dashboard" "$id" BLANK"#)], "", "1",
+        [FAILED, OK, OK, OK, ANY, ANY, ANY, ANY]),
+    ("every application leaves its evidence blank",
+        &[(r#""$line" >"$evidence""#, r#""$line" BLANK"#),
+          (r#""$dashboard" "$id" >"$evidence""#, r#""$dashboard" "$id" BLANK"#)], "", "1",
+        [FAILED, OK, FAILED, FAILED, FAILED, ANY, FAILED, FAILED]),
+    ("an install leaves its evidence blank",
+        &[(r#""$authority" "$id" >"$evidence""#, r#""$authority" "$id" BLANK"#)], "", "1",
+        [OK, FAILED, FAILED, FAILED, ANY, FAILED, ANY, ANY]),
+    ("the lock and the stored version stand in the command's directory",
+        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], "", "12",
+        [OK, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
+    ("they stand in the command's directory, and the verifier states no revision",
+        &[(r#"exec 9>>"$target/"#, "exec 9>>\""), ("store_file=$target/", "store_file=$PWD/")], BARE, "12",
+        [NOT, FAILED, OK, OK, ANY, FAILED, ANY, ANY]),
+    ("a refusal stores the lower version",
+        &[("exit 3", r#"printf '%s\n' "$authority" >"$store_file"; exit 3"#)], "", "1",
+        [OK, FAILED, OK, OK, ANY, ANY, ANY, ANY]),
+    ("a refusal appends an empty line to the target",
+        &[("exit 3", r#"echo >>"$dashboard"; exit 3"#)], "", "1",
+        [OK, FAILED, OK, OK, ANY, ANY, ANY, ANY]),
+    ("a version one below the stored one is admitted",
+        &[(r#"-lt "$stored" ]; then"#, r#"-lt "$((stored - 1))" ]; then"#)], "", "1",
+        [OK, FAILED, FAILED, OK, ANY, ANY, ANY, FAILED]),
+    ("the versions are compared as text",
+        &[(r#"[ "$authority" -lt "$stored" ]"#, r#"expr "x$authority" \< "x$stored" >/dev/null"#)],
+        "", "1", [OK, OK, FAILED, OK, ANY, ANY, ANY, ANY]),
+    ("one stored version for all request ids",
+        &[("/$id.authority", "/all.authority")], "", "1",
+        [OK, OK, OK, FAILED, ANY, ANY, ANY, ANY]),
+    ("a killed applier leaves its exclusion, and the next applier ends on it",
+        &[("flock 9\n", "mkdir \"$target/dashboard.held\" 2>/dev/null || exit 1\ntrap - EXIT\n"),
+          (r#"trap 'rm -f -- "$staged"' EXIT"#, r#"trap 'rm -f -- "$staged"; DROP' EXIT"#),
+          ("trap - EXIT", "trap 'DROP' EXIT")], "", "12",
+        [OK, OK, OK, OK, FAILED, ANY, ANY, ANY]),
+    ("a read that passes states no finding",
+        &[], r#"grep -vx -e '- found: present' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, OK, NOT, NOT, NOT, ANY, NOT, ANY]),
+    ("a revision of blanks",
+        &[], r#"sed 's/^- revision: .*/- revision:  /' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a revision's line above 256 bytes",
+        &[], r#"sed 's/^- revision: .*/&LONG/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, OK, OK, ANY, NOT, ANY, ANY]),
+    ("a finding behind a first line of its name above 256 bytes",
+        &[], r#"sed 's/^- found: .*/- found: LONG\n&/' "$2.whole" >"$2"; exit "$status""#, "1",
+        [NOT, NOT, NOT, NOT, NOT, ANY, NOT, ANY]),
+    ("evidence that is a link",
+        &[], r#"ln -s "$2.whole" "$2"; exit "$status""#, "1",
+        [NOT, NOT, NOT, NOT, NOT, NOT, NOT, ANY]),
+    ("a verifier that ends at status 1 whatever it read",
+        &[], r#"cat "$2.whole" >"$2"; exit 1"#, "1",
+        [FAILED, OK, FAILED, FAILED, FAILED, ANY, FAILED, ANY]),
+    ("a verifier that ends at status 0 whatever it read",
+        &[], r#"cat "$2.whole" >"$2"; exit 0"#, "1",
+        [OK, FAILED, OK, OK, ANY, ANY, ANY, ANY]),
+    ("a verifier that ends at status 137, as one stopped at its limit",
+        &[], r#"cat "$2.whole" >"$2"; exit 137"#, "1",
+        [FAILED, FAILED, FAILED, FAILED, FAILED, FAILED, FAILED, ANY]),
+];
+
+/// Each case names the pair that breaks its sentence, and reads a verifier's evidence and status
+/// as the worker does: an item of blanks, of a line above 256 bytes, behind such a first line or
+/// in a link states nothing; `present` counts on a read that passes alone and `absent` on one that
+/// fails; a read that passes with no finding leaves its case not judged; and a case that failed
+/// reads `FAILED` also where it lacks an item. Rejects a script of which one case asks less than
+/// its sentence: a status or evidence that is not asked, a change or a revision that is not
+/// compared, versions that text orders as numbers do, commands of one directory alone. Four pairs
+/// run at once, so that the cases of the tests beside this one keep their moments.
+#[test]
+fn each_case_names_the_pair_that_breaks_its_sentence() {
+    let shipped = fs::read_to_string(example("apply.sh")).expect("read the applier");
+    for pairs in PAIRS.chunks(4) {
+        std::thread::scope(|scope| {
+            for pair in pairs {
+                scope.spawn(|| shows(&shipped, *pair));
+            }
+        });
+    }
+}
+
+/// Runs the cases against one wrong pair and holds them to its verdicts and to the status that
+/// the verdicts give.
+fn shows(shipped: &str, (what, changes, words, trials, verdicts): Pair) {
+    let mut applier = shipped.to_owned();
+    for (from, to) in changes {
+        assert!(applier.contains(from), "{what}: no {from:?} in the applier");
+        let to = to.replace("BLANK", BLANK).replace("DROP", DROP);
+        applier = applier.replace(from, &to);
+    }
+    let dir = TempDir::new();
+    let apply = dir.write("apply.sh", &applier);
+    let verify = match words {
+        "" => example("verify.sh"),
+        words => then(&dir, &words.replace("LONG", &"x".repeat(250))),
+    };
+    let fresh = sh(&dir.write("fresh.sh", FRESH));
+    let (ended, printed) = cases(&dir, &fresh, &sh(&apply), &sh(&verify), trials);
+    let lines: Vec<&str> = printed.lines().collect();
+    assert!(lines.len() >= 9, "{what}:\n{printed}");
+    for ((line, verdict), case) in lines.iter().zip(verdicts).zip(CASES) {
+        assert!(
+            verdict == ANY || reads(line, verdict, case),
+            "{what}: expected {verdict:?} of {case:?} in\n{printed}"
+        );
+    }
+    let status = if verdicts.contains(&FAILED) { 1 } else { 3 };
+    assert_eq!(ended, status, "{what}:\n{printed}");
 }
 
 /// A target's path of two lines would hand the applier the first line as its target. Rejects a
@@ -255,4 +425,133 @@ fn the_cases_hand_over_the_workers_instructions() {
         kinds[kind] += 1;
     }
     assert!(kinds.iter().all(|&count| count > 0), "{kinds:?}");
+}
+
+/// The first of the programs named `name` that the PATH holds.
+fn program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("a PATH");
+    let found = std::env::split_paths(&path).find_map(|dir| {
+        let file = dir.join(name);
+        file.is_file().then_some(file)
+    });
+    found.unwrap_or_else(|| panic!("the PATH holds no {name}"))
+}
+
+/// Where the cases cannot run they say why in one line, end at status 2 and start no command: a
+/// variable that names no command, a count of moments outside 1 to 9999, and a PATH that holds no
+/// `setsid` or no `timeout`, without which a right pair would read `FAILED`. Rejects a script that
+/// runs a case there.
+#[test]
+fn cases_that_cannot_run_end_at_status_2_with_their_reason_and_start_no_command() {
+    let dir = TempDir::new();
+    let touch = format!("touch {}", dir.path().join("ran").display());
+    let ends = |name: &str, value: &str, reason: &str| {
+        let mut script = script(&touch, &touch, &touch, "1");
+        script.env(name, value).env("TMPDIR", dir.path());
+        let output = script.output().expect("run");
+        assert_eq!(output.status.code(), Some(2), "{reason}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(said, format!("cases.sh: {reason}\n"));
+        assert!(output.stdout.is_empty(), "{reason}: {output:?}");
+        let left = fs::read_dir(dir.path()).expect("list it").count();
+        assert_eq!(left, 0, "{reason}: a command ran or a directory is left");
+    };
+    ends("APPLY", "", "FRESH, APPLY and VERIFY each name a command");
+    for trials in ["0", "x1", "10000"] {
+        let reason = format!("TRIALS is a whole number from 1 to 9999, and not {trials}");
+        ends("TRIALS", trials, &reason);
+    }
+    let needed = [
+        "sh", "cat", "date", "grep", "iconv", "mkdir", "mktemp", "rm", "sed", "setsid", "sleep",
+        "timeout",
+    ];
+    for absent in ["setsid", "timeout"] {
+        let bin = dir.programs(absent);
+        for name in needed.iter().filter(|name| **name != absent) {
+            symlink(program(name), bin.join(name)).expect("link a program");
+        }
+        let reason = format!("the cases need the program {absent}, and the PATH names none");
+        ends("PATH", bin.to_str().expect("a path of text"), &reason);
+    }
+}
+
+/// A command of the cases gets each word of its text whole, with no pattern expanded, no
+/// variable of the engine and a temporary directory inside the cases' own, and what it leaves
+/// running in its group is killed at its end, as the worker kills it. Each command here notes
+/// what it got and leaves a process that would lay a file a second later. Rejects a script that
+/// starts a command another way than the worker does.
+#[test]
+fn a_command_gets_what_the_worker_gives_it_and_leaves_no_process() {
+    let dir = TempDir::new();
+    let (notes, late) = (dir.path().join("notes"), dir.path().join("late"));
+    let note = format!(
+        "printf '%s %s %s\\n' \"$1\" \"${{TEMPORAL_ADDRESS-}}${{TEMPORAL_NAMESPACE-}}\" \"$TMPDIR\" \
+         >>{}\n(sleep 1; : >{}) &\nexit 1\n",
+        notes.display(),
+        late.display()
+    );
+    let note = sh(&dir.write("note.sh", &note)) + " *";
+    let fresh = sh(&dir.write("fresh.sh", FRESH));
+    let output = script(&fresh, &note, &note, "1")
+        .env("TMPDIR", dir.path())
+        .env("TEMPORAL_ADDRESS", "address")
+        .env("TEMPORAL_NAMESPACE", "namespace")
+        .stderr(Stdio::null())
+        .output()
+        .expect("run the cases");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!late.exists(), "a process outlived its command's end");
+    let notes = fs::read_to_string(notes).expect("read the notes");
+    assert!(notes.lines().count() > 8, "{notes}");
+    let own = format!("{}/fence-cases.", dir.path().display());
+    for line in notes.lines() {
+        let got = line
+            .strip_prefix("*  ")
+            .and_then(|rest| rest.strip_prefix(&own));
+        assert!(got.is_some_and(|rest| rest.ends_with("/tmp")), "{line}");
+    }
+}
+
+/// Ended by a TERM while an applier runs, the cases end at 128 and the signal's number, kill the
+/// applier and remove their directory. Rejects a script that a signal ends with a command or a
+/// directory left.
+#[test]
+fn a_term_ends_the_cases_at_143_with_no_command_and_no_directory_left() {
+    let dir = TempDir::new();
+    let running = dir.path().join("running");
+    let slow = format!(
+        "echo $$ >{0}.new\nmv {0}.new {0}\nsleep 60\n",
+        running.display()
+    );
+    let slow = sh(&dir.write("slow.sh", &slow));
+    let fresh = sh(&dir.write("fresh.sh", FRESH));
+    let mut script = script(&fresh, &slow, &slow, "1");
+    script.env("TMPDIR", dir.path()).stdout(Stdio::null());
+    let mut cases = script
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the cases");
+    let within = |what: &str, done: &dyn Fn() -> bool| {
+        let begun = Instant::now();
+        while !done() {
+            assert!(begun.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    within("no applier started", &|| running.exists());
+    let applier = fs::read_to_string(&running).expect("read the applier's number");
+    kill_process(Pid::from_child(&cases), Signal::TERM).expect("signal the cases");
+    let status = cases.wait().expect("wait for the cases");
+    assert_eq!(status.code(), Some(143));
+    // A killed applier stands as a zombie until its new parent has waited for it.
+    within("the applier still runs", &|| {
+        stat_of(applier.trim()).is_none_or(|fields| fields.starts_with('Z'))
+    });
+    let left = fs::read_dir(dir.path()).expect("list it");
+    let left = left.filter_map(|entry| entry.expect("an entry").file_name().into_string().ok());
+    let left: Vec<String> = left
+        .filter(|name| name.starts_with("fence-cases."))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

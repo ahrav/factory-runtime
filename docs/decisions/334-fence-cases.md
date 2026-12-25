@@ -3,7 +3,8 @@
 **Decision:** `docs/contract/v0/fence/cases.sh` runs any applier and its
 verifier through eight cases of part 4's rules of the target's side, and
 `tests/fence_cases.rs` runs it against the shipped example, against that
-applier less its lock and against verifiers whose evidence reads another way,
+applier less its lock, against appliers that each break one case's sentence
+and against verifiers whose evidence reads another way,
 as one that states no `absent`. The script stands among the contract's
 fixtures, so each release cut behind it holds it, and `v0.2.0` and `v0.2.1` do
 not; the manifest stays as it is. A case that lacks an item of the verifier's

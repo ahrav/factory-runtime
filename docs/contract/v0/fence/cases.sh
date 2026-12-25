@@ -356,7 +356,9 @@ done
 verdict "5. an applier behind a killed one makes the change, at each of $trials moments"
 
 # Part 4: "The comparison, the store and the change cannot interleave with another applier's". An
-# application under version 1 is stopped and version 2 is installed. An install that does not
+# application under version 1 is stopped and version 2 is installed from another directory, as an
+# applier of another worker runs: a lock that the command's directory holds shuts no such applier
+# out. An install that does not
 # return inside a second waits for the stopped application, which then runs on until the install
 # returned. Behind the install's return the application stands stopped, and from the look there to
 # the application's end the target stays as it is.
@@ -368,7 +370,7 @@ while [ "$moment" -lt "$trials" ]; do
     former=$last
     pause $((moment * apart))
     signal STOP "${former%:*}"
-    begin here install six '' 2
+    begin elsewhere install six '' 2
     install=$last waited=0
     while kill -0 "${install%:*}" 2>/dev/null && [ "$waited" -lt 20 ]; do
         sleep 0.05

@@ -117,6 +117,13 @@ higher `TRIALS` sets the moments closer. A moment of case 6 at which the applica
 ended when the install returned counts as a moment and probes nothing. The cases do not see:
 
 - a lock released ahead of the store's sync, or behind it on an install's course;
+- a stored version that no sync made durable, since the cases cut no power;
+- an application that stores no version where an install alone does: each lower version that the
+  cases state follows an install;
+- a stored version kept under the target's text, where two texts name one target: the cases name
+  each target by one text;
+- a look for the change that takes another request's equal change for its own at a target whose
+  verifier tells the two apart: no case makes one change under two request ids at one target;
 - an id's lifetime at a target, and an install at a target that does not stand;
 - the evidence's text, beyond that it is not blank;
 - how long an applier waits for its exclusion, but that each command of the cases ends inside the 60
