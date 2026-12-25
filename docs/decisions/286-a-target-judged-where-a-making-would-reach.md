@@ -10,12 +10,22 @@ output of `record` or of an export, is held to the runtime's three directories
 twice: as it resolves whole, and as its directory resolves with its last name as
 given. Either in one of the three refuses it, in the present words.
 
-Links that do not end are refused by the field. A look that the system refuses,
-for whatever cause, reads as a name that does not stand, as before.
+Links that do not end are refused by the field. A name does not stand where its
+lookup finds nothing, or a file where the path needs a directory, or is too long
+for the system. A lookup that fails for another cause, as in a directory that
+gives no search right, does not tell where the path leads: it is an error that
+names the path, and `request`, `resume`, a laying, each action on the target,
+`record --out` and an export end with it. The reply alone takes such an error on
+the `target`'s path for no refusal, since it writes nothing there; one on the
+result's directory stays its error.
 
-This changes one limit of the entry "The result's directory is told in a path by
-its identity, and by its folded names until it stands": a link to a directory
-that does not stand yet is told now. Its other limits stand. An output of
+This changes one limit of the entry of 2026-12-24, "The result's directory is
+told in a path by its identity, and by its folded names until it stands": a link
+to a directory that does not stand yet is told now. Its other limits stand. It
+also changes what the entry of 2026-12-22, "The duty contract's review rows that
+issue 186 rules as limits", states of issue 36's r1 C17: a path that does not
+stand whole is read one name at a time, with no look below a name that does not
+stand, and no longer prefix by prefix. An output of
 `record` that is itself a link to a file in one of the three was replaced by a
 file before and is refused now.
 
@@ -43,13 +53,14 @@ later, however late the look comes. It also put a look inside an attempt's
 allowance. With the paths judged by their place it holds nothing more, and it is
 gone.
 
-A failed look could be an error of its own instead. That was built and taken
-back: the reply makes the same check and is tried with no bound, so where a
-worker cannot search a directory of the `target`'s path its update would stay
-open with no result, where it ends with one now. A cause that lasts fails the
-look of a command of the same user as well, so it writes nothing through it.
+A failed look could read as a name that does not stand, as it did before. That
+takes a path for one outside the three where no look showed it, which the
+review of pull request 231 refused (its row C10). As an error that every
+activity meets it would leave an update open with no result, where a worker
+cannot search a directory of the `target`'s path: the reply makes the same check
+and is tried with no bound. The reply writes nothing at the `target`, so the
+refusal would protect no write there, and it alone passes over that error.
 
 **What would change it:** a target or an output that a caller needs through a
-link into the three; a reply that no longer checks the `target`, which would let
-a failed look be reported; or a call that opens a path and refuses each link
+link into the three; or a call that opens a path and refuses each link
 that leaves a given directory, for a command that takes a handle and not a path.

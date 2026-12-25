@@ -216,6 +216,14 @@ with no result, and what the earlier build laid, its hold and what an applicatio
 such an update end on the earlier build first. This is as the code reads, and no case runs it across
 two builds.
 
+A later build that passes a failed lookup on, and does not read it as a name that does not stand,
+treats an update that an earlier build took in this way. Where the worker's user cannot search a
+directory on the `target`'s path, each laying is tried again to its bound and each install,
+application and verification fails its attempt, and the reply writes the failed result. Where it
+cannot search one on the path of the result's directory, the reply is tried again with no bound and
+the update stays open until that right is back. Give the worker's user that right ahead of the move.
+This is as the code reads, and no case runs it across two builds.
+
 A worker of a build ahead of the heartbeat of a laying and a reply, v0.1.0 among them, sends none
 over either, so where it takes one that a build with that heartbeat scheduled, the engine ends each
 attempt that takes longer than the heartbeat timeout of 3 seconds and tries it again, inside the

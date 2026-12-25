@@ -530,7 +530,10 @@ of that id would else have an owner answer for another change, and, as for `assi
 case; the contract's part 2 says which spellings that check does not tell. A target is judged by the
 place it reaches once each directory missing on it is made, so one through a link to `runs`, or
 itself a link to a name there, is refused while `runs` does not stand yet, and so is one whose links
-do not end. A more distant directory
+do not end. A lookup on the target's path or on the result's directory's that fails for another
+cause than that nothing stands there, as in a directory that gives no search right, refuses as well,
+with the path and the system's error, since it does not tell where the path leads. A more distant
+directory
 named `holds` does not itself cause refusal; if it is a runtime hold tree, a deeper result's
 directory can block another result's hold. Of two requests that pass these
 looks at one moment the link decides: the other's laying, application and reply each end at once
