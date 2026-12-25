@@ -265,8 +265,8 @@ impl Activities {
     }
 }
 
-/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with a heartbeat
-/// from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
+/// Admits `file` and runs `write`, a laying's or a reply's steps, on its request, with its heartbeats
+/// counted from ahead of the look-ups of its paths, which a slow file system can hold past the timeout.
 fn written(
     ctx: &ActivityContext,
     file: RequestFile,
@@ -482,18 +482,20 @@ fn held_by(request: &Request) -> ActivityError {
 }
 
 /// `heartbeating` runs `work` while a thread of its own records a heartbeat of the activity
-/// every [`HEARTBEAT_INTERVAL`], from the start until `work` returns, so the engine sees the
-/// attempt alive while its process runs or its write is under way and ends it where the worker
-/// stops or dies.
+/// every [`HEARTBEAT_INTERVAL`] until `work` returns, the first one an interval behind its own
+/// start: the engine counts a heartbeat timeout from the attempt's start until it records a
+/// heartbeat, so a heartbeat at the start would tell it nothing that the start has not told it,
+/// at the price of one more write of the update's state to the engine's database. The engine so
+/// sees the attempt alive while its process runs or its write is under way and ends it where the
+/// worker stops or dies, and a write or a command that ends inside the interval sends none.
 fn heartbeating<T>(ctx: &ActivityContext, work: impl FnOnce() -> T) -> T {
     let runtime = ::tokio::runtime::Handle::current();
     let (done, stop) = mpsc::channel::<()>();
     let ctx = ctx.clone();
     std::thread::scope(|scope| {
-        scope.spawn(move || loop {
-            let _ = runtime.block_on(ctx.record_heartbeat(()));
-            if stop.recv_timeout(HEARTBEAT_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout) {
-                return;
+        scope.spawn(move || {
+            while stop.recv_timeout(HEARTBEAT_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let _ = runtime.block_on(ctx.record_heartbeat(()));
             }
         });
         let out = work();
