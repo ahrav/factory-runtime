@@ -316,9 +316,9 @@ fn a_dump_that_fails_with_the_words_of_a_full_disk_names_the_server_s_directory(
     }
 }
 
-/// Rejects a script that ends at the first refused connection, as the base's, and one that waits
-/// with no end. The wait is the script's own 60 seconds, which no caller sets. `free_base` gives
-/// no base from 32000 on, so no case of this file listens at this one's ports.
+/// Rejects a script that ends at the first refused connection, as the base's, and one that names
+/// the port with no wait. The wait is the script's own 60 seconds, which no caller sets.
+/// `free_base` gives no base from 32000 on, so no case of this file listens at this one's ports.
 #[test]
 #[ignore = "waits the script's 60 seconds; ./check.sh runs it"]
 fn a_namespace_with_no_server_at_its_port_waits_and_then_names_the_port() {
