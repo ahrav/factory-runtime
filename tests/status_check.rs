@@ -1524,6 +1524,8 @@ fn a_shallow_clone_runs_no_check() {
 /// A filter that leaves commits out can leave out the one that the view's ref names, and the first
 /// read of the ref would fetch it. The ref is written as a file, since git would fetch the commit to
 /// name it. By hand: the line and the objects are those of any other partial clone.
+/// A remote's name can hold a blank and end in the word `true`: by its key's value alone the full
+/// clone reads where that is false, and no check runs where it is true.
 /// Where one remote's key holds no boolean, git gives none of these keys, and no check runs in the
 /// partial clone or in the full one: one line says that git does not tell.
 #[test]
@@ -1574,6 +1576,13 @@ fn a_partial_clone_runs_no_check() {
     assert_ne!(objects(), held, "a read of the view's commit fetches it");
     let full = clone(&[]);
     full.holds("a full clone", &[], &kinds[2..], 0, &world.current());
+    let named = "remote.mirror true.promisor";
+    full.git(ANYONE, &["config", named, "false"]);
+    full.holds(named, &[], &kinds[2..], 0, &world.current());
+    full.git(ANYONE, &["config", named, "true"]);
+    for printed in full.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), due.to_owned()), "{named}");
+    }
     full.git(ANYONE, &["config", "remote.other.promisor", "word"]);
     for printed in full.runs("", &kinds, 2) {
         assert_eq!(printed, (String::new(), untold.to_owned()), "a full clone");

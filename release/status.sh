@@ -68,11 +68,12 @@ grafts=$(git rev-parse --git-path info/grafts 2>/dev/null) && [ -e "$grafts" ] &
     why "$grafts is no regular file, and the check opens nothing there"
 # In a partial clone git fetches what it reads and the clone lacks, the commit of a ref among it, so
 # no ref is read ahead of this look; with no remote in reach, a file that stands at the view would
-# read as missing.
+# read as missing. A remote's name can hold the word `true` as well, and only a value ends its line.
 untold='git does not say whether this clone is partial'
 promisor=$(git config --bool --get-regexp '^remote\..*\.promisor$' 2>/dev/null) || [ $? -eq 1 ] || why "$untold"
 case $promisor in
-*' true'*) promisor=yes ;;
+*' true' | *' true
+'*) promisor=yes ;;
 *) promisor=$(git config extensions.partialclone 2>/dev/null) || [ $? -eq 1 ] || why "$untold" ;;
 esac
 [ -z "$promisor" ] || why "this clone is partial, and the check reads a full one"
