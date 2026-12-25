@@ -98,6 +98,8 @@ mod moves;
 mod outage;
 #[path = "stack/overlapping_reads.rs"]
 mod overlapping_reads;
+#[path = "stack/planned_job.rs"]
+mod planned_job;
 #[path = "stack/power.rs"]
 mod power;
 #[path = "stack/read_under_way.rs"]
