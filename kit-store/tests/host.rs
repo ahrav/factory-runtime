@@ -1906,7 +1906,7 @@ fn a_strange_object_in_the_channel_neither_fills_a_host_nor_writes_to_a_terminal
     let out = host
         .command()
         .args(words)
-        .args([tree.to_str().unwrap(), "says"])
+        .args([tree.to_str().unwrap(), "says", "--urgent", "a rush"])
         .output();
     assert!(text(&out.unwrap().stderr).contains("the private key lies in the tree"));
 }
@@ -2735,7 +2735,7 @@ if [ "$2" = list-objects-v2 ]; then
   if [ "$7" = --delimiter ]; then
     cd "$root/$4/$6"; ls -d */ | sed "s|.*|{\"Prefix\": \"$6&\"}|" | paste -sd, | sed 's/.*/{"CommonPrefixes": [&]}/'; exit
   fi
-  printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; ls -d "$6" "$6"* | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
+  printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; LC_ALL=C ls -d "$6" "$6"* | LC_ALL=C awk -v after="${12}" '$0 > after' | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
   echo '}'; exit
 fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
@@ -3364,7 +3364,13 @@ impl Fleet {
 
     fn ship(&self, n: u32, stages: &str) -> String {
         let text = format!("#!/bin/sh\necho release {n} \"$@\"\n");
-        self.ship_text(&text, &["--stages", stages])
+        self.ship_text(
+            &text,
+            &match stages {
+                "*" => ["--urgent", "a made reason"],
+                _ => ["--stages", stages],
+            },
+        )
     }
 
     fn advance(&self) -> String {
@@ -3403,6 +3409,11 @@ fn body(path: &Path) -> Value {
 
 /// Lays BODY as the head of the channel in DIR, signed with the publisher's key.
 fn sign_head(host: &Host, body: &Value) {
+    sign_at(host, "channel/head.json", body);
+}
+
+/// Lays BODY at PLACE below the made directory, signed with the publisher's key.
+fn sign_at(host: &Host, place: &str, body: &Value) {
     let key = fs::read(host.dir.join("key")).unwrap();
     let body = body.to_string();
     let signature = Ed25519KeyPair::from_pkcs8(&key)
@@ -3414,7 +3425,7 @@ fn sign_head(host: &Host, body: &Value) {
         .map(|b| format!("{b:02x}"))
         .collect();
     let head = json!({"body": body, "signature": signature});
-    fs::write(host.dir.join("channel/head.json"), head.to_string()).unwrap();
+    fs::write(host.dir.join(place), head.to_string()).unwrap();
 }
 
 /// The time MINUTES ago, or ahead of now where the number is negative.
@@ -3874,6 +3885,8 @@ fn the_publisher_signs_each_hour_and_goes_on_from_its_own_copy_of_the_head() {
     script(&tree.join("bin/tool"), "echo release late");
     let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
     let out = fleet.call("ship", &words);
+    assert!(text(&out.stderr).contains("has no head"), "{out:?}");
+    let out = fleet.call("ship", &[&words[..], &["--urgent", "a rush"]].concat());
     assert!(
         text(&out.stderr).contains("the channel's head changed meanwhile"),
         "{out:?}"
@@ -3917,7 +3930,8 @@ fn one_call_takes_a_release_through_the_hosts_of_two_channels() {
         "v1",
     ];
     host.ok(&[&words[..], &[&tree(0, "echo release 0"), "says"]].concat());
-    publish("ship", &["tool", "v1", &tree(1, "echo release 1"), "says"]);
+    let one = tree(1, "echo release 1");
+    publish("ship", &["tool", "v1", &one, "says", "--urgent", "a rush"]);
     fleet.round();
     assert_eq!(fleet.runs(), [1, 2, 2, 2, 2]);
     publish("sign", &["tool"]);
@@ -3953,7 +3967,9 @@ fn one_call_takes_a_release_through_the_hosts_of_two_channels() {
     );
     // A channel that does not answer holds the last stage in the other one, whose own hosts have all passed.
     let four = tree(4, "echo release 4");
-    let words = ["tool", "v1", &four, "says", "--stages", "*", "--uses", "1"];
+    let words = [
+        "tool", "v1", &four, "says", "--urgent", "a rush", "--uses", "1",
+    ];
     publish("ship", &words);
     fleet.pass(1);
     fleet.work(1, 1);
@@ -4103,7 +4119,7 @@ fn a_release_needs_its_stages_named_where_more_than_one_host_would_take_it() {
     fs::write(host.dir.join("channel/hosts/other.json"), "{").unwrap();
     assert!(ship(&[]).contains("tool runs on made-host and one whose report does not read"));
     fs::remove_file(host.dir.join("channel/hosts/other.json")).unwrap();
-    assert!(ship(&[]).contains("release 2 on trial at *"));
+    assert!(ship(&[]).contains("release 2 on trial at made-host"));
     let head = body(&host.dir.join("channel/head.json"));
     assert_eq!(head["kits"]["tool"]["stands"]["generation"], 1);
 }
@@ -4111,7 +4127,11 @@ fn a_release_needs_its_stages_named_where_more_than_one_host_would_take_it() {
 #[test]
 fn a_release_that_gave_way_stays_where_it_is_and_a_stop_reaches_a_host_that_was_away() {
     let fleet = Fleet::new();
-    fleet.ship(2, "h1 h2 / *");
+    fleet.ship(2, "h1 / h2 / *");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    fleet.advance();
     fleet.round();
     // The next one takes its place while two hosts run it.
     fleet.ship(3, "h1 / *");
@@ -4206,7 +4226,7 @@ fn a_stop_brings_back_the_tree_that_ran_with_the_campaigns_own_changes_in_it() {
     assert!(whole.host.pass().contains("3 of 5 uses"));
     assert!(whole
         .publish(&["advance"])
-        .contains("release 2 waits at *: made-host: 3 of 5"));
+        .contains("release 2 waits at made-host: made-host: 3 of 5"));
     rows("ended\nended\nended\n");
     assert!(whole
         .host
@@ -4278,7 +4298,9 @@ fn a_directory_whose_join_counts_no_use_holds_its_release_on_trial() {
         said.contains("is on trial here: its join names no program `used`"),
         "{said}"
     );
-    assert!(whole.publish(&["advance"]).contains("release 2 waits at *"));
+    assert!(whole
+        .publish(&["advance"])
+        .contains("release 2 waits at made-host"));
     // The campaign's test behind the lay refuses the next one, and one refusal stops it.
     whole.ship(&[("LEAD.md", "poison\n"), tick]);
     let said = whole.host.pass();
@@ -4424,7 +4446,7 @@ fn a_program_of_the_store_goes_on_behind_ten_passes_and_an_entry_and_comes_back_
         said.contains("release 2 is on trial here: it has entered no release since"),
         "{said}"
     );
-    assert!(publish(&["advance"]).contains("kit-store release 2 waits at *"));
+    assert!(publish(&["advance"]).contains("kit-store release 2 waits at made-host"));
     // Two hours of passes serve where no release came.
     let file = host.dir.join("store/state.json");
     let kept = fs::read_to_string(&file).unwrap();
@@ -5193,7 +5215,7 @@ fn a_page_of_text_goes_through_many_campaigns_by_its_lay_and_a_time_without_a_fa
     // A campaign that changed the page holds the stage. The release has no fault, so no other campaign loses it.
     let mine = fleet.host.dir.join("text/three/page/PAGE.md");
     fs::write(&mine, "mine").unwrap();
-    let everyone = ["--stages", "*", "--rest", "60"];
+    let everyone = ["--urgent", "a rush", "--rest", "60"];
     assert!(fleet.ship_page("second", &everyone).status.success());
     round();
     let said = fleet.advance();
@@ -5265,11 +5287,13 @@ fn the_reports_that_a_publisher_reads_are_bounded_and_none_of_them_stops_the_hou
     fs::remove_file(&head).unwrap();
     let said = fleet.advance();
     assert!(
-        said.contains("waits at") && said.contains("more than 200 reports"),
+        said.contains("waits at") && said.contains("more than 200 objects under hosts/"),
         "{said}"
     );
     assert_eq!(body(&head)["serial"], serial + 1);
-    assert!(fleet.says_with(1).contains("more than 200 reports"));
+    assert!(fleet
+        .says_with(1)
+        .contains("more than 200 objects under hosts/"));
     // A head near its end, and one behind it.
     for n in 0..200 {
         fs::remove_file(hosts.join(format!("many-{n}.json"))).unwrap();
@@ -5680,12 +5704,16 @@ fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
     ship(1, &[]);
     round(0);
     assert!(call("sign", &["tool"]).0);
-    ship(2, &["--stages", "h1 h2", "--uses", "1"]);
+    ship(2, &["--stages", "h1 / h2", "--uses", "1"]);
+    round(1);
+    assert!(call("advance", &[]).1.contains("goes on to h2"));
     round(1);
     twice("2.json");
     assert_eq!(row("other")["stands"]["generation"], 2);
     // The program of the first host is gone in use, so the release is stopped in both.
-    ship(3, &["--stages", "h1 h2", "--uses", "9"]);
+    ship(3, &["--stages", "h1 / h2", "--uses", "9"]);
+    round(9);
+    assert!(call("advance", &[]).1.contains("goes on to h2"));
     round(1);
     let uses = "store-1/store/c1.tool/subscriptions/c1/tool/uses.jsonl";
     let fell = json!({"at": ago(-1), "pid": 1, "program": "bin/tool", "fallback": "made"});
@@ -6212,7 +6240,11 @@ fn a_cut_lay_that_lists_its_cleared_directories_brings_them_back_with_their_perm
 #[test]
 fn a_host_named_in_a_stage_whose_store_is_removed_holds_it_no_longer() {
     let fleet = Fleet::new();
-    fleet.ship(2, "h1 h2 / *");
+    fleet.ship(2, "h3 / h1 h2 / *");
+    fleet.pass(3);
+    fleet.work(3, 5);
+    fleet.pass(3);
+    fleet.advance();
     for n in [1, 2] {
         fleet.pass(n);
     }
@@ -6249,7 +6281,7 @@ fn a_stop_reaches_each_channel_that_answers() {
         .status
         .success());
     assert!(call("sign", &["tool"]).status.success());
-    let words = ["tool", "v1", &tree(2), "says", "--stages", "*"];
+    let words = ["tool", "v1", &tree(2), "says", "--urgent", "a rush"];
     assert!(call("ship", &words).status.success());
     let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
     fs::rename(&here, &away).unwrap();
@@ -6260,6 +6292,464 @@ fn a_stop_reaches_each_channel_that_answers() {
     fs::rename(&away, &here).unwrap();
     assert!(call("stop", &["tool", "a doubt"]).status.success());
     assert!(staged(&here).is_null());
+}
+
+impl Host {
+    /// The lines of the urgent log beside the key.
+    fn urgent(&self) -> Vec<Value> {
+        let text = fs::read_to_string(self.dir.join("key.urgent.jsonl")).unwrap_or_default();
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The paths of the urgent log in the channel at PLACE.
+    fn entries(&self, place: &str) -> Vec<PathBuf> {
+        let all = fs::read_dir(self.dir.join(place).join("urgent"));
+        let mut all: Vec<_> = all
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// A tree whose tool runs BODY.
+    fn made(&self, name: &str, body: &str) -> String {
+        script(&self.dir.join(name).join("bin/tool"), body);
+        self.path(name)
+    }
+}
+
+/// One channel of five hosts. A second call takes a tree that is on trial at one host to the others as well.
+#[test]
+fn an_urgent_release_reaches_every_host_at_the_next_pass_and_a_staged_one_the_first_host() {
+    let fleet = Fleet::new();
+    let slow = fleet.host.made("slow", "echo release slow");
+    let ship = |tree: &str, more: &[&str]| {
+        let words = ["tool", "v1", tree, "says"];
+        fleet.publish("ship", &[&words[..], more].concat())
+    };
+    ship(&slow, &["--stages", "h1 / *"]);
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 1, 1, 1, 1]);
+    let said = ship(&slow, &["--urgent", "the old one loses rows"]);
+    assert!(said.contains("tool release 3 on trial at *"), "{said}");
+    fleet.round();
+    assert_eq!(fleet.runs(), [3, 3, 3, 3, 3]);
+    for n in 1..=5 {
+        let said = fleet.pass(n);
+        let why = "Release 3 came by the urgent road: the old one loses rows";
+        assert!(said.contains(why), "{said}");
+        assert_eq!(fleet.work(n, 5), "release slow");
+        fleet.pass(n);
+    }
+    // Every host has the tree, so the same call again ships and logs nothing.
+    let said = ship(&slow, &["--urgent", "once more"]);
+    assert!(said.contains("release 3 already the newest"), "{said}");
+    assert_eq!(fleet.host.urgent().len(), 1);
+    assert!(fleet.advance().contains("release 3 stands"));
+    // The reason belongs to the release in use. A later one that fails its checks leaves it.
+    ship(
+        &fleet.host.made("bad", "exit 3"),
+        &["--urgent", "a wrong fix"],
+    );
+    let said = fleet.pass(2);
+    assert!(said.contains("runs release 3. release 4 failed"), "{said}");
+    assert!(said.contains(": the old one loses rows"), "{said}");
+    assert!(!said.contains("a wrong fix"), "{said}");
+    // The way back has a number of its own, which is in no log.
+    assert!(fleet.advance().contains("release 4 is stopped"));
+    let said = fleet.pass(2);
+    assert!(said.contains("runs release 5"), "{said}");
+    assert!(!said.contains("urgent road"), "{said}");
+    ship(
+        &fleet.host.made("next", "echo release next"),
+        &["--stages", "h1 / *"],
+    );
+    let said = fleet.pass(1);
+    assert!(said.contains("runs release 6"), "{said}");
+    assert!(!said.contains("urgent road"), "{said}");
+}
+
+#[test]
+fn a_bad_urgent_release_is_stopped_by_one_host_and_every_host_goes_back() {
+    let fleet = Fleet::new();
+    let shell = fleet.host.path("shell");
+    fs::copy("/bin/sh", &shell).unwrap();
+    let bad = format!("#!{shell}\necho release bad\n");
+    fleet.ship_text(&bad, &["--urgent", "a rush"]);
+    fleet.round();
+    for n in 1..=5 {
+        assert_eq!(fleet.work(n, 1), "release bad");
+    }
+    // In use it fails at the fourth host.
+    fs::remove_file(&shell).unwrap();
+    assert_eq!(fleet.work(4, 1), "own x");
+    fleet.pass(4);
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 is stopped: h4: a start took"),
+        "{said}"
+    );
+    fleet.round();
+    assert_eq!(fleet.runs(), [3, 3, 3, 3, 3]);
+    for n in 1..=5 {
+        assert_eq!(fleet.work(n, 1), "release 1 x");
+        assert!(!fleet.pass(n).contains("urgent road"));
+    }
+    // Each host's own check still refuses a release that does not pass it.
+    fleet.ship_text("#!/bin/sh\nexit 3\n", &["--urgent", "a second rush"]);
+    fleet.round();
+    assert_eq!(fleet.runs(), [3, 3, 3, 3, 3]);
+    assert!(fleet.advance().contains("release 4 is stopped: h1: "));
+}
+
+/// A channel in a bucket. The first call is killed at its write of the head, and the second one finds an object under
+/// the name of its entry.
+#[test]
+fn both_entries_of_an_urgent_release_stand_ahead_of_the_head_and_none_is_overwritten() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    host.own("own");
+    host.join_file("made", "v1", &json!({"says": "says"}));
+    let (place, key, store) = (
+        host.path("channel.json"),
+        host.path("key"),
+        host.path("store"),
+    );
+    let command = |words: &[&str], hold: &str| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", hold).env("MADE_RACE", "none");
+        command.args(words);
+        command
+    };
+    let run = |words: &[&str]| {
+        let out = command(words, "none").output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let ship = |n: u32, more: &[&str], hold: &str| {
+        let tree = host.made(&format!("fix-{n}"), &format!("echo release {n}"));
+        let words = ["ship", &place, &key, "tool", "v1", &tree, "says"];
+        command(&[&words[..], more].concat(), hold)
+    };
+    let made = host.path("made.json");
+    let setup = ["--no-units", "--top", &store, "--host", "h", "setup"];
+    run(&[&setup[..], &[&place, &made]].concat());
+    assert!(ship(1, &[], "none").status().unwrap().success());
+    run(&["sign", &place, &key, "tool"]);
+    run(&["pass", &store]);
+    let wait_for = |name: &str| {
+        for _ in 0..1000 {
+            if root.join(name).exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {name}");
+    };
+    let head = root.join("made/channel/head.json");
+    let rush = ["--urgent", "the old one \"loses\"\nrows"];
+    let mut killed = ship(2, &rush, "head.json").spawn().unwrap();
+    wait_for("held");
+    let (lines, entries) = (host.urgent(), host.entries("s3/made/channel"));
+    assert_eq!((lines.len(), entries.len()), (1, 1));
+    assert_eq!(body(&head)["serial"], 1);
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    let entry = &lines[0];
+    assert_eq!(*entry, body(&entries[0]));
+    let release = body(&root.join("made/channel/tool/releases/2.json"));
+    let login = Command::new("id").arg("-un").output().unwrap();
+    let name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    let mut expected = json!({"login": text(&login.stdout), "host": name.trim().split('.').next(),
+        "source": "s3://made/channel", "kit": "tool", "release": 2,
+        "digest": release["release"]["digest"], "why": rush[1]});
+    expected["at"] = entry["at"].clone();
+    assert_eq!(*entry, expected);
+    let at = entry["at"].as_str().unwrap();
+    assert!(ago(5).as_str() < at && at < ago(-5).as_str(), "{at}");
+    let object = format!("{}-tool-2.json", at.replace(':', ""));
+    assert!(entries[0].ends_with(&object), "{entries:?}");
+    let file = host.dir.join("key.urgent.jsonl");
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    // The entry has no release, and its reader says that this can be.
+    run(&["pass", &store]);
+    assert_eq!(host.start(), "release 1");
+    let said = run(&["fleet", &place]);
+    assert!(said.contains(": tool release 2, "), "{said}");
+    assert!(said.contains("left an entry without a release"), "{said}");
+    let old = ago(31 * 24 * 60);
+    let mut month = entry.clone();
+    (month["at"], month["why"]) = (old.clone().into(), "a month ago".into());
+    let past = format!(
+        "s3/made/channel/urgent/{}-tool-2.json",
+        old.replace(':', "")
+    );
+    sign_at(&host, &past, &month);
+    assert!(!run(&["fleet", &place]).contains("a month ago"));
+    fs::remove_file(host.dir.join(past)).unwrap();
+    let first = fs::read(&entries[0]).unwrap();
+    // A write that a kill or a full disk cut leaves the next line whole.
+    File::append(&file, b"{\"at\":");
+    fs::remove_file(root.join("held")).unwrap();
+    let second = ship(3, &rush, "-tool-3.json")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for("held");
+    let last = fs::read_to_string(&file).unwrap();
+    let last: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+    let at = last["at"].as_str().unwrap().replace(':', "");
+    let taken = root.join(format!("made/channel/urgent/{at}-tool-3.json"));
+    fs::write(&taken, "another").unwrap();
+    fs::write(root.join("gate"), "").unwrap();
+    let out = second.wait_with_output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("it stands already"), "{out:?}");
+    assert_eq!(fs::read(&taken).unwrap(), b"another");
+    assert_eq!(fs::read(&entries[0]).unwrap(), first);
+    // The held write of the first call can land now. The second release is on no trial.
+    assert_ne!(
+        body(&head)["kits"]["tool"]["staged"]["release"]["generation"],
+        3
+    );
+    let said = run(&["advance", &place, &key]);
+    assert!(!said.contains("release 3"), "{said}");
+}
+
+#[test]
+fn an_urgent_release_that_cannot_be_logged_in_both_places_ships_nothing() {
+    for head in [true, false] {
+        let host = Host::bare();
+        let (place, key) = (host.path("channel.json"), host.path("key"));
+        let call = |words: &[&str]| host.command().args(words).output().unwrap();
+        host.ship("echo release one");
+        if head {
+            host.ok(&["sign", &place, &key, "tool"]);
+        }
+        let shown = || {
+            let file = ["tool/latest.json", "head.json"][usize::from(head)];
+            fs::read(host.dir.join("channel").join(file)).unwrap()
+        };
+        let tree = host.made("fix", "echo release two");
+        let words = ["ship", &place, &key, "tool", "v1", &tree, "says"];
+        let urgent = |why: &str| call(&[&words[..], &["--urgent", why]].concat());
+        let before = shown();
+        for (block, lines) in [("key.urgent.jsonl", 0), ("channel/urgent", 1)] {
+            // The place of the file is a directory, and the place of the directory is a file.
+            let place = host.dir.join(block);
+            match lines {
+                0 => fs::create_dir(&place).unwrap(),
+                _ => fs::write(&place, "").unwrap(),
+            }
+            let out = urgent("a rush");
+            assert!(!out.status.success(), "{out:?}");
+            assert!(
+                text(&out.stderr).contains("cannot be logged, so nothing is shipped"),
+                "{out:?}"
+            );
+            assert_eq!(shown(), before);
+            assert_eq!(host.urgent().len(), lines);
+            match lines {
+                0 => fs::remove_dir(&place).unwrap(),
+                _ => fs::remove_file(&place).unwrap(),
+            }
+            assert!(host.entries("channel").is_empty());
+        }
+        for why in ["", " \n"] {
+            assert!(text(&urgent(why).stderr).contains("--urgent: it needs the reason"));
+        }
+        let both = ["--stages", "h / *", "--urgent", "a rush"];
+        let out = call(&[&words[..], &both].concat());
+        assert!(text(&out.stderr).contains("takes no --stages"), "{out:?}");
+        assert_eq!((shown(), host.urgent().len()), (before, 1));
+        assert!(urgent("a rush").status.success());
+        assert_eq!((host.urgent().len(), host.entries("channel").len()), (2, 1));
+    }
+}
+
+#[test]
+fn a_freeze_refuses_the_urgent_road_and_names_the_way_on() {
+    let fleet = Fleet::new();
+    let lone = fleet.host.made("lone", "echo release lone");
+    fleet.publish("ship", &["lone", "v1", &lone, "says"]);
+    let fix = fleet.host.made("fix", "echo release fix");
+    let words = ["tool", "v1", &fix, "says", "--urgent", "a rush"];
+    let head = fleet.host.dir.join("channel/head.json");
+    for kits in [&[][..], &["tool", "lone"]] {
+        fleet.publish("freeze", &[&["a bad week"], kits].concat());
+        let before = fs::read(&head).unwrap();
+        let out = fleet.call("ship", &words);
+        assert!(!out.status.success(), "{out:?}");
+        let why = "a bad week. `lift` that first, `freeze` lone again, and then ship this one";
+        assert!(text(&out.stderr).contains(why), "{out:?}");
+        assert_eq!(fs::read(&head).unwrap(), before);
+        assert!(fleet.host.urgent().is_empty() && fleet.host.entries("channel").is_empty());
+        fleet.publish("lift", &[]);
+    }
+    fleet.round();
+    assert_eq!(fleet.runs(), [1, 1, 1, 1, 1]);
+    fleet.publish("freeze", &["a bad week", "lone"]);
+    fleet.publish("ship", &words);
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+}
+
+#[test]
+fn the_first_stage_of_a_kit_on_several_hosts_is_one_host() {
+    let fleet = Fleet::new();
+    let next = fleet.host.made("next", "echo release next");
+    let ship = |more: &[&str]| {
+        let words = ["tool", "v1", &next, "says"];
+        fleet.call("ship", &[&words[..], more].concat())
+    };
+    let head = fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
+    for (stages, why) in [
+        (&["--stages", "*"][..], "Begin at one host"),
+        (&["--stages", "* / h1"], "Begin at one host"),
+        (&["--stages", "h1 h2 / *"], "Begin at one host"),
+        (&["--stages", "h1 * / *"], "Begin at one host"),
+        (&[], "Name its stages"),
+    ] {
+        let out = ship(stages);
+        assert!(text(&out.stderr).contains(why), "{out:?}");
+        assert!(text(&out.stderr).contains("--urgent \"WHY\""), "{out:?}");
+        assert_eq!(fs::read(&head).unwrap(), before);
+    }
+    // A trial of no use or of no time would pass each stage by itself.
+    for word in ["--uses", "--rest"] {
+        let out = ship(&["--stages", "h1 / *", word, "0"]);
+        assert!(text(&out.stderr).contains(&format!("{word}: ")), "{out:?}");
+        assert_eq!(fs::read(&head).unwrap(), before);
+    }
+    assert!(ship(&["--stages", "h1 / *"]).status.success());
+    // One host alone needs no stage. A host that joins during the trial waits for its end.
+    let fleet = Fleet { host: Host::bare() };
+    fleet.add(1, "channel.json");
+    fleet.host.ship("echo release 1");
+    fleet.publish("sign", &["tool"]);
+    for (n, stages) in [(2, &[][..]), (3, &["--stages", "*"])] {
+        let said = fleet.ship_text(&format!("#!/bin/sh\necho release {n}\n"), stages);
+        assert!(said.contains("on trial at h1"), "{said}");
+    }
+    fleet.add(2, "channel.json");
+    for n in [1, 2] {
+        fleet.pass(n);
+    }
+    assert_eq!(fleet.work(1, 5), "release 3");
+    assert_eq!(fleet.work(2, 1), "release 1");
+    fleet.pass(1);
+    assert!(fleet.advance().contains("release 3 stands"));
+}
+
+/// Two channels with one host each, ahead of their heads and behind them.
+#[test]
+fn two_channels_in_one_call_count_their_hosts_together_and_log_an_urgent_release_in_each() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let ship = |n: u32, more: &[&str]| {
+        let tree = host.made(&format!("both-{n}"), &format!("echo release {n}"));
+        let key = host.path("key");
+        let words = ["ship", &both, &key, "tool", "v1", &tree, "says"];
+        let out = host.command().args(words).args(more).output().unwrap();
+        text(&[out.stdout, out.stderr].concat())
+    };
+    let runs = |first: &str| {
+        for n in [1, 2] {
+            fleet.pass(n);
+            assert_eq!(fleet.work(n, 1), first);
+        }
+    };
+    let logged = |count: usize| {
+        assert_eq!(host.urgent().len(), 2 * count);
+        for place in ["channel", "other"] {
+            assert_eq!(host.entries(place).len(), count);
+        }
+    };
+    // Without a head the first release goes to every host, and each later one needs a head or a reason.
+    assert!(ship(1, &[]).contains("tool release 1 shipped"));
+    runs("release 1");
+    let said = ship(2, &[]);
+    assert!(said.contains("tool runs on h1, h2, and "), "{said}");
+    assert!(said.contains("--urgent \"WHY\""), "{said}");
+    runs("release 1");
+    logged(0);
+    assert!(ship(2, &["--urgent", "no head yet"]).contains("release 2 shipped"));
+    runs("release 2");
+    logged(1);
+    host.ok(&["sign", &both, &host.path("key"), "tool"]);
+    for stages in [&[][..], &["--stages", "*"]] {
+        let said = ship(3, stages);
+        assert!(said.contains("tool runs on h1, h2. "), "{said}");
+    }
+    runs("release 2");
+    logged(1);
+    ship(3, &["--urgent", "a rush"]);
+    runs("release 3");
+    logged(2);
+    let said = host.ok(&["fleet", &both]);
+    for place in ["channel", "other"] {
+        let line = format!("{}: urgent at ", host.path(place));
+        assert_eq!(said.matches(&line).count(), 2, "{said}");
+    }
+    // One name in both channels is two hosts.
+    let twin = host.dir.join("channel/hosts/h1.json");
+    fs::copy(&twin, host.dir.join("other/hosts/h1.json")).unwrap();
+    let said = ship(4, &["--stages", "h1 / *"]);
+    assert!(said.contains("tool runs on h1, h1, h2. Begin"), "{said}");
+    assert!(ship(4, &["--stages", "h2 / *"]).contains("on trial at h2"));
+}
+
+#[test]
+fn the_fleet_prints_the_urgent_releases_of_the_last_thirty_days_as_they_were_signed() {
+    let host = Host::bare();
+    host.ok(&["sign", &host.path("channel.json"), &host.path("key")]);
+    let fleet = || host.ok(&["fleet", &host.path("channel.json")]);
+    assert!(!fleet().contains("urgent at "));
+    fs::create_dir(host.dir.join("channel/urgent")).unwrap();
+    let lay = |days: i64, source: &str, name: Option<&str>| {
+        let at = ago(days * 24 * 60);
+        let own = format!("{}-tool-{days}.json", at.replace(':', ""));
+        let entry = json!({"at": at, "login": "me", "host": "here", "source": source,
+            "kit": "tool", "release": days, "digest": "abc", "why": format!("reason {days}")});
+        let place = format!("channel/urgent/{}", name.unwrap_or(&own));
+        sign_at(&host, &place, &entry);
+    };
+    let source = host.path("channel");
+    lay(31, &source, None);
+    lay(29, &source, None);
+    lay(3, "/other", None);
+    lay(4, &source, Some("9-tool-4.json"));
+    fs::write(host.dir.join("channel/urgent/9.json"), "{}").unwrap();
+    let said = fleet();
+    assert!(
+        said.contains("by me on here: tool release 29, abc: reason 29"),
+        "{said}"
+    );
+    for absent in ["reason 31", "reason 3", "reason 4"] {
+        assert!(!said.contains(absent), "{absent}: {said}");
+    }
+    assert_eq!(said.matches("it is the copy of another entry").count(), 2);
+    assert!(said.contains("urgent/9.json: "), "{said}");
 }
 
 /// BODY in an envelope with the signature of each named key file.
@@ -6311,6 +6801,10 @@ impl Fleet {
     }
 
     fn ship_by(&self, key: &str, n: u32, stages: &str) -> String {
+        let road = match stages {
+            "*" => ["--urgent", "a case"],
+            stages => ["--stages", stages],
+        };
         let tree = self.host.dir.join(format!("by-{key}-{n}"));
         script(
             &tree.join("bin/tool"),
@@ -6320,7 +6814,7 @@ impl Fleet {
         self.by(
             key,
             "ship",
-            &["tool", "v1", tree, "says", "--stages", stages],
+            &[&["tool", "v1", tree, "says"][..], &road].concat(),
         )
     }
 
@@ -6692,7 +7186,7 @@ fn a_channel_that_does_not_answer_gets_the_new_key_with_the_same_call_again() {
         (named("channel.json"), named("other.json")),
         (json!(new), json!(new))
     );
-    ship("next", 2, &["--stages", "*"]);
+    ship("next", 2, &["--urgent", "a case"]);
     for n in [1, 2] {
         let said = fleet.pass(n);
         assert!(
@@ -6739,7 +7233,7 @@ fn a_freeze_and_a_trial_go_through_a_change_of_the_key() {
 #[test]
 fn a_stop_around_a_change_of_the_key_leads_back_to_the_release_before() {
     let fleet = Fleet::new();
-    fleet.ship(2, "h1 h2 / *");
+    fleet.ship(2, "*");
     fleet.pass(1);
     fleet.pass(2);
     fleet.rotate("key", "next", &[]);

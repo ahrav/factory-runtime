@@ -69,7 +69,7 @@ quote() { sed "s|$dir/||g; s/^/         /" | cut -c 1-150; }
 # publisher's next two, and a head above each one that a host has seen. It lies in his-KEY until `refused` lays it out.
 steal() { # KEY
     cp -a "$dir/channel" "$dir/kept"; cp "$dir/$1" "$dir/stolen-$1"
-    for n in 1 2; do ship "stolen-$1" "poison-$1-$n" --stages '*' > /dev/null; done
+    for n in 1 2; do ship "stolen-$1" "poison-$1-$n" --urgent rehearsal > /dev/null; done
     for n in $(seq 9); do "$program" sign "$channel" "$dir/stolen-$1" > /dev/null; done
     mv "$dir/channel" "$dir/his-$1"; mv "$dir/kept" "$dir/channel"
 }
@@ -94,9 +94,9 @@ second=$("$program" key "$dir/second")
 "$program" rotate "$channel" "$dir/first" "$dir/second" | quote
 round 1 2 3 4; on "$second" 1 2 3 4
 "$program" fleet "$channel" | grep -F 'PRESENT KEY' | quote
-ship second two --stages '*'; round 1 2 3 4
+ship second two --urgent rehearsal; round 1 2 3 4
 runs "four hosts take a release by the second key" two two two two one
-ship second three --stages '*'
+ship second three --urgent rehearsal
 refused first 3 "1 2 3 4" two two two two one
 s start "$name-tick-5.timer"; round $hosts; on "$second" $hosts
 runs "host-5 is back and followed the key" three three three three three
@@ -118,9 +118,9 @@ for n in $hosts; do
 done
 rest; round $hosts; on "$third" $hosts; [ -f "$dir/channel/keys/$second.json" ]
 runs "setup named no join, and no host follows the thief's object" three three three three three
-ship third four --stages '*'; round $hosts
+ship third four --urgent rehearsal; round $hosts
 runs "each host takes a release by the third key" four four four four four
-ship third five --stages '*'
+ship third five --urgent rehearsal
 refused second 5 "$hosts" four four four four four
 round $hosts; on "$third" $hosts; runs "the publisher's channel again" five five five five five
 "$program" fleet "$channel" | grep -F ', on the present key' | quote

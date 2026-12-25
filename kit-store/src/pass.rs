@@ -73,6 +73,10 @@ pub struct State {
     /// What this host saw of each release on trial.
     #[serde(default)]
     pub trials: BTreeMap<String, Trial>,
+    /// `urgent` maps `campaign/kit` and a release number to the urgent release reason. Recording a reason drops the
+    /// entries of that join with release numbers below the one in use.
+    #[serde(default)]
+    pub urgent: BTreeMap<String, BTreeMap<u64, String>>,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -411,6 +415,13 @@ fn take(
         files::save(&back, &description.generation)?;
     }
     state.judged.remove(&part);
+    if let Some(why) = &parcel.urgent {
+        let has = in_use(top, join)?.map_or(0, |(generation, _)| generation / STEP);
+        let known = state.urgent.entry(part.clone()).or_default();
+        known.retain(|release, _| *release >= has);
+        known.insert(release, why.clone());
+        files::save(&top.at("state.json"), state)?;
+    }
     if stopped.is_none() && state.before.contains_key(&part) {
         let ran = (release, description.digest.clone());
         state.ran.insert(part, ran);
@@ -827,6 +838,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.judged.retain(|part, _| stands(part));
     state.before.retain(|part, _| stands(part));
     state.ran.retain(|part, _| stands(part));
+    state.urgent.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
         Ok(refused) => (Ok(()), refused),
@@ -992,7 +1004,12 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         match seen {
             Ok(seen) => {
                 let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
-                let held = held.map_or(String::new(), |why| format!(". {why}"));
+                let mut held = held.map_or(String::new(), |why| format!(". {why}"));
+                let known = state.urgent.get(&format!("{}/{}", key.campaign, key.kit));
+                let release = seen.exercised.unwrap_or_default() / STEP;
+                if let Some(why) = known.and_then(|known| known.get(&release)) {
+                    held += &format!(". Release {release} came by the urgent road: {why}");
+                }
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
