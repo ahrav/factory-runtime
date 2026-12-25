@@ -1660,9 +1660,10 @@ the new version fences and what a result says.
    open update waits for the next worker of the namespace, which replays its history: its
    instructions and the answers the server took stand, and a deadline that passed meanwhile takes
    effect in that worker's first task on it, ahead of those answers: where a duty's deadline
-   passed, that task hands the duty to the successor and refuses an answer of the former holder
-   that the server took in time. Item 10 gives that holder's way back ("The way back for an
-   answer in time"), a transfer. A worker that is killed loses the outcome of the
+   passed over an open assignment and the request's did not, that task hands the duty to the
+   successor and refuses an answer of the former holder that the server took in time. Item 10
+   gives that holder's way back ("The way back for an answer in time"), a transfer.
+   A worker that is killed loses the outcome of the
    scripts it ran, which run on with no bound: the open application ends `unknown`, and no
    application starts behind it ahead of a read of the target. The worker started again runs in
    the directory and with the commands of the worker it takes the place of. Commands that do not start
@@ -1925,46 +1926,57 @@ the new version fences and what a result says.
     - **The way back for an answer in time.** While no worker runs, the owner's instruction at
       `assignments/<holder>/<id>.md` gives the holder, the version in `- authority: ` and the due
       moment in `- answer by: `; `updates` lists what waits as a `task` whose `taken` is false,
-      and an answer that the server took in time waits so, with an `at` ahead of that moment;
-      `record` waits its 15 seconds and ends at status 3, and so does the owner's `answer`, in a
-      line that says that the engine holds it. Behind the handoff that `answer` ends at status
-      1, in a line that opens with `stale` and ends `or a transfer gives this name the duty`.
-      That transfer gives the duty back, from whoever the factory lets call `transfer`:
+      and an answer that the server took in time waits so, with an `at` ahead of that moment,
+      though the `at` is the task's schedule and dates no answer, as the `eventTime` above does;
+      `record` ends at status 3 behind the 15 seconds of its query, and the owner's `answer`
+      behind its own 15, in a line that says that the engine holds it. Once a worker has
+      started behind the due moment, `record` shows that answer `refused`, and while the
+      successor's assignment is open the owner's command again ends at status 1, in a line
+      that opens with `stale` and ends `or a transfer gives this name the duty`. That transfer
+      gives the duty back, from whoever the factory lets call `transfer`:
       `factory-runtime transfer --request <id> --to <owner> --expect <n>`, where `<n>` is the
       version that stands, `authority_version` of the record: the item `- moved to version: <n>`
-      of the owner's notice names it while no further move came. It ends at status 0, and behind
-      the install of the version one above `<n>` the owner's instruction stands at the owner's
-      path again, under that version, and the successor's file is a notice. No earlier answer of
-      the owner counts under it: the command of the first instruction again, and an answer with
+      of the owner's notice names it while no further move came. It is judged by that version
+      and the name alone, whoever holds the duty and whatever moved it. Taken over an open
+      assignment, it ends at status 0, and behind the install of the version one above `<n>`
+      the owner's instruction stands at the owner's path again, under that version, and the
+      successor's file, where an instruction was laid, is a notice. No earlier answer of the
+      owner counts under it: the command of the first instruction again, and an answer with
       no `--authority`, end at status 1 as `stale`. The owner answers anew by the command of the
       file as it then stands, which names that version behind `--authority`. That instruction
       holds no item `- answer by: `, since the duty's deadline is read once: the request's
       deadline alone bounds the owner's answer now. Where the successor answered first, the
-      update goes on by that answer, and what a transfer then gives turns on the successor's
-      application. Behind the update's end, which is where the shipped applier leaves a
-      transfer sent by hand, it ends at status 1 in a line that opens with `ended`. Over an
-      open application that has not changed the target it takes the duty back to the owner's
-      assignment, and the owner's answer completes the update ("The refusal at the target"
-      says what becomes of that application). Over one that has changed the target it is taken
-      as well, and the owner's instruction is laid, but the read behind the transfer's install
-      finds the change and completes the update with no answer of the owner: the result names
-      the successor in `answered_by`, the record the owner as `holder`, and an answer by the
-      owner's file ends at status 1 as `ended`. Behind a handoff whose installs are spent,
-      where the record reads `moving`, the successor is laid nothing, the owner's file is no
-      notice and no answer counts ("The refusal at the target"), the same transfer moves the
-      duty on: the version it takes has an install of its own, behind which the owner's
-      instruction is laid. The same transfer can go out while no worker runs, ahead of the due
-      moment or behind it, with the version that the handoff will take, one above the item
-      `- authority: ` of the owner's instruction. It ends at status 3, neither taken nor
-      refused yet. Where the next worker's first task comes at or behind the due moment, it
-      takes the transfer behind the handoff, in the order of a task's reads ("The authority
-      version and the transfer"): the successor is laid no instruction, the owner's stands under
-      the version behind the handoff's, and the record's `versions` name the handoff and the
-      transfer at one `at`, with the first answer `refused`; the same command again ends at
-      status 0 behind the mark `replayed`. A server that was restarted between the two keeps
-      the answer and no such transfer: the task then hands the duty on alone, and the same
-      command again gives the duty back behind the handoff. Where that task comes ahead of the
-      due moment, the owner's first answer counts, and the transfer moves nothing.
+      update goes on by that answer, the owner's command again ends as `same` while a stage is
+      open, and what a transfer gives turns on that stage, which the transfer's own line
+      tells. Behind the update's end it ends at status 1 in a line that opens with `ended`.
+      Over an open verification it is taken and the owner is asked nothing, while the target
+      is read again. Over an open application that has not changed the target it takes the
+      duty back to the owner's assignment, and the owner's answer completes the update ("The
+      refusal at the target" says what becomes of that application). Over one that has changed
+      the target it is taken as well and undoes nothing: the owner's instruction is laid, but
+      the read behind the transfer's install finds the change and completes the update with
+      no answer of the owner, so the result names the successor in `answered_by`, the record
+      the owner as `holder`, and an answer by the owner's file ends at status 1 as `ended`.
+      Behind a handoff whose installs are spent, where the record reads `moving`, the
+      successor is laid nothing, the owner's file is no notice and no answer counts ("The
+      refusal at the target"), the same transfer moves the duty on: the version it takes has
+      an install of its own, behind which the owner's instruction is laid. The same transfer
+      can go out while no worker runs, ahead of the due moment or behind it, with the version
+      that the handoff will take, one above the item `- authority: ` of the owner's
+      instruction. Where no worker takes its task inside the call's 15 seconds, it ends at
+      status 3, neither taken nor refused yet, which does not say that the server keeps it.
+      Where the server kept it and the next worker's first task comes at or behind the due
+      moment and ahead of the request's deadline, that task takes it behind the handoff, in
+      the order of a task's reads ("The authority version and the transfer"): the successor is
+      laid no instruction, the owner's stands under the version behind the handoff's, and the
+      record's `versions` name the handoff and the transfer at one `at`, with the first answer
+      `refused`; the same command again ends at status 0 behind the mark `replayed`. A server
+      that was restarted between the two keeps the answer and no such transfer: the task then
+      hands the duty on alone, the successor is laid an instruction, and the same command
+      again, with no such mark, gives the duty back behind the handoff; so read `record` once
+      a worker runs. Where that task comes ahead of the due moment, and no other transfer
+      took the version that this one expects, the owner's first answer counts, and the
+      transfer moves nothing.
     - **What the runtime does not give.** No command lists the updates that have ended: `updates`
       lists the open ones alone, so which ended updates passed is read from the lines of their
       requests, or by a `record` of each id inside the namespace's retention. No line of the
