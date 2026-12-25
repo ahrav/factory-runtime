@@ -668,7 +668,8 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let store = top.store(&join.campaign, &join.kit);
     let seen = observed(top, &key)?.ok_or("no release has arrived to revise")?;
     let mut base = deployment::pin(&store, &key).at("the release in use")?;
-    if let Some((generation, digest)) = in_use(top, join)?.filter(|(_, d)| *d != base.digest) {
+    // Two releases can share one tree, so the digest alone does not tell which of them the directory holds.
+    if let Some((generation, digest)) = in_use(top, join)?.filter(|(n, _)| *n != base.generation) {
         base = PinnedRelease {
             tree: whole(&store, &join.kit, &digest)?,
             generation,
@@ -1047,10 +1048,15 @@ pub fn pass(top: &Top) -> Res<()> {
     let force = Force::of(top, &config);
     let mut newest = Newest::new();
     let head = force.head.as_ref().ok().and_then(Option::as_ref);
+    // A stop that is not kept reads as none in this pass, so its join gets nothing new laid.
+    let mut unkept = BTreeSet::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let row = head.and_then(|head| head.kits.get(&join.kit));
-        let part = format!("stop of {}", part_of(join));
-        state.note(&part, note_stop(top, join, row));
+        let kept = note_stop(top, join, row).map_err(|why| {
+            unkept.insert(part_of(join));
+            format!("{why}. This host lays nothing new of the kit until the stop is kept")
+        });
+        state.note(&format!("stop of {}", part_of(join)), kept);
     }
     let read = older(&state.read_at, READ_EVERY);
     if read {
@@ -1062,12 +1068,13 @@ pub fn pass(top: &Top) -> Res<()> {
         let took = complete(top, &config, join)
             .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
-        let held = force.holds(&join.kit);
+        let held = force.holds(&join.kit) || unkept.contains(&part);
         state.note(&part, advance(top, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
-    let own = renew(top, &mut state, force.holds(SELF));
+    let held = force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}"));
+    let own = renew(top, &mut state, held);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);
