@@ -1160,7 +1160,7 @@ async fn completes_first(case: &mut Case, id: &str, request: &mut Process, until
 async fn a_worker_killed_on_the_last_task_leaves_request_its_results_status() {
     let id = "killed-on-the-last-task";
     let mut case = Case::without_worker(Some(&request(id, 1, 3)), None).await;
-    case.start_held("/^unlink", &case.path("holds/result.json"), "7s");
+    case.start_held("/^unlink", Some(&case.path("holds/result.json")), "7s");
     let (_, deadline) = case.deadlines();
     let (mut request, started, _) = case.request();
     let until = started + deadline + REPLY_MARGIN;

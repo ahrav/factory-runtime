@@ -386,11 +386,14 @@ line takes its place. A read whose evidence the worker cannot open or read to it
 ### Attempts, the close and a rerun
 
 Each run of the applier or the verifier is one attempt of up to 60 seconds, with a heartbeat
-each second and a heartbeat timeout, 30 seconds for an application and 3 for an install and a
+each second, the first one interval behind the hand-over of the attempt's work, or at once where
+more has passed, and a heartbeat timeout,
+30 seconds for an application and 3 for an install and a
 read of the verifier, and the engine retries none of them: the
 update counts up to 3 attempts of an install, of an application and of a read of the verifier under
 each authority version, a read's behind the latest application; these are working values. A
-heartbeat timeout counts the silence since the last heartbeat that the engine recorded, so the
+heartbeat timeout counts the silence since the last heartbeat that the engine recorded or, where
+it recorded none, since the attempt's start, so the
 engine ends the application of a worker that died once 30 seconds have passed since then, and a
 pause of the engine counts as that silence: the runtime promises no pause that an attempt rides
 out, and no wait counted from a worker's death. Behind an
@@ -415,7 +418,8 @@ fails among them; a further try of it writes the hold's own line again and syncs
 no line that stood behind a failed sync as made. A fault beside an entry that stands at the
 result's path is not ridden out. Ahead of each further
 making or take, and behind each wait, the worker reads its own allowance and the word of the engine
-that its last heartbeat's answer brought, one heartbeat a second. At the stage's entry and ahead of
+that its last heartbeat's answer brought, one heartbeat a second behind the first, with no word
+ahead of the first answer. At the stage's entry and ahead of
 each further making or take it also looks for an entry at the result's path, by name with no link
 followed, and once one stands there, the update's own result or another's entry, the attempt starts
 no command and fails. So a command starts behind its update's end only where its making had passed
@@ -626,7 +630,8 @@ next lays, applies or replies.
 
 Laying an instruction, resolving an address and replying are the runtime's own writes. Each runs
 in an activity that the engine tries again with no count of attempts, in attempts of 60 seconds,
-a laying's and a reply's with a heartbeat each second and a heartbeat timeout of 3 seconds, the
+a laying's and a reply's with a heartbeat each second, the first a second behind its hand-over, and a
+heartbeat timeout of 3 seconds, the
 resolution's of 5 with no heartbeat, 1 second behind the first try and twice as long behind each
 later one, up to 30 seconds, the resolution's 1 second behind each try, until the deadline that
 bounds it: an
@@ -2100,7 +2105,11 @@ needs the programs of the last two of the prerequisites below, `mkfifo` and `set
 - a worker stopped over an open application;
 - a worker killed over the owner's laying, the successor's and the reply, a second worker beside
   it;
-- a laying whose paths take longer to look up than the heartbeat timeout;
+- a read of the verifier whose look-up of its paths, and one whose thread's start, takes past two
+  seconds, each open past its heartbeat timeout;
+- a laying that ends inside a second, with no heartbeat, one that takes past two seconds, with a
+  heartbeat inside each second behind its first, and a worker killed ahead of its laying's first
+  heartbeat;
 - a request file that the reader refuses, which fails the update ahead of every activity;
 - a result named as the runtime's directory `runs`, which the activities refuse;
 - an answer that waits with the start;
