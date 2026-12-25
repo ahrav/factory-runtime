@@ -358,8 +358,8 @@ release before it.
 ## The cut
 
 One pull request cuts a release, on `main`. It holds no record and no row of `release/status.tsv`,
-and it leaves `docs/ADOPTION.md` as it stands: the records are made at the commit that the tag
-names, behind the tag, and step 5 of "Behind the landing" lays them.
+and it changes no row of `docs/ADOPTION.md` whose kind this repository records: those records are
+made at the commit that the tag names, behind the tag, and step 5 of "Behind the landing" lays them.
 
 1. The version: `version` in `Cargo.toml` takes the release's number. The pin at the head of
    `adapter/workshop.sh` takes the release's tag, `RELEASE`, and its contract's version, `CONTRACT`,
@@ -387,7 +387,7 @@ names, behind the tag, and step 5 of "Behind the landing" lays them.
    the three plain checks and `./check.sh`, each with its status and its counts (tests passed and
    ignored, stack cases run), in the pull request's body. The cut asks no run of a second party of
    its own, since the head that is reviewed is the tree that lands, and it lifts no condition that
-   `docs/DECISIONS.md` sets for every merge, the independent party's run among them. Where `main`
+   `docs/DECISIONS.md` sets for every merge, the hosted job `checks` among them. Where `main`
    moves under the cut, the branch takes it in and each run stands again at the new head.
 6. The landing, by a merge commit, so that the head the author's run names stands in `main`'s
    history; a squash or a rebase leaves it out of that history.

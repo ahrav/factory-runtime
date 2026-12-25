@@ -119,17 +119,22 @@ fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
 }
 
-// TRIED is the release that the pass would take now.
-fn waits(seen: &Observation, tried: u64) -> bool {
-    seen.failure.as_ref().is_some_and(|failure| {
-        // A pass that was killed says nothing on the release, so the next one tries at once. A release
-        // that ends its pass every time waits like any other that fails.
-        let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
-        failure.generation == tried && !again && !older(&failure.at, retry_after(failure.attempts))
-    })
+// TRIED is the release that the pass would take now. What an earlier form of the join refused holds back nothing.
+fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
+    let failure = seen.failure.as_ref();
+    failure
+        .filter(|failure| failure.at >= join.since)
+        .is_some_and(|failure| {
+            // A pass that was killed says nothing on the release, so the next one tries at once. A release
+            // that ends its pass every time waits like any other that fails.
+            let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
+            failure.generation == tried
+                && !again
+                && !older(&failure.at, retry_after(failure.attempts))
+        })
 }
 
-/// Revisions of the release containing `from` always qualify. For other releases, `back` sets the minimum target
+/// Revisions of the release that `from` is, or is a revision of, always qualify. For other releases, `back` sets the minimum target
 /// generation when present. A freeze covering `key.kit` permits only `to == back` among those targets.
 fn goes(
     top: &Top,
@@ -138,30 +143,44 @@ fn goes(
     from: Option<u64>,
     to: u64,
 ) -> bool {
-    let own = from.is_some_and(|from| from / STEP == to / STEP);
+    let base = |generation| base_of(top, key, generation).ok();
+    let from = from.and_then(base);
+    let own = from.is_some() && from == base(to);
     let back = top.checks(&key.campaign, &key.kit).join("back");
     let back = files::optional::<u64>(&back).ok().flatten();
     own || match back {
         Some(back) if to <= back => to == back,
-        _ => {
-            let base = |generation| base_of(top, key, generation).ok();
-            let from = from.and_then(base);
-            let own = from.is_some() && from == base(to);
-            own || !frozen.is_some_and(|frozen| frozen.covers(&key.kit))
-        }
+        _ => !frozen.is_some_and(|frozen| frozen.covers(&key.kit)),
     }
 }
 
-fn bases(top: &Top, key: &Subscription) -> Res<BTreeMap<u64, u64>> {
-    let file = top.checks(&key.campaign, &key.kit).join("bases");
-    Ok(files::optional(&file)?.unwrap_or_default())
+/// Each host counts upward, so a revision of an earlier release can get a number behind a later release. `bases` maps
+/// such a generation to the release that the campaign revised. One build kept the same map in the file `apart`, and
+/// an entry of `bases` counts ahead of one there. Each entry stays, since the generation in use can be an old one.
+pub fn bases(top: &Top, key: &Subscription) -> Res<BTreeMap<u64, u64>> {
+    let place = top.checks(&key.campaign, &key.kit);
+    let mut all: BTreeMap<u64, u64> = files::optional(&place.join("apart"))?.unwrap_or_default();
+    all.extend(files::optional::<BTreeMap<u64, u64>>(&place.join("bases"))?.unwrap_or_default());
+    Ok(all)
 }
 
-/// When `generation / STEP` differs from the revision's base release number, `bases` maps `generation` to that base
-/// release number.
+pub fn base_in(bases: &BTreeMap<u64, u64>, generation: u64) -> u64 {
+    *bases.get(&generation).unwrap_or(&(generation / STEP))
+}
+
+/// The number of the release that GENERATION is, or is a revision of.
 pub fn base_of(top: &Top, key: &Subscription, generation: u64) -> Res<u64> {
-    let base = bases(top, key)?.get(&generation).copied();
-    Ok(base.unwrap_or(generation / STEP))
+    Ok(base_in(&bases(top, key)?, generation))
+}
+
+// A call that ended ahead of its entry can have noted another release for the same generation.
+fn note_base(top: &Top, key: &Subscription, generation: u64, release: u64) -> Res<()> {
+    let mut all = bases(top, key)?;
+    if base_in(&all, generation) == release {
+        return Ok(());
+    }
+    all.insert(generation, release);
+    files::save(&top.checks(&key.campaign, &key.kit).join("bases"), &all)
 }
 
 // Keeps the campaign's directory at the release that passed.
@@ -186,6 +205,7 @@ fn furnish(
     let waits = held.refusal.as_ref().is_some_and(|refusal| {
         refusal.generation == generation
             && !refusal.waits
+            && refusal.at >= join.since
             && !older(&refusal.at, retry_after(refusal.attempts))
     });
     if waits || (held.generation == generation && held.refusal.is_none()) {
@@ -252,6 +272,19 @@ fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
     Ok(seen.and_then(|seen| Some((seen.exercised?, seen.exercised_digest?))))
 }
 
+// While a revision of an earlier release awaits its checks, `has` returns `target / STEP`, the later release whose range
+// contains `target`. Once `observed` records `target` as exercised or failed, `has` returns the release that `bases`
+// gives for it.
+fn has(top: &Top, key: &Subscription, target: u64) -> Res<u64> {
+    let base = base_of(top, key, target)?;
+    let ended = observed(top, key)?.is_some_and(|seen| {
+        let failed = seen.failure.filter(|failure| !failure.interrupted);
+        let failed = failed.map(|failure| failure.generation);
+        [seen.exercised, failed].contains(&Some(target))
+    });
+    Ok(if ended { base } else { target / STEP })
+}
+
 // The head names what this host takes. Without one it is the channel's newest release.
 fn wanted(
     top: &Top,
@@ -263,7 +296,7 @@ fn wanted(
     target: u64,
 ) -> Res<Option<Wanted>> {
     let part = part_of(join);
-    let has = target / STEP;
+    let has = has(top, &key_of(join), target)?;
     let Some(head) = force.head.as_ref().map_err(String::clone)? else {
         let found = newest
             .entry(join.kit.clone())
@@ -429,8 +462,22 @@ fn take(
         description.digest = bundle::digest(&tree).at(tree.display())?;
         description.generation += u64::from(description.digest != parcel.release.digest);
     }
-    if joined || stopped.is_some() {
-        lay::note(top, join, &brought, &tree, &description.digest)?;
+    // A revision of an earlier release may already occupy the proposed generation.
+    description.generation = description.generation.max(target.generation + 1);
+    if description.generation / STEP != release {
+        return Err(format!("release {release} has had 999 revisions here"));
+    }
+    note_base(top, &key_of(join), description.generation, release)?;
+    if joined || stopped.is_some() || description.generation % STEP != 0 {
+        let used = in_use(top, join)?.map(|(_, digest)| digest);
+        lay::note(
+            top,
+            join,
+            used.as_deref(),
+            &brought,
+            &tree,
+            &description.digest,
+        )?;
     }
     if stopped.is_some() {
         // A store takes no release with fewer checks. The verifier passes one that has no test here now.
@@ -440,7 +487,10 @@ fn take(
     }
     state.judged.remove(&part);
     if let Some(why) = &parcel.urgent {
-        let has = in_use(top, join)?.map_or(0, |(generation, _)| generation / STEP);
+        let has = match in_use(top, join)? {
+            Some((generation, _)) => base_of(top, &key_of(join), generation)?,
+            None => 0,
+        };
         let known = state.urgent.entry(part.clone()).or_default();
         known.retain(|release, _| *release >= has);
         known.insert(release, why.clone());
@@ -466,6 +516,28 @@ fn take(
     state.entered |= told.is_ok();
     files::remove(&tree)?;
     told
+}
+
+// Completes the record of a revision that an earlier build laid. `revise` notes the number of each revision in `spared`
+// ahead of its entry, so a later number is that of a release joined to the campaign's changes. A release can also be the
+// very revision that it names. Of any other the origin is unknown, and the cleanup can have taken the release's tree.
+fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
+    let held = lay::record(top, join)?;
+    let Some(held) = held.filter(lay::Record::earlier) else {
+        return Ok(());
+    };
+    let store = top.store(&join.campaign, &join.kit);
+    let releases = store.join("releases");
+    let object = format!("releases/{}", held.generation / STEP);
+    let sent = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+    let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
+    let spared = top.checks(&join.campaign, &join.kit).join("spared");
+    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
+    let joined = revised.is_some_and(|(last, _)| last < held.generation)
+        || sent.holds.contains(&sent.release.digest);
+    let release = config.channel.unpack(&sent, &top.scratch())?;
+    lay::complete(top, join, &release, joined, &releases.join(&held.digest))?;
+    files::remove(&release)
 }
 
 fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
@@ -523,6 +595,7 @@ fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> 
 /// release with the files that the campaign has changed in its directory. It passes the same checks
 /// as a release, and the campaign stays on the last good one where it fails them.
 pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
+    complete(top, &top.config()?, join)?;
     let key = key_of(join);
     let store = top.store(&join.campaign, &join.kit);
     let seen = observed(top, &key)?.ok_or("no release has arrived to revise")?;
@@ -571,18 +644,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let place = top.checks(&join.campaign, &join.kit).join("spared");
     files::save(&place, &(generation, spared))?;
     let release = base_of(top, &key, base.generation)?;
-    let mut bases = bases(top, &key)?;
-    if release == generation / STEP {
-        bases.remove(&generation);
-    } else {
-        bases.insert(generation, release);
-    }
-    files::save(&place.with_file_name("bases"), &bases)?;
-    // A campaign revision can carry a later release's number while the campaign still runs its base.
-    let laid = lay::record(top, join)?.is_some_and(|held| held.digest == base.digest);
-    if laid && generation / STEP != base.generation / STEP {
-        lay::note_revision(top, join, &base.tree, tree, &digest)?;
-    }
+    note_base(top, &key, generation, release)?;
     let description = Release {
         kit: join.kit.clone(),
         contract: join.contract.clone(),
@@ -591,6 +653,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         ready_at: rfc3339(SystemTime::now()),
         checks,
     };
+    lay::revised(top, join, &base, tree, &description.digest)?;
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
     Ok(format!("{} takes its checks now", named(generation)))
@@ -773,9 +836,9 @@ fn advance(top: &Top, join: &Join, read: bool, frozen: Option<&Frozen>) -> Res<(
     let due = !current && (seen.misfit.is_none() || cut.is_some());
     if due {
         let verifier = top.verifier(&key.campaign, &key.kit);
-        let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(&seen, to);
+        let may = |to| goes(top, key, frozen, seen.exercised, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, may) {
+        if let Err(error) = deployment::reconcile_within(&store, &verifier, key, &join.since, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }
@@ -898,7 +961,8 @@ pub fn pass(top: &Top) -> Res<()> {
     for laid in &joins {
         let Some(join) = &laid.join else { continue };
         let part = part_of(join);
-        let took = take(top, &config, join, &force, &mut newest, &mut state);
+        let took = complete(top, &config, join)
+            .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
         state.note(&part, advance(top, join, read, frozen));
         let sent = send(top, &config, join, &mut state);
@@ -1048,14 +1112,21 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
                 let mut held = held.map_or(String::new(), |why| format!(". {why}"));
                 let known = state.urgent.get(&format!("{}/{}", key.campaign, key.kit));
-                let release = seen.exercised.unwrap_or_default() / STEP;
+                let exercised = seen.exercised.unwrap_or_default();
+                // A record that does not read is a fault of the join's own pass, and the rest of the report stands.
+                let release = base_of(top, &key, exercised).unwrap_or(exercised / STEP);
+                let apart = match release == exercised / STEP {
+                    true => String::new(),
+                    false => format!(". It is a revision of release {release}"),
+                };
                 if let Some(why) = known.and_then(|known| known.get(&release)) {
                     held += &format!(". Release {release} came by the urgent road: {why}");
                 }
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                lines.push(line(&key, &seen, last.as_deref(), files_alone(&key)) + &held);
+                let said = line(&key, &seen, last.as_deref(), files_alone(&key));
+                lines.push(said + &apart + &held);
                 rows.push(serde_json::json!(seen));
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(

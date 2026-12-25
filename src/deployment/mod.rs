@@ -966,14 +966,16 @@ fn exercise(
 /// One serialized pass. Publications use a different lock so the current
 /// activation can finish while newer generations arrive.
 pub fn reconcile(root: &Path, verify: &Path, key: &Subscription) -> io::Result<Observation> {
-    reconcile_within(root, verify, key, |_| true)
+    reconcile_within(root, verify, key, "", |_| true)
 }
 
-/// `reconcile_within` exercises and activates a release only if `may(release.generation)` returns true.
+/// `reconcile_within` exercises and activates a release only if `may(release.generation)` returns true. The count of
+/// failed attempts begins anew behind `since`, the time at which the caller last changed what a release has to pass.
 pub fn reconcile_within(
     root: &Path,
     verify: &Path,
     key: &Subscription,
+    since: &str,
     may: impl Fn(u64) -> bool,
 ) -> io::Result<Observation> {
     validate_worker(root, verify)?;
@@ -981,6 +983,7 @@ pub fn reconcile_within(
     let _writer = lock(&dir.join("installation.lock"))?;
     let path = dir.join("selection.json");
     let mut local = selection(&dir)?;
+    local.failure = local.failure.filter(|f| f.at.as_str() >= since);
     let target = reconcile_target(root, &dir, key, &local)?;
     let mut resumed = local.active != local.exercised;
     let mut release = if resumed {
