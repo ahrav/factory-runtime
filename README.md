@@ -1639,7 +1639,7 @@ the new version fences and what a result says.
      applied again is left with no outcome, so the same `transfer` again ends at status 3. At either
      hour a `request` that still waits ends at status 3, and an action behind that point stays done
      at the target, while the new run's record does not hold it.
-9. **A server that lasts.** `./check.sh serve` keeps its stack for one run. For a server that lasts
+9. **A server that lasts.** `./check.sh stack` keeps its stack for one run. For a server that lasts
    on one host, `stack/keep.sh` makes one directory with the pinned server, a PostgreSQL cluster of
    its own that syncs its writes, a password file and the ports, all on the loopback address:
 

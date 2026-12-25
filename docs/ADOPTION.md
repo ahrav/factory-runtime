@@ -83,7 +83,7 @@ the first whose pair with the release before it replays.
 | target authorization | the factory | The owner of the factory named one real task, a question that needs an answer by a deadline, for v0.2.0 on 25 December 2026 |
 | a live update | the factory | Since 05:18 UTC on 25 December 2026 v0.2.0 holds each decision that falls due on the factory's incidents: one session decides at a time, a decision that counts is written to the live record, and one of any other session is refused. The factory deleted its own pass of due decisions. It took this step ahead of the reader's check, which reads `failed` for v0.2.0 by the rollback to v0.1.0, a release that the factory never ran; its own way back is its former program |
 | a steward's acceptance | the factory | `pending`: it needs a live target and the factory's own acts, those of one live target |
-| target compatibility | this repository | `pending`: the adapter stands in the tree, `adapter/workshop.sh`; the adapter of version 0.2.0 is pinned to `v0.2.0`, and `sh adapter/workshop.sh version` prints the pin of the tree at hand. A record of this kind still waits for a live target |
+| target compatibility | this repository | `pending`: the adapter stands in the tree, `adapter/workshop.sh`; the adapter of version 0.2.0 is pinned to `v0.2.0`, and `sh adapter/workshop.sh version` prints the pin of the tree at hand. This repository has written no record of this kind yet |
 
 A kind's record is a file under `release/evidence/v<version>/`, named by its row in that
 directory's table; the table above then gives its path, the commit of its runs and whether that
