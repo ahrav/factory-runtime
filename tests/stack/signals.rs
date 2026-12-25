@@ -313,21 +313,22 @@ async fn a_worker_stopped_with_an_activity_task_in_its_hands_runs_and_reports_it
 }
 
 /// How long the cases below give a stopped worker to end, a working value: a poll that the server
-/// did not end at the stop stands for up to a minute (README, "Operating a worker", item 7), and
-/// a minute more.
+/// did not end at the stop stands for up to a minute (README, "Every open update in one read",
+/// item 7), and a minute more.
 const STOPPED: Duration = Duration::from_secs(120);
 
 /// A worker whose look at its commands' program does not end, as at a mount that does not answer:
 /// `strace` holds the look's first call on `sh`, the program of both commands: `faccessat` on
 /// aarch64, `access` on x86_64, and no other call of a worker's start on that path has such a name.
-/// The worker writes the line of its start and none of the look and takes the laying of an update,
-/// inside 20 seconds, a working value; at a SIGTERM it writes its two last lines, inside
-/// [`STOPPED`] of its start; its status is 0.
+/// The worker takes the laying of an update inside 20 seconds, a working value, and at a SIGTERM
+/// writes its two last lines; inside [`STOPPED`] of its start its log holds the line of its start,
+/// none of the look and those two; its status is 0.
 /// The call is held for a second longer than [`STOPPED`], so that no line inside that bound stands
 /// behind the call's end, and no longer, since the case lasts as long: `strace` keeps the held
-/// thread, and with it the worker's status, until it lets the call go. So the case does not show
-/// when a worker's process ends whose look still stands.
-/// Rejects a worker that waits for the look ahead of its first poll or its last line.
+/// thread, and with it the worker's status, until it lets the call go. By that the case tells that
+/// a call was held, and it does not show when a worker's process ends whose look still stands.
+/// Rejects a worker that waits for the look ahead of its first poll or its last line, and a
+/// pattern that holds no call.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
 async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_stop() {
@@ -336,9 +337,11 @@ async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_
     let path = std::env::var_os("PATH").expect("the case's PATH");
     let mut dirs = std::env::split_paths(&path);
     let sh = dirs.find_map(|dir| Some(dir.join("sh")).filter(|sh| sh.is_file()));
+    let held = STOPPED + Duration::from_secs(1);
+    let delay = format!("{}s", held.as_secs());
     let started = Instant::now();
     let until = started + STOPPED;
-    case.start_held("/^f?access", Some(&sh.expect("sh on the PATH")), "121s");
+    case.start_held("/^f?access", Some(&sh.expect("sh on the PATH")), &delay);
     let _request = case.request();
     let laid = started + Duration::from_secs(20);
     case.wait_for(&format!("assignments/ada/{id}.md"), laid)
@@ -353,6 +356,7 @@ async fn a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_
         tokio::time::sleep(POLL).await;
     }
     let ended = recorder.wait(until + Duration::from_secs(30)).await;
+    assert!(started.elapsed() >= held, "strace held no call of the look");
     assert_eq!(ended.code(), Some(0), "the worker ended with {ended}");
     assert_eq!(of_worker(case.log("worker")), said);
 }

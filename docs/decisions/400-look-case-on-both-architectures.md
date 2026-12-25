@@ -2,21 +2,26 @@
 
 **Decision:** the stack case
 `a_look_at_a_program_that_does_not_end_holds_neither_the_worker_nor_its_stop`
-(`tests/stack/signals.rs`) changes in two points, and no line of the worker changes:
+(`tests/stack/signals.rs`) changes in three points, and no line of the worker changes:
 
 - `strace` delays the first call of the look on `sh` whose name begins with `access` or
   `faccessat`. The look asks by `rustix::fs::access`, which the library makes as `faccessat` on
-  aarch64 and as `access` on x86_64;
+  aarch64 and as `access` on x86_64, as a trace of a worker's start showed on each;
 - the worker's last line has 120 seconds from the worker's start, the bound that the file's other
-  cases give a stopped worker, and the call is held for 121. The laying keeps its 20 seconds.
+  cases give a stopped worker, and the call is held for 121. The laying keeps its 20 seconds;
+- the case fails where `strace` held no call: the worker's status then comes ahead of the hold's
+  length.
 
-The case lasts as long as the call is held.
+The case lasts as long as the call is held. With the first two points it passed on both
+architectures and failed there at the laying against a build that makes the look on the thread of
+its start with no bound; the third point was run on aarch64 alone.
 
 Whether a look whose call no signal ends can keep the worker's process from ending behind its last
 line is not shown. No worker was run over a mount that does not answer, and this case cannot show
 it: `strace` keeps the held thread, and with it the process, until it lets the call go. What
 `297-worker-lines.md` and part 6 of the contract say of the look, that it holds nothing back, is
 shown for the worker's lines, its polls and its stop, and is not shown for the end of its process.
+Part 9 now names that end among what has no test.
 
 This stands on `main` behind the tag v0.2.1 and in no release.
 
