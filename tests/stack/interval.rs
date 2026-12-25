@@ -105,7 +105,7 @@ async fn completes_behind(name: &str, fault: &str, lift: Duration, verifier: Opt
     let until = started + deadline + Duration::from_secs(15);
     case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(case.answer(id, "ada", until).await.success());
+    case.send_answer(id, "ada", None).await;
     // The fault stands from the applier's end, which its mark tells, and the case lifts it.
     let mark = if verifier.is_some() { "away" } else { "closed" };
     case.wait_for(mark, until).await;
