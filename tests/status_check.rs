@@ -1167,7 +1167,8 @@ fn a_read_that_fails_does_not_read_current() {
         ("git", "is-shallow", "echo $2; exit", 2, None, shallow),
         ("git", "is-shallow", "exit", 2, None, shallow),
         ("git", "is-shallow", "echo false; exit 1", 2, None, shallow),
-        ("git", "partialclone", "exit 128", 2, None, partial),
+        ("git", "partialclonefilter", "exit 128", 2, None, partial),
+        ("git", "s.partialclone", "exit 128", 2, None, partial),
         // The view's instant is printed whole ahead of the failure.
         (
             "git",
@@ -1521,6 +1522,12 @@ fn a_shallow_clone_runs_no_check() {
 /// with the remote out of reach, a table that stands at the view reads as `missing`. By hand: no
 /// check runs in one, whether the remote's own key or the older one of the repository names what
 /// promises its objects, one line says why, and the clone gains no object. A full clone reads.
+/// A filter that leaves commits out can leave out the one that the view's ref names, and the first
+/// read of the ref would fetch it. The ref is written as a file, since git would fetch the commit to
+/// name it. By hand: the line and the objects are those of any other partial clone, also where the
+/// remote's own key reads false and its filter is left, by which git still fetches.
+/// A remote's name can hold a blank and end in the word `true`: by its key's value alone the full
+/// clone reads where that is false, and no check runs where it is true.
 /// Where one remote's key holds no boolean, git gives none of these keys, and no check runs in the
 /// partial clone or in the full one: one line says that git does not tell.
 #[test]
@@ -1555,8 +1562,34 @@ fn a_partial_clone_runs_no_check() {
         }
         assert_eq!(objects(), held, "{key}: the clone gains no object");
     }
+    let promised = clone(&["--no-checkout", "--filter=object:type=blob"]);
+    let view = world.git(ANYONE, &["rev-parse", "HEAD~1"]);
+    promised.write(".git/refs/remotes/origin/main", &format!("{view}\n"));
+    let objects = || promised.git(ANYONE, &["count-objects", "-v"]);
+    let held = objects();
+    for url in ["none", &source] {
+        promised.git(ANYONE, &["config", "remote.origin.url", url]);
+        for (output, errors) in promised.runs("", &kinds, 2) {
+            assert_eq!((output.as_str(), errors.as_str()), ("", due), "{url}");
+        }
+        assert_eq!(objects(), held, "{url}: the clone gains no object");
+    }
+    promised.git(ANYONE, &["config", "remote.origin.promisor", "false"]);
+    for printed in promised.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), due.to_owned()), "the filter alone");
+    }
+    assert_eq!(objects(), held, "the filter alone: no object is gained");
+    promised.git(ANYONE, &["cat-file", "-e", &view]);
+    assert_ne!(objects(), held, "a read of the view's commit fetches it");
     let full = clone(&[]);
     full.holds("a full clone", &[], &kinds[2..], 0, &world.current());
+    let named = "remote.mirror true.promisor";
+    full.git(ANYONE, &["config", named, "false"]);
+    full.holds(named, &[], &kinds[2..], 0, &world.current());
+    full.git(ANYONE, &["config", named, "true"]);
+    for printed in full.runs("", &kinds, 2) {
+        assert_eq!(printed, (String::new(), due.to_owned()), "{named}");
+    }
     full.git(ANYONE, &["config", "remote.other.promisor", "word"]);
     for printed in full.runs("", &kinds, 2) {
         assert_eq!(printed, (String::new(), untold.to_owned()), "a full clone");
