@@ -5334,3 +5334,186 @@ fn a_store_that_is_removed_says_so_and_holds_no_stage() {
     assert!(!fleet.host.dir.join("store-5").exists());
     fs::rename(&away, &here).unwrap();
 }
+
+/// A later release is held to what the last one brought, and not to what the campaign last revised.
+/// Rejects a record that keeps the campaign's changes against the release ahead of the join.
+#[test]
+fn a_change_that_a_join_carried_is_held_against_the_release_that_it_joined() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let all = |a: &str, b: &str| {
+        whole.host.pass();
+        assert_eq!([whole.read("a"), whole.read("b")], [a, b]);
+    };
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "2").unwrap();
+    let first = whole.revise();
+    // The campaign takes its change back. The publisher holds it still.
+    fs::write(whole.at("a"), "1").unwrap();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    whole.ship_on(&[lead, tick, ("a", "2"), ("b", "1")], &[&first]);
+    all("1", "mine");
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("a", "2"), ("b", "1")]);
+    all("1", "mine");
+    assert_eq!(whole.read("LEAD.md"), "read three\n");
+}
+
+#[test]
+fn a_change_of_the_publisher_that_a_join_took_is_none_of_the_campaigns() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "2").unwrap();
+    let first = whole.revise();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    whole.ship_on(&[lead, tick, ("a", "of release 2"), ("b", "1")], &[&first]);
+    whole.host.pass();
+    whole.ship(&[lead, tick, ("a", "of release 3"), ("b", "1")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        [whole.read("a"), whole.read("b")],
+        ["of release 3", "mine"],
+        "{said}"
+    );
+}
+
+#[test]
+fn a_release_that_waited_is_judged_anew_where_its_word_or_the_join_changes() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("SUMS", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "2").unwrap();
+    let first = whole.revise();
+    fs::write(whole.at("a"), "3").unwrap();
+    whole.revise();
+    let tree = [lead, tick, ("a", "2"), ("SUMS", "1")];
+    whole.ship(&tree);
+    assert!(whole.host.pass().contains("and both changed a\n"));
+    // The same tree again, whose publisher now names the revision that it holds.
+    whole.ship_on(&tree, &[&first]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 3 in this campaign's"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "3");
+
+    fs::write(whole.at("SUMS"), "of the campaign").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("a", "2"), ("SUMS", "of release 4")]);
+    assert!(whole.host.pass().contains("and both changed SUMS\n"));
+    script(&whole.host.dir.join("renew"), "echo anew >SUMS");
+    whole.renew(&[("renewed", json!(["SUMS"])), ("renew", "renew".into())]);
+    whole.host.pass();
+    assert_eq!(whole.read("SUMS"), "anew\n");
+}
+
+/// A campaign can repair a check of its kit. Rejects a join that reads the laid files alone.
+#[test]
+fn a_check_that_the_campaign_repaired_goes_along_or_stops_the_release() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("b", "1")]);
+    whole.host.pass();
+    let tree = whole.host.dir.join("repaired");
+    script(
+        &tree.join(".kit/checks/reads"),
+        "grep -q read \"$TREE/LEAD.md\"",
+    );
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("b", "1")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+    whole.host.top(&words, 0);
+    // The check of this release would pass the text. The campaign's own refuses it.
+    whole.ship(&[("LEAD.md", "poor text\n"), tick, ("b", "2")]);
+    whole.host.pass();
+    assert_eq!(
+        [whole.read("LEAD.md"), whole.read("b")],
+        ["read this\n", "1"]
+    );
+    whole.ship(&[("LEAD.md", "read four\n"), tick, ("b", "3")]);
+    whole.host.pass();
+    assert_eq!(
+        [whole.read("LEAD.md"), whole.read("b")],
+        ["read four\n", "3"]
+    );
+
+    let other = whole.host.dir.join("other");
+    script(&other.join(".kit/checks/reads"), "true");
+    script(&other.join("ops/tick"), TICK);
+    for (path, body) in [("LEAD.md", "read five\n"), ("b", "4")] {
+        fs::write(other.join(path), body).unwrap();
+    }
+    whole.ship_tree(&other, &[]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("and both changed .kit/checks/reads\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_directories() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    for path in ["config/deep", "config/a-hollow"] {
+        fs::create_dir_all(whole.at(path)).unwrap();
+    }
+    whole.close("config/deep", 0o750);
+    whole.close("config", 0o750);
+    // Behind the change a job writes into the directory that stood aside, and puts a file of its own in the
+    // place of the new one.
+    whole.test(
+        "after",
+        "for was in .config.kit-store-*-was; do echo late >$was/deep/late; done; echo theirs >new && mv new config; exit 3",
+    );
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("config"), "theirs\n", "{said}");
+    let strays = whole.strays();
+    let was = strays.trim();
+    assert!(was.ends_with("-was"), "{strays}");
+    let mode = |path: &str| {
+        let kind = Path::new(was).join(path).metadata();
+        kind.unwrap().permissions().mode() & 0o7777
+    };
+    assert_eq!([mode(""), mode("deep")], [0o750, 0o750]);
+    assert!(Path::new(was).join("a-hollow").is_dir(), "{said}");
+    assert!(Path::new(was).join("deep/late").is_file(), "{said}");
+}
+
+#[test]
+fn a_link_in_the_place_of_the_campaigns_directory_leads_no_lay_out_of_it() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    let outside = whole.host.dir.join("outside");
+    fs::create_dir(&outside).unwrap();
+    for (path, body) in [lead, ("a", "1")] {
+        fs::write(outside.join(path), body).unwrap();
+    }
+    script(&outside.join("ops/tick"), TICK);
+    let (camp, moved) = (whole.host.path("camp"), whole.host.path("moved"));
+    // `ready` runs between the lay's look and its first change.
+    let swap = format!("mv {camp} {moved} && ln -s {} {camp}", outside.display());
+    whole.test("ready", &swap);
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("a", "2")]);
+    let said = whole.host.pass();
+    let read = |path: &str| fs::read_to_string(outside.join(path)).unwrap();
+    assert_eq!([read("LEAD.md"), read("a")], ["read this\n", "1"], "{said}");
+    let left = Command::new("find")
+        .arg(&outside)
+        .args(["-name", "*.kit-store-*"])
+        .output();
+    assert_eq!(text(&left.unwrap().stdout), "", "{said}");
+}
