@@ -559,8 +559,10 @@ async fn a_transfer_while_the_verifier_runs_reads_again_with_no_second_applicati
         case.said("kai")
     );
     let asked = format!(
-        "request {id}: version 2, moving to kai; the record reads moving until the install has \
-         returned, and kai is asked nothing: the verification that is open goes on\n"
+        "request {id}: version 2, moving to kai in the namespace {}; the record reads moving until \
+         the install has returned, and kai is asked nothing: the verification that is open goes \
+         on\n",
+        case.namespace
     );
     assert_eq!(
         case.out("transfer-kai"),
