@@ -6,8 +6,9 @@
 //! The second worker starts once the first has the write, so the kill falls on the write's one
 //! worker. The made delay is [`PAST_THE_TIMEOUT`]. The earlier cases kill a worker over an
 //! application, a read or no activity: they pass a laying and a reply that the engine holds as
-//! started for 60 seconds. Three cases more hold a living worker at a look-up of its laying's
-//! paths: past the timeout, inside the first interval of its heartbeats, and past two of them. One
+//! started for 60 seconds. Three cases more hold a living worker at its look-ups of the target's
+//! path: each activity's inside the timeout, which a read meets ahead of its heartbeats, and a
+//! laying's inside the first interval of its heartbeats and past two of them. One
 //! case more kills a worker while its laying waits for its turn, ahead of its first heartbeat.
 
 use super::driver::history;
@@ -186,34 +187,58 @@ async fn a_worker_killed_over_the_reply_leaves_it_to_the_worker_beside_it() {
     case.taken_over(id, reply).await;
 }
 
-/// A living worker whose look-up of the target's path takes [`PAST_THE_TIMEOUT`] ahead of its
-/// laying's write keeps its first attempt. Rejects a heartbeat that starts behind the look-ups of
-/// the request's paths, under which the engine gives the attempt up at 3 seconds.
+/// How long each look-up of the target's path is held in the case of a read whose look-up is
+/// slow: past two intervals of a heartbeat, inside the heartbeat timeout of 3 seconds.
+const INSIDE_THE_TIMEOUT: &str = "2300ms";
+
+/// A living worker keeps a read whose look-up of the target's path, ahead of its heartbeats,
+/// takes [`INSIDE_THE_TIMEOUT`] and whose verifier then waits a second, so that the attempt
+/// stands open past its heartbeat timeout of 3 seconds: the engine's history shows the read's one
+/// attempt started and, 3.3 seconds or longer behind its start, completed, with no timeout of
+/// it, and the update completes. Rejects a first heartbeat one interval behind the start
+/// of the thread that heartbeats, 3.3 seconds behind the read's entry, under which the engine
+/// ends the read at 3 seconds.
 #[tokio::test]
 #[ignore = "needs the stack that ./check.sh starts"]
-async fn a_laying_whose_paths_are_slow_to_look_up_keeps_its_first_attempt() {
+async fn a_read_whose_paths_are_slow_to_look_up_keeps_its_attempt() {
     let id = "slow-look-up";
     let mut case = Case::without_worker(Some(&request(id, 20, 40)), None).await;
-    let delay = format!("{}s", PAST_THE_TIMEOUT.as_secs());
-    case.start_held("/^readlink", &case.path("dashboard"), &delay);
-    let (duty, _) = case.deadlines();
-    let (_request, started, _) = case.request();
-    case.wait_for(&format!("assignments/ada/{id}.md"), started + duty)
+    fs::rename(case.path("verify.sh"), case.path("shipped-verify.sh")).expect("keep the verifier");
+    let waiting = "#!/bin/sh\nsleep 1\nexec sh shipped-verify.sh \"$@\"\n";
+    case.dir.write("verify.sh", waiting);
+    case.start_held("/^readlink", &case.path("dashboard"), INSIDE_THE_TIMEOUT);
+    let (_, deadline) = case.deadlines();
+    let (mut request, started, _) = case.request();
+    let until = started + deadline;
+    case.wait_for(&format!("assignments/ada/{id}.md"), until)
         .await;
-    assert!(started.elapsed() >= PAST_THE_TIMEOUT, "no look-up was slow");
-    let first = loop {
-        let events = history(&case, id).await;
-        let first = events.into_iter().find_map(|event| match event.attributes {
-            Some(Attributes::ActivityTaskStartedEventAttributes(started)) => Some(started),
-            _ => None,
-        });
-        if let Some(first) = first {
-            break first;
-        }
-        assert!(started.elapsed() < duty, "the laying did not end in time");
-        tokio::time::sleep(POLL).await;
+    assert!(case.answer(id, "ada", until).await.success());
+    let status = request.wait(until).await;
+
+    let events = history(&case, id).await;
+    let read = ActivityDefinition::name(&Activities::verify);
+    let scheduled = events.iter().find(|event| schedules(event, read));
+    let scheduled = scheduled.expect("the read's schedule").event_id;
+    let of_read = events.iter().filter_map(|event| {
+        let by = match event.attributes.as_ref()? {
+            Attributes::ActivityTaskStartedEventAttributes(start) => start.scheduled_event_id,
+            Attributes::ActivityTaskCompletedEventAttributes(end) => end.scheduled_event_id,
+            Attributes::ActivityTaskTimedOutEventAttributes(end) => end.scheduled_event_id,
+            _ => return None,
+        };
+        let at = event.event_time.as_ref()?;
+        (by == scheduled).then(|| (event.event_type(), stamp(at.seconds, at.nanos)))
+    });
+    let of_read: Vec<(EventType, i128)> = of_read.collect();
+    let [(EventType::ActivityTaskStarted, began), (EventType::ActivityTaskCompleted, ended)] =
+        of_read[..]
+    else {
+        panic!("the read's events: {of_read:?}");
     };
-    assert_eq!((first.attempt, first.last_failure), (1, None));
+    let open = ended - began;
+    assert!(open >= 3_300_000_000, "the read stood open for {open} ns");
+    assert!(status.success(), "request ended with {status}");
+    assert_eq!(case.result(id).outcome, Outcome::Completed);
 }
 
 /// How long the look-up of a laying's paths is held in the case of a write that ends inside the
@@ -272,7 +297,7 @@ async fn heartbeats_of_a_held_laying(id: &str, held: &str) -> Vec<Option<Duratio
 /// A laying whose look-up of the target's path takes [`INSIDE_THE_INTERVAL`] stands open that long
 /// with no heartbeat that the engine recorded, and the instruction is laid: the engine counts the
 /// heartbeat timeout from the attempt's start, so the first heartbeat comes an interval behind
-/// it. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
+/// its entry. Rejects a heartbeat at the attempt's start, which costs the engine one write of the
 /// update's state to its database for each activity that heartbeats and tells it nothing that the
 /// start has not told it.
 #[tokio::test]
