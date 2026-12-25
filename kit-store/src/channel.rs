@@ -28,7 +28,6 @@ const MOST: usize = 200;
 pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Channel {
     /// `s3://BUCKET/PREFIX` or an absolute directory.
     pub source: String,
@@ -43,9 +42,10 @@ pub struct Channel {
     pub least: Option<u64>,
 }
 
+const FIELDS: [&str; 4] = ["source", "aws", "key", "least"];
+
 /// The release as the store reads it.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Release {
     pub kit: String,
     pub contract: String,
@@ -195,6 +195,15 @@ impl When {
 }
 
 impl Channel {
+    pub fn given(file: &Path) -> Res<Channel> {
+        let value: serde_json::Value = files::read(file)?;
+        let strange = |name: &&String| !FIELDS.contains(&name.as_str());
+        if let Some(name) = value.as_object().and_then(|all| all.keys().find(strange)) {
+            return Err(format!("{}: unknown field {name}", file.display()));
+        }
+        serde_json::from_value(value).at(file.display())
+    }
+
     pub fn check(&self) -> Res<()> {
         let place = self.source.starts_with("s3://") || self.source.starts_with('/');
         if !place || self.source.ends_with('/') {

@@ -6,7 +6,7 @@ use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Frozen, Row};
-use crate::host::{retired, Config, Join, Top, HOST, SELF};
+use crate::host::{retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay};
 use crate::rotate;
 use crate::trial::{Look, Trial, Verdict};
@@ -318,8 +318,16 @@ fn wanted(
     };
     state.held.remove(&part);
     let Some(row) = head.kits.get(&join.kit) else {
-        let why = "The channel's head names no release of this kit";
-        state.held.insert(part, why.into());
+        let why = match head.needs > head::FORM {
+            true => format!(
+                "The channel's head is for a later build of the store: it needs form {}, and this build reads {}. The \
+                 store takes its own next release, and no other until then",
+                head.needs,
+                head::FORM
+            ),
+            false => "The channel's head names no release of this kit".into(),
+        };
+        state.held.insert(part, why);
         return Ok(None);
     };
     let want = row.wants(&config.host, has);
@@ -715,6 +723,13 @@ fn digest_of(program: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// `earlier` returns true when `setup` installed the store program and the program in release `digest` reports a lower
+/// version than the installed program.
+pub fn earlier(top: &Top, digest: &str) -> bool {
+    let tree = top.store(HOST, SELF).join("releases").join(digest);
+    digest_of(&top.program()).is_none() && version(&program_in(&tree)) < version(&top.program())
+}
+
 // The program that runs this pass goes on to its end. The next pass runs the new one, and
 // `previous` stands ready for the unit that starts where that pass fails.
 fn renew(top: &Top, state: &mut State, frozen: Option<&Frozen>) -> Res<()> {
@@ -730,7 +745,10 @@ fn renew(top: &Top, state: &mut State, frozen: Option<&Frozen>) -> Res<()> {
     };
     let current = digest_of(&top.program());
     let generation = seen.exercised.unwrap_or_default();
-    if current.as_ref() == Some(&digest) || !goes(top, &key, frozen, None, generation) {
+    if current.as_ref() == Some(&digest)
+        || !goes(top, &key, frozen, None, generation)
+        || earlier(top, &digest)
+    {
         return Ok(());
     }
     if let Some((at, times)) = state.failed.get(&digest) {
@@ -1107,10 +1125,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         all.extend(deployment::status(&store).at(store.display())?);
     }
     for (key, seen) in all {
+        let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
+        let mut held = held.map_or(String::new(), |why| format!(". {why}"));
         match seen {
             Ok(seen) => {
-                let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
-                let mut held = held.map_or(String::new(), |why| format!(". {why}"));
                 let known = state.urgent.get(&format!("{}/{}", key.campaign, key.kit));
                 let exercised = seen.exercised.unwrap_or_default();
                 // A record that does not read is a fault of the join's own pass, and the rest of the report stands.
@@ -1126,6 +1144,17 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
                 let said = line(&key, &seen, last.as_deref(), files_alone(&key));
+                let digest = seen.exercised_digest.as_deref();
+                let own = digest.filter(|digest| key.campaign == HOST && earlier(top, digest));
+                let said = match own {
+                    Some(_) => format!(
+                        "{HOST} {SELF}: runs the program that setup laid, version {}. {} is an earlier build, so \
+                         a later one takes its place",
+                        VERSION,
+                        named(exercised)
+                    ),
+                    None => said,
+                };
                 lines.push(said + &apart + &held);
                 rows.push(serde_json::json!(seen));
             }
@@ -1134,7 +1163,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                     .into(),
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => lines.push(format!(
-                "{} {}: starts its own programs: no release has arrived yet",
+                "{} {}: starts its own programs: no release has arrived yet{held}",
                 key.campaign, key.kit
             )),
             Err(error) => lines.push(format!(
@@ -1179,7 +1208,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "host": config.host,
         "program": program,
         "key": config.channel.key,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": VERSION,
+        "form": head::FORM,
         "lines": lines,
         "campaigns": rows,
         "kits": kits,

@@ -3691,8 +3691,6 @@ fn a_host_that_has_seen_a_head_takes_nothing_without_a_valid_one() {
             with("source", "/other".into()),
             "the channel's head was signed for /other",
         ),
-        // A field of a later build can narrow what a host may take.
-        (with("later", 1.into()), "unknown field `later`"),
     ] {
         sign_head(&host, &body);
         refused(why);
@@ -5413,6 +5411,227 @@ fn a_store_that_is_removed_says_so_and_holds_no_stage() {
     );
     assert!(!fleet.host.dir.join("store-5").exists());
     fs::rename(&away, &here).unwrap();
+}
+
+/// The wrapper runs `body` first. If `body` returns, the wrapper executes the original program with the caller's arguments.
+fn wrapped(program: &Path, body: &str) {
+    let real = program.with_file_name("real");
+    fs::rename(program, &real).unwrap();
+    let go = "exec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"";
+    script(program, &format!("{body}\n{go}"));
+}
+
+const OLD: &str = "[ \"$1\" != version ] || { echo 0.1.0; exit; }";
+
+fn headed() -> Host {
+    let host = Host::new();
+    host.ship("echo release 1 \"$@\"");
+    ship_self(&host, |program| wrapped(program, OLD));
+    let words = ["sign", &host.path("channel.json"), &host.path("key")];
+    host.ok(&[&words[..], &["tool", "kit-store"]].concat());
+    host.pass();
+    host
+}
+
+fn add_everywhere(value: &mut Value) {
+    if let Some(fields) = value.as_object_mut() {
+        fields.values_mut().for_each(add_everywhere);
+        fields.insert("later".into(), json!({"of": "tomorrow"}));
+    }
+}
+
+#[test]
+fn a_build_reads_each_file_that_a_later_build_wrote_with_a_new_field() {
+    let host = headed();
+    host.ship("echo release 2 \"$@\"");
+    let head = host.dir.join("channel/head.json");
+    let today = body(&head);
+    let mut now = today.clone();
+    for kit in ["tool", "kit-store"] {
+        add_everywhere(&mut now["kits"][kit]);
+    }
+    now["later"] = 1.into();
+    sign_head(&host, &now);
+    let release = "channel/tool/releases/2.json";
+    let mut parcel = body(&host.dir.join(release));
+    add_everywhere(&mut parcel);
+    sign_at(&host, release, &parcel);
+    change(&host.dir.join("store/config.json"), |config| {
+        config["later"] = 1.into();
+        config["channel"]["later"] = 1.into();
+    });
+    let trial = json!({"kit": "tool", "release": 2, "verdict": "paused", "why": "a word of tomorrow", "later": 1});
+    let state = host.dir.join("store/state.json");
+    change(&state, |state| {
+        state["later"] = 1.into();
+        state["failed"] = json!({"a build": [ago(1), 1]});
+        state["trials"] = json!({"made/tool": trial});
+    });
+    let said = host.pass();
+    assert!(!said.contains("fault"), "{said}");
+    assert_eq!(host.start(), "release 2 x", "{said}");
+    assert!(json_at(&state)["failed"]["a build"].is_array());
+    change(&host.dir.join("channel/hosts/made-host.json"), |report| {
+        report["later"] = 1.into();
+        report["trials"] = json!([trial]);
+    });
+    let words = ["advance", &host.path("channel.json"), &host.path("key")];
+    let before = fs::read(&head).unwrap();
+    let out = host.command().args(words).output().unwrap();
+    let said = text(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("does not know its field `later`"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(&head).unwrap(), before);
+    sign_head(&host, &today);
+    let said = host.ok(&words);
+    assert!(said.contains("made-host: a word of tomorrow"), "{said}");
+}
+
+#[test]
+fn a_head_that_needs_a_later_build_still_brings_the_store_its_next_program() {
+    let host = headed();
+    ship_self(&host, |program| File::append(program, b"next"));
+    let mut now = body(&host.dir.join("channel/head.json"));
+    now["needs"] = 2.into();
+    now["kits"]["tool"] = json!({"form": "of tomorrow"});
+    sign_head(&host, &now);
+    let first = program(&host);
+    let said = host.pass();
+    let line = "made tool: runs release 1, the newest. The channel's head is for a later build of the store: it needs form 2, and this build reads 1";
+    assert!(said.contains(line) && !said.contains("fault"), "{said}");
+    assert_ne!(program(&host), first);
+    assert_eq!(host.start(), "release 1 x");
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let words = ["freeze", &channel, &key, "a doubt"];
+    let out = host.command().args(words).output().unwrap();
+    assert!(
+        text(&out.stderr).contains("does not know its field `needs`"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_head_of_today_has_no_field_that_release_18_refuses() {
+    let host = headed();
+    let tree = host.made("two", "echo release two");
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let ship = || {
+        let words = ["ship", &channel, &key, "tool", "v1", &tree, "says"];
+        host.ok(&[&words[..], &["--rest", "5"]].concat());
+    };
+    ship();
+    host.ok(&["stop", &channel, &key, "tool", "a doubt"]);
+    ship();
+    host.ok(&["freeze", &channel, &key, "a week"]);
+    let head = body(&host.dir.join("channel/head.json"));
+    let row = &head["kits"]["tool"];
+    let fields = |value: &Value| {
+        let names: Vec<_> = value.as_object().unwrap().keys().cloned().collect();
+        names.join(" ")
+    };
+    assert_eq!(fields(&head), "at expires frozen kits serial source");
+    assert_eq!(fields(&head["frozen"]), "at kits why");
+    assert_eq!(fields(row), "back staged stands");
+    assert_eq!(fields(&row["back"]), "at generation of why");
+    assert_eq!(fields(&row["stands"]), "digest generation");
+    assert_eq!(fields(&row["staged"]), "hosts release rest since then uses");
+}
+
+#[test]
+fn a_setup_refuses_a_field_that_no_channel_file_has() {
+    let host = Host::bare();
+    change(&host.dir.join("channel.json"), |file| {
+        file["leest"] = 7.into()
+    });
+    let said = host.top(&["setup", &host.path("channel.json")], 1);
+    assert!(said.contains("unknown field leest"), "{said}");
+    assert!(!host.dir.join("store").exists());
+}
+
+#[test]
+fn a_new_host_keeps_the_program_of_its_setup_until_a_later_release_comes() {
+    let host = Host::bare();
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let first = host.dir.join("store/bin/kit-store-first");
+    let old = |mark: &'static [u8]| {
+        ship_self(&host, |program| {
+            File::append(program, mark);
+            wrapped(program, OLD);
+        });
+    };
+    old(b"one");
+    host.ok(&["sign", &channel, &key, "kit-store"]);
+    host.top(&["setup", &channel], 0);
+    for _ in 0..2 {
+        let said = host.pass();
+        let version = host.ok(&["version"]);
+        let line = format!(
+            "runs the program that setup laid, version {version}. release 1 is an earlier build"
+        );
+        assert!(said.contains(&line) && !said.contains("fault"), "{said}");
+        assert_eq!(program(&host), first);
+    }
+    old(b"two");
+    host.pass();
+    let said = host.ok(&["advance", &channel, &key]);
+    let line = "made-host: this host runs the program that its setup laid, a later build";
+    assert!(said.contains(line), "{said}");
+    ship_self(&host, |program| File::append(program, b"three"));
+    host.pass();
+    let said = host.pass();
+    assert!(
+        said.contains("this-host kit-store: runs release 3, the newest"),
+        "{said}"
+    );
+    assert_ne!(program(&host), first);
+}
+
+#[test]
+fn a_setup_replaces_an_earlier_program_that_cannot_read_the_channels_head() {
+    let host = Host::new();
+    host.ship("echo release 1 \"$@\"");
+    host.ok(&[
+        "sign",
+        &host.path("channel.json"),
+        &host.path("key"),
+        "tool",
+    ]);
+    let first = host.dir.join("store/bin/kit-store-first");
+    let setup = |status: i32| host.top(&["setup", &host.path("channel.json")], status);
+    let blind = host.path("blind");
+    let fails = format!("[ \"$1\" != serial ] || [ ! -e {blind} ] || exit 1");
+    wrapped(&first, &format!("{OLD}\n{fails}"));
+    let stands = || fs::read(&first).unwrap();
+    let earlier = stands();
+    setup(0);
+    assert!(stands() == earlier);
+    fs::write(&blind, "").unwrap();
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    setup(1);
+    assert!(stands() == earlier);
+    fs::rename(&away, &here).unwrap();
+    setup(0);
+    assert!(stands() == fs::read(PROGRAM).unwrap());
+    assert_eq!(program(&host), first);
+}
+
+#[test]
+fn a_host_follows_a_change_of_the_key_with_a_field_of_a_later_build() {
+    let host = headed();
+    let new = host.ok(&["key", &host.path("next")]);
+    let old = json_at(&host.dir.join("channel.json"))["key"].clone();
+    let named = json!({"source": host.path("channel"), "old": old, "new": new, "later": 1});
+    let old = old.as_str().unwrap();
+    let place = host.dir.join(format!("channel/keys/{old}.json"));
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let keys = [("old", "key"), ("new", "next")];
+    fs::write(place, sealed(&host, &named.to_string(), &keys)).unwrap();
+    host.top(&["pass"], 0);
+    let config = json_at(&host.dir.join("store/config.json"));
+    assert_eq!(config["channel"]["key"], new);
 }
 
 impl Whole {

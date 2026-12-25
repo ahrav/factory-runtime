@@ -5,7 +5,7 @@ use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{base_in, bases, key_of, observed, older, part_of, State, STEP};
+use crate::pass::{base_in, bases, earlier, key_of, observed, older, part_of, State, STEP};
 use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
 use factory_runtime::update::rfc3339;
 use serde::{Deserialize, Serialize};
@@ -17,11 +17,21 @@ use std::time::{Duration, SystemTime};
 const PROVEN: Duration = Duration::from_secs(2 * 3600);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum Verdict {
     Waits,
     Failed,
     Passed,
+}
+
+impl From<String> for Verdict {
+    fn from(word: String) -> Verdict {
+        match word.as_str() {
+            "failed" => Verdict::Failed,
+            "passed" => Verdict::Passed,
+            _ => Verdict::Waits,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -216,6 +226,11 @@ impl Look<'_> {
         uses: u64,
         trial: &mut Trial,
     ) -> Result<u64, Short> {
+        if earlier(self.top, digest) {
+            return Err(waits(
+                "this host runs the program that its setup laid, a later build than this release",
+            ));
+        }
         if self.state.failed.contains_key(digest) {
             return Err(failed(
                 "its first pass failed, and the program before it runs again",

@@ -16,7 +16,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Rotation {
     source: String,
     old: String,
@@ -142,7 +141,7 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     for file in &wanted.files {
         // The new key goes into the file itself, where the name is a link to it.
         let file = fs::canonicalize(file).at(file)?;
-        let named: Channel = files::read(&file)?;
+        let named = Channel::given(&file)?;
         named.check()?;
         if named.key != old && named.key != new {
             return Err(format!(

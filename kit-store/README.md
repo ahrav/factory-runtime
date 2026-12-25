@@ -335,6 +335,25 @@ program in use, whose starts and passes then go through the new build. It must a
 as the program in use does. It then runs the next pass. If
 that pass fails, a second unit returns to the previous program and that build is not taken again.
 
+### Builds of different age
+
+Hosts run different builds of the store for days, so each build meets files that a later one wrote.
+
+- **A field that a build does not know** is no fault in the head, in the signed record of a release or of a change of the
+  key, in `config.json`, in a report or in `state.json`. The build passes over it. In `CHANNEL.json` it stays a fault,
+  since a person writes that file.
+- **A field that an earlier build must not pass over** comes with `needs`, the number of the head's form. A build that
+  reads a lower form takes the store's own next release from that head and no other. `status` says so. Each form has to
+  keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+- **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
+- **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
+  until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
+
+`VERSION` in `src/host.rs` orders the builds. Raise it with each build that ships. The program that `setup` laid stays
+until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
+earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a
+later build replaces one that cannot read the channel's head.
+
 ## Where it stands
 
 `~/.local/share/systemd/kit-store`, at mode 0700. An agent that can write there can change what other jobs

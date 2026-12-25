@@ -114,7 +114,7 @@ fn work() -> Res<PathBuf> {
 
 fn channels(files: &str) -> Res<Vec<Channel>> {
     let read = |file| {
-        let channel: Channel = files::read(Path::new(file))?;
+        let channel = Channel::given(Path::new(file))?;
         channel.check().map(|()| channel)
     };
     files.split(',').map(read).collect()
@@ -274,9 +274,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
     let given =
         |path: Option<PathBuf>| -> Res<Top> { Top::new(&path.map_or_else(Top::default_path, Ok)?) };
     match args {
-        ["version"] => say(env!("CARGO_PKG_VERSION")),
+        ["version"] => say(host::VERSION),
         ["setup", channel, joins @ ..] => {
-            let mut channel: Channel = files::read(Path::new(channel))?;
+            let mut channel = Channel::given(Path::new(channel))?;
             let top = given(top)?;
             // A store that stands keeps its name where the call gives none, since the stages of a release hold it.
             let standing = top.config().ok().map(|config| config.host);
@@ -395,7 +395,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             })?)?;
         }
         ["serial", file] => {
-            let channel: Channel = files::read(Path::new(file))?;
+            let channel = Channel::given(Path::new(file))?;
             let head = within(|scratch| head::read(&channel, scratch))?;
             say(&head.map_or(0, |(head, _)| head.serial).to_string());
         }
