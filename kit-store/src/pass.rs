@@ -5,9 +5,11 @@
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::files::{self, At, Res};
+use crate::head::{self, Head};
 use crate::host::{retired, Config, Join, Top, HOST, SELF};
 use crate::lay::{self, Lay};
-use factory_runtime::deployment::{self, bundle, Observation, Subscription};
+use crate::trial::{Look, Trial, Verdict};
+use factory_runtime::deployment::{self, bundle, Keep, Observation, Subscription};
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +26,8 @@ const READ_EVERY: Duration = Duration::from_secs(600);
 const PATIENCE: Duration = Duration::from_secs(24 * 3600);
 /// How long two passes may lie apart before the status calls the store silent.
 const SILENT: Duration = Duration::from_secs(600);
+/// A host with nothing new reports every ten minutes, so its last report can be that old.
+pub const QUIET: Duration = Duration::from_secs(1200);
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct State {
@@ -53,9 +57,21 @@ pub struct State {
     /// Each join whose own revision holds back a release of the channel, with the sentence on it.
     #[serde(default)]
     pub held: BTreeMap<String, String>,
+    /// What the last look at such a release was of, so that no pass brings the same one again.
+    #[serde(default)]
+    pub judged: BTreeMap<String, (String, String)>,
     /// The last revision of each join that the channel has a copy of.
     #[serde(default)]
     pub sent: BTreeMap<String, String>,
+    /// What each join ran ahead of the release on trial, by its digest. A stop brings that tree back.
+    #[serde(default)]
+    pub before: BTreeMap<String, String>,
+    /// What this host saw of each release on trial.
+    #[serde(default)]
+    pub trials: BTreeMap<String, Trial>,
+    /// This pass entered a release.
+    #[serde(skip)]
+    pub entered: bool,
 }
 
 impl State {
@@ -95,14 +111,13 @@ fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
 }
 
-fn waits(seen: &Observation) -> bool {
+// TRIED is the release that the pass would take now.
+fn waits(seen: &Observation, tried: u64) -> bool {
     seen.failure.as_ref().is_some_and(|failure| {
         // A pass that was killed says nothing on the release, so the next one tries at once. A release
         // that ends its pass every time waits like any other that fails.
-        let again = failure.interrupted && failure.attempts < 3;
-        failure.generation == seen.desired
-            && !again
-            && !older(&failure.at, retry_after(failure.attempts))
+        let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
+        failure.generation == tried && !again && !older(&failure.at, retry_after(failure.attempts))
     })
 }
 
@@ -160,15 +175,88 @@ pub fn named(generation: u64) -> String {
 
 type Newest = BTreeMap<String, Res<Option<Parcel>>>;
 
-fn key_of(join: &Join) -> Subscription {
+pub fn key_of(join: &Join) -> Subscription {
     Subscription {
         campaign: join.campaign.clone(),
         kit: join.kit.clone(),
     }
 }
 
-fn part_of(join: &Join) -> String {
+pub fn part_of(join: &Join) -> String {
     format!("{}/{}", join.campaign, join.kit)
+}
+
+/// What a join takes now. STOPPED is the number of the release on trial that this host leaves with it.
+struct Wanted {
+    parcel: Parcel,
+    stopped: Option<u64>,
+}
+
+/// The generation in use with its digest.
+fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
+    let seen = observed(top, &key_of(join))?;
+    Ok(seen.and_then(|seen| Some((seen.exercised?, seen.exercised_digest?))))
+}
+
+// The head names what this host takes. Without one it is the channel's newest release.
+fn wanted(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    head: &Res<Option<Head>>,
+    newest: &mut Newest,
+    state: &mut State,
+    target: u64,
+) -> Res<Option<Wanted>> {
+    let part = part_of(join);
+    let has = target / STEP;
+    let Some(head) = head.as_ref().map_err(String::clone)? else {
+        let found = newest
+            .entry(join.kit.clone())
+            .or_insert_with(|| config.channel.newest(&join.kit, &top.scratch()))
+            .clone()?;
+        state.held.remove(&part);
+        let release = found.as_ref().map_or(0, |parcel| parcel.release.generation);
+        if found.is_some() && has > release {
+            return Err(format!(
+                "the channel's newest is release {release}, behind {} here",
+                named(target)
+            ));
+        }
+        let found = found.filter(|_| has < release);
+        return Ok(found.map(|parcel| Wanted {
+            parcel,
+            stopped: None,
+        }));
+    };
+    state.held.remove(&part);
+    let Some(row) = head.kits.get(&join.kit) else {
+        let why = "The channel's head names no release of this kit";
+        state.held.insert(part, why.into());
+        return Ok(None);
+    };
+    let want = row.wants(&config.host, has);
+    if want.as_ref().is_none_or(|want| want.back.is_some()) {
+        let why = row.sentence(has).map(|why| (part.clone(), why));
+        state.held.extend(why);
+    }
+    let Some(want) = want else {
+        return Ok(None);
+    };
+    let parcel = config
+        .channel
+        .numbered(&join.kit, &want.release, &top.scratch())?;
+    if let (None, Some((generation, digest))) = (want.back, in_use(top, join)?) {
+        // A release on trial that gives way to this one is nothing to go back to.
+        let own = generation % STEP != 0;
+        if own || row.stood(generation / STEP) {
+            state.before.insert(part, digest);
+        }
+    }
+    Ok(Some(Wanted {
+        parcel,
+        stopped: want.back,
+    }))
 }
 
 // A release that leaves out a campaign's own revision would take its repairs away, so it enters only
@@ -177,56 +265,138 @@ fn take(
     top: &Top,
     config: &Config,
     join: &Join,
+    head: &Res<Option<Head>>,
     newest: &mut Newest,
     state: &mut State,
 ) -> Res<()> {
-    let found = newest
-        .entry(join.kit.clone())
-        .or_insert_with(|| config.channel.newest(&join.kit, &top.scratch()))
-        .clone()?;
-    let part = part_of(join);
-    state.held.remove(&part);
-    let Some(parcel) = found else {
-        return Ok(());
-    };
-    let release = parcel.release.generation;
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
-    if let Some(target) = target.map(|t| t.generation) {
-        if target / STEP > release {
-            return Err(format!(
-                "the channel's newest is release {release}, behind {} here",
-                named(target)
-            ));
-        }
-        if target >= release * STEP {
-            return Ok(());
+    let target = target.unwrap_or_default();
+    let found = wanted(top, config, join, head, newest, state, target.generation)?;
+    let Some(Wanted { parcel, stopped }) = found else {
+        return Ok(());
+    };
+    let part = part_of(join);
+    let release = parcel.release.generation;
+    let before = stopped.and_then(|_| state.before.get(&part)).cloned();
+    let mut own = None;
+    if let Some((generation, digest)) = in_use(top, join)? {
+        let held = match stopped {
+            Some(_) => before.as_ref() == Some(&digest),
+            None => parcel.holds.contains(&digest),
+        };
+        if generation % STEP != 0 && !held {
+            // All that the join is judged by. Where one of them changes, the release is judged anew.
+            let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
+            let by = (&parcel.archive, &digest, &parcel.holds, &join.renewed, laid);
+            let look = serde_json::to_string(&by).at("the last judgement")?;
+            if let Some((last, why)) = state.judged.get(&part) {
+                if *last == look {
+                    state.held.insert(part, why.clone());
+                    return Ok(());
+                }
+            }
+            own = Some((digest, look));
         }
     }
-    if let Some(seen) = observed(top, &key_of(join))? {
-        let revised = seen.exercised.is_some_and(|g| g % STEP != 0);
-        let digest = seen.exercised_digest.unwrap_or_default();
-        if revised && !parcel.holds.contains(&digest) {
-            let short = &digest[..digest.len().min(12)];
-            state.held.insert(
-                part,
-                format!(
-                    "Release {release} waits: it does not state that it holds this campaign's own \
-                     revision {short}"
-                ),
-            );
-            return Ok(());
+    let arrived = |parcel: &Parcel| {
+        let release = parcel.release.generation;
+        let tree = config.channel.unpack(parcel, &top.scratch());
+        tree.at(format!("release {release} did not arrive"))
+    };
+    let sent = arrived(&parcel)?;
+    // The join changes this tree in its place.
+    let brought = lay::whole(&sent)?;
+    let before = before.filter(|digest| *digest != parcel.release.digest);
+    let mut joined = before.is_some();
+    let tree = match before {
+        None => sent.clone(),
+        // The stopped release can hold changes of the campaign that the release ahead of it lacks, so this
+        // host goes back to the very tree that it ran.
+        Some(digest) => {
+            let tree = top.scratch().join("before");
+            copy(&store.join("releases").join(&digest), &tree)?;
+            if bundle::digest(&tree).at(tree.display())? != digest {
+                return Err("the tree that ran ahead of the stopped release has changed".into());
+            }
+            tree
         }
-    }
-    let tree = config
-        .channel
-        .unpack(&parcel, &top.scratch())
-        .at(format!("release {release} did not arrive"))?;
+    };
     let mut description = parcel.release.clone();
     description.generation = release * STEP;
+    if let Some((digest, look)) = own {
+        let merged = match stopped {
+            None => carried(top, join, &parcel, &tree, &digest)?,
+            // What the campaign changed since the stopped release stays.
+            Some(of) => {
+                let object = format!("releases/{of}");
+                let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+                let (of, _) = of.ok_or("the channel lacks the stopped release")?;
+                let now = store.join("releases").join(&digest);
+                let merged = lay::carry(top, join, &tree, &now, &[arrived(&of)?])?;
+                merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
+            }
+        };
+        joined |= merged == Ok(true);
+        if let Err(why) = merged {
+            let short = &digest[..digest.len().min(12)];
+            let why = format!(
+                "Release {release} waits: it does not state that it holds this campaign's own \
+                 revision {short}, {why}"
+            );
+            state.judged.insert(part.clone(), (look, why.clone()));
+            state.held.insert(part, why);
+            return Ok(());
+        }
+    }
+    if joined {
+        // The joined tree is the campaign's own revision of the new release.
+        description.digest = bundle::digest(&tree).at(tree.display())?;
+        description.generation += u64::from(description.digest != parcel.release.digest);
+    }
+    if joined || stopped.is_some() {
+        lay::note(top, join, &brought, &tree, &description.digest)?;
+    }
+    if stopped.is_some() {
+        // A store takes no release with fewer checks. The verifier passes one that has no test here now.
+        description.checks.extend(target.checks);
+        let back = top.checks(&join.campaign, &join.kit).join("back");
+        files::save(&back, &description.generation)?;
+    }
+    state.judged.remove(&part);
     let told = enter(top, join, &tree, &description);
+    state.entered |= told.is_ok();
     files::remove(&tree)?;
     told
+}
+
+// Brings the campaign's own revision DIGEST forward into TREE, or says why it cannot.
+fn carried(
+    top: &Top,
+    join: &Join,
+    parcel: &Parcel,
+    tree: &Path,
+    digest: &str,
+) -> Res<Result<bool, String>> {
+    let releases = top.store(&join.campaign, &join.kit).join("releases");
+    let before: Vec<_> = parcel
+        .holds
+        .iter()
+        .map(|held| releases.join(held))
+        .collect();
+    let before: Vec<_> = before.into_iter().filter(|tree| tree.is_dir()).collect();
+    if before.is_empty() && !parcel.holds.is_empty() {
+        return Ok(Err(
+            "and the revision that it names stands here no more".into()
+        ));
+    }
+    // The record of the lay says what the campaign changed in the release.
+    let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
+    if before.is_empty() && !laid {
+        return Ok(Err("which stands in no directory of the campaign".into()));
+    }
+    let joined = lay::carry(top, join, tree, &releases.join(digest), &before)?;
+    Ok(joined.map_err(|both| format!("and both changed {}", lay::list(&both))))
 }
 
 fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> {
@@ -440,7 +610,7 @@ pub fn back(top: &Top) -> Res<String> {
     Ok(why.into())
 }
 
-fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
+pub fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
     let all = deployment::status(&top.store(&key.campaign, &key.kit)).at("store")?;
     match all.into_iter().find(|(k, _)| k == key) {
         Some((_, Ok(seen))) => Ok(Some(seen)),
@@ -451,7 +621,7 @@ fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
     }
 }
 
-fn older(at: &str, than: Duration) -> bool {
+pub fn older(at: &str, than: Duration) -> bool {
     let since = parse_rfc3339(at).and_then(|at| at.elapsed().ok());
     since.is_none_or(|since| since >= than)
 }
@@ -472,7 +642,12 @@ fn advance(top: &Top, key: &Subscription, join: &Join, read: bool) -> Res<()> {
         None
     };
     let current = seen.exercised == Some(seen.desired);
-    if !current && !waits(&seen) && seen.misfit.is_none() {
+    // A newest release that does not fit is never taken. An exercise that a kill cut is still repeated
+    // under it, behind the waits of its own tries.
+    let cut =
+        (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
+    let due = !current && (seen.misfit.is_none() || cut.is_some());
+    if due && !waits(&seen, cut.unwrap_or(seen.desired)) {
         let verifier = top.verifier(&key.campaign, &key.kit);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         if let Err(error) = deployment::reconcile(&store, &verifier, key) {
@@ -518,9 +693,16 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
     state.kept.clear();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let programs = [top.program(), top.previous()];
-        let own = programs.iter().filter_map(|p| digest_of(p)).collect();
+        let own = programs.iter().filter_map(|p| digest_of(p));
+        let own = own.chain(state.before.values().cloned()).collect();
         let store = top.store(&join.campaign, &join.kit);
-        match deployment::clean(&store, &own, keep) {
+        // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
+        let most = if join.links.is_empty() {
+            keep.most
+        } else {
+            usize::MAX
+        };
+        match deployment::clean(&store, &own, Keep { most, ..keep }) {
             Ok(cleaned) => {
                 state.removed.extend(cleaned.removed);
                 state.kept.extend(cleaned.kept);
@@ -563,6 +745,9 @@ pub fn pass(top: &Top) -> Res<()> {
     });
     state.held.retain(|part, _| parts.contains(part));
     state.sent.retain(|part, _| parts.contains(part));
+    state.judged.retain(|part, _| parts.contains(part));
+    state.before.retain(|part, _| parts.contains(part));
+    let head = head::of(top, &config);
     let mut newest = Newest::new();
     let read = older(&state.read_at, READ_EVERY);
     if read {
@@ -571,7 +756,7 @@ pub fn pass(top: &Top) -> Res<()> {
     for laid in &joins {
         let Some(join) = &laid.join else { continue };
         let part = part_of(join);
-        let took = take(top, &config, join, &mut newest, &mut state);
+        let took = take(top, &config, join, &head, &mut newest, &mut state);
         state.note(&format!("channel for {part}"), took);
         state.note(&part, advance(top, &key_of(join), join, read));
         let sent = send(top, &config, join, &mut state);
@@ -587,11 +772,25 @@ pub fn pass(top: &Top) -> Res<()> {
     let own = format!("{HOST}/{SELF}");
     let well = !state.faults.contains_key(&own)
         && !state.faults.contains_key(&format!("channel for {own}"));
-    if me.is_some() && well {
-        if let Some(digest) = &me {
-            state.failed.remove(digest);
-        }
-        state.proven = me;
+    if let Some(digest) = me.as_ref().filter(|_| well) {
+        state.failed.remove(digest);
+        state.proven.clone_from(&me);
+    }
+    // Where no head reads, the last word stays.
+    if let Ok(head) = &head {
+        let staged = |kit: &str| head.as_ref()?.kits.get(kit)?.staged.as_ref();
+        let look = Look {
+            top,
+            config: &config,
+            state: &state,
+            me: me.as_ref(),
+        };
+        let joins = joins.iter().flat_map(|laid| &laid.join);
+        let trials = joins.filter_map(|join| {
+            let staged = staged(&join.kit).filter(|staged| staged.lists(&config.host))?;
+            Some((part_of(join), look.at(join, staged)))
+        });
+        state.trials = trials.collect();
     }
     files::save(&top.at("state.json"), &state)?;
     let told = tell(top, &config, &mut state);
@@ -693,7 +892,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         join.is_some_and(|j| j.tree.is_some())
     };
     let mut all = Vec::new();
+    let mut kits = BTreeSet::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
+        kits.insert(&join.kit);
         let store = top.store(&join.campaign, &join.kit);
         all.extend(deployment::status(&store).at(store.display())?);
     }
@@ -733,6 +934,17 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
+    for (part, trial) in &state.trials {
+        let word = match trial.verdict {
+            Verdict::Waits => "is on trial here",
+            Verdict::Failed => "failed its trial here",
+            Verdict::Passed => "passed its trial here",
+        };
+        lines.push(format!(
+            "{part}: release {} {word}: {}",
+            trial.release, trial.why
+        ));
+    }
     for (part, (since, why)) in &state.faults {
         lines.push(format!(
             "fault since {since} in {part}: {}",
@@ -745,6 +957,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "lines": lines,
         "campaigns": rows,
+        "kits": kits,
+        "head": head::seen(top, &config).ok(),
+        "trials": state.trials.values().collect::<Vec<_>>(),
         "directories": directories,
         "faults": state.faults,
         "removed": state.removed,
@@ -754,12 +969,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
 
 /// Whether the store's last pass is recent, in words for a person.
 pub fn pulse(at: &str, reported: bool) -> String {
-    // A host with nothing new reports every ten minutes, so its last report can be that old.
-    let silent = if reported {
-        SILENT + REPORT_EVERY
-    } else {
-        SILENT
-    };
+    let silent = if reported { QUIET } else { SILENT };
     match parse_rfc3339(at).and_then(|at| at.elapsed().ok()) {
         Some(since) if since < silent => format!("last pass {} s ago", since.as_secs()),
         Some(since) => format!("SILENT: last pass {} min ago", since.as_secs() / 60),
