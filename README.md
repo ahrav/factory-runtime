@@ -1034,6 +1034,10 @@ The example needs `find` of findutils, by which it finds those files, and `flock
 util-linux beside the programs it used before: its `mktemp`, `dd`, `sync`, `mv` and
 `chmod` are of coreutils, as its `cat` and `tail` are.
 
+A party that writes an applier and a verifier for a target of its own holds the two to these rules
+by `sh docs/contract/v0/fence/cases.sh`, as
+[docs/contract/v0/README.md](docs/contract/v0/README.md) says.
+
 ## The address and the holders file
 
     factory-runtime worker --apply "sh apply.sh" --verify "sh verify.sh" --holders holders.json

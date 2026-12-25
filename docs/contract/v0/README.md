@@ -1,7 +1,8 @@
 # The fixtures of the contract at `version` 0
 
 Request, result and limits' files that read as [the contract's document](../v0.md) states, for a
-party that writes a client of its own, and the record's read-outs that part 11 states.
+party that writes a client of its own, and the record's read-outs that part 11 states. For a party
+that writes an applier and a verifier, `fence/cases.sh` runs the cases of the last section below.
 `tests/formats.rs` holds each request, result and limits' file to the runtime's own readers, in
 `each_fixture_of_the_contract_reads_as_its_place_says` and
 `each_limits_fixture_of_the_contract_reads_as_its_place_says`, so a reader in another language
@@ -56,3 +57,64 @@ parser that reports each occurrence, as `jq --stream` does, can refuse them. One
 the reader, by the check of the paths against the runtime's directories (part 2), which its
 result's name alone fails. The files hold no other of the rules that need a file system or a
 server: the rest of that check, the files beside the result (part 4) and the commands (part 6).
+
+## The cases of the target's fence
+
+`fence/cases.sh` runs an applier and its verifier, of a target of any kind, through eight cases of
+part 4's rules of the target's side: one stored version for a request id, a lower version refused
+with the target as it was, no interleaving of two appliers, and no exclusion left shut by a killed
+one. Each case names in the script the sentence it holds. The release's `conformance_tests` hold
+the formats of the request and the result; these cases hold what a party's own two programs do at
+their target. A pass grants no use.
+
+Three variables give the commands, each split into words at white space with no pattern expanded:
+
+- `FRESH` takes one word more, an absolute path that names nothing in a directory that stands, and
+  makes a target there that holds no request's change;
+- `APPLY` and `VERIFY` are the worker's `--apply` and `--verify`, and take an instruction and an
+  evidence path.
+
+The commands run in directories of the script's own, with their temporary files in another, so each
+file that a command names stands in it by its absolute path. For the shipped pair a file of three
+lines makes a fresh target:
+
+    set -eu
+    mkdir -- "$1"
+    printf '# Dashboard\n' >"$1/dashboard.md"
+
+With its absolute path in `fresh`, this runs the cases from the repository's top directory:
+
+    FRESH="sh $fresh" APPLY="sh $PWD/examples/dashboard-update/apply.sh" \
+        VERIFY="sh $PWD/examples/dashboard-update/verify.sh" sh docs/contract/v0/fence/cases.sh
+
+`TRIALS` is the count of moments in cases 5 and 6, 24 where it is not set. The script needs a POSIX
+shell, `setsid` of util-linux, `grep`, `sed`, and `cat`, `date`, `mkdir`, `mktemp`, `rm`, `sleep`
+and `timeout` of GNU coreutils, and starts no engine and no store. Its standard output holds one
+line a case, which begins with `ok`, `FAILED` or `not judged`, and a last line with the three
+counts. What the commands print goes to its standard error. It ends at status
+
+- 0 where all eight cases passed;
+- 1 where a case failed;
+- 2 where the cases could not run: a program or a variable is missing, `TRIALS` is no whole number
+  from 1 to 9999, or `FRESH` made no target;
+- 3 where none failed and one was not judged. An applier's status 3 is another word, its refusal of
+  a lower version.
+
+A case reads `not judged` where the verifier stated no item that the case rests on, which its line
+names: part 4 lets a read state no finding and no revision. The pair is then not shown to keep the
+sentences of the cases named. The party has its verifier state the item where its read gives one, or
+holds those sentences by a check of its own. Case 6 reads so as well where no install returned
+within a second beside the stopped application, as at a target whose installs take longer.
+
+A pass of cases 5 and 6 is no proof. They stop an application at moments that a clock spreads over
+one and a half times one measured run, and a fault whose window lies between two moments passes; a
+higher `TRIALS` sets the moments closer. The cases do not see:
+
+- a lock released ahead of the store's sync, or behind it on an install's course;
+- an id's lifetime at a target, and an install at a target that does not stand;
+- the evidence's text, beyond that it is not blank;
+- a target whose read side lags: a read ahead of the lag's end fails its case;
+- how long an applier waits for its exclusion, but that each command of the cases ends inside the 60
+  seconds of part 4;
+- a verifier that states one revision whatever the target holds. A revision that changed counts as a
+  target that changed.

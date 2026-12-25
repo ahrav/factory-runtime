@@ -1,0 +1,32 @@
+## 2026-12-25: A party holds its applier and verifier to the target's fence by eight cases
+
+**Decision:** `docs/contract/v0/fence/cases.sh` runs any applier and its
+verifier through eight cases of part 4's rules of the target's side, and
+`tests/fence_cases.rs` runs it against the shipped example, against that
+applier less its lock and against a verifier that states no `absent`. The
+script stands among the contract's fixtures, so each release holds it and the
+manifest stays as it is. A case that rests on an item of the verifier's
+evidence reads `not judged` where the verifier left the item out, and never
+`ok`: part 4 lets a read state no finding and no revision. The script then ends
+at status 3.
+
+A clock places the moments at which cases 5 and 6 stop an application: they are
+spread evenly over one and a half times one measured run, and no state of the
+applier is read. An earlier word on this check had asked for moments placed by
+a state that the cases read. It is kept so: no test asserts anything of an
+applier whose fault has a narrow window; the counted runs that show the shipped
+example passing are runs of the whole test file; and the one known pass of an
+applier that releases its lock behind the store is stated with its placement,
+moments a fixed step apart, which this script does not use. The documents say
+that a pass of the two cases is no proof.
+
+**Reason:** the contract asks the fence of every target, and the repository's
+tests held it at the shipped one alone. Each case's expectation is a sentence
+of the contract, so the cases fail no pair that the contract admits for what
+the contract leaves to it. A state that the cases could read would have to be
+written by each party's applier, which the contract does not ask. A second
+directory under `examples/` would have read as a second example.
+
+**What would change it:** a pair that keeps part 4 and fails a case; a wrong
+applier found at a party's target that passes all eight at every count of
+moments; or a sentence of part 4 that changes.

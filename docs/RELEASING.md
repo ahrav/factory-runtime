@@ -319,8 +319,10 @@ Neither number promises anything of the library's Rust items.
 - `contract`: the contract's document, `docs/contract/v0.md`.
 - `fixtures`: `docs/contract/v0`, the request, result and limits' files that the format tests
   hold to the readers and the writer, each read as its place says, the record's read-outs under
-  `record` that `tests/read_out.rs` holds to their scripted courses and to part 11's tables, and
-  the `README.md` that says how a reader of another party is held to them.
+  `record` that `tests/read_out.rs` holds to their scripted courses and to part 11's tables, the
+  script `fence/cases.sh`, by which a party holds its own applier and verifier to part 4's rules of
+  the target's side, and the `README.md` that says how a reader of another party is held to the
+  files and how the script is run.
 - `reference_client`: `examples/dashboard-update`, the applier and the verifier that the three
   commands drive in the README's script and in the whole-run stack case.
 - `conformance_tests`: `tests/formats.rs`, which holds the request and the result files.
