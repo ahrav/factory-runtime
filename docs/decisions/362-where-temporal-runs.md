@@ -24,5 +24,5 @@ the same records without the runtime, and it tells of a runtime that stands
 still.
 
 **What would change it:** a second task whose records stand on another host; a
-move of the records, which takes the server along by `dump` and `psql`; or a
+move of the records, which takes the server along by `dump` and `load`; or a
 measured loss of decisions behind an outage of the host.

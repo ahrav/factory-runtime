@@ -1735,11 +1735,28 @@ the new version fences and what a result says.
    stack/keep.sh dump "$HOME/runtime-server" "$HOME/runtime-server.sql.gz"
    ```
 
-   Run `postgres` and `server` as two services that the host starts at its boot and starts again when
-   they end, with SIGINT as the stop signal of `postgres`. Take a dump each hour and keep a copy on
-   another disk: this server has one database and no second host, so a lost disk loses each open
-   update behind the last dump. The server asks no login, so each user of the host reaches it
+   Run `postgres`, `server` and the worker as three services that the host starts at its boot and
+   starts again when they end, with SIGINT as the stop signal of `postgres`. The worker ends at
+   status 1 while the server does not answer yet, so give its service a pause of 2 seconds ahead of
+   each new start and no limit on their count. Under systemd that is `RestartSec=2` and
+   `StartLimitIntervalSec=0`. The server asks no login, so each user of the host reaches it
    (docs/TRUST.md).
+
+   Take a dump each hour and keep a copy on another disk: this server has one database and no second
+   host. A dump goes into a new directory, ahead of its server's first start:
+
+   ```sh
+   stack/keep.sh init "$HOME/runtime-server-2" 7230
+   stack/keep.sh postgres "$HOME/runtime-server-2"    # the service, started
+   stack/keep.sh load "$HOME/runtime-server-2" "$HOME/runtime-server.sql.gz"
+   stack/keep.sh server "$HOME/runtime-server-2"      # the service, started behind the load
+   ```
+
+   What the server brings back is the hour of the dump. An update that was open then goes on. One
+   that ended behind the dump is open again, and its holder is asked once more, while the result file
+   stays as it is. One that started behind the dump is lost, and its `request` sent again is refused
+   until its files under `holds` and `assignments` are taken away. The dump holds no file of an
+   update, so the results' directories and the target need a backup of their own.
 
 ## The allocation
 
