@@ -8,7 +8,7 @@ the result holds more than one link, the destination is the result's entry,
 unless the listing of that directory holds the result's final name and the
 destination's, each byte for byte. A listing that fails is the comparison's
 error, so `record` writes nothing. This rule stands on `main` behind the tag
-`v0.2.0` and in no release. A result of one link is told as in `v0.2.0`, and its
+`v0.2.1` and in no release. A result of one link is told as in `v0.2.1`, and its
 count is read at the result's own look alone. `Request::one_name` keeps its
 rule, and no staging name is removed.
 
