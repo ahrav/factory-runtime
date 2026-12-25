@@ -40,6 +40,9 @@ fn strace(tracer: &[&str], filtered: bool) -> Command {
     strace.args(["-s", "1048576"]);
     if filtered {
         strace.args(["-e", states::TRACED]);
+        // GNU `cat` 9 copies with `copy_file_range`, whose bytes no record can hold. Refused here, it
+        // copies by reads and writes, as it does on a file system without that call.
+        strace.args(["-e", "inject=copy_file_range:error=ENOSYS"]);
     }
     strace
 }
