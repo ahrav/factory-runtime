@@ -8,7 +8,9 @@ use factory_runtime::update::{
     self, applier_instruction, assignment_instruction, install_instruction, verifier_instruction,
     Failure, Request, RunError, Terms, UpdateResult,
 };
-use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
+use rustix::process::{
+    kill_process, set_parent_process_death_signal, waitid, Pid, Signal, WaitId, WaitIdOptions,
+};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -2222,11 +2224,21 @@ const LAID: &str = "laid by another party\n";
 /// Tells this test binary, run again as a child, the directory of the one run that it makes.
 const MADE_STOPPED: &str = "FACTORY_RUNTIME_TEST_MADE_STOPPED";
 
-/// Has the kernel stop this process behind the next making of an entry in `dir` by this thread,
-/// ahead of the thread's next step: a directory's notification (`F_NOTIFY`) is a signal that the
-/// kernel sends within the call that makes the entry, here SIGSTOP (`F_SETSIG`) to this thread
-/// (`F_SETOWN_EX`), which takes it at that call's return. It holds for one making, and for as
-/// long as the handle it returns stays open.
+/// The directory `named` to a child of the case below, where its name holds the process id
+/// `parent` between dashes, as the `TempDir` of the case that started the child does. So a
+/// variable that a caller's environment left names no directory to this binary.
+fn handed(named: Option<OsString>, parent: u32) -> Option<PathBuf> {
+    let (dir, parent) = (PathBuf::from(named?), parent.to_string());
+    let name = dir.file_name()?.to_str()?;
+    name.split('-').any(|part| part == parent).then_some(dir)
+}
+
+/// Has the kernel stop this process behind the next entry that any party makes in `dir`, with
+/// SIGSTOP to this thread: a directory's notification (`F_NOTIFY`) is a signal that the kernel
+/// sends within the call that makes the entry, here SIGSTOP (`F_SETSIG`) to the thread that
+/// asks (`F_SETOWN_EX`). Where this thread makes that entry and no other party writes in `dir`,
+/// as in the run of the case below, it takes the signal at its call's return, ahead of its next
+/// step. It holds for one entry, and for as long as the handle it returns stays open.
 fn stopped_behind_a_making(dir: &Path) -> fs::File {
     extern "C" {
         // The declaration of the C library.
@@ -2241,7 +2253,9 @@ fn stopped_behind_a_making(dir: &Path) -> fs::File {
     let fd = std::os::fd::AsRawFd::as_raw_fd(&watched);
     // An owner (`f_owner_ex`): its kind, 0 for a thread, and that thread's id.
     let thread = [0, Pid::as_raw(Some(rustix::thread::gettid()))];
-    // SAFETY: `fd` is open, and `thread`, which the second call reads, outlives the calls.
+    // SAFETY: on Linux arm64 and amd64 the first and the third command take a C `int`, as
+    // handed, and the second a pointer to an `f_owner_ex`, two C `int`s that `thread` lays out
+    // in its order, which the kernel copies within the call. `fd` is open for all three.
     let set = unsafe {
         fcntl(fd, F_SETSIG, Signal::STOP.as_raw()) == 0
             && fcntl(fd, F_SETOWN_EX, thread.as_ptr()) == 0
@@ -2261,10 +2275,18 @@ fn stopped_behind_a_making(dir: &Path) -> fs::File {
 /// ahead of this case.
 #[test]
 fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
-    if let Some(dir) = std::env::var_os(MADE_STOPPED) {
-        let dir = Path::new(&dir);
-        let _watched = stopped_behind_a_making(dir);
-        match run(&[dir.join("no-such-program")], "# Nothing\n", dir) {
+    let parent = std::os::unix::process::parent_id();
+    if let Some(dir) = handed(std::env::var_os(MADE_STOPPED), parent) {
+        // The child ends with the case that started it, also while it stands stopped. A parent
+        // that ended ahead of this setting sends no signal, so it is looked for again behind it.
+        set_parent_process_death_signal(Some(Signal::KILL)).expect("tie the child to the case");
+        assert_eq!(
+            std::os::unix::process::parent_id(),
+            parent,
+            "the case ended"
+        );
+        let _watched = stopped_behind_a_making(&dir);
+        match run(&[dir.join("no-such-program")], "# Nothing\n", &dir) {
             Err(RunError::Io(error)) => {
                 assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
             }
@@ -2272,9 +2294,15 @@ fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
         }
         return;
     }
+    // A directory of another process is none of a child's, also where its id begins with the
+    // parent's: process 42 takes no directory of process 420.
+    let own = |name: &str| handed(Some(name.into()), 42).is_some();
+    assert!(own("/a/factory-runtime-test-42-0") && !own("/a/factory-runtime-test-420-0"));
     for name in ["output.log", "instruction.md"] {
         use std::io::Write;
         let dir = TempDir::new();
+        let own = handed(Some(dir.path().into()), std::process::id());
+        assert!(own.is_some(), "{}: no process id", dir.path().display());
         let child = std::process::Command::new(std::env::current_exe().expect("this binary"))
             .args([
                 "--exact",
@@ -2285,13 +2313,28 @@ fn an_entry_the_runner_did_not_make_stands_behind_its_refused_making() {
             .spawn()
             .expect("run this test again as a child");
         let pid = Pid::from_child(&child);
-        // The child's stop, or its end where it made no directory: neither reads its status.
+        // The child's stop by the notification's signal, or its end where it made no directory:
+        // neither reads its status.
         let halts = WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-        let stopped = matches!(waitid(WaitId::Pid(pid), halts), Ok(Some(halt)) if halt.stopped());
+        let halted = loop {
+            match waitid(WaitId::Pid(pid), halts) {
+                Err(rustix::io::Errno::INTR) => {}
+                halted => break halted,
+            }
+        };
+        let by = Some(Signal::STOP.as_raw());
+        let stopped = matches!(&halted, Ok(Some(halt)) if halt.stopping_signal() == by);
         // No name of the runner's stands yet, so each creation here comes ahead of its own.
         let laid = fs::File::create_new(dir.path().join("attempt-1").join(name))
             .and_then(|mut entry| entry.write_all(LAID.as_bytes()));
-        kill_process(pid, Signal::CONT).expect("continue the child");
+        // The child goes on from that stop alone, and with the entry laid. Any other child that
+        // still stands is ended, so that the wait below returns.
+        let signal = if stopped && laid.is_ok() {
+            Signal::CONT
+        } else {
+            Signal::KILL
+        };
+        let _ = halted.is_ok().then(|| kill_process(pid, signal));
         let child = child.wait_with_output().expect("wait for the child");
         assert!(stopped, "{name}: no making stopped the child: {child:?}");
         laid.unwrap_or_else(|error| panic!("{name}: lay the entry: {error}"));
