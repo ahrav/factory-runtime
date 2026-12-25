@@ -271,15 +271,24 @@ pub(super) async fn reset(case: &Case, id: &str) {
         .unwrap_or_else(|e| panic!("{id}: reset the sticky task queue: {e}"));
 }
 
-/// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end at
-/// status 0 by `until`.
-pub(super) async fn answer(case: &Case, program: &Path, id: &str, name: &str, until: Instant) {
+/// Runs `program`'s `answer` once in the name `name`, and fails the run where it does not end by
+/// `until` at one of the statuses `ends`: 0 where the answer counted, and 1 where the record
+/// refused it, where a build ahead of issue 333 ends at 0, as its status said that the server took
+/// the answer.
+pub(super) async fn answer(
+    case: &Case,
+    program: &Path,
+    id: &str,
+    name: &str,
+    ends: &[i32],
+    until: Instant,
+) {
     let args = ["answer", "--request", id, "--as", name];
     let log = format!("answer-{name}");
     let mut answer = Process::start(program, &log, case.dir.path(), &case.namespace, &args);
     let status = answer.wait(until).await;
     assert!(
-        status.success(),
+        status.code().is_some_and(|code| ends.contains(&code)),
         "{id}: the answer as {name} ended with {status}"
     );
 }
@@ -307,7 +316,9 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     case.wait_for(&format!("assignments/{OWNER}/{id}.md"), until)
         .await;
     watch(&case, id, "the task behind the laying's end", until, laid).await;
-    answer(&case, first, id, STRANGER, until).await;
+    let head = first == Path::new(env!("CARGO_BIN_EXE_factory-runtime"));
+    let refused: &[i32] = if head { &[1] } else { &[0, 1] };
+    answer(&case, first, id, STRANGER, refused, until).await;
     let what = "a completed task behind the third name's answer";
     let stopped = watch(&case, id, what, until, taken).await.len();
     // The drop kills the worker by SIGKILL and reaps it.
@@ -315,7 +326,7 @@ async fn run(id: &'static str, first: &Path, second: &Path) -> Ran {
     reset(&case, id).await;
     let second_worker = start(second, "worker-2", &WORKER);
     let second_id = second_worker.child.id().to_string();
-    answer(&case, second, id, OWNER, until).await;
+    answer(&case, second, id, OWNER, &[0], until).await;
     let ids = [first_id, second_id];
     ended(&case, id, request, stopped, ids, OWNER, until).await
 }
@@ -773,7 +784,7 @@ async fn run_behind_a_failed_install(id: &'static str, first: &Path, second: &Pa
     reset(&case, id).await;
     let second_worker = start(second, "worker-2", &WORKER_ONCE);
     let second_id = second_worker.child.id().to_string();
-    answer(&case, second, id, STRANGER, until).await;
+    answer(&case, second, id, STRANGER, &[0], until).await;
     let ids = [first_id, second_id];
     let ran = ended(&case, id, request, stopped, ids, STRANGER, until).await;
     let parts: Vec<&str> = attempts(&ran.list).iter().map(|part| part.0).collect();

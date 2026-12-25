@@ -236,10 +236,22 @@ is_notice() { # <file>
 # Sets `highest` to the highest authority version that a file laid for the request states, whoever's
 # file it is, a notice's by the version it names, and to 0 where none states one. A file that
 # states no one authority counts for nothing and clears nothing: the function then ends at 1 behind
-# the last file, with the first such file's path in `unstated`.
-highest_laid() {
-    highest=0 unstated='' text=$own_files/laid.read
-    for instruction in "$home/run/assignments/"*"/$id.md"; do
+# the last file, with the first such file's path in `unstated`. An entry of the tree that cannot be
+# read as the runtime lays it is handed, ahead of any open, as one line to <at an entry>: `refuse`
+# ends the run there, and `:` goes on.
+highest_laid() { # <at an entry>
+    highest=0 unstated='' text=$own_files/laid.read tree=$home/run/assignments
+    ! stands "$tree" || { [ -d "$tree" ] && [ -r "$tree" ] && [ -x "$tree" ]; } ||
+        "$1" "$tree cannot be listed or searched; nothing of $id is delivered"
+    for dir in "$home/run" "$tree/"*; do
+        [ ! -d "$dir" ] || [ -x "$dir" ] || ! is_name "${dir##*/}" ||
+            "$1" "$dir cannot be searched; nothing of $id is delivered"
+    done
+    for instruction in "$tree/"*/; do
+        # A shell can leave a link that leads nowhere out of what a pattern gives.
+        instruction=$instruction$id.md
+        ! stands "$instruction" || is_plain "$instruction" ||
+            "$1" "$instruction is a link or no regular file; nothing of $id is delivered"
         [ -f "$instruction" ] || continue
         # One read of the file, so that its kind and its version are of one edition of it.
         cat <"$instruction" >"$text" || : >"$text"
@@ -337,14 +349,14 @@ deliver() { # <profile> <id>
     eval "$pair"
     # The copies come ahead of the listing, so a copy that a later version overtook is not carried.
     for holder in "$owner" "$successor"; do
-        [ ! -f "$home/run/assignments/$holder/$id.md" ] ||
+        ! is_plain "$home/run/assignments/$holder/$id.md" ||
             cp -- "$home/run/assignments/$holder/$id.md" "$own_files/$holder" ||
             refuse "the instruction of $holder cannot be copied"
     done
     # A notice, whose form part 4 of the contract states, counts by the version it names: a copy of
     # a former holder's instruction taken a moment ahead of the notice that replaces it is below
     # that version and is not carried, also while the next holder's instruction is not laid yet.
-    highest_laid || refuse "$unstated states no one authority; nothing of $id is delivered"
+    highest_laid refuse || refuse "$unstated states no one authority; nothing of $id is delivered"
     mkdir -p -- "$home/delivered" || refuse "$home/delivered cannot be written"
     for holder in "$owner" "$successor"; do
         [ -f "$own_files/$holder" ] && n=$(version_of "$own_files/$holder") || continue
@@ -369,9 +381,9 @@ bring() { # <profile> <id>
     mkdir -p -- "$home/brought" || refuse "$home/brought cannot be written"
     # Read once, ahead of every call of `answer`: the laid versions only rise, so the runtime counts
     # no answer under a lower version than one that stood laid at this read, and the line of such
-    # an answer says so. A laid file that states no one authority stops no answer and clears no
-    # count of the others; `deliver` names that file at status 3.
-    highest_laid || :
+    # an answer says so. A laid file that states no one authority, or that cannot be read as laid,
+    # stops no answer and clears no count of the others; `deliver` names that file at status 3.
+    highest_laid : || :
     for receipt in "$home/delivered/"*; do
         [ -e "$receipt" ] || continue
         receipt=${receipt##*/}
