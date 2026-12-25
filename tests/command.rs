@@ -1702,3 +1702,27 @@ fn an_out_that_spells_a_staging_name_is_refused_ahead_of_any_connection() {
         }
     }
 }
+
+/// `record` and `allocation` each refuse, ahead of any connection, an `--out` in an export's staging
+/// directory, which goes with it where that export fails. Rejects a guard that looks at the last
+/// name alone, and one that a single command of the two has.
+#[test]
+fn an_out_in_a_staging_directory_is_refused_by_either_command() {
+    let (dir, address) = (TempDir::new(), nothing_listens().to_string());
+    fs::create_dir(dir.path().join(".x.export-1-2-3")).expect("lay a staging directory");
+    let out = dir.path().join(".x.export-1-2-3/out.json");
+    let line = format!(
+        "factory-runtime: {}: it lies in .x.export-1-2-3, an export's staging directory, which \
+         that export renames or removes; choose another directory\n",
+        out.display()
+    );
+    let ends = ["record --request an-id --out", "allocation --out"].map(|form| {
+        let args = form.split(' ').chain(out.to_str()).collect::<Vec<_>>();
+        let output = run_at(&address, &args);
+        (
+            output.status.code(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    });
+    assert_eq!(ends, [(Some(1), line.clone()), (Some(1), line)]);
+}
