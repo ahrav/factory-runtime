@@ -136,6 +136,9 @@ struct Step {
     /// A vacant directory gives way to the file.
     #[serde(default)]
     vacant: bool,
+    /// `cleared` records directory paths and their original permission modes, with parents before children.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cleared: Vec<(String, u32)>,
 }
 
 impl Record {
@@ -513,7 +516,7 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
                 done => done.at(path)?,
             }
         }
-        return Ok(());
+        return refill(dir, &step.cleared).at(path);
     };
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
@@ -530,6 +533,31 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str) -> Res<()> 
     }
     stage(&kept, &spot, &staged, *program, step.mode).at(path)?;
     spot.rename(&staged, spot.name).at(path)
+}
+
+/// `refill` restores child modes before parent modes so restrictive parent permissions cannot block access to children.
+fn refill(dir: &Path, cleared: &[(String, u32)]) -> Result<(), Errno> {
+    for (path, _) in cleared {
+        let made =
+            Spot::of(dir, path, false).and_then(|spot| mkdirat(&spot.held, spot.name, Mode::RWXU));
+        match made {
+            Err(Errno::EXIST | Errno::NOENT | Errno::NOTDIR) => {}
+            made => made?,
+        }
+    }
+    for (path, mode) in cleared.iter().rev() {
+        let held = Spot::of(dir, path, false)
+            .and_then(|spot| openat(&spot.held, spot.name, FOLDER, Mode::empty()));
+        match held {
+            Err(Errno::NOENT | Errno::NOTDIR) => {}
+            held => {
+                let held = held?;
+                fchmod(&held, Mode::from_bits_truncate(*mode as _))?;
+                fsync(&held)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Ends a lay whose record stands. The directories that gave way go, and then the way back.
@@ -750,6 +778,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
                 from: now,
                 to: to.cloned(),
+                cleared: Vec::new(),
             });
         } else if to == old {
             // The campaign changed it and this release does not.
@@ -934,26 +963,27 @@ fn beside(was: &Tree, now: &Tree) -> BTreeMap<String, Option<Entry>> {
         .collect()
 }
 
+/// The release under the campaign's tree, by what the campaign changed in it.
+fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
+    for (path, before) in own {
+        match before {
+            Some(entry) => tree.insert(path, entry),
+            None => tree.remove(&path),
+        };
+    }
+    tree
+}
+
 /// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
 /// not say what it was made of: a newer release can have been refused in between.
 pub fn revised(top: &Top, join: &Join, base: (&str, &Path), tree: &Path, digest: &str) -> Res<()> {
-    let places = places(top, join);
-    let Some(mut held) = files::optional::<Record>(&places.record)? else {
-        return Ok(());
-    };
-    let noted = held.next.take().filter(|(next, _)| next == base.0);
-    let mut own = match noted {
+    let held = record(top, join)?.unwrap_or_default();
+    let own = match held.next.filter(|(next, _)| next == base.0) {
         Some((_, own)) => own,
-        None if held.digest == base.0 => held.own.clone(),
+        None if held.digest == base.0 => held.own,
         None => BTreeMap::new(),
     };
-    let now = whole(tree)?;
-    for (path, before) in beside(&whole(base.1)?, &now) {
-        own.entry(path).or_insert(before);
-    }
-    own.retain(|path, before| before.as_ref() != now.get(path));
-    held.next = Some((digest.to_owned(), own));
-    files::save(&places.record, &held)
+    note(top, join, &origin(whole(base.1)?, own), tree, digest)
 }
 
 /// Completes the record of a revision TREE that an earlier build laid, by the RELEASE that its number names. Where the
@@ -1004,17 +1034,7 @@ pub fn carry(
     let base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
-        None => {
-            let mut base = own.clone();
-            let held = record(top, join)?.unwrap_or_default();
-            for (path, entry) in held.own {
-                match entry {
-                    Some(entry) => base.insert(path, entry),
-                    None => base.remove(&path),
-                };
-            }
-            base
-        }
+        None => origin(own.clone(), record(top, join)?.unwrap_or_default().own),
     };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());

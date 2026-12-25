@@ -6029,3 +6029,744 @@ fn a_joined_release_that_an_earlier_build_left_waiting_is_completed_behind_its_l
     let all = ["LEAD.md", "a", "b"].map(|path| whole.read(path));
     assert_eq!(all, ["read three\n", "1", "mine"], "{said}");
 }
+
+/// A writer of the channel lays an earlier signed release of the same tree under the number that the head names.
+/// Rejects a host that knows a release by its digest alone.
+#[test]
+fn a_numbered_release_is_taken_under_the_number_that_the_head_names_alone() {
+    let fleet = Fleet { host: Host::bare() };
+    for text in ["echo release one", "echo release two", "echo release one"] {
+        fleet.ship_text(&format!("#!/bin/sh\n{text}\n"), &[]);
+    }
+    fleet.publish("sign", &["tool"]);
+    let releases = fleet.host.dir.join("channel/tool/releases");
+    let third = fs::read(releases.join("3.json")).unwrap();
+    let named = |n: u32| body(&releases.join(format!("{n}.json")))["release"]["digest"].clone();
+    assert_eq!(named(1), named(3));
+    fs::copy(releases.join("1.json"), releases.join("3.json")).unwrap();
+    fleet.add(1, "channel.json");
+    let said = fleet.pass(1);
+    assert!(said.contains("releases/3 holds release 1"), "{said}");
+    assert_eq!(fleet.work(1, 1), "own x");
+    // The publisher numbers no release behind that one, and drops none of the checks of the third.
+    let tree = fleet.host.dir.join("fourth");
+    script(&tree.join("bin/tool"), "echo release four");
+    let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
+    let out = fleet.call("ship", &words);
+    assert!(
+        text(&out.stderr).contains("releases/3 holds release 1"),
+        "{out:?}"
+    );
+    fs::write(releases.join("3.json"), third).unwrap();
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("c1 tool: runs release 3, the newest"),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_same_tree_again_names_its_kit_in_a_head_that_lacks_it() {
+    let fleet = Fleet { host: Host::bare() };
+    let ship = || fleet.ship_text("#!/bin/sh\necho release one\n", &[]);
+    ship();
+    // No call has named the kit to this head.
+    fleet.publish("sign", &[]);
+    fleet.add(1, "channel.json");
+    assert!(fleet.pass(1).contains("no release has arrived yet"));
+    assert!(ship().contains("release 1 already the newest"));
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("c1 tool: runs release 1, the newest"),
+        "{said}"
+    );
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(head["serial"], 2);
+    // Nothing is left to sign for the third call.
+    ship();
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(head["serial"], 2);
+}
+
+/// Two channels whose places differ in a slash and a dash, with one key.
+#[test]
+fn the_publisher_keeps_the_heads_of_two_like_named_channels_apart() {
+    let host = Host::bare();
+    let channel = |at: &str, name: &str| {
+        fs::create_dir_all(host.dir.join(at)).unwrap();
+        let file = host.dir.join(format!("{name}.json"));
+        fs::copy(host.dir.join("channel.json"), &file).unwrap();
+        change(&file, |channel| channel["source"] = host.path(at).into());
+        host.path(&format!("{name}.json"))
+    };
+    let (one, two) = (channel("b/kit-a", "one"), channel("b/kit/a", "two"));
+    let key = host.path("key");
+    let call = |word: &str, place: &str, more: &[&str]| {
+        host.ok(&[&[word, place, &key][..], more].concat());
+    };
+    let serial = |at: &str| body(&host.dir.join(at).join("head.json"))["serial"].clone();
+    for _ in 0..3 {
+        call("sign", &one, &[]);
+    }
+    call("sign", &two, &[]);
+    assert_eq!((serial("b/kit-a"), serial("b/kit/a")), (3.into(), 1.into()));
+    call("freeze", &one, &["a doubt"]);
+    call("advance", &two, &[]);
+    assert_eq!((serial("b/kit-a"), serial("b/kit/a")), (4.into(), 1.into()));
+    // The copy that an earlier build of the publisher left, under the name that both share.
+    let copies = || {
+        let all = fs::read_dir(&host.dir).unwrap();
+        let all = all.map(|e| e.unwrap().path());
+        all.filter(|p| p.to_string_lossy().contains("/key.head"))
+    };
+    let of_one = |path: &PathBuf| fs::read_to_string(path).unwrap().contains("/b/kit-a");
+    let copy = fs::read(copies().find(of_one).unwrap()).unwrap();
+    copies().for_each(|path| fs::remove_file(path).unwrap());
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let earlier: String = host.path("b/kit-a").chars().map(plain).collect();
+    fs::write(host.dir.join(format!("key.head{earlier}")), copy).unwrap();
+    fs::remove_file(host.dir.join("b/kit-a/head.json")).unwrap();
+    // It holds the serial and the freeze of the one, and says nothing to the other.
+    call("advance", &one, &[]);
+    assert_eq!(serial("b/kit-a"), 5);
+    assert!(body(&host.dir.join("b/kit-a/head.json"))["frozen"].is_object());
+    call("sign", &two, &[]);
+    assert_eq!(serial("b/kit/a"), 2);
+    assert!(body(&host.dir.join("b/kit/a/head.json"))["frozen"].is_null());
+}
+
+/// Two channels with one release on trial, where the second one lacks an object at the call that ends the trial.
+#[test]
+fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let call = |word: &str, more: &[&str]| {
+        let key = host.path("key");
+        let words = [&[word, &both, &key][..], more].concat();
+        let out = host.command().args(words).output().unwrap();
+        (
+            out.status.success(),
+            text(&[out.stdout, out.stderr].concat()),
+        )
+    };
+    let ship = |n: u32, more: &[&str]| {
+        let tree = host.dir.join(format!("both-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
+        let (done, said) = call("ship", &[&words[..], more].concat());
+        assert!(done, "{said}");
+    };
+    let round = |jobs: u32| {
+        for n in [1, 2] {
+            fleet.pass(n);
+            fleet.work(n, jobs);
+            fleet.pass(n);
+        }
+    };
+    let row = |at: &str| body(&host.dir.join(at).join("head.json"))["kits"]["tool"].clone();
+    // The call ends with OBJECT away from the second channel, and the next one with it in its place.
+    let twice = |object: &str| {
+        let object = host.dir.join("other/tool/releases").join(object);
+        let away = object.with_extension("away");
+        fs::rename(&object, &away).unwrap();
+        let (done, said) = call("advance", &[]);
+        assert!(!done, "{said}");
+        assert!(row("channel")["staged"].is_null() && row("other")["staged"].is_object());
+        fs::rename(&away, &object).unwrap();
+        // The hosts of the first channel say no more of the trial.
+        round(0);
+        let (done, said) = call("advance", &[]);
+        assert!(done && row("other")["staged"].is_null(), "{said}");
+    };
+    ship(1, &[]);
+    round(0);
+    assert!(call("sign", &["tool"]).0);
+    ship(2, &["--stages", "h1 h2", "--uses", "1"]);
+    round(1);
+    twice("2.json");
+    assert_eq!(row("other")["stands"]["generation"], 2);
+    // The program of the first host is gone in use, so the release is stopped in both.
+    ship(3, &["--stages", "h1 h2", "--uses", "9"]);
+    round(1);
+    let uses = "store-1/store/c1.tool/subscriptions/c1/tool/uses.jsonl";
+    let fell = json!({"at": ago(-1), "pid": 1, "program": "bin/tool", "fallback": "made"});
+    File::append(&host.dir.join(uses), format!("{fell}\n").as_bytes());
+    fleet.pass(1);
+    twice("2.json");
+    let back = row("other")["back"].clone();
+    assert_eq!(back["of"], 3);
+    assert!(back["why"]
+        .as_str()
+        .unwrap()
+        .starts_with("h1: a start took"));
+    // A later trial of the stopped tree in one channel alone is judged by its own hosts.
+    let words = [
+        "ship",
+        &host.path("other.json"),
+        &host.path("key"),
+        "tool",
+        "v1",
+    ];
+    let more = [
+        &host.path("both-3"),
+        "says",
+        "--stages",
+        "h2",
+        "--uses",
+        "1",
+    ];
+    host.ok(&[&words[..], &more].concat());
+    let (_, said) = call("advance", &[]);
+    assert!(row("other")["staged"].is_object(), "{said}");
+}
+
+/// The last stage of a release in a bucket, whose call is killed at its write of the newest release.
+#[test]
+fn the_late_write_of_a_killed_last_stage_puts_no_older_release_back() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    host.own("own");
+    host.join_file("made", "v1", &json!({"says": "says"}));
+    let (place, key, store) = (
+        host.path("channel.json"),
+        host.path("key"),
+        host.path("store"),
+    );
+    let command = |words: &[&str], hold: &str, race: &str| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", hold).env("MADE_RACE", race);
+        command.args(words);
+        command
+    };
+    let run = |words: &[&str]| {
+        let out = command(words, "none", "none").output().unwrap();
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let ship = |n: u32| {
+        let tree = host.dir.join(format!("last-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        let words = [
+            "ship",
+            &place,
+            &key,
+            "tool",
+            "v1",
+            tree.to_str().unwrap(),
+            "says",
+        ];
+        run(&[&words[..], &["--uses", "1"]].concat());
+    };
+    let used = |n: u32| {
+        run(&["pass", &store]);
+        assert_eq!(host.start(), format!("release {n}"));
+        run(&["pass", &store]);
+    };
+    let object = |name: &str| body(&root.join("made/channel").join(name));
+    let newest = || object("tool/latest.json")["release"]["generation"].clone();
+    let made = host.path("made.json");
+    run(&[
+        "--no-units",
+        "--top",
+        &store,
+        "--host",
+        "h",
+        "setup",
+        &place,
+        &made,
+    ]);
+    ship(1);
+    run(&["sign", &place, &key, "tool"]);
+    ship(2);
+    used(2);
+    let mut killed = command(&["advance", &place, &key], "latest.json", "none");
+    let mut killed = killed.spawn().unwrap();
+    let wait_for = |name: &str| {
+        for _ in 0..1000 {
+            if root.join(name).exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no {name}");
+    };
+    wait_for("held");
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert!(run(&["advance", &place, &key]).contains("release 2 stands"));
+    ship(3);
+    used(3);
+    // Another writer is ahead of this call, and the release stays on trial in the signed head.
+    let serial = object("head.json")["serial"].clone();
+    let raced = command(&["advance", &place, &key], "none", "latest.json").output();
+    let raced = raced.unwrap();
+    assert!(
+        text(&raced.stderr).contains("another call changed the newest release meanwhile"),
+        "{raced:?}"
+    );
+    let head = object("head.json");
+    assert_eq!(head["serial"], serial);
+    assert!(head["kits"]["tool"]["staged"].is_object());
+    assert!(run(&["advance", &place, &key]).contains("release 3 stands"));
+    assert_eq!(newest(), 3);
+    fs::write(root.join("gate"), "").unwrap();
+    wait_for("landed");
+    assert_eq!(newest(), 3);
+}
+
+/// A pass is killed between the record of a freeze and the record of the head's serial.
+#[test]
+fn a_freeze_whose_pass_was_killed_ahead_of_the_serial_is_lifted_by_no_older_head() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    fleet.ship(2, "*");
+    fleet.publish("stop", &["tool", "a doubt"]);
+    fleet.publish("sign", &[]);
+    fleet.pass(1);
+    let seen = fleet.host.dir.join("store-1/joins/head");
+    let earlier = fs::read(&seen).unwrap();
+    // The next head would let every host take release 4.
+    fleet.ship(4, "*");
+    let open = fs::read(&head).unwrap();
+    fleet.publish("freeze", &["a bad week"]);
+    assert!(fleet.pass(1).contains("the channel is frozen since "));
+    fs::write(&seen, &earlier).unwrap();
+    fs::write(&head, open).unwrap();
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("shows its head 5, and this host has seen its head 6"),
+        "{said}"
+    );
+    assert!(said.contains("the channel is frozen since "), "{said}");
+    assert_eq!(fleet.work(1, 1), "release 1 x");
+    // The lift counts on from the serial in the freeze.
+    fleet.advance();
+    fleet.publish("lift", &[]);
+    assert!(!fleet.pass(1).contains("frozen"));
+    assert_eq!(fs::read_to_string(&seen).unwrap(), "8");
+    assert_eq!(fleet.work(1, 1), "release 4 x");
+}
+
+#[test]
+fn a_host_where_the_record_of_a_join_does_not_read_holds_the_stage() {
+    let fleet = pages(&[&["one", "two"], &["three"]]);
+    let round = || {
+        for n in [1, 2] {
+            fleet.pass(n);
+        }
+    };
+    let ship = |text: &str, stages: &str| {
+        let out = fleet.ship_page(text, &["--stages", stages, "--rest", "60"]);
+        assert!(out.status.success(), "{out:?}");
+    };
+    ship("first", "h1 / *");
+    round();
+    fleet.age(1, 61);
+    let record = fleet.host.dir.join("store-1/joins/two.page.json");
+    let kept = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(
+        said.contains("waits at h1: h1: the record of a join does not read: "),
+        "{said}"
+    );
+    fs::write(&record, &kept).unwrap();
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 goes on to *"));
+    // The same at the stage of every host, where no other campaign of the host has the kit.
+    round();
+    fleet.age(2, 61);
+    fleet.pass(2);
+    let last = fleet.host.dir.join("store-1/joins/one.page.json");
+    let one = fs::read(&last).unwrap();
+    fs::write(&last, "{").unwrap();
+    fs::write(&record, "{").unwrap();
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(
+        said.contains("h1: the record of a join does not read: "),
+        "{said}"
+    );
+    // The host counts among those that need a stage.
+    let out = fleet.ship_page("second", &[]);
+    assert!(
+        text(&out.stderr).contains("one where the record of a join does not read"),
+        "{out:?}"
+    );
+    fs::write(&last, one).unwrap();
+    fs::write(&record, kept).unwrap();
+    round();
+    assert!(fleet.advance().contains("page release 1 stands"));
+}
+
+/// A campaign whose own change a release holds. The campaign runs that release on trial, whose check can be cut.
+fn trial_of_a_held_change() -> Whole {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.host.config(0, 0);
+    fs::write(whole.at("a"), "mine").unwrap();
+    let first = whole.revise();
+    let tree = whole.host.dir.join("held-change");
+    let [gate, held] = ["gate", "held"].map(|name| whole.host.path(name));
+    script(
+        &tree.join(".kit/checks/reads"),
+        &format!("[ ! -e {gate} ] || {{ while [ -e {gate} ]; do : >{held}; sleep 0.01; done; rm {held}; exit 1; }}"),
+    );
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "mine"), ("b", "2")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    whole.ship_tree(&tree, &[&first]);
+    whole
+}
+
+/// Rejects a pass that drops the tree to go back to while the record of the join does not read.
+#[test]
+fn one_pass_with_an_unread_join_loses_neither_the_way_back_nor_a_failed_trial() {
+    let whole = trial_of_a_held_change();
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+    fs::write(whole.at("ops/state/failed"), "").unwrap();
+    assert!(whole.host.pass().contains("failed its trial here"));
+    fs::remove_file(whole.at("ops/state/failed")).unwrap();
+    let record = whole.host.dir.join("store/joins/whole.camp.json");
+    let kept = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    whole.host.top(&["pass"], 0);
+    fs::write(&record, kept).unwrap();
+    assert!(whole.host.pass().contains("failed its trial here"));
+    assert!(whole
+        .publish(&["advance"])
+        .contains("release 2 is stopped: made-host: "));
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+}
+
+#[test]
+fn a_pass_killed_in_the_checks_of_a_trial_keeps_the_tree_to_go_back_to() {
+    let whole = trial_of_a_held_change();
+    assert!(cut(&whole.host));
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+}
+
+/// Rejects a stop that compares the campaign's files with the release alone, which lacks what the join carried.
+#[test]
+fn a_stop_keeps_a_change_that_the_campaign_took_back_during_the_trial() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.host.config(0, 0);
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2"), ("c", "1")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "mine");
+    // Two revisions follow, so no record of the store names the joined tree any more.
+    fs::write(whole.at("c"), "mine too").unwrap();
+    whole.revise();
+    fs::write(whole.at("a"), "1").unwrap();
+    whole.revise();
+    whole.host.pass();
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert!(said.contains("holds release 3 in this"), "{said}");
+    let all = ["a", "b", "c"].map(|path| whole.read(path));
+    assert_eq!(all, ["1", "1", "mine too"], "{said}");
+}
+
+/// The first release has the check `reads` alone, and the second one brings the check `more`.
+#[test]
+fn a_revision_leaves_out_a_check_that_its_own_base_has_no_test_for() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let brings = |n: u32, more: &str| {
+        let tree = whole.host.dir.join(format!("more-{n}"));
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
+        script(&tree.join(".kit/checks/more"), more);
+        script(&tree.join("ops/tick"), TICK);
+        for (path, body) in [lead, ("a", "1"), ("b", &n.to_string())] {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        whole.publish(&["ship", "camp", "v1", tree.to_str().unwrap(), "reads,more"]);
+        whole.host.pass()
+    };
+    let edit = |a: &str, revision: &str| {
+        fs::write(whole.at("a"), a).unwrap();
+        let said = whole.host.top(&["revise", "whole", "camp"], 0);
+        assert!(said.contains(revision), "{revision}: {said}");
+        assert_eq!(whole.read("a"), a);
+    };
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    // The release that brings the check is refused here, and the campaign goes on with the first one.
+    assert!(brings(2, "exit 4").contains("release 2 failed once"));
+    edit(
+        "one",
+        "camp holds release 2 in this campaign's own revision 1",
+    );
+    // The same behind a stop, for each revision that follows.
+    whole.publish(&["stop", "camp", "a doubt"]);
+    whole.host.pass();
+    assert!(brings(4, "true").contains("camp holds release 4 in this"));
+    whole.publish(&["stop", "camp", "a doubt"]);
+    assert!(whole.host.pass().contains("camp holds release 5 in this"));
+    edit(
+        "two",
+        "camp holds release 5 in this campaign's own revision 2",
+    );
+    edit(
+        "three",
+        "camp holds release 5 in this campaign's own revision 3",
+    );
+    // A revision that takes the script of a check away answers for that check.
+    let tree = whole.host.dir.join("without");
+    script(&tree.join("ops/tick"), TICK);
+    for (path, body) in [lead, ("a", "four"), ("b", "1")] {
+        fs::write(tree.join(path), body).unwrap();
+    }
+    let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+    let said = whole.host.top(&words, 0);
+    assert!(
+        said.contains("check reads: neither the campaign nor the release has a test"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "three");
+}
+
+/// The campaign revises the first release while the second one, which fails its checks, is the newest.
+#[test]
+fn a_revision_under_the_number_of_a_refused_release_is_lost_to_no_later_one() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", ""), tick, ("a", "1"), ("b", "2")]);
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "3")]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "3"], "{said}");
+}
+
+/// Kills a pass inside the checks of the revision TREE, and then two more passes.
+fn cut_revision(host: &Host, tree: &str) {
+    let (gate, held) = (host.dir.join("gate"), host.dir.join("held"));
+    fs::write(&gate, "").unwrap();
+    let mut call = host.command();
+    call.args(["--top", &host.path("store"), "revise", "made", "tool", tree]);
+    let mut call = call.spawn().unwrap();
+    while !held.exists() {
+        assert!(call.try_wait().unwrap().is_none(), "the call ended early");
+        std::thread::yield_now();
+    }
+    call.kill().unwrap();
+    call.wait().unwrap();
+    fs::remove_file(&gate).unwrap();
+    while held.exists() {
+        std::thread::yield_now();
+    }
+    assert!(cut(host) && cut(host));
+}
+
+#[test]
+fn a_freeze_gives_no_release_the_place_of_a_revision_that_was_cut_three_times() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    publish(&["sign", "tool"]);
+    gated(&host);
+    // The next release is delivered while the revision is under its checks.
+    let tree = host.dir.join("own-tree");
+    script(&tree.join("bin/tool"), "echo release 1 repaired \"$@\"");
+    host.ship("echo release 2 \"$@\"");
+    let head = host.dir.join("channel/head.json");
+    let open = fs::read(&head).unwrap();
+    fs::rename(&head, head.with_extension("away")).unwrap();
+    cut_revision(&host, tree.to_str().unwrap());
+    fs::write(&head, open).unwrap();
+    let selection = host
+        .dir
+        .join("store/store/made.tool/subscriptions/made/tool/selection.json");
+    let state = |name: &str| {
+        let held: Value = serde_json::from_slice(&fs::read(&selection).unwrap()).unwrap();
+        held[name].clone()
+    };
+    assert_eq!(state("active")["generation"], 1001);
+    assert_eq!(state("failure")["attempts"], 3);
+    // The verifier is away for one pass, which delivers the release and activates nothing.
+    let desired = selection.with_file_name("desired.json");
+    let verify = host.dir.join("store/checks/made/tool/verify");
+    let whole = fs::read(&verify).unwrap();
+    fs::remove_file(&verify).unwrap();
+    host.pass();
+    fs::write(&verify, whole).unwrap();
+    fs::set_permissions(&verify, Permissions::from_mode(0o700)).unwrap();
+    let arrived: Value = serde_json::from_slice(&fs::read(&desired).unwrap()).unwrap();
+    assert_eq!(arrived["release"]["generation"], 2000);
+    publish(&["freeze", "a doubt"]);
+    // The revision waits like any other that failed so often, and is tried again behind that wait.
+    host.pass();
+    assert_eq!(host.start(), "release 1 x");
+    change(&selection, |held| held["failure"]["at"] = ago(120).into());
+    host.pass();
+    assert_eq!(host.start(), "release 1 repaired x");
+    let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
+    assert_eq!(judged, "1001\n1001\n1001\n1001\n");
+}
+
+#[test]
+fn a_stopped_release_whose_checks_were_cut_is_exercised_no_more() {
+    for frozen in [false, true] {
+        let host = Host::new();
+        let publish = |words: &[&str]| {
+            let (channel, key) = (host.path("channel.json"), host.path("key"));
+            host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+        };
+        host.ship("echo release 1 \"$@\"");
+        host.pass();
+        publish(&["sign", "tool"]);
+        gated(&host);
+        host.ship("echo release 2 \"$@\"");
+        assert!(cut(&host));
+        if frozen {
+            publish(&["freeze", "a bad week"]);
+        }
+        publish(&["stop", "tool", "a doubt"]);
+        host.pass();
+        assert_eq!(host.start(), "release 1 x");
+        let judged = fs::read_to_string(host.dir.join("judged")).unwrap();
+        assert_eq!(judged, "2000\n3000\n", "frozen: {frozen}");
+    }
+}
+
+/// The journal in the form of the build at b2761924, at three moments of its lay or of its way back.
+#[test]
+fn a_cut_lay_that_lists_its_cleared_directories_brings_them_back_with_their_permissions() {
+    for moment in ["cleared", "laid", "half back"] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[lead, tick, ("config", "2")]);
+        whole.host.pass();
+        let lays = whole.host.dir.join("store/lays");
+        let record: Value =
+            serde_json::from_slice(&fs::read(lays.join("whole.camp.json")).unwrap()).unwrap();
+        let entry = record["files"]["config"].clone();
+        let digest = "0123456789ab".repeat(6)[..64].to_owned();
+        let step = json!({"path": "config", "from": null, "to": entry, "mode": null,
+            "cleared": [["config", 0o500], ["config/deep", 0o710], ["config/deep/er", 0o750]]});
+        let journal = json!({"digest": digest, "steps": [step]});
+        // The release ahead of that lay held no such file.
+        change(&lays.join("whole.camp.json"), |record| {
+            record["files"].as_object_mut().unwrap().remove("config");
+        });
+        fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+        if moment != "laid" {
+            fs::remove_file(whole.at("config")).unwrap();
+            fs::write(
+                whole.at(&format!(".config.kit-store-{}", &digest[..12])),
+                "2",
+            )
+            .unwrap();
+        }
+        if moment == "half back" {
+            fs::create_dir_all(whole.at("config/deep")).unwrap();
+            whole.close("config/deep", 0o700);
+            whole.close("config", 0o700);
+        }
+        let seen = whole.host.path("changed");
+        whole.host.top(&["changed", "whole", "camp", &seen], 0);
+        assert_eq!(
+            whole.modes(&["config", "config/deep", "config/deep/er"]),
+            [0o500, 0o710, 0o750],
+            "{moment}"
+        );
+        assert_eq!(whole.strays(), "", "{moment}");
+        assert!(!lays.join("whole.camp.journal").exists());
+    }
+}
+
+#[test]
+fn a_host_named_in_a_stage_whose_store_is_removed_holds_it_no_longer() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 h2 / *");
+    for n in [1, 2] {
+        fleet.pass(n);
+    }
+    fleet.work(1, 5);
+    fleet.pass(1);
+    assert!(fleet.on(2, &["remove"]).status.success());
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+}
+
+#[test]
+fn a_stop_reaches_each_channel_that_answers() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    fs::create_dir(host.dir.join("other")).unwrap();
+    fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
+    change(&host.dir.join("other.json"), |channel| {
+        channel["source"] = host.path("other").into()
+    });
+    fleet.add(1, "channel.json");
+    fleet.add(2, "other.json");
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let key = host.path("key");
+    let call = |word: &str, more: &[&str]| {
+        let words = [&[word, &both, &key][..], more].concat();
+        host.command().args(words).output().unwrap()
+    };
+    let tree = |n: u32| {
+        let tree = host.dir.join(format!("both-{n}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n}"));
+        tree.to_str().unwrap().to_owned()
+    };
+    assert!(call("ship", &["tool", "v1", &tree(1), "says"])
+        .status
+        .success());
+    assert!(call("sign", &["tool"]).status.success());
+    let words = ["tool", "v1", &tree(2), "says", "--stages", "*"];
+    assert!(call("ship", &words).status.success());
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let out = call("stop", &["tool", "a doubt"]);
+    assert!(!out.status.success(), "{out:?}");
+    let staged = |at: &Path| body(&at.join("head.json"))["kits"]["tool"]["staged"].clone();
+    assert!(staged(&host.dir.join("other")).is_null(), "{out:?}");
+    fs::rename(&away, &here).unwrap();
+    assert!(call("stop", &["tool", "a doubt"]).status.success());
+    assert!(staged(&here).is_null());
+}

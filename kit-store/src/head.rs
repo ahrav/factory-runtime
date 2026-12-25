@@ -7,6 +7,7 @@ use crate::channel::{turn, Channel, Release, When};
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::trial::{Trial, Verdict};
+use factory_runtime::checkpoint::sha256;
 use factory_runtime::update::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -226,17 +227,27 @@ fn of(top: &Top, config: &Config) -> Res<Option<Head>> {
             head.serial, head.expires
         ));
     }
-    // The freeze goes ahead of the serial, so no kill between the two loses it.
-    if files::optional(&frozen_at(top)).as_ref() != Ok(&head.frozen) {
-        match &head.frozen {
-            Some(frozen) => files::save(&frozen_at(top), frozen)?,
-            None => files::remove(&frozen_at(top))?,
-        }
+    let held = head.frozen.clone().map(|frozen| Held {
+        serial: head.serial,
+        frozen,
+    });
+    if held.is_some() && files::optional(&frozen_at(top)).as_ref() != Ok(&held) {
+        files::save(&frozen_at(top), &held)?;
     }
-    if head.serial > least {
+    if files::optional(&seen_at(top)) != Ok(Some(head.serial)) {
         files::save(&seen_at(top), &head.serial)?;
     }
+    if held.is_none() {
+        files::remove(&frozen_at(top))?;
+    }
     Ok(Some(head))
+}
+
+/// `serial` sets a lower bound on the head's serial even if the process stops before saving `seen_at`.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+struct Held {
+    serial: u64,
+    frozen: Frozen,
 }
 
 fn frozen_at(top: &Top) -> PathBuf {
@@ -244,7 +255,9 @@ fn frozen_at(top: &Top) -> PathBuf {
 }
 
 pub fn frozen(top: &Top) -> Option<Frozen> {
-    files::optional(&frozen_at(top)).unwrap_or_else(|why| {
+    let held = files::optional::<Held>(&frozen_at(top));
+    let held = held.map(|held| held.map(|held| held.frozen));
+    held.unwrap_or_else(|why| {
         Some(Frozen {
             kits: BTreeSet::from([ALL.to_owned()]),
             at: "an unknown time".into(),
@@ -262,7 +275,9 @@ fn seen_at(top: &Top) -> PathBuf {
 /// The greatest serial that this host has seen, or the least one that its setup gave.
 pub fn seen(top: &Top, config: &Config) -> Res<u64> {
     let seen: Option<u64> = files::optional(&seen_at(top))?;
-    Ok(seen.unwrap_or(0).max(config.least))
+    let held = files::optional::<Held>(&frozen_at(top)).ok().flatten();
+    let held = held.map_or(0, |held| held.serial);
+    Ok(seen.unwrap_or(0).max(held).max(config.least))
 }
 
 pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
@@ -275,18 +290,40 @@ pub fn read(channel: &Channel, scratch: &Path) -> Res<Option<(Head, String)>> {
     }
 }
 
-// The publisher's own copy, beside its key. A writer of the channel can put an older head back, and the next
-// one is never signed on top of that.
-fn copy_at(channel: &Channel, key: &Path) -> PathBuf {
+// If a channel writer restores an older head, the publisher uses its saved head as the signing baseline.
+// Several channels can share the second name, so a head under it counts where its source is this channel.
+fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
     let name = key.file_name().unwrap_or_default().to_string_lossy();
-    let source: String = channel.source.chars().map(plain).collect();
-    key.with_file_name(format!("{name}.head{source}"))
+    let shared: String = channel.source.chars().map(plain).collect();
+    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
+    Ok(
+        [format!("{name}.head.{sum}"), format!("{name}.head{shared}")]
+            .map(|name| key.with_file_name(name)),
+    )
+}
+
+/// The last head that the publisher signed for CHANNEL.
+fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
+    let [own, shared] = copies_at(channel, key)?;
+    let head: Option<Head> = files::optional(&own)?;
+    if let Some(head) = head.as_ref().filter(|head| head.source != channel.source) {
+        return Err(format!("{}: it is of {}", own.display(), head.source));
+    }
+    let shared = match files::optional::<Head>(&shared) {
+        Err(why) if head.is_none() => return Err(why),
+        shared => shared.ok().flatten(),
+    };
+    let shared = shared.filter(|head| head.source == channel.source);
+    Ok(head
+        .into_iter()
+        .chain(shared)
+        .max_by_key(|head| head.serial))
 }
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
-    let own: Option<Head> = files::optional(&copy_at(channel, key))?;
+    let own = saved(channel, key)?;
     let shown = read(channel, scratch);
     let when = When::over(&shown);
     let shown = match shown {
@@ -307,7 +344,7 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     head.source.clone_from(&channel.source);
     let file = scratch.join("head.new");
     channel.seal(key, head, &file).at("head")?;
-    files::save(&copy_at(channel, key), head)?;
+    files::save(&copies_at(channel, key)?[0], head)?;
     if !channel.put(&file, HEAD, over)? {
         return Err("another call changed the channel's head meanwhile. Run this one again".into());
     }
@@ -359,18 +396,45 @@ pub struct Plan {
 struct Seen {
     head: Option<Head>,
     reports: Vec<Res<Value>>,
+    /// Multi-channel calls map each kit to its last stopped release's digest.
+    stopped: BTreeMap<String, String>,
+    removed: BTreeSet<String>,
 }
 
 fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     let mut reports = channel.reports(scratch)?;
     // A host whose store was removed takes nothing and holds no stage.
+    let mut removed = BTreeSet::new();
     reports.retain(|report| {
-        !report
-            .as_ref()
-            .is_ok_and(|report| report["removed"].is_string())
+        let gone = report.as_ref().ok();
+        let gone = gone.filter(|report| report["removed"].is_string());
+        removed.extend(gone.map(|report| host_of(report).to_owned()));
+        gone.is_none()
     });
     let head = read(channel, scratch)?.map(|(head, _)| head);
-    Ok(Seen { head, reports })
+    Ok(Seen {
+        head,
+        reports,
+        stopped: BTreeMap::new(),
+        removed,
+    })
+}
+
+fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
+    let one = |channel: &Channel| {
+        let mut seen = look(channel, scratch)?;
+        let kits = seen.head.iter().flat_map(|head| &head.kits);
+        for (kit, row) in kits.filter(|_| channels.len() > 1) {
+            if let Some(back) = &row.back {
+                let object = format!("releases/{}", back.of);
+                if let Ok(Some((parcel, _))) = channel.parcel(kit, &object, scratch) {
+                    seen.stopped.insert(kit.clone(), parcel.release.digest);
+                }
+            }
+        }
+        Ok(seen)
+    };
+    channels.iter().map(one).collect()
 }
 
 fn host_of(report: &Value) -> &str {
@@ -403,7 +467,12 @@ pub fn plan(
         }
         for report in seen.reports {
             match report {
-                Ok(report) => reports.push(report),
+                Ok(report) => {
+                    if report["faults"]["joins"].is_array() {
+                        unread = " and one where the record of a join does not read";
+                    }
+                    reports.push(report);
+                }
                 Err(_) => unread = " and one whose report does not read",
             }
         }
@@ -480,12 +549,27 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
         .collect();
     let mut found = false;
     for seen in all.iter().flatten() {
-        let row = seen
-            .head
-            .as_ref()
-            .and_then(|head| head.kits.get(kit)?.staged.as_ref());
+        absent.retain(|host| !seen.removed.contains(*host));
+        let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
         // Each channel counts its releases by itself, and the tree is the same.
-        let here = row.filter(|row| row.release.digest == staged.release.digest);
+        let digest = &staged.release.digest;
+        let here = row.and_then(|row| row.staged.as_ref());
+        let here = here.filter(|here| here.release.digest == *digest);
+        // A killed call can leave the trial ended in this channel and open in the others.
+        if let Some(row) = row.filter(|_| here.is_none()) {
+            let stopped = seen.stopped.get(kit) == Some(digest);
+            let back = row.back.as_ref().filter(|_| stopped);
+            if let Some(back) = back.filter(|back| back.at >= staged.since) {
+                return Stage::Failed(back.why.clone());
+            }
+            if row.stands.as_ref().is_some_and(|s| s.digest == *digest) {
+                found = true;
+                for report in seen.reports.iter().flatten() {
+                    absent.remove(host_of(report));
+                }
+                continue;
+            }
+        }
         for report in &seen.reports {
             let report = match report {
                 Ok(report) => report,
@@ -498,8 +582,12 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             };
             let (host, age) = (host_of(report), age(report));
             let reads = report.get("head").is_some();
-            let one_of_all =
-                everyone && reads && has_kit(report, kit) && age.is_some_and(|a| a < LASTS);
+            // An unreadable join record counts as a match for every kit because its kit is unknown.
+            let unread = report["faults"]["joins"][1].as_str();
+            let one_of_all = everyone
+                && reads
+                && (has_kit(report, kit) || unread.is_some())
+                && age.is_some_and(|a| a < LASTS);
             if !absent.remove(host) && !one_of_all {
                 continue;
             }
@@ -521,6 +609,8 @@ fn judge(all: &[Res<Seen>], kit: &str, staged: &Staged) -> Stage {
             } else if age.is_none_or(|age| age >= crate::pass::QUIET) {
                 let at = report["at"].as_str().unwrap_or_default();
                 waits.push(format!("{host}: no report since {at}"));
+            } else if let Some(why) = unread {
+                waits.push(format!("{host}: the record of a join does not read: {why}"));
             } else if trials.is_empty() {
                 waits.push(format!("{host}: no word on this release yet"));
             } else if let Some(trial) = open {
@@ -555,10 +645,7 @@ pub fn advance(
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let _turn = turn(key)?;
-    let all: Vec<_> = channels
-        .iter()
-        .map(|channel| look(channel, scratch))
-        .collect();
+    let all = look_at_all(channels, scratch);
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
         if let Err(why) = step(channel, key, &all, &mut said, &mut faults, scratch) {
@@ -638,12 +725,13 @@ fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<Str
         return Ok(word);
     }
     channel.numbered(kit, &staged.release, scratch)?;
-    let file = format!("{kit}.releases.{}.json", staged.release.generation);
-    channel.put(
-        &scratch.join(file),
-        &format!("{kit}/latest.json"),
-        When::Always,
-    )?;
+    let file = scratch.join(format!("{kit}.releases.{}.json", staged.release.generation));
+    let latest = format!("{kit}/latest.json");
+    // `channel.put` updates `latest` only if its version still matches `over`.
+    let over = channel.version(&latest, scratch)?;
+    if !channel.put(&file, &latest, over)? {
+        return Err("another call changed the newest release meanwhile. Run this one again".into());
+    }
     *row = Row {
         stands: Some(staged.release),
         ..Row::default()
@@ -720,23 +808,31 @@ pub fn stop(
     kit: &str,
     why: &str,
     scratch: &Path,
-) -> Res<Vec<String>> {
+) -> Res<(Vec<String>, Vec<String>)> {
     let _turn = turn(key)?;
-    let mut said = Vec::new();
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        let (head, over) = current(channel, key, scratch)?;
-        let mut head = head.unwrap_or_default();
-        let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
-            continue;
-        };
-        stop_row(channel, key, kit, row, why, scratch)?;
-        sign(channel, key, &mut head, over, scratch)?;
-        said.push(format!("{}: {kit} is stopped", channel.source));
+        match stop_one(channel, key, kit, why, scratch) {
+            Ok(true) => said.push(format!("{}: {kit} is stopped", channel.source)),
+            Ok(false) => {}
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
     }
-    if said.is_empty() {
+    if said.is_empty() && faults.is_empty() {
         return Err(format!("no release of {kit} is on trial"));
     }
-    Ok(said)
+    Ok((said, faults))
+}
+
+fn stop_one(channel: &Channel, key: &Path, kit: &str, why: &str, scratch: &Path) -> Res<bool> {
+    let (head, over) = current(channel, key, scratch)?;
+    let mut head = head.unwrap_or_default();
+    let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
+        return Ok(false);
+    };
+    stop_row(channel, key, kit, row, why, scratch)?;
+    sign(channel, key, &mut head, over, scratch)?;
+    Ok(true)
 }
 
 // A host counts upward alone, so what stood gets a number above the stopped release. The hosts that took none of
@@ -774,10 +870,7 @@ fn stop_row(
 
 /// What is in force in each channel and what each release on trial waits for, in sentences.
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
-    let all: Vec<_> = channels
-        .iter()
-        .map(|channel| look(channel, scratch))
-        .collect();
+    let all = look_at_all(channels, scratch);
     let mut said = Vec::new();
     for (channel, seen) in channels.iter().zip(&all) {
         let source = &channel.source;

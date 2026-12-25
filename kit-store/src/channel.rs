@@ -268,6 +268,11 @@ impl Channel {
         }
     }
 
+    pub fn version(&self, name: &str, scratch: &Path) -> Res<When> {
+        let seen = self.get(name, &scratch.join("seen"), 0)?;
+        Ok(seen.map_or(When::Absent, When::Still))
+    }
+
     fn pair(&self, key: &Path) -> Res<Ed25519KeyPair> {
         let pair =
             Ed25519KeyPair::from_pkcs8(&fs::read(key).at(key.display())?).at(key.display())?;
@@ -346,6 +351,15 @@ impl Channel {
             }
             if parcel.source != self.source {
                 return Err(format!("{what} was signed for {}", parcel.source));
+            }
+            // A writer of the channel can lay another signed release under this number.
+            let holds = parcel.release.generation.to_string();
+            let named = object.strip_prefix("releases/");
+            if let Some(named) = named.filter(|named| *named != holds) {
+                return Err(format!(
+                    "{kit}: the channel lacks release {named} as its head names it: \
+                     releases/{named} holds release {holds}"
+                ));
             }
         }
         Ok(seen)
@@ -443,6 +457,7 @@ impl Channel {
         let when = When::over(&latest);
         let latest = latest?.map(|(parcel, _)| parcel);
         let frozen = head.as_ref().and_then(|head| head.frozen.clone());
+        let named = head.as_ref().is_none_or(|h| h.kits.contains_key(kit));
         let row = head.as_mut().map(|head| {
             // A kit that the head does not name yet stands at its newest release.
             let stands = latest.as_ref().map(|p| Named::of(&p.release));
@@ -474,6 +489,10 @@ impl Channel {
                     Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
                     None => "already the newest".into(),
                 };
+                // A host takes a kit only where the signed head names it.
+                if let Some(head) = head.as_mut().filter(|_| !named) {
+                    head::sign(self, key, head, over, scratch)?;
+                }
                 return Ok((last.clone(), word));
             }
             if let Some(lost) = last.checks.difference(&checks).next() {

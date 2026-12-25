@@ -345,9 +345,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["stop", files, key, kit, why] => {
             let channels = channels(files)?;
-            tell(&within(|scratch| {
+            each(within(|scratch| {
                 head::stop(&channels, Path::new(key), kit, why, scratch)
-            })?);
+            })?)?;
         }
         ["serial", file] => {
             let channel: Channel = files::read(Path::new(file))?;
