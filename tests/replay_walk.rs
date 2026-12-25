@@ -1537,9 +1537,12 @@ fn a_commit_that_the_script_cannot_lay_as_it_stands_is_refused_ahead_of_its_buil
 /// trace, and its replay finds the kind `command` where a trace holds another. The later commit
 /// changes the step and brings the model along, and the package's own code is one in both. Found
 /// both ways; equal where the caller's one walk plays both, or where the earlier commit holds no
-/// walk and the later one's plays it, which a line says. Rejects a script that builds both trees
-/// from one file of the walk, which finds no kind for such a change, and one that takes the walk
-/// of the work tree, which holds a third model.
+/// walk and the later one's plays it, which a line says. Every commit of the case tracks a file
+/// whose name begins with a double quote, which the lay holds to its commit as any other.
+/// Rejects a script that builds both trees
+/// from one file of the walk, which finds no kind for such a change, one that takes the walk
+/// of the work tree, which holds a third model, and one that hands the commit's names to git as
+/// raw lines, which git reads as a quoted name and refuses.
 #[test]
 fn each_commit_is_played_by_its_own_walk() {
     let made = Repository::new();
@@ -1563,6 +1566,7 @@ fn main() {
             &stand_in.replace("<step>", step),
         )
     };
+    made.0.write("repository/\"quoted", "kept\n");
     let bare = made.package();
     walk("first");
     let earlier = made.commit();
