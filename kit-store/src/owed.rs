@@ -5,6 +5,7 @@ use crate::channel::{Channel, Parcel};
 use crate::deployment::bundle;
 use crate::files::{At, Res};
 use crate::head::{self, Frozen, Head, Named, Row, Seen};
+use crate::host::SELF;
 use crate::late;
 use crate::pass::{moment, QUIET};
 use crate::text::rfc3339;
@@ -289,24 +290,20 @@ struct Look<'a> {
     /// Why the head of a channel is not the last word there.
     behind: Vec<Option<String>>,
     approvals: Vec<Expected>,
+    unread: &'a [String],
     scratch: &'a Path,
-    parcels: BTreeMap<(usize, String, u64), Option<Parcel>>,
+    parcels: BTreeMap<(usize, String, u64), Res<Option<Parcel>>>,
     faults: BTreeSet<String>,
 }
 
 impl Look<'_> {
-    fn parcel(&mut self, at: usize, kit: &str, release: u64) -> Option<Parcel> {
+    fn parcel(&mut self, at: usize, kit: &str, release: u64) -> Res<Option<Parcel>> {
         let key = (at, kit.to_owned(), release);
         if !self.parcels.contains_key(&key) {
             let object = format!("releases/{release}");
             let read = self.channels[at].parcel(kit, &object, self.scratch);
-            let parcel = match read {
-                Ok(seen) => seen.map(|(parcel, _)| parcel),
-                Err(why) => {
-                    self.faults.insert(why);
-                    None
-                }
-            };
+            let parcel = read.map(|seen| seen.map(|(parcel, _)| parcel));
+            self.faults.extend(parcel.clone().err());
             self.parcels.insert(key.clone(), parcel);
         }
         self.parcels[&key].clone()
@@ -347,13 +344,16 @@ impl Look<'_> {
             return alone(word(State::Unknown, begun, why));
         }
         let Some(&(at, _)) = places.first() else {
-            let mut unread = self.seen.iter().filter_map(|seen| match seen {
-                Err(why) => Some(why.clone()),
-                Ok(seen) => seen
-                    .reports
-                    .iter()
-                    .find_map(|report| report.as_ref().err().cloned()),
-            });
+            let files = self.unread.iter().cloned();
+            let mut unread = files.chain(self.seen.iter().filter_map(|seen| {
+                match seen {
+                    Err(why) => Some(why.clone()),
+                    Ok(seen) => seen
+                        .reports
+                        .iter()
+                        .find_map(|report| report.as_ref().err().cloned()),
+                }
+            }));
             let why = unread.next().map_or_else(
                 || "no report of this host stands in the channel".into(),
                 |why| format!("no report of this host was read, and one does not read: {why}"),
@@ -434,7 +434,18 @@ impl Look<'_> {
                 "the head does not name this kit, and release {} of it lies in the channel. `sign` names it",
                 parcel.release.generation
             )),
-            Ok(None) => self.rival(row, kit),
+            Ok(None) => self.hidden(at, kit, 1).or_else(|| self.rival(row, kit)),
+        }
+    }
+
+    /// Release N, which the head does not name. A call that was cut off between the release and the head leaves one.
+    fn hidden(&mut self, at: usize, kit: &str, n: u64) -> Option<String> {
+        match self.parcel(at, kit, n) {
+            Ok(None) => None,
+            Ok(Some(_)) => Some(format!(
+                "release {n} lies in the channel, and the head does not name it"
+            )),
+            Err(why) => Some(why),
         }
     }
 
@@ -470,7 +481,7 @@ impl Look<'_> {
             return Ok(named.clone());
         }
         for release in (1..=last).rev() {
-            let parcel = self.parcel(at, kit, release);
+            let parcel = self.parcel(at, kit, release).ok().flatten();
             let Some(parcel) = parcel else {
                 let why = format!(
                     "the channel does not show release {release}, which can have the approved tree"
@@ -491,9 +502,7 @@ impl Look<'_> {
         }
         let signed = named.back.as_ref().map_or(0, |back| back.generation);
         let next = last.max(signed) + 1;
-        let hidden = self
-            .parcel(at, kit, next)
-            .map(|_| format!("release {next} lies in the channel, and the head does not name it"));
+        let hidden = self.hidden(at, kit, next);
         let head = self.seen[at]
             .as_ref()
             .ok()
@@ -501,7 +510,9 @@ impl Look<'_> {
         let doubt = hidden
             .or_else(|| head.and_then(Head::unread))
             .or_else(|| self.rival(row, kit));
-        let newest = self.parcel(at, kit, last);
+        // The way back is signed as a release of its own, later than the stopped one.
+        let newest = self.parcel(at, kit, last.max(signed)).ok().flatten();
+        let last = last.max(signed);
         let shipped = newest.map(|parcel| parcel.release.ready_at);
         let approved = row.approved_at.map(rfc3339);
         let (state, since, why) = match (&approved, &shipped) {
@@ -585,6 +596,9 @@ impl Look<'_> {
                 );
                 return word(State::Failed, row["failure"]["since"].as_str(), why);
             }
+            if kit == SELF && join.says("runs the program that setup laid") {
+                return word(State::Unknown, since, join.line.unwrap_or_default());
+            }
             let paused = join.campaign.is_some_and(|row| row["paused"] == true);
             let own = paused || join.says("the last start took the campaign's own program");
             if join.directory.is_none() && own {
@@ -604,6 +618,8 @@ impl Look<'_> {
         }
         let shipped = self
             .parcel(at, kit, n)
+            .ok()
+            .flatten()
             .map(|parcel| parcel.release.ready_at);
         let shipped = shipped.as_deref();
         if let Some((later, _)) = holds.filter(|(release, _)| *release > n) {
@@ -687,8 +703,16 @@ fn late(seen: &Seen) -> Option<String> {
     ))
 }
 
-pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &Path) -> Owed {
+/// UNREAD names each channel whose own file does not read. A host that only such a channel has is then unknown.
+pub fn owed(
+    channels: &[Channel],
+    unread: &[String],
+    file: &Path,
+    before: Option<&Path>,
+    scratch: &Path,
+) -> Owed {
     let (mut all, mut faults) = expected(file);
+    faults.extend_from_slice(unread);
     let mut lost = Vec::new();
     if let Some(before) = before {
         let (earlier, unread) = expected(before);
@@ -745,6 +769,7 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
         seen,
         behind,
         approvals: all.clone(),
+        unread,
         scratch,
         parcels: BTreeMap::new(),
         faults: BTreeSet::new(),
