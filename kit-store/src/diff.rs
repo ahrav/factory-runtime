@@ -2,7 +2,7 @@
 
 use crate::files::{At, Res};
 use crate::host::{Join, Top};
-use crate::lay::{self, Entry, Shown, META};
+use crate::lay::{self, Entry, Open, Shown, META};
 use crate::pass::{named, STEP};
 use crate::text::rfc3339;
 use std::collections::BTreeSet;
@@ -58,6 +58,8 @@ pub fn write(top: &Top, join: &Join, from: &Side, to: &Side) -> Res<String> {
     };
     let was = lay::whole(from.tree)?;
     let now = lay::whole(to.tree)?;
+    let held = lay::record(top, join)?.unwrap_or_default();
+    let open = Open::of(join, &held);
     let (mut head, mut unlaid, mut body) = (Vec::new(), Vec::new(), Vec::new());
     let mut count = 0;
     let paths: BTreeSet<_> = was.keys().chain(now.keys()).collect();
@@ -67,7 +69,7 @@ pub fn write(top: &Top, join: &Join, from: &Side, to: &Side) -> Res<String> {
             continue;
         }
         let laid = !path.starts_with(META);
-        match lay::shown(dir, path, old.is_some()) {
+        match lay::shown(&open, dir, path, old.is_some()) {
             Shown::Name if laid => {
                 head.push(format!("{path}: closed by the campaign, so no text of it"));
                 continue;
@@ -111,7 +113,7 @@ pub fn write(top: &Top, join: &Join, from: &Side, to: &Side) -> Res<String> {
     }
     if count > 0 {
         head.push(format!(
-            "{count} more: the campaign has an entry of that name, and its release leaves it out"
+            "{count} more stand in the campaign, off its release or off its list of open files"
         ));
     }
     let mut text = format!(

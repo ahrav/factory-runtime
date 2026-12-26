@@ -6807,7 +6807,7 @@ fn a_patch_holds_no_text_that_the_campaign_closed_and_no_name_that_its_release_l
         let line = format!("# {name}: closed by the campaign, so no text of it\n");
         assert!(patch.contains(&line), "{patch}");
     }
-    assert!(patch.contains("# 1 more: "), "{patch}");
+    assert!(patch.contains("# 1 more stand in the campaign"), "{patch}");
 }
 
 #[test]
@@ -6979,6 +6979,313 @@ fn scanned() -> bool {
         opened
     });
     *SCANNED
+}
+
+/// Tells whether one of these files was opened since the call.
+fn watched(paths: &[PathBuf]) -> impl Fn() -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    for path in paths {
+        inotify::add_watch(&watch, path, inotify::WatchFlags::OPEN).unwrap();
+    }
+    move || rustix::io::read(&watch, &mut [0; 1024][..]).is_ok()
+}
+
+impl Whole {
+    /// Gives the join these paths as its list of open files.
+    fn list(&self, open: &str) {
+        fs::write(self.host.dir.join("open"), open).unwrap();
+        self.renew(&[("open", "open".into())]);
+    }
+
+    /// The host's report in the channel, brought up to date.
+    fn reported(&self) -> String {
+        let state = self.host.dir.join("store/state.json");
+        change(&state, |state| state["reported"][0] = ago(11).into());
+        self.host.pass();
+        fs::read_to_string(self.host.dir.join("channel/hosts/made-host.json")).unwrap()
+    }
+}
+
+#[test]
+fn a_release_with_a_file_off_the_campaigns_list_is_refused_with_no_name_and_nothing_opened() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    fs::write(whole.at("a-private-name"), "a secret").unwrap();
+    fs::write(whole.at("another-name"), "a secret").unwrap();
+    let opened = watched(&["a-private-name", "another-name"].map(|path| whole.at(path)));
+    whole.publish(&["sign"]);
+    whole.list("LEAD.md\nops/tick\n\na\n");
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
+    // The campaign has no file `new`, so it comes in although the list lacks it.
+    whole.ship(&[lead, tick, ("a", "1"), ("new", "1")]);
+    let said = whole.host.pass();
+    let holds = "camp holds release 1, under a list of 3 open files\n";
+    assert!(said.contains(holds), "{said}");
+    assert_eq!([whole.read("a"), whole.read("new")], ["1", "1"]);
+    whole.ship(&[
+        ("LEAD.md", "read two\n"),
+        tick,
+        ("a", "2"),
+        ("new", "2"),
+        ("a-private-name", "theirs"),
+        ("another-name/page", "theirs"),
+    ]);
+    let said = whole.host.pass();
+    let why = "2 of its files stand in the campaign and off its list of open files. The store opened none of them";
+    assert!(said.contains(why), "{said}");
+    let names = |said: &str| said.contains("a-private-name") || said.contains("another-name");
+    let report = whole.reported();
+    assert!(report.contains(why) && !names(&report), "{report}");
+    let patch = whole.patch("release-2");
+    assert!(
+        patch.contains("# 2 more stand in the campaign") && !names(&patch),
+        "{patch}"
+    );
+    assert!(!names(&said), "{said}");
+    assert_eq!([whole.read("a"), whole.read("new")], ["1", "1"]);
+    let said = whole.publish(&["advance"]);
+    assert!(
+        said.contains("release 2 is stopped: made-host: ") && said.contains(why) && !names(&said),
+        "{said}"
+    );
+    assert!(scanned() || !opened());
+    // A file that a lay brought is the release's own, and the list stays as it is.
+    whole.ship(&[lead, tick, ("a", "3"), ("new", "3")]);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("new")], ["3", "3"], "{said}");
+    fs::write(whole.at("new"), "mine").unwrap();
+    let given = whole.made(&[lead, tick, ("a-private-name", "mine")]);
+    let words = ["revise", "whole", "camp", given.to_str().unwrap()];
+    let said = whole.host.top(&words, 1);
+    assert!(
+        said.contains("1 of its files stand") && !names(&said),
+        "{said}"
+    );
+    // The tree can be the campaign's own directory, lie in it or hold it.
+    let part = whole.at("part");
+    fs::create_dir(&part).unwrap();
+    fs::rename(whole.at("another-name"), part.join("another-name-in-part")).unwrap();
+    for tree in [whole.at(""), part, whole.host.path("").into()] {
+        let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+        let said = whole.host.top(&words, 1);
+        let why = "of its files stand in the campaign and off its list";
+        assert!(said.contains(why) && !names(&said), "{said}");
+    }
+    assert!(scanned() || !opened());
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("changed by the campaign: new") || said.contains("own revision 1"),
+        "{said}"
+    );
+    assert!(scanned() || !opened());
+}
+
+/// The first release held a file that the campaign closes later by its list. The next one is built without that file.
+#[test]
+fn a_file_that_leaves_the_list_stays_as_it_is_through_a_revision_the_next_release_and_a_stop() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[
+        lead,
+        tick,
+        ("a", "1"),
+        ("b", "1"),
+        ("a-private-name", "old"),
+    ]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    fs::write(whole.at("a-private-name"), "a draft").unwrap();
+    whole.revise();
+    fs::write(whole.at("a-private-name"), "a secret").unwrap();
+    let look = || {
+        let state = whole.host.dir.join("store/state.json");
+        change(&state, |state| state["read_at"] = ago(20).into());
+        whole.host.pass()
+    };
+    assert!(look().contains("changed by the campaign: a-private-name"));
+    let opened = watched(&[whole.at("a-private-name")]);
+    whole.list("LEAD.md\nops/tick\na\nb\n");
+    let quiet = |said: &str| {
+        assert!(!said.contains("a-private-name"), "{said}");
+        assert_eq!(whole.read("a-private-name"), "a secret", "{said}");
+        // The read of this line opens the file itself.
+        opened();
+    };
+    let status = whole.host.ok(&["status", &whole.host.path("store")]);
+    assert!(!status.contains("a-private-name"), "{status}");
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    let said = whole.reported();
+    assert!(scanned() || !opened());
+    quiet(&said);
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "2")]);
+    let said = whole.host.pass();
+    assert!(scanned() || !opened());
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"], "{said}");
+    quiet(&said);
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert!(scanned() || !opened());
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "1"], "{said}");
+    let line = "1 of the release's files stand off the list and stay unopened";
+    assert!(said.contains(line), "{said}");
+    quiet(&said);
+    let said = look();
+    assert!(scanned() || !opened());
+    quiet(&said);
+}
+
+/// The file comes behind the lay's first look, by way of `ready`. In the second case the lay ends while it still makes its
+/// copies. Rejects a way back that opens the file to see whose it is, and a word that names it.
+#[test]
+fn a_file_off_the_list_that_arrives_during_a_lay_is_neither_opened_nor_named() {
+    for more in ["", "; touch B"] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.list("LEAD.md\nops/tick\n");
+        whole.ship(&[lead, tick]);
+        whole.host.pass();
+        let secret = whole.host.dir.join("secret");
+        fs::write(&secret, "theirs").unwrap();
+        let opened = watched(&[secret]);
+        whole.test("ready", &format!("mv ../secret a-private-name{more}"));
+        whole.ship(&[
+            ("LEAD.md", "read two\n"),
+            tick,
+            ("a-private-name", "theirs"),
+            ("B/x", "2"),
+        ]);
+        let said = whole.host.pass();
+        let named = said.contains("a-private-name") || said.contains("B/x");
+        assert!(
+            !named && said.contains("1 of its files stand"),
+            "{more}: {said}"
+        );
+        assert!(whole.at("a-private-name").exists(), "{more}: {said}");
+        assert_eq!(whole.read("LEAD.md"), "read this\n", "{more}: {said}");
+        assert_eq!(whole.strays(), "", "{more}: {said}");
+        let said = whole.host.pass();
+        assert!(!said.contains("a-private-name"), "{more}: {said}");
+        assert!(scanned() || !opened(), "{more}: {said}");
+    }
+}
+
+/// The release has a file below that name. Rejects a refusal that names the link.
+#[test]
+fn a_link_off_the_list_in_the_place_of_a_directory_is_counted_and_not_named() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\n");
+    std::os::unix::fs::symlink("ops", whole.at("a-private-name")).unwrap();
+    whole.ship(&[lead, tick, ("a-private-name/x", "1")]);
+    let said = whole.host.pass();
+    let counted = said.contains("1 of its files stand in the campaign and off its list");
+    assert!(counted && !said.contains("a-private-name"), "{said}");
+}
+
+/// The given revision meets a change of the campaign, so its lay changes the record alone. Rejects a record that counts a
+/// file of that revision as brought: the campaign makes one of that name later, and it is private.
+#[test]
+fn a_file_of_a_revision_that_was_never_laid_stays_off_the_list() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\na\n");
+    whole.renew(&[("revise_after_minutes", 30.into())]);
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    let given = whole.made(&[lead, tick, ("a", "given"), ("a-private-name", "given")]);
+    let words = ["revise", "whole", "camp", given.to_str().unwrap()];
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.host.top(&words, 0);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("own revision 1") && !whole.at("a-private-name").exists(),
+        "{said}"
+    );
+    fs::write(whole.at("a-private-name"), "a secret").unwrap();
+    let opened = watched(&[whole.at("a-private-name")]);
+    for aged in [false, true, false] {
+        let said = whole.look(aged);
+        assert!(!said.contains("a-private-name"), "{said}");
+    }
+    assert!(scanned() || !opened());
+}
+
+/// The first way back lacks what it needs for another file. Rejects one that takes the copy away ahead of its end, so
+/// that the second opens the campaign's file to see whose it is.
+#[test]
+fn a_second_way_back_still_knows_a_file_that_the_lay_never_brought() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\n");
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let lays = whole.host.dir.join("store/lays");
+    fs::write(whole.at("LEAD.md"), "read two\n").unwrap();
+    fs::write(whole.at("a-private-name"), "theirs").unwrap();
+    fs::write(whole.at(".a-private-name.kit-store-cut"), "theirs").unwrap();
+    let opened = watched(&[whole.at("a-private-name")]);
+    let journal = json!({"digest": "cut", "steps": [
+        {"path": "LEAD.md", "from": [sum_of("read this\n"), false], "to": [sum_of("read two\n"), false], "mode": 0o644},
+        {"path": "a-private-name", "from": null, "to": [sum_of("theirs"), false]},
+    ]});
+    fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for LEAD.md"), "{said}");
+    fs::create_dir_all(lays.join("whole.camp.back")).unwrap();
+    fs::write(lays.join("whole.camp.back/LEAD.md"), "read this\n").unwrap();
+    change(&lays.join("whole.camp.json"), |held| {
+        held["refusal"]["at"] = ago(120).into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read three\n", "{said}");
+    assert!(whole.at("a-private-name").exists(), "{said}");
+    assert_eq!(whole.strays(), "", "{said}");
+    assert!(scanned() || !opened(), "{said}");
+}
+
+/// The release has no more file `a`, and the campaign's own revision changed it. Rejects a store that goes on with its
+/// refusal of before the new list.
+#[test]
+fn a_new_list_lets_a_refused_release_in_where_it_closes_the_file_of_the_conflict() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("b", "2")]);
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(said.contains("both changed a"), "{said}");
+    }
+    whole.list("LEAD.md\nops/tick\nb\n");
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"], "{said}");
+}
+
+#[test]
+fn a_list_of_open_files_with_a_line_that_names_no_file_of_a_release_is_refused() {
+    let whole = Whole::new();
+    let join = |text: &str| {
+        fs::write(whole.host.dir.join("open"), text).unwrap();
+        change(&whole.host.dir.join("whole.json"), |join| {
+            join["open"] = "open".into()
+        });
+        whole.host.top(&["join", &whole.host.path("whole.json")], 1)
+    };
+    for line in ["../a", "/a", "./a", "a//b", "a/", "a/../b"] {
+        let said = join(&format!("LEAD.md\n{line}\n"));
+        assert!(said.contains("expected a path inside `tree`"), "{said}");
+    }
+    change(&whole.host.dir.join("whole.json"), |join| {
+        join.as_object_mut().unwrap().remove("tree");
+        join.as_object_mut().unwrap().remove("after");
+    });
+    assert!(join("LEAD.md\n").contains("need a `tree`"));
 }
 
 #[test]
@@ -11056,11 +11363,15 @@ fn a_change_that_the_campaign_takes_back_behind_the_copy_stays_back() {
 }
 
 /// The copy lacks a file that the campaign had removed, and the campaign brings the file back ahead of the lay. In the
-/// second case a release arrives ahead of the next revision. Rejects a record that forgets such a file at its next look.
+/// second case a release arrives ahead of the next revision, and in the last two the campaign has a list that lacks the
+/// file. Rejects a record that forgets such a file at its next look.
 #[test]
 fn a_file_that_the_campaign_brings_back_behind_the_copy_goes_into_the_next_revision() {
-    for release in [false, true] {
+    for (release, listed) in [(false, false), (true, false), (false, true), (true, true)] {
         let whole = Whole::new();
+        if listed {
+            whole.list("LEAD.md\nops/tick\na\n");
+        }
         whole.renew(&[("revise_after_minutes", 30.into())]);
         let tick = ("ops/tick", TICK);
         let ship = |lead: &str| whole.ship(&[("LEAD.md", lead), tick, ("a", "1"), ("b", "1")]);
@@ -11079,7 +11390,7 @@ fn a_file_that_the_campaign_brings_back_behind_the_copy_goes_into_the_next_revis
         }
         let said = whole.look(false);
         let changed = said.contains("with 1 changed by the campaign: b");
-        assert!(changed, "{release}: {said}");
+        assert!(changed, "{release} {listed}: {said}");
         whole.look(true);
         let said = whole.host.pass();
         assert!(!said.contains("changed by"), "{release}: {said}");

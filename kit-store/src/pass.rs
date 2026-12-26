@@ -284,7 +284,7 @@ fn furnish(
     deployment::repair(&store, &key).at("the release in use")?;
     let own = own(top, join, held.generation, generation);
     let shown = match own {
-        Own::No => show(top, join, &held, (generation, digest), tree),
+        Own::No | Own::Back => show(top, join, &held, (generation, digest), tree),
         _ => Ok(None),
     };
     // The patch is for readers, so a fault of it holds up no lay.
@@ -312,9 +312,11 @@ fn furnish(
 fn own(top: &Top, join: &Join, laid: u64, generation: u64) -> Own {
     let same = bases(top, &key_of(join))
         .is_ok_and(|bases| base_in(&bases, laid) == base_in(&bases, generation));
+    let back = files::optional(&back_file(top, &key_of(join)));
     match revisions(top, join).get(&generation).filter(|_| same) {
         Some(true) => Own::Copied,
         Some(false) if join.revise_after_minutes.is_some() => Own::Made,
+        _ if back == Ok(Some(generation)) => Own::Back,
         _ => Own::No,
     }
 }
@@ -554,8 +556,8 @@ fn take(
         if generation % STEP != 0 && !held {
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
-            let by = (&parcel.archive, &digest, &parcel.holds, &join.renewed, laid);
-            let look = serde_json::to_string(&(by, &join.diff)).at("the last judgement")?;
+            let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
+            let look = serde_json::to_string(&by).at("the last judgement")?;
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
@@ -803,7 +805,11 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let made = top.scratch().join("revision");
     files::remove(&made)?;
     let tree = match tree {
-        Some(tree) => tree,
+        Some(tree) => {
+            // A revision goes to the channel, and this tree can hold what the campaign closed.
+            lay::open_alone(join, &held, tree)?;
+            tree
+        }
         None => {
             copy(&base.tree, &made)?;
             let changed = lay::changed(top, join, &made)?;
