@@ -14793,6 +14793,15 @@ fn a_kit_whose_directory_gets_another_name_is_taken_in_there_as_it_stands() {
         said.contains("release 2 is on trial here: 4 of its files are left out"),
         "{said}"
     );
+    // One that the campaign withholds is named no more.
+    let list = whole.host.dir.join("list");
+    fs::write(&list, "c\n").unwrap();
+    let words = ["forget-paths", "whole", "camp", list.to_str().unwrap()];
+    let forgets = whole.host.dir.join("store/lays/whole.camp.json");
+    let before = fs::read(&forgets).unwrap();
+    whole.host.top(&words, 0);
+    assert_eq!(json_at(&forgets)["left_out"].get("c"), None);
+    fs::write(&forgets, before).unwrap();
     // The next release lays what the new directory has in an earlier form or lacks. It leaves the campaign's change and its
     // closed file where it changes neither.
     whole.test("ready", "exit 0");
@@ -14832,6 +14841,12 @@ fn nothing_is_laid_while_the_program_names_no_directory() {
         &whole.host.pass(),
         "the campaign has gone on to another directory",
     );
+    // A join that names its directory by itself again has no move open.
+    let first = whole.at("kit.1").to_str().unwrap().to_owned();
+    whole.renew(&[("tree", first.clone().into()), ("tree_from", Value::Null)]);
+    trial(&whole.host.pass(), "its files stand since ");
+    whole.points(&first);
+    whole.renew(&[("tree", Value::Null), ("tree_from", "live".into())]);
     whole.points("");
     trial(&whole.host.pass(), "a fault since ");
     whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);

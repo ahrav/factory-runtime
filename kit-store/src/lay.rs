@@ -1931,6 +1931,7 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
     let named = |path: &&String| {
         held.files.contains_key(*path)
             || held.beyond.contains(*path)
+            || held.left_out.contains_key(*path)
             || held.forgotten.contains(*path)
     };
     let unknown = paths.iter().filter(|path| !named(path)).count();
@@ -1940,6 +1941,7 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
         ));
     }
     held.changed.retain(|path, _| !paths.contains(path));
+    held.left_out.retain(|path, _| !paths.contains(path));
     held.forgotten.extend(paths);
     files::save(&places.record, &held)?;
     Ok(held.forgotten.len())

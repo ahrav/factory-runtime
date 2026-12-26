@@ -1555,17 +1555,20 @@ pub fn pass(top: &Top) -> Res<()> {
 /// Asks the program of a join whose directory changes its name. True: the files of the join lie where it says. A new
 /// directory counts once two passes in a row were given it, since the campaign can be at work on its own pointer.
 fn follow(top: &Top, laid: &mut Laid, state: &mut State) -> Res<bool> {
-    let Some(join) = laid.join.as_mut().filter(|join| join.tree_from.is_some()) else {
+    let Some(join) = &mut laid.join else {
         return Ok(true);
     };
     let part = part_of(join);
+    let last = state.moves.remove(&part);
+    if join.tree_from.is_none() {
+        return Ok(true);
+    }
     // A kill between the two writes of a move leaves the join at the former directory, whose files are let go already.
     if let Some(at) = lay::stands_at(top, join)?.filter(|at| join.tree.as_ref() != Some(at)) {
         join.tree = Some(at);
         files::save(&top.laid(&join.campaign, &join.kit), laid)?;
         return follow(top, laid, state);
     }
-    let last = state.moves.remove(&part);
     let to = lay::live(
         &top.checks(&join.campaign, &join.kit).join("live"),
         &top.scratch(),
