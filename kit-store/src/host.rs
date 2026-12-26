@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.7";
+pub const VERSION: &str = "0.3.8";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -660,6 +660,8 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     });
     let mut said = attach::give_back(top, &config, &laid, kept.as_deref())?;
     if let Some(join) = &laid.join {
+        said.extend(crate::lay::stays(top, join));
+        said.extend(crate::go::stays(join));
         let left = crate::lay::forget(top, join)?;
         said.extend(
             left.iter()
@@ -905,8 +907,9 @@ fn part(top: &Top, config: &Config) -> Res<()> {
 }
 
 /// Removes the store. Every campaign starts its own programs again ahead of the first deletion.
-/// A release that a job still runs from keeps the directory, and the same call later ends it.
-pub fn remove(top: &Top) -> Res<Vec<String>> {
+/// A release that a job still runs from keeps the directory, and the same call later ends it. The answer is what the call
+/// did and left, and what holds it up.
+pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     let config = top.config()?;
     if config.units {
         let name = top.unit();
@@ -920,6 +923,13 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     }
     let _turn = top.turn()?;
     let mut said = Vec::new();
+    // The trees of the store's own releases go ahead of its directory, so a later call starts from this copy.
+    let first = top.at("bin").join("kit-store-first");
+    if !fs::read_link(top.program()).is_ok_and(|to| to == first) {
+        let me = fs::read("/proc/self/exe").at("the running program")?;
+        files::write(&first, &me, 0o700)?;
+        files::link(&first, &top.program())?;
+    }
     // One campaign that cannot leave holds back no other.
     let (joins, mut faults) = top.joins()?;
     for join in joins.iter().flat_map(|laid| &laid.join) {
@@ -929,10 +939,9 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
         }
     }
     if !faults.is_empty() {
-        return Err(format!(
-            "the store stays, since a campaign could not leave: {}",
-            faults.join("; ")
-        ));
+        let faults = faults.join("; ");
+        let why = format!("the store stays, since a campaign could not leave: {faults}");
+        return Ok((said, Some(why)));
     }
     if config.units {
         let dir = unit_directory()?;
@@ -950,11 +959,12 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
-        return Err(format!(
+        let why = format!(
             "every campaign starts its own programs again, and the directory stays for now: {}. \
              Run remove again when those jobs have ended",
             kept.join("; ")
-        ));
+        );
+        return Ok((said, Some(why)));
     }
     for name in OWN {
         files::remove(&top.at(name))?;
@@ -963,7 +973,7 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     let place = top.path().display();
     let Err(why) = fs::remove_dir(top.path()) else {
         said.push(format!("{place} is removed"));
-        return Ok(said);
+        return Ok((said, None));
     };
     let left = fs::read_dir(top.path()).into_iter().flatten().flatten();
     let left = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
@@ -976,5 +986,5 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
             lay::list(&left)
         ),
     });
-    Ok(said)
+    Ok((said, None))
 }

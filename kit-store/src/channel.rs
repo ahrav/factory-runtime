@@ -579,27 +579,43 @@ impl Channel {
         }
         // The last one that any host was given, a stopped one among them.
         let (given, stopped) = row.as_ref().map_or((None, false), |row| row.last());
+        let read = |n: u64| -> Res<Option<Parcel>> {
+            let seen = self.parcel(kit, &format!("releases/{n}"), scratch)?;
+            Ok(seen.map(|(parcel, _)| parcel))
+        };
         let newest = match given {
-            Some(n) => self
-                .parcel(kit, &format!("releases/{n}"), scratch)?
-                .map(|(p, _)| p),
+            Some(n) => read(n)?,
             None => latest,
         };
-        let trap = match (given, row.as_ref().map(|row| row.stands.is_some())) {
-            (Some(n), Some(false)) => {
-                format!(" (release {n} has not stood yet, so a stop of this release leads nowhere)")
+        let first = given.filter(|_| row.as_ref().is_some_and(|row| row.stands.is_none()));
+        let trap = first.map_or(String::new(), |n| {
+            let trials = row.iter().flat_map(|row| row.trials());
+            match trials.last().map(|staged| staged.release.generation) {
+                Some(n) => format!(
+                    " (release {n} has not stood yet, so a stop of this release leads back to it where it runs, and \
+                     nowhere at another host)"
+                ),
+                None => format!(
+                    " (release {n} has not stood yet, so a stop of this release leads nowhere)"
+                ),
             }
-            _ => String::new(),
-        };
+        });
         let last = newest.as_ref().map(|p| p.release.clone());
-        if let (Some(last), Some(parcel)) = (&last, &newest) {
-            let some = row.as_ref().and_then(|row| row.staged.as_ref());
+        // The one on trial can be earlier than the last one that was stopped.
+        let staged = row.as_ref().and_then(|row| row.staged.clone());
+        let same = match staged.as_ref().filter(|_| stopped) {
+            Some(staged) => read(staged.release.generation)?,
+            None => newest.filter(|_| !stopped),
+        };
+        if let Some(parcel) = &same {
+            let last = &parcel.release;
+            let some = staged.as_ref();
             let some = some.is_some_and(|staged| !staged.hosts.contains(ALL));
             let widens = plan.urgent.is_some() && some;
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
             let same = same && parcel.withdrawn.is_none();
-            if same && !stopped && !widens && holds.is_subset(&parcel.holds) {
-                let word = match row.as_ref().and_then(|row| row.staged.as_ref()) {
+            if same && !widens && holds.is_subset(&parcel.holds) {
+                let word = match &staged {
                     Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
                     None => "already the newest".into(),
                 };
@@ -610,6 +626,8 @@ impl Channel {
                 }
                 return Ok((last.clone(), word));
             }
+        }
+        if let Some(last) = &last {
             if let Some(lost) = last.checks.difference(&checks).next() {
                 return Err(format!(
                     "{kit}: release {} has the check {lost}, and each later one must keep it",
@@ -661,7 +679,7 @@ impl Channel {
             urgent::log(self, key, &release, why, scratch)?;
         }
         if let (Some(row), Some((hosts, then))) = (row, plan.stages.split_first()) {
-            row.staged = Some(Staged {
+            row.enter(Staged {
                 release: Named::of(&release),
                 hosts: hosts.clone(),
                 then: then.to_vec(),
@@ -728,7 +746,7 @@ impl Channel {
         let (head, _) = head::current(self, key, scratch)?;
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         let archive_of = |named: &Named| self.numbered(kit, named, scratch).map(|p| p.archive);
-        if let Some(staged) = row.and_then(|row| row.staged.as_ref()) {
+        for staged in row.iter().flat_map(|row| row.trials()) {
             if archive_of(&staged.release)? == parcel.archive {
                 return Err(format!(
                     "{kit}: release {} is on trial with this archive. `stop` it first",

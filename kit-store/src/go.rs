@@ -160,6 +160,30 @@ fn others<'a>(joins: &'a [Laid], join: &'a Join, path: &'a Path) -> impl Iterato
     all.filter(|other| other.go.as_ref().is_some_and(|go| covers(go, path)))
 }
 
+/// The go files that JOIN used, in words for a campaign that it leaves. They are the campaign's own.
+pub fn stays(join: &Join) -> Option<String> {
+    let dir = join.go.as_ref()?.parent()?;
+    let start = format!("{USED}{}-release-", join.kit);
+    let names = fs::read_dir(dir).into_iter().flatten().flatten();
+    let names = names.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let mut names: Vec<_> = names.filter(|name| name.starts_with(&start)).collect();
+    names.sort();
+    let word = if names.len() == 1 {
+        "go file stays"
+    } else {
+        "go files stay"
+    };
+    (!names.is_empty()).then(|| {
+        format!(
+            "{}: {} used {word} in {}: {}",
+            join.campaign,
+            names.len(),
+            dir.display(),
+            lay::list(&names)
+        )
+    })
+}
+
 /// Whether the campaign has given its go for RELEASE, which waits since SINCE. USED holds the mark of each file that this
 /// join used. The error says what the file that stands lacks, or nothing where none stands.
 pub fn given(
@@ -347,12 +371,23 @@ fn word(path: &Path) -> String {
 /// One line for each release that waits for the go of CAMPAIGN, or of any campaign of this host.
 pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
     let (joins, unread) = top.joins()?;
-    let mut said = Vec::new();
+    let (mut said, mut stopped) = (Vec::new(), Vec::new());
+    let stops = pass::State::of(top).stops;
     let joins = joins.iter().flat_map(|laid| &laid.join);
     for join in joins.filter(|join| campaign.is_none_or(|campaign| is_of(join, campaign))) {
         let (Some(go), Some(held)) = (&join.go, lay::record(top, join)?) else {
             continue;
         };
+        if let Some(why) = stops.get(&pass::part_of(join)) {
+            let now = match pass::told(top, &pass::key_of(join), held.generation) {
+                0 => "its own files".to_owned(),
+                now => pass::named(now),
+            };
+            let (campaign, kit) = (&join.campaign, &join.kit);
+            stopped.push(format!(
+                "{campaign}: {kit}: {why}. The campaign has {now}, and nothing is asked of it"
+            ));
+        }
         let Some(asks) = held
             .refusal
             .as_ref()
@@ -360,7 +395,8 @@ pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
         else {
             continue;
         };
-        said.push(line(join, go, asks, held.generation));
+        let stands = pass::told(top, &pass::key_of(join), held.generation);
+        said.push(line(join, go, asks, stands));
     }
     let of = campaign.map_or("a campaign on this host".to_owned(), str::to_owned);
     let count = match said.len() {
@@ -369,6 +405,7 @@ pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
         more => format!("{more} releases wait for the go of {of}. Leaving them changes nothing"),
     };
     said.insert(0, count);
+    said.extend(stopped);
     if let Some(frozen) = head::frozen(top) {
         said.push(format!(
             "The channel is {}. A go opens such a kit behind the freeze",
@@ -386,7 +423,9 @@ fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
     let (kit, release) = (&join.kit, asks.release);
     let mut said = format!("{}: {kit} release {release}", join.campaign);
     match asks.text.as_deref().map(str::trim) {
-        Some("") | None => said += ": the publisher wrote no text",
+        // The channel did not answer. Each pass asks for it again.
+        None => said += ": the publisher's text has not been read yet",
+        Some("") => said += ": the publisher wrote no text",
         Some(text) => said += &format!(": {}", text.trim_end_matches('.')),
     }
     let files = if asks.files == 1 { "file" } else { "files" };

@@ -16,8 +16,11 @@ top=${KIT_STORE_TOP:-}
 remote() { "${ssh[@]}" "$host" bash -s; }
 place='top='$(printf %q "$top")'; [ -n "$top" ] || top=$(cd ~ && pwd -P)/.local/share/systemd/kit-store'
 if [ "$word" != setup ]; then
-    printf 'main() {\n%s\n[ -x "$top/program" ] || { echo "no store stands at $top"; exit 1; }\nexec "$top/program" --top "$top" %s %s\n}\nmain\n' \
-        "$place" "$(printf %q "$word")" "$([ $# -eq 0 ] || printf '%q ' "$@")" | remote
+    # A `remove` by a build up to 0.3.7 that a job held up took its program away. The first one of the setup ends it.
+    program='program=$top/program'
+    [ "$word" != remove ] || program=$program'; [ -x "$program" ] || program=$top/bin/kit-store-first'
+    printf 'main() {\n%s\n%s\n[ -x "$program" ] || { echo "no store stands at $top"; exit 1; }\nexec "$program" --top "$top" %s %s\n}\nmain\n' \
+        "$place" "$program" "$(printf %q "$word")" "$([ $# -eq 0 ] || printf '%q ' "$@")" | remote
     exit
 fi
 channel=$1

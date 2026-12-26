@@ -154,11 +154,19 @@ impl Named {
 pub struct Row {
     /// The last release that passed its last stage. A new kit has none.
     pub stands: Option<Named>,
+    /// The newest release on trial.
     #[serde(default)]
     pub staged: Option<Staged>,
+    /// The other releases on trial, the oldest first. Each goes on or ends by what its hosts say of it alone. A host of an
+    /// earlier build reads `staged` alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Staged>,
     /// The way back from the last release that was stopped.
     #[serde(default)]
     pub back: Option<Back>,
+    /// The stops ahead of that one since a release last stood.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<Back>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -181,36 +189,43 @@ pub struct Back {
     pub of: u64,
     pub at: String,
     pub why: String,
+    /// The release that was on trial at one of the same hosts then. The stopped one was not tried apart from it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beside: Option<u64>,
 }
 
-/// The releases that the last stop keeps back: each one above `above`, up to `of`.
+impl Back {
+    fn sentence(&self) -> String {
+        let Back { of, at, why, .. } = self;
+        let beside = self.beside.map_or(String::new(), |n| {
+            format!(
+                ". It was not tried without release {n}, which was on trial too and can be the cause"
+            )
+        });
+        format!("Release {of} was stopped at {at}: {why}{beside}")
+    }
+}
+
+/// The releases that no host lays any more: each one above `above`, up to `to`, that is in `but` neither.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Stopped {
     above: u64,
+    /// The last one that was stopped, with the time and the reason. An earlier build takes it for the end of the range.
     of: u64,
     at: String,
     why: String,
+    #[serde(default)]
+    to: Option<u64>,
+    /// The releases that are still on trial.
+    #[serde(default)]
+    but: BTreeSet<u64>,
 }
 
 impl Stopped {
     pub fn covers(&self, release: u64) -> bool {
-        self.above < release && release <= self.of
+        let to = self.to.unwrap_or(self.of);
+        self.above < release && release <= to && !self.but.contains(&release)
     }
-
-    fn sentence(&self, has: u64) -> String {
-        let Stopped { of, at, why, .. } = self;
-        let earlier = match self.covers(has) && has < *of {
-            true => format!("Release {has} gave way to release {of}. "),
-            false => String::new(),
-        };
-        format!("{earlier}Release {of} was stopped at {at}: {why}")
-    }
-}
-
-/// What a host takes now. BACK is the stopped release that it leaves.
-pub struct Want {
-    pub release: Named,
-    pub back: Option<u64>,
 }
 
 impl Staged {
@@ -224,58 +239,97 @@ impl Row {
         self.stands.as_ref().map_or(0, |named| named.generation)
     }
 
+    /// The releases on trial, the oldest first.
+    pub fn trials(&self) -> impl DoubleEndedIterator<Item = &Staged> {
+        self.earlier.iter().chain(&self.staged)
+    }
+
+    /// RELEASE where it is on trial.
+    pub fn trial(&self, release: u64) -> Option<&Staged> {
+        self.trials()
+            .find(|staged| staged.release.generation == release)
+    }
+
+    /// The release on trial where it is the only one that was given since one last stood. Behind the stop of another a word
+    /// without a number could mean either.
+    fn only(&self) -> Res<Option<&Staged>> {
+        let mut trials = self.trials().rev();
+        let newest = trials.next();
+        let last = newest.is_none_or(|staged| self.last().0 == Some(staged.release.generation));
+        if last && trials.next().is_none() {
+            return Ok(newest);
+        }
+        let all = self.trials().map(|s| s.release.generation.to_string());
+        let all: Vec<_> = all.collect();
+        Err(format!(
+            "on trial: release {}. Name the one to stop by its number, ahead of the reason",
+            all.join(", release ")
+        ))
+    }
+
+    /// The stops since a release last stood, the last one at the end.
+    fn halts(&self) -> impl DoubleEndedIterator<Item = &Back> + Clone {
+        self.stops.iter().chain(&self.back)
+    }
+
+    /// Whether RELEASE is the one that stands, signed again as the way back.
+    fn is_back(&self, release: u64) -> bool {
+        (self.back.as_ref()).is_some_and(|b| b.generation == release && b.of != release)
+    }
+
     /// Whether RELEASE has passed its last stage, or is the way back from one that did not.
     pub fn stood(&self, release: u64) -> bool {
-        let back = self.back.as_ref().map(|back| back.generation);
-        release <= self.stands_at() || back == Some(release)
+        release <= self.stands_at() || self.is_back(release)
     }
 
     /// The last release that any host was given, and whether it was stopped.
     pub fn last(&self) -> (Option<u64>, bool) {
-        match (&self.staged, &self.back) {
-            (Some(staged), _) => (Some(staged.release.generation), false),
-            (None, Some(back)) => (Some(back.of), true),
-            _ => (self.stands.as_ref().map(|named| named.generation), false),
-        }
+        let given = self.stands.iter().map(|named| named.generation);
+        let given = given.chain(self.trials().map(|staged| staged.release.generation));
+        let last = given.chain(self.halts().map(|back| back.of)).max();
+        (last, last.is_some_and(|last| self.stops_at(last)))
+    }
+
+    /// Whether RELEASE was stopped, or ended its trial ahead of one that was.
+    pub fn stops_at(&self, release: u64) -> bool {
+        self.stopped()
+            .is_some_and(|stopped| stopped.covers(release))
     }
 
     /// Each release that a host or a later call reads by its number, with its tree where the head names that.
     pub fn names(&self) -> Vec<(u64, Option<String>)> {
         let stands = self.stands.as_ref().map(|named| named.digest.clone());
         let mut all: Vec<_> = (self.stands.iter())
-            .chain(self.staged.iter().map(|staged| &staged.release))
+            .chain(self.trials().map(|staged| &staged.release))
             .map(|named| (named.generation, Some(named.digest.clone())))
             .collect();
-        if let Some(back) = &self.back {
-            all.push((back.of, None));
-            if back.generation != back.of {
-                all.push((back.generation, stands));
-            }
+        all.extend(self.halts().map(|back| (back.of, None)));
+        if let Some(back) = self.back.as_ref().filter(|back| back.generation != back.of) {
+            all.push((back.generation, stands));
         }
         all
     }
 
-    /// What HOST takes, which has release HAS of this kit.
-    pub fn wants(&self, host: &str, has: u64) -> Option<Want> {
-        let staged = self.staged.as_ref().filter(|staged| staged.lists(host));
-        let named = staged
-            .map(|staged| &staged.release)
-            .or(self.stands.as_ref());
-        if let Some(named) = named.filter(|named| named.generation > has) {
-            return Some(Want {
-                release: named.clone(),
-                back: None,
-            });
-        }
-        let back = self.back.as_ref();
-        let back = back.filter(|back| self.stands_at() < has && has < back.generation)?;
-        Some(Want {
-            release: Named {
-                generation: back.generation,
-                digest: self.stands.as_ref()?.digest.clone(),
-            },
-            back: Some(back.of),
-        })
+    /// What HOST takes, which has release HAS of this kit. It takes no release up to LEAST.
+    pub fn wants(&self, host: &str, has: u64, least: u64) -> Option<Named> {
+        // The way back holds what stands, so what is on trial comes behind it.
+        let has = if self.is_back(has) {
+            self.stands_at()
+        } else {
+            has
+        };
+        let staged = self.trials().rev().filter(|staged| staged.lists(host));
+        let mut named = staged.map(|staged| &staged.release).chain(&self.stands);
+        let named = named.find(|named| named.generation > has.max(least))?;
+        Some(named.clone())
+    }
+
+    /// What a host takes that leaves the stopped release HAS: the last one on trial that stood there ahead of it, by
+    /// TRIED, or the one that stands.
+    pub fn leads(&self, has: u64, tried: impl Fn(u64) -> bool) -> Option<Named> {
+        let mut trials = self.trials().rev().map(|staged| &staged.release);
+        let last = trials.find(|named| named.generation < has && tried(named.generation));
+        last.or(self.stands.as_ref()).cloned()
     }
 
     pub fn stopped(&self) -> Option<Stopped> {
@@ -284,14 +338,54 @@ impl Row {
             of: back.of,
             at: back.at.clone(),
             why: back.why.clone(),
+            // Each number up to the way back was given ahead of it.
+            to: match back.generation == back.of {
+                true => self.halts().map(|back| back.of).max(),
+                false => Some(back.generation - 1),
+            },
+            but: self
+                .trials()
+                .map(|staged| staged.release.generation)
+                .collect(),
         })
     }
 
-    /// Why a host with release HAS has another one than the head names for every host.
-    pub fn sentence(&self, has: u64) -> Option<String> {
-        let (back, stopped) = (self.back.as_ref()?, self.stopped()?);
-        let known = stopped.covers(has) || (back.of..=back.generation).contains(&has);
-        known.then(|| stopped.sentence(has))
+    /// Why no host lays RELEASE any more.
+    pub fn sentence(&self, release: u64) -> Option<String> {
+        if let Some(stop) = self.halts().find(|back| back.of == release) {
+            return Some(stop.sentence());
+        }
+        let last = self.back.as_ref()?;
+        if self.is_back(release) {
+            return Some(last.sentence());
+        }
+        let later = self.halts().find(|back| back.of > release).unwrap_or(last);
+        self.stops_at(release).then(|| {
+            format!(
+                "Release {release} ended its trial ahead of release {}. {}",
+                later.of,
+                later.sentence()
+            )
+        })
+    }
+
+    /// Puts STAGED on trial beside the releases that are. One of the same tree gives way to it.
+    pub fn enter(&mut self, staged: Staged) {
+        self.earlier.extend(self.staged.take());
+        let digest = &staged.release.digest;
+        self.earlier.retain(|last| last.release.digest != *digest);
+        self.staged = Some(staged);
+    }
+
+    /// Ends the trial of RELEASE.
+    fn end(&mut self, release: u64) -> Option<Staged> {
+        let mut all: Vec<_> = std::mem::take(&mut self.earlier);
+        all.extend(self.staged.take());
+        let at = all.iter().position(|s| s.release.generation == release);
+        let ended = at.map(|at| all.remove(at));
+        self.staged = all.pop();
+        self.earlier = all;
+        ended
     }
 }
 
@@ -646,10 +740,9 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
         let Ok(seen) = seen else { continue };
         let kits = seen.head.iter().flat_map(|head| &head.kits);
         for (kit, row) in kits.filter(|(kit, _)| staged.contains(*kit)) {
-            let staged = row.staged.as_ref().map(|staged| staged.release.generation);
-            let stands = row.stands.as_ref().map(|named| named.generation);
-            let stopped = row.back.as_ref().map(|back| back.of);
-            for n in [staged, stands, stopped].into_iter().flatten() {
+            let stands = row.stands.iter().map(|named| named.generation);
+            let staged = row.trials().map(|staged| staged.release.generation);
+            for n in stands.chain(staged).chain(row.halts().map(|back| back.of)) {
                 let object = format!("releases/{n}");
                 if let Ok(Some((parcel, _))) = channel.parcel(kit, &object, scratch) {
                     seen.parcels.insert((kit.clone(), n), parcel);
@@ -823,16 +916,16 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             (Some(mine), Some(other)) => mine.release.same_shipment(&other.release),
             _ => false,
         };
-        let here = row.and_then(|row| row.staged.as_ref());
-        let here = here.filter(|here| same(here.release.generation));
+        let mut trials = row.iter().flat_map(|row| row.trials());
+        let here = trials.find(|here| same(here.release.generation));
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
-            let stopped = row.back.as_ref().filter(|back| back.at >= staged.since);
-            if let Some(back) = stopped.filter(|back| same(back.of)) {
+            let mut stopped = row.halts().filter(|back| back.at >= staged.since);
+            if let Some(back) = stopped.clone().find(|back| same(back.of)) {
                 return Stage::Failed(back.why.clone());
             }
             // An unread release can be the one on trial, and this channel has stopped it.
-            if let Some(back) = stopped.filter(|back| n != at && parcel(n, back.of).is_none()) {
+            if let Some(back) = stopped.find(|back| n != at && parcel(n, back.of).is_none()) {
                 let source = seen.head.as_ref().map_or("", |head| &head.source);
                 waits.push(format!(
                     "{source}: its stopped release {} does not read",
@@ -953,38 +1046,39 @@ fn step(
     let frozen = head.frozen.clone();
     let mut changed = false;
     for (kit, row) in &mut head.kits {
-        if let Some(staged) = row.staged.as_mut().filter(|staged| staged.rest.is_none()) {
-            staged.rest = rest;
-            changed |= rest.is_some();
+        for staged in row.earlier.iter_mut().chain(&mut row.staged) {
+            changed |= staged.rest.is_none() && rest.is_some();
+            staged.rest = staged.rest.or(rest);
         }
-        let Some(staged) = &row.staged else {
-            continue;
-        };
-        let name = format!("{kit} release {}", staged.release.generation);
-        let mut new = row.clone();
-        let moved = match judged(kit, staged) {
-            Stage::Waits(waits) => {
-                let hosts = names(&staged.hosts);
-                said.push(format!("{name} waits at {hosts}: {}", waits.join("; ")));
-                continue;
-            }
-            Stage::Failed(why) => stop_row(channel, key, kit, &mut new, &why, scratch)
-                .map(|()| format!("is stopped: {why}")),
-            Stage::Passed => match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
-                Some(frozen) => {
-                    said.push(format!("{name} waits: it is {}", frozen.sentence()));
+        // The hosts judge each release by itself, so the end of one says nothing on the others.
+        for staged in row.trials().cloned().collect::<Vec<_>>() {
+            let release = staged.release.generation;
+            let name = format!("{kit} release {release}");
+            let mut new = row.clone();
+            let moved = match judged(kit, &staged) {
+                Stage::Waits(waits) => {
+                    let hosts = names(&staged.hosts);
+                    said.push(format!("{name} waits at {hosts}: {}", waits.join("; ")));
                     continue;
                 }
-                None => go_on(channel, kit, &mut new, scratch),
-            },
-        };
-        match moved {
-            Ok(word) => {
-                said.push(format!("{name} {word}"));
-                *row = new;
-                changed = true;
+                Stage::Failed(why) => stop_row(channel, key, kit, &mut new, release, &why, scratch)
+                    .map(|()| format!("is stopped: {why}")),
+                Stage::Passed => match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
+                    Some(frozen) => {
+                        said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                        continue;
+                    }
+                    None => go_on(channel, key, kit, &mut new, release, scratch),
+                },
+            };
+            match moved {
+                Ok(word) => {
+                    said.push(format!("{name} {word}"));
+                    *row = new;
+                    changed = true;
+                }
+                Err(why) => faults.push(format!("{name}: {why}")),
             }
-            Err(why) => faults.push(format!("{name}: {why}")),
         }
     }
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
@@ -998,18 +1092,26 @@ fn step(
 
 // Behind its last stage a release stands for every host. An earlier build of the store reads `latest.json` alone,
 // so it meets no release on trial.
-fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<String> {
-    let Some(mut staged) = row.staged.take() else {
-        return Ok("is on no trial".into());
-    };
-    if !staged.then.is_empty() {
+fn go_on(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    row: &mut Row,
+    release: u64,
+    scratch: &Path,
+) -> Res<String> {
+    let mut trials = row.earlier.iter_mut().chain(&mut row.staged);
+    let mine = trials.find(|staged| staged.release.generation == release);
+    if let Some(staged) = mine.filter(|staged| !staged.then.is_empty()) {
         let next = staged.then.remove(0);
         let word = format!("goes on to {}", names(&next));
         staged.hosts.extend(next);
         staged.since = rfc3339(SystemTime::now());
-        row.staged = Some(staged);
         return Ok(word);
     }
+    let Some(staged) = row.end(release) else {
+        return Ok("is on no trial".into());
+    };
     channel.numbered(kit, &staged.release, scratch)?;
     let file = scratch.join(format!("{kit}.releases.{}.json", staged.release.generation));
     let latest = format!("{kit}/latest.json");
@@ -1018,10 +1120,18 @@ fn go_on(channel: &Channel, kit: &str, row: &mut Row, scratch: &Path) -> Res<Str
     if !channel.put(&file, &latest, over)? {
         return Err("another call changed the newest release meanwhile. Run this one again".into());
     }
-    *row = Row {
-        stands: Some(staged.release),
-        ..Row::default()
-    };
+    // What is later than this one goes its own way, on trial or stopped.
+    row.earlier
+        .retain(|later| later.release.generation > release);
+    row.staged = (row.staged.take()).filter(|later| later.release.generation > release);
+    row.stops.retain(|stop| stop.of > release);
+    row.back = row.back.take().filter(|back| back.of > release);
+    row.back = row.back.take().or_else(|| row.stops.pop());
+    if let Some(back) = &mut row.back {
+        let (of, at) = (back.of, rfc3339(SystemTime::now()));
+        back.generation = again(channel, key, kit, &staged.release, of, at, scratch)?;
+    }
+    row.stands = Some(staged.release);
     Ok("stands".into())
 }
 
@@ -1154,76 +1264,154 @@ pub fn withdraw(
     Ok((said, faults))
 }
 
-/// Takes the release of KIT back that is on trial, by the publisher's own word.
+/// Takes RELEASE of KIT back that is on trial, by the publisher's own word. He may leave its number out where it is the
+/// only one. Each channel counts by itself, so the number is that of any of them, and the others find the release by its
+/// tree.
 pub fn stop(
     channels: &[Channel],
     key: &Path,
-    kit: &str,
+    (kit, release): (&str, Option<u64>),
     why: &str,
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let _turn = turn(key)?;
+    let mut trees = BTreeSet::new();
+    for (n, channel) in release
+        .iter()
+        .flat_map(|n| channels.iter().map(move |c| (*n, c)))
+    {
+        // A channel that does not answer says so below.
+        let head = current(channel, key, scratch)
+            .ok()
+            .and_then(|(head, _)| head);
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
+        trees.extend(row.and_then(|row| Some(row.trial(n)?.release.digest.clone())));
+    }
+    if trees.len() > 1 {
+        return Err(format!(
+            "{kit}: each channel has another release on trial under this number. Stop it in one channel at a time"
+        ));
+    }
+    let which = |row: &Row| {
+        let staged = match release {
+            None => row.only()?,
+            Some(_) => row
+                .trials()
+                .find(|staged| trees.contains(&staged.release.digest)),
+        };
+        Ok(staged.map(|staged| staged.release.generation))
+    };
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match stop_one(channel, key, kit, why, scratch) {
-            Ok(true) => said.push(format!("{}: {kit} is stopped", channel.source)),
-            Ok(false) => {}
+        match stop_one(channel, key, kit, which, why, scratch) {
+            Ok(word) => said.extend(word.map(|word| format!("{}: {kit} {word}", channel.source))),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
     }
     if said.is_empty() && faults.is_empty() {
-        return Err(format!("no release of {kit} is on trial"));
+        let which = release.map_or("no release".into(), |n| format!("no release {n}"));
+        return Err(format!("{which} of {kit} is on trial"));
     }
     Ok((said, faults))
 }
 
-fn stop_one(channel: &Channel, key: &Path, kit: &str, why: &str, scratch: &Path) -> Res<bool> {
+fn stop_one(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    which: impl Fn(&Row) -> Res<Option<u64>>,
+    why: &str,
+    scratch: &Path,
+) -> Res<Option<String>> {
     let (head, over) = current(channel, key, scratch)?;
     let mut head = head.unwrap_or_default();
-    let Some(row) = head.kits.get_mut(kit).filter(|row| row.staged.is_some()) else {
-        let stopped = head.kits.get(kit).is_some_and(|row| row.back.is_some());
-        if !stopped || shows(channel, &head, scratch) {
-            return Ok(false);
-        }
-        return sign(channel, key, &mut head, over, scratch).map(|()| true);
+    let Some(row) = head.kits.get_mut(kit) else {
+        return Ok(None);
     };
-    stop_row(channel, key, kit, row, why, scratch)?;
+    let Some(of) = which(row)? else {
+        // A call that ended ahead of its write left the stop in the publisher's own copy.
+        if row.back.is_none() || shows(channel, &head, scratch) {
+            return Ok(None);
+        }
+        sign(channel, key, &mut head, over, scratch)?;
+        return Ok(Some("is stopped".into()));
+    };
+    stop_row(channel, key, kit, row, of, why, scratch)?;
+    let left: Vec<_> = (row.trials())
+        .map(|staged| staged.release.generation.to_string())
+        .collect();
+    let word = match left.is_empty() {
+        true => format!("release {of} is stopped"),
+        false => format!(
+            "release {of} is stopped. Still on trial, until it stands or a `stop` with its number: release {}",
+            left.join(", release ")
+        ),
+    };
     sign(channel, key, &mut head, over, scratch)?;
-    Ok(true)
+    Ok(Some(word))
 }
 
-// A host counts upward alone, so what stood gets a number above the stopped release. The hosts that took none of
-// it stay where they are.
+/// The most stops that a row keeps. An earlier one goes by the range of the last.
+const STOPS: usize = 8;
+
+// A host of an earlier build counts by the numbers of the channel alone, so what stood gets a number above each one that
+// was given. The hosts that took none of the stopped release stay where they are.
 fn stop_row(
     channel: &Channel,
     key: &Path,
     kit: &str,
     row: &mut Row,
+    of: u64,
     why: &str,
     scratch: &Path,
 ) -> Res<()> {
-    let Some(staged) = row.staged.take() else {
+    let Some(staged) = row.end(of) else {
         return Ok(());
     };
-    let of = staged.release.generation;
     let at = rfc3339(SystemTime::now());
-    let mut generation = of;
-    if let Some(stands) = &row.stands {
-        let mut parcel = channel.numbered(kit, stands, scratch)?;
-        parcel.release.generation = of + 1;
-        parcel.release.ready_at.clone_from(&at);
-        parcel.from = format!("release {} again, behind release {of}", stands.generation);
-        parcel.urgent = None;
-        channel.number(key, &mut parcel, scratch)?;
-        generation = parcel.release.generation;
-    }
-    row.back = Some(Back {
+    let generation = match &row.stands {
+        Some(stands) => again(channel, key, kit, stands, of, at.clone(), scratch)?,
+        None => of,
+    };
+    // An earlier release that ran at one of these hosts can be the cause.
+    let beside = |other: &&Staged| {
+        let all = other.hosts.contains(ALL) || staged.hosts.contains(ALL);
+        other.release.generation < of && (all || !other.hosts.is_disjoint(&staged.hosts))
+    };
+    let beside = row.trials().rev().find(beside);
+    let beside = beside.map(|other| other.release.generation);
+    let last = row.back.replace(Back {
         generation,
         of,
         at,
         why: why.chars().take(500).collect(),
+        beside,
     });
+    row.stops.extend(last);
+    if row.stops.len() > STOPS {
+        let first = (0..row.stops.len()).min_by_key(|at| row.stops[*at].of);
+        first.map(|at| row.stops.remove(at));
+    }
     Ok(())
+}
+
+/// Signs the release STANDS again under the next free number behind the stopped release OF.
+fn again(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    stands: &Named,
+    of: u64,
+    at: String,
+    scratch: &Path,
+) -> Res<u64> {
+    let mut parcel = channel.numbered(kit, stands, scratch)?;
+    parcel.release.generation = of + 1;
+    parcel.release.ready_at = at;
+    parcel.from = format!("release {} again, behind release {of}", stands.generation);
+    parcel.urgent = None;
+    channel.number(key, &mut parcel, scratch)?;
+    Ok(parcel.release.generation)
 }
 
 /// What is in force in each channel and what each release on trial waits for, in sentences.
@@ -1272,30 +1460,30 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             said.push(format!("  {sentence}"));
         }
         for (kit, row) in &head.kits {
-            if let Some(back) = &row.back {
+            let stops = row.halts();
+            said.extend(stops.map(|stop| {
+                let said = stop.sentence().replacen("Release", "release", 1);
+                format!("  {kit} {said}")
+            }));
+            for staged in row.trials() {
+                let release = staged.release.generation;
+                let then: Vec<_> = staged.then.iter().map(names).collect();
+                let what = match judge(&all, at, kit, staged) {
+                    Stage::Passed => "it has passed there and goes on".to_owned(),
+                    Stage::Failed(why) => format!("it failed at {why}"),
+                    Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
+                };
                 said.push(format!(
-                    "  {kit} release {} was stopped at {}: {}",
-                    back.of, back.at, back.why
+                    "  {kit} release {release} is on trial at {} since {}, then at {}: {what}",
+                    names(&staged.hosts),
+                    staged.since,
+                    if then.is_empty() {
+                        "none".into()
+                    } else {
+                        then.join(" / ")
+                    }
                 ));
             }
-            let Some(staged) = &row.staged else { continue };
-            let release = staged.release.generation;
-            let then: Vec<_> = staged.then.iter().map(names).collect();
-            let what = match judge(&all, at, kit, staged) {
-                Stage::Passed => "it has passed there and goes on".to_owned(),
-                Stage::Failed(why) => format!("it failed at {why}"),
-                Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
-            };
-            said.push(format!(
-                "  {kit} release {release} is on trial at {} since {}, then at {}: {what}",
-                names(&staged.hosts),
-                staged.since,
-                if then.is_empty() {
-                    "none".into()
-                } else {
-                    then.join(" / ")
-                }
-            ));
         }
     }
     said

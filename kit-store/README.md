@@ -20,7 +20,8 @@ same call again renews what stands. The tests of a renewed join judge each later
 use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
 file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
 under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
-were. Remove gives each campaign its own programs back first and then deletes the store. A job that
+were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
+campaign: the files that `tree` laid, with their release, and the go files that were used. A job that
 still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
@@ -94,13 +95,13 @@ it to every host at once. `stop` takes back one that is still on trial.
 ## A release goes from host to host
 
 A channel with a head takes a release to one host first. `--urgent` alone sends one to every host at once. The head is one signed text, `head.json`. It
-names for each kit the release that stands, the one on trial and the hosts that may take that one.
+names for each kit the release that stands, each one on trial and the hosts that may take that one.
 
 ```sh
 kit-store sign CHANNEL.json KEY editor kit-store          # once: the head; each kit stands at its newest release
 kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"
 kit-store advance CHANNEL.json KEY                        # a timer calls this every five minutes
-kit-store stop CHANNEL.json KEY editor "it loses rows"    # takes the release on trial back by hand
+kit-store stop CHANNEL.json KEY editor 4 "it loses rows"  # takes release 4, which is on trial, back by hand
 ```
 
 A release takes the first stage at once. `*` is every host with the kit. A kit that more than one host has
@@ -120,15 +121,16 @@ holds the stage. Behind the last stage the release stands: every other host take
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
 store that failed its first pass. The head then names the way back, and `fleet` the host and its reason. The hosts
-that took the release go back to the tree that they ran ahead of it, with what the campaign changed since. The
+that took the release go back to the tree that they ran ahead of it, with what the campaign changed since, and `status`
+calls it by its own number again. The
 other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
 the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
 number. A kit's first release has nothing behind it, so its hosts keep it until the next one
-or a `leave`. The same holds for each release that comes before one of the kit has stood, and `ship` says so.
+or a `leave`. The same holds for each release that comes before one of the kit has stood, unless an earlier one is on trial
+and runs on that host. `ship` says so.
 
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
-either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
-it. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
+either, and `status` says since when it is stopped and why. A stop leads to what the campaign ran, so it asks for no go. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
 host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
 the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
 back. A revision that the campaign makes then is one of the release that its directory holds.
@@ -142,8 +144,26 @@ A host that reports a fault in `joins` holds the stage until the record of that 
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
 
-A release that is shipped while another is on trial takes its place. The hosts that run the earlier one keep it
-until their stage comes.
+### Several releases on trial
+
+A release that is shipped while another is on trial goes on trial beside it. Each goes through its own stages, and it
+stands or is stopped by what its hosts say of it alone:
+
+- **A host of both** takes the later one. While that one waits there for the campaign, the earlier one is what the campaign
+  runs, and its trial goes on. Once the later one is in use, the word of the earlier one at that host stays as it was: one
+  that had passed there has passed, and one that had not waits until the later one ends.
+- **The later one fails.** A host that ran the earlier one ahead of it goes back to that one, or stays with it, with no new
+  go. The trial of the earlier one goes on there. `status` and `fleet` name the fault, and with it that the failed release
+  "was not tried without release N, which was on trial too and can be the cause". The hosts have found no fault in release N
+  itself, so to take it back is the publisher's act: `stop` with its number.
+- **The earlier one fails.** The later one stays on trial. A campaign whose directory still holds the files of the earlier
+  one gets the ones ahead of it back, also while the later one waits for its go.
+- **The later one stands first.** It takes the place of the earlier one everywhere. The same tree shipped again takes the
+  place of its own trial at once.
+
+`stop` needs the number of the release where more than one was shipped since the last one stood. With several channels it is
+the number in any of them, and the others find the release by its tree. A host with a build ahead of 0.3.8 reads the newest
+release on trial alone, and a stop leads it back to the release that stands.
 
 ```sh
 kit-store withdraw CHANNEL.json KEY editor 3 "it held a file of the campaign"
@@ -333,10 +353,9 @@ the channel keeps the given tree.
 A revision passes the checks that the join names and those that the tree in use has a test for, and the campaign stays
 on the last good one where it fails them.
 
-A host counts upward alone. So a revision of release 1 that the campaign makes while release 2 is refused is named
-"release 2 in this campaign's own revision 1", and `status` adds "It is a revision of release 1". A freeze lets it
-pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2 again,
-with the campaign's changes in it.
+A revision of release 1 that the campaign makes while release 2 is refused is one of release 1, and `status` calls it so. A
+freeze lets it pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2
+again, with the campaign's changes in it.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
@@ -358,8 +377,9 @@ campaign puts the earlier file back by its own hand.
 ## See what runs, and why
 
 `kit-store status` prints one sentence for each campaign, and `kit-store fleet CHANNEL.json` prints
-the last report of every host. `status --json` gives the same as data; there a generation is 1,000 times the
-release, plus the number of the campaign's own revision.
+the last report of every host. `status --json` gives the same as data. `release` is the number of the release there. A
+generation is the host's own count, which goes upward alone: a host that went back holds an earlier release under a later one.
+The campaign's programs get `GENERATION` as 1,000 times the release, plus the number of the campaign's own revision.
 
 ```text
 sample editor: runs release N. release N+1 failed 3 times since TIME: ... no such table
@@ -391,13 +411,15 @@ one of these as a whole line:
 - **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
   who holds his work for a while holds it no longer behind that.
 - **An urgent release** waits for the go too.
-- **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file.
+- **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file. A
+  release that was laid by a go comes back without one where a later one fails.
 - **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
   such a build.
 
 `kit-store offers CAMPAIGN` on the host prints one line for each release that waits: the text of its `ship`, how many files it
 changes and where, the two fields of `offer`, the command that writes the go, and the release that stands now. A kit of the whole
-host is in the list of the campaign whose name the directory of its go file has.
+host is in the list of the campaign whose name the directory of its go file has. Where a release was stopped, one more line says
+so, with the time, the reason and the release that the campaign has now, until the campaign takes a later one.
 
 To put an offer into that list:
 
@@ -408,8 +430,10 @@ To put an offer into that list:
 5. Run `kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECKS 'WHAT IT CURES'`. That last text is what the driver reads, so
    write the fault and the cure, and no name of a build.
 6. Look with `kit-store offers CAMPAIGN` on the host a few minutes later, and write no letter of your own.
-7. A later release of the same kit takes the place of one that still waits.
-8. `kit-store stop CHANNEL.json KEY KIT WHY` takes an offer on trial out of the list, or the release back where it was laid.
+7. A later release of the same kit takes the place of one that still waits. Where the later one is stopped, the earlier one
+   is in the list again.
+8. `kit-store stop CHANNEL.json KEY KIT N WHY` takes the offer of release N, which is on trial, out of the list, or the
+   release back where it was laid.
 
 ### What a release changes
 
@@ -497,7 +521,7 @@ An update leaves what follows as `setup` or `join` wrote it. Each later build ha
 | the search path in the unit, with the place where `setup` found `aws` | `setup` |
 | a campaign's scripts and the drop-in of its unit | `setup` or `join` with its file |
 | the launcher in the place of a campaign's program | `leave`, and then `join` |
-| `bin/kit-store-first`, the program that the first `setup` laid | a `setup` by a later build, where the program in use cannot read the head (below) |
+| `bin/kit-store-first`, the program that the first `setup` laid | a `setup` by a later build, where the program in use cannot read the head (below), and `remove`, whose second call starts from it |
 
 ### Builds of different age
 
