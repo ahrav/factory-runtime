@@ -1086,6 +1086,7 @@ impl Whole {
         fs::create_dir_all(work.join("ops/state")).unwrap();
         fs::write(work.join("ops/state/rows"), "1\n2\n").unwrap();
         fs::write(work.join("LEAD.md"), "read this\n").unwrap();
+        fs::set_permissions(work.join("LEAD.md"), Permissions::from_mode(0o644)).unwrap();
         script(&work.join("ops/tick"), "echo own tick");
         script(&host.dir.join("after"), "ops/tick >/dev/null && ! grep -q poison LEAD.md || { echo the lead text is poisoned; exit 3; }");
         let join = json!({"campaign": "whole", "kit": "camp", "contract": "v1",
@@ -2130,7 +2131,7 @@ fn a_release_that_leaves_a_change_as_it_was_takes_no_rest_from_it() {
 fn a_first_release_as_it_stands_takes_later_edits_as_the_campaigns_own() {
     let whole = Whole::new();
     // The campaign edits a file and removes one behind the publisher's copy.
-    fs::write(whole.at("b"), "1").unwrap();
+    whole.hand("b", "1");
     let files = [
         ("LEAD.md", "read this\n"),
         ("ops/tick", TICK),
@@ -2221,9 +2222,9 @@ fn a_change_between_text_and_program_widens_no_right_to_read() {
     fs::create_dir(whole.at("x")).unwrap();
     script(&whole.at("x/tick"), TICK);
     fs::write(whole.at("y"), TICK).unwrap();
-    fs::set_permissions(whole.at("x/tick"), Permissions::from_mode(0o700)).unwrap();
-    fs::set_permissions(whole.at("y"), Permissions::from_mode(0o600)).unwrap();
+    whole.close("y", 0o644);
     whole.host.pass();
+    whole.closed_ahead(&[("x/tick", 0o700), ("y", 0o600)]);
     let tree = whole.host.dir.join("turned");
     script(&tree.join(".kit/checks/reads"), "exit 0");
     fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
@@ -3241,7 +3242,7 @@ fn a_link_that_arrives_in_the_place_of_a_file_is_neither_read_nor_replaced() {
     assert_eq!(link.unwrap(), Path::new("../secret"));
     // The same in the place of a new file.
     fs::remove_file(whole.at("LEAD.md")).unwrap();
-    fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
+    whole.hand("LEAD.md", "read this\n");
     // A changed join would try the last release again, so the script alone changes.
     script(
         &whole.host.dir.join("store/checks/whole/camp/ready"),
@@ -6775,10 +6776,10 @@ fn a_notice_behind_a_lay_can_show_the_changed_words() {
 fn a_patch_holds_no_text_that_the_campaign_closed_and_no_name_that_its_release_leaves_out() {
     let whole = driven();
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
-    fs::write(whole.at("early"), "early 1").unwrap();
-    whole.close("early", 0o600);
+    whole.hand("early", "early 1");
     whole.ship(&[lead, tick, ("early", "early 1"), ("late", "late 1")]);
     whole.go();
+    whole.closed_ahead(&[("early", 0o600)]);
     whole.close("late", 0o640);
     fs::write(whole.at("a-private-name"), "mine").unwrap();
     whole.ship(&[
@@ -6986,9 +6987,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
     let whole = Whole::new();
     let tick = ("ops/tick", TICK);
     let lead = ("LEAD.md", "read this\n");
-    // One was closed ahead of the kit, and the store read it then.
-    fs::write(whole.at("early"), "e").unwrap();
-    whole.close("early", 0o600);
+    whole.hand("early", "e");
     whole.ship(&[
         lead,
         tick,
@@ -7002,6 +7001,7 @@ fn a_file_that_the_campaign_closed_is_named_and_never_opened() {
         said.contains("camp holds release 1") && !said.contains("changed by"),
         "{said}"
     );
+    whole.closed_ahead(&[("early", 0o600)]);
     let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
     for (path, mode) in [("a", 0o600), ("b", 0o000)] {
         fs::write(whole.at(path), "a secret").unwrap();
@@ -11444,4 +11444,358 @@ fn undo_takes_back_the_lay_of_a_killed_pass() {
     assert!(said.contains("camp holds release 2"), "{said}");
     whole.host.ok(&["undo", &store]);
     assert_eq!(files(), ["read two\n", "2"]);
+}
+
+impl Whole {
+    /// A file of the campaign that every login may read, whatever the umask of this run is.
+    fn hand(&self, path: &str, body: &str) {
+        fs::write(self.at(path), body).unwrap();
+        self.close(path, 0o644);
+    }
+
+    /// Closes each of these files and makes the record read as a build ahead of 0.3.3 left it that found them closed on
+    /// the first lay. The store goes on reading them.
+    fn closed_ahead(&self, files: &[(&str, u32)]) {
+        for (path, mode) in files {
+            self.close(path, *mode);
+        }
+        let paths: Vec<_> = files.iter().map(|(path, _)| *path).collect();
+        let record = self.host.dir.join("store/lays/whole.camp.json");
+        change(&record, |held| held["closed"] = json!(paths));
+    }
+
+    /// One more pass, behind the wait of a lay that was refused.
+    fn retry(&self) -> String {
+        let record = self.host.dir.join("store/lays/whole.camp.json");
+        change(&record, |held| held["refusal"]["at"] = ago(120).into());
+        self.host.pass()
+    }
+
+    /// Ships one release for each text of `a`, the first one first. No host has taken any of them.
+    fn history(&self, texts: &[&str]) {
+        for text in texts {
+            self.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", text)]);
+        }
+    }
+
+    fn archives(&self) -> Vec<PathBuf> {
+        let dir = self.host.dir.join("channel/camp/archives");
+        let mut all: Vec<_> = (fs::read_dir(dir).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        all.sort_by_key(|path| path.metadata().unwrap().modified().unwrap());
+        all
+    }
+}
+
+const WAY_OUT: &str =
+    "The way out: move them away, or put an earlier release's file in their place";
+
+#[test]
+fn a_host_that_joins_late_has_the_files_of_an_earlier_release_as_the_kits_own() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "a 1"), ("b", "b 1"), ("c", "c 1")]);
+    whole.ship(&[lead, tick, ("a", "a 2"), ("b", "b 2"), ("c", "c 1")]);
+    whole.ship(&[
+        lead,
+        tick,
+        ("a", "a 3"),
+        ("b", "b 3"),
+        ("c", "c 3"),
+        ("d", "d 3"),
+    ]);
+    for (path, body) in [("a", "a 1"), ("b", "b 2"), ("c", "c 3"), ("mine", "mine")] {
+        whole.hand(path, body);
+    }
+    whole.close("a", 0o664);
+    // A test of the campaign that refuses the release gives each file back as it stood.
+    let test = "ops/tick >/dev/null && [ ! -e refuse ]";
+    script(&whole.host.dir.join("store/checks/whole/camp/after"), test);
+    fs::write(whole.at("refuse"), "").unwrap();
+    let before = whole.tree();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("the campaign's test behind the lay ended"),
+        "{said}"
+    );
+    assert_eq!(whole.tree(), before);
+    fs::remove_file(whole.at("refuse")).unwrap();
+    let said = whole.retry();
+    assert!(said.contains("camp holds release 3\n"), "{said}");
+    let has = ["a", "b", "c", "d", "mine"].map(|path| whole.read(path));
+    assert_eq!(has, ["a 3", "b 3", "c 3", "d 3", "mine"]);
+    let mode = whole.at("a").metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o664);
+    assert!(!whole
+        .host
+        .dir
+        .join("store/lays/whole.camp.earlier")
+        .exists());
+    // The rule is for the first lay alone. From here on such a file is the campaign's change.
+    whole.hand("a", "a 1");
+    whole.ship(&[lead, tick, ("a", "a 4"), ("b", "b 3"), ("c", "c 3")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed a"), "{said}");
+    assert!(!said.contains("The way out"), "{said}");
+    assert_eq!(whole.read("a"), "a 1");
+}
+
+#[test]
+fn a_file_that_no_earlier_release_has_stays_the_campaigns_and_the_status_names_the_way_out() {
+    let whole = Whole::new();
+    whole.history(&["1", "2", "3"]);
+    whole.hand("a", "mine");
+    let said = whole.host.pass();
+    assert!(
+        said.contains("this release both changed a. On a first lay") && said.contains(WAY_OUT),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "mine");
+    // A list of another channel says nothing on this one.
+    let list = whole.host.dir.join("store/lays/whole.camp.earlier/1.json");
+    let kept = fs::read_to_string(&list).unwrap();
+    change(&list, |list| list[0][0] = "another channel".into());
+    assert!(whole.retry().contains(WAY_OUT));
+    assert_eq!(fs::read_to_string(&list).unwrap(), kept);
+    // Each archive is read once, so what follows needs none of the earlier two.
+    for old in &whole.archives()[..2] {
+        fs::remove_file(old).unwrap();
+    }
+    assert!(whole.retry().contains(WAY_OUT));
+    assert_eq!(whole.read("a"), "mine");
+    whole.hand("a", "1");
+    let said = whole.retry();
+    assert!(said.contains("camp holds release 3\n"), "{said}");
+    assert_eq!(whole.read("a"), "3");
+
+    // The other way out.
+    let whole = Whole::new();
+    whole.history(&["1", "2"]);
+    whole.hand("a", "mine");
+    assert!(whole.host.pass().contains(WAY_OUT));
+    fs::rename(whole.at("a"), whole.at("a.mine")).unwrap();
+    assert!(whole.retry().contains("camp holds release 2\n"));
+    assert_eq!([whole.read("a"), whole.read("a.mine")], ["2", "mine"]);
+
+    // A program is another file than the same bytes without that right.
+    let whole = Whole::new();
+    whole.history(&["1", "2"]);
+    whole.hand("a", "1");
+    whole.close("a", 0o755);
+    assert!(whole.host.pass().contains(WAY_OUT));
+    assert_eq!(whole.read("a"), "1");
+    // A leave takes the lists away with the rest.
+    let lists = whole.host.dir.join("store/lays/whole.camp.earlier");
+    assert!(lists.join("1.json").exists());
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    assert!(!lists.exists());
+}
+
+/// The file reads as the newest release has it, then as an earlier one has it, and then as the campaign's directory that the
+/// release was made from.
+#[test]
+fn a_first_lay_opens_no_file_that_the_campaign_closed_and_names_each() {
+    use rustix::fs::inotify;
+    for (newest, more, says) in [
+        ("1", &[][..], "both changed a (closed). On a first lay"),
+        ("2", &[], "both changed a (closed). On a first lay"),
+        (
+            "1",
+            &[(".kit/as-stands", "whole\n")],
+            "changed by the campaign: a (closed)",
+        ),
+    ] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.history(&["1"]);
+        whole.ship(&[&[lead, tick, ("a", newest), ("b", "2")], more].concat());
+        whole.hand("a", "1");
+        whole.close("a", 0o600);
+        let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+        inotify::add_watch(&watch, whole.at("a"), inotify::WatchFlags::OPEN).unwrap();
+        let said = whole.host.pass();
+        assert!(said.contains(says), "{said}");
+        let opened = rustix::io::read(&watch, &mut [0; 1024][..]).is_ok();
+        assert!(scanned() || !opened, "{says}");
+        assert_eq!((whole.read("a"), whole.mode("a")), ("1".into(), 0o600));
+        if more.is_empty() {
+            assert_eq!(whole.read("b"), "absent");
+            whole.close("a", 0o644);
+            let said = whole.retry();
+            assert!(said.contains("camp holds release 2\n"), "{said}");
+            assert_eq!([whole.read("a"), whole.read("b")], [newest, "2"]);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_the_campaign_closed_counts_as_no_earlier_releases() {
+    let whole = Whole::new();
+    whole.history(&["1", "2"]);
+    whole.hand("a", "1");
+    whole.close("a", 0o600);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("both changed a (closed). On a first lay"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "The store reads no closed file, so it compares one only once it is open to others"
+        ),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "1");
+    assert!(!whole
+        .host
+        .dir
+        .join("store/lays/whole.camp.earlier")
+        .exists());
+    whole.close("a", 0o644);
+    assert!(whole.retry().contains("camp holds release 2\n"));
+    assert_eq!(whole.read("a"), "2");
+}
+
+#[test]
+fn a_stopped_release_counts_as_an_earlier_one() {
+    let whole = Whole::new();
+    whole.history(&["1"]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.history(&["2"]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.publish(&["stop", "camp", "a made reason"]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    whole.hand("a", "2");
+    whole.history(&["4"]);
+    whole.renew(&[]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 4\n"), "{said}");
+    assert_eq!(whole.read("a"), "4");
+}
+
+#[test]
+fn a_later_release_on_trial_elsewhere_counts_as_none() {
+    let whole = Whole::new();
+    whole.history(&["1", "2"]);
+    whole.hand("a", "3");
+    assert!(whole.host.pass().contains(WAY_OUT));
+    let reports = whole.host.dir.join("channel/hosts");
+    let other = reports.join("elsewhere.json");
+    fs::copy(reports.join("made-host.json"), &other).unwrap();
+    change(&other, |report| report["host"] = "elsewhere".into());
+    whole.publish(&["sign", "camp"]);
+    let tree = whole.made(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "3")]);
+    let tree = tree.to_str().unwrap();
+    let words = [
+        "ship",
+        "camp",
+        "v1",
+        tree,
+        "reads",
+        "made",
+        "--stages",
+        "elsewhere / *",
+    ];
+    assert!(whole
+        .publish(&words)
+        .contains("release 3 on trial at elsewhere"));
+    let said = whole.retry();
+    assert!(said.contains("files of release 2 were not laid"), "{said}");
+    assert!(said.contains(WAY_OUT), "{said}");
+    assert_eq!(whole.read("a"), "3");
+}
+
+#[test]
+fn a_release_whose_archive_is_gone_counts_as_none_and_one_that_does_not_read_is_named() {
+    let whole = Whole::new();
+    whole.history(&["1", "2", "3"]);
+    whole.hand("a", "1");
+    let old = &whole.archives()[0];
+    let sent = fs::read(old).unwrap();
+    fs::write(old, "another text").unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Not compared yet: release 1 does not read now: camp: the archive differs"),
+        "{said}"
+    );
+    // The channel is at fault there and not the release, so its trial goes on.
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let held: Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(held["refusal"]["both"], true);
+    fs::remove_file(old).unwrap();
+    let said = whole.retry();
+    assert!(
+        said.contains(WAY_OUT) && !said.contains("Not compared"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "1");
+    fs::write(old, sent).unwrap();
+    assert!(whole.retry().contains("camp holds release 3\n"));
+    assert_eq!(whole.read("a"), "3");
+}
+
+/// Rejects a planned change of the key that leaves the earlier releases under the old one.
+#[test]
+fn a_host_that_joins_late_behind_a_change_of_the_key_still_finds_the_earlier_releases() {
+    for stolen in [false, true] {
+        let whole = Whole::new();
+        whole.history(&["1", "2", "3"]);
+        let [channel, key, next] =
+            ["channel.json", "key", "next"].map(|name| whole.host.path(name));
+        whole.host.ok(&["key", &next]);
+        // The host has the list of each earlier release, by the word of the old key.
+        whole.hand("a", "1");
+        whole.hand("LEAD.md", "mine\n");
+        assert!(whole.host.pass().contains(WAY_OUT));
+        // One release of the past has the signature of neither key.
+        let odd = whole.host.dir.join("channel/camp/releases/2.json");
+        change(&odd, |sealed| sealed["signature"] = "00".into());
+        // More objects than a list of the hosts' reports may hold.
+        for n in 0..201 {
+            let name = format!("channel/camp/releases/other-{n}.json");
+            fs::write(whole.host.dir.join(name), "{}").unwrap();
+        }
+        let mut words = vec!["rotate", &*channel, &*key, &*next];
+        words.extend(stolen.then_some("--stolen"));
+        let said = whole.host.ok(&words);
+        let line =
+            "camp: 1 earlier releases are under the new key, and 1 not: camp: releases/2 is not signed";
+        assert_eq!(said.contains(line), !stolen, "{said}");
+        whole.hand("LEAD.md", "read this\n");
+        if stolen {
+            whole.host.top(&["setup", &channel], 0);
+        }
+        let said = whole.retry();
+        let laid = said.contains("camp holds release 3\n");
+        assert_eq!(laid, !stolen, "{said}");
+        let named = said.contains("Not compared yet: release 1 and 1 more does not read now");
+        assert_eq!(named, stolen, "{said}");
+    }
+}
+
+#[test]
+fn a_ship_says_where_a_stop_of_it_leads_nowhere() {
+    let fleet = pages(&[&["one"], &["two"]]);
+    let ship = |text: &str| {
+        let out = fleet.ship_page(text, &["--stages", "h1 / *", "--rest", "60"]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert!(!ship("first").contains("nowhere"));
+    fleet.pass(1);
+    let said = ship("second");
+    let words = "page release 2 on trial at h1 (release 1 has not stood yet, so a stop of this release leads nowhere): ";
+    assert!(said.contains(words), "{said}");
+    // The word is true: the host keeps the files of the stopped release.
+    fleet.pass(1);
+    fleet.publish("stop", &["page", "a made reason"]);
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "second");
+    let fleet = Fleet::new();
+    assert!(!fleet.ship(2, "h1 / *").contains("nowhere"));
 }
