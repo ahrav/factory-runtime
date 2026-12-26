@@ -7062,6 +7062,14 @@ fn a_release_with_a_file_off_the_campaigns_list_is_refused_with_no_name_and_noth
         said.contains("1 of its files stand") && !names(&said),
         "{said}"
     );
+    // The tree can be the campaign's own directory.
+    let words = ["revise", "whole", "camp", &whole.host.path("camp")];
+    let said = whole.host.top(&words, 1);
+    assert!(
+        said.contains("of its files stand") && !names(&said),
+        "{said}"
+    );
+    assert!(scanned() || !opened());
     whole.revise();
     let said = whole.host.pass();
     assert!(
@@ -7124,6 +7132,26 @@ fn a_file_that_leaves_the_list_stays_as_it_is_through_a_revision_the_next_releas
     let said = look();
     assert!(scanned() || !opened());
     quiet(&said);
+}
+
+/// The release has no more file `a`, and the campaign's own revision changed it. Rejects a store that goes on with its
+/// refusal of before the new list.
+#[test]
+fn a_new_list_lets_a_refused_release_in_where_it_closes_the_file_of_the_conflict() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.revise();
+    whole.ship(&[lead, tick, ("b", "2")]);
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(said.contains("both changed a"), "{said}");
+    }
+    whole.list("LEAD.md\nops/tick\nb\n");
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"], "{said}");
 }
 
 #[test]

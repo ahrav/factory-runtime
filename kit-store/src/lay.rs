@@ -187,8 +187,14 @@ pub fn open_alone(join: &Join, held: &Record, tree: &Path) -> Res<()> {
     let (Some(dir), Some(_)) = (&join.tree, &join.listed) else {
         return Ok(());
     };
-    let (tree, open) = (whole(tree)?, Open::of(join, held));
-    match tree.keys().filter(|path| open.shuts(dir, path)).count() {
+    // TREE can be the campaign's own directory, so its names count ahead of any read.
+    let mut names = Vec::new();
+    paths(tree, "", &mut names)?;
+    if tree.join(META).is_dir() {
+        paths(tree, META.trim_end_matches('/'), &mut names)?;
+    }
+    let open = Open::of(join, held);
+    match names.iter().filter(|path| open.shuts(dir, path)).count() {
         0 => Ok(()),
         off => Err(left_out(off)),
     }
@@ -482,6 +488,18 @@ fn kit(root: &Path) -> Res<Tree> {
 }
 
 fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()> {
+    let mut names = Vec::new();
+    paths(root, below, &mut names)?;
+    for path in names {
+        let file =
+            seen(CWD, root.join(&path)).ok_or_else(|| format!("{path}: it does not read"))?;
+        found.insert(path, file);
+    }
+    Ok(())
+}
+
+/// The path of each file of the tree ROOT in BELOW. It opens none of them.
+fn paths(root: &Path, below: &str, found: &mut Vec<String>) -> Res<()> {
     let dir = root.join(below);
     for entry in fs::read_dir(&dir).at(dir.display())? {
         let entry = entry.at(dir.display())?;
@@ -496,12 +514,10 @@ fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()
         };
         if entry.file_type().at(&path)?.is_dir() {
             if format!("{path}/") != META {
-                walk(root, &path, found)?;
+                paths(root, &path, found)?;
             }
         } else {
-            let file =
-                seen(CWD, root.join(&path)).ok_or_else(|| format!("{path}: it does not read"))?;
-            found.insert(path, file);
+            found.push(path);
         }
     }
     Ok(())

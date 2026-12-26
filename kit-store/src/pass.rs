@@ -556,8 +556,8 @@ fn take(
         if generation % STEP != 0 && !held {
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
-            let by = (&parcel.archive, &digest, &parcel.holds, &join.renewed, laid);
-            let look = serde_json::to_string(&(by, &join.diff)).at("the last judgement")?;
+            let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
+            let look = serde_json::to_string(&by).at("the last judgement")?;
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
