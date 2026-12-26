@@ -5,8 +5,9 @@ use super::*;
 use crate::durable::staging;
 use serde_json::{json, Value};
 use std::fs::{DirBuilder, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const READ: &[&str] = &["read"];
 const BOTH: &[&str] = &["read", "write"];
@@ -14,16 +15,29 @@ const POLICY: &str = r#"{"contract":"v1","checks":["read"]}"#;
 const VERIFY: &str = r#"#!/bin/sh
 set -eu
 tree=$(jq -er 'select(.purpose == "exercise") | .tree' "$1")
-passed=$("$tree/run")
+# The store copied this program in the test's own process, so another test's fork can still hold it open, and it cannot start.
+# A shell that reads it needs no such start.
+[ -x "$tree/run" ]
+passed=$(sh "$tree/run")
 echo "$passed" >> "$(dirname "$0")/calls"
 jq --argjson passed "$passed" '
   {subscription, generation, loaded:(.tree | split("/") | last), passed:$passed}
   | FILTER' "$1" > "$2"
 "#;
 
-fn executable(path: &Path, script: &str) {
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+/// Writes a program by a child. A program cannot start while a process holds it open for writing, and a process that
+/// another test forks at that moment holds each file that this one has open.
+pub fn executable(path: &Path, script: &str) {
+    let mut child = Command::new("install")
+        .args(["-m", "700", "/dev/stdin"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(script.as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 /// A store with the subscription `sample/editor`, whose verifier asks each release for `read`.
@@ -146,9 +160,10 @@ fn on_target(seen: &Observation) -> bool {
         && seen.exercised == seen.active
 }
 
-/// The checks that the release at `tree` names.
+/// The checks that the release at `tree` names. A shell reads its program, as in `VERIFY`.
 fn run(tree: &Path) -> Value {
-    let result = Command::new(tree.join("run")).output().unwrap();
+    let program = tree.join("run");
+    let result = Command::new("sh").arg(program).output().unwrap();
     assert!(result.status.success());
     serde_json::from_slice(&result.stdout).unwrap()
 }

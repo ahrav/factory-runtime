@@ -21,10 +21,33 @@ struct Host {
     dir: PathBuf,
 }
 
+/// A child writes each program of these tests: its new bytes with `>`, more bytes behind the others with `>>`. A program
+/// cannot start while a process holds it open for writing, and a process that another test forks at that moment holds each
+/// file that this one has open.
+fn write_program(path: &Path, how: &str, bytes: &[u8]) {
+    let mut child = Command::new("sh")
+        .args(["-c", &format!("exec cat {how}\"$0\"")])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(bytes).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+/// The same for a copy, which has the mode of FROM.
+fn copy_program(from: &str, to: &Path) {
+    let mut copy = Command::new("cp");
+    let done = copy.args(["--preserve=mode", from]).arg(to).status();
+    assert!(done.unwrap().success());
+}
+
 fn script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
-    fs::write(&new, format!("#!/bin/sh\n{text}\n")).unwrap();
+    write_program(&new, ">", format!("#!/bin/sh\n{text}\n").as_bytes());
     fs::set_permissions(&new, Permissions::from_mode(0o755)).unwrap();
     fs::rename(new, path).unwrap();
 }
@@ -408,7 +431,7 @@ fn a_start_falls_back_on_every_damage_of_the_store() {
     let tool = host.dir.join("work/kit/bin/tool");
     let body = fs::read(&tool).unwrap();
     fs::set_permissions(&tool, Permissions::from_mode(0o700)).unwrap();
-    fs::write(&tool, "#!/bin/sh\necho altered\n").unwrap();
+    write_program(&tool, ">", b"#!/bin/sh\necho altered\n");
     fs::set_permissions(&tool, Permissions::from_mode(0o500)).unwrap();
     assert_eq!(host.start(), "own x");
     assert!(host.uses().last().unwrap()["fallback"]
@@ -428,7 +451,7 @@ fn a_start_falls_back_on_every_damage_of_the_store() {
     let program = store.join("program");
     let to = fs::read_link(&program).unwrap();
     fs::remove_file(&program).unwrap();
-    fs::write(&program, "no program").unwrap();
+    write_program(&program, ">", b"no program");
     fs::set_permissions(&program, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(host.start(), "own x");
     fs::remove_file(&program).unwrap();
@@ -667,7 +690,7 @@ fn ship_self(host: &Host, change: impl Fn(&Path)) {
         .join(format!("self-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
     let program = tree.join(format!("bin/kit-store-{}", std::env::consts::ARCH));
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::copy(PROGRAM, &program).unwrap();
+    copy_program(PROGRAM, &program);
     change(&program);
     host.mark(&tree);
     let words = [
@@ -708,7 +731,7 @@ fn the_store_renews_its_own_program_and_returns_from_a_bad_one() {
     };
     // A build that cannot run fails its exercise.
     ship_self(&host, |p| {
-        fs::write(p, "#!/bin/sh\necho wrong build >&2; exit 2\n").unwrap()
+        write_program(p, ">", b"#!/bin/sh\necho wrong build >&2; exit 2\n");
     });
     pass(0);
     assert_eq!(program(&host), first);
@@ -725,12 +748,7 @@ fn the_store_renews_its_own_program_and_returns_from_a_bad_one() {
     ship_self(&host, |p| {
         let real = p.with_file_name("real");
         fs::rename(p, &real).unwrap();
-        fs::write(
-            p,
-            format!("#!/bin/sh\n[ \"$1 $2\" != \"pass {}\" ] || {{ echo fails in use >&2; exit 5; }}\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n", host.path("store")),
-        )
-        .unwrap();
-        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+        script(p, &format!("[ \"$1 $2\" != \"pass {}\" ] || {{ echo fails in use >&2; exit 5; }}\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"", host.path("store")));
     });
     pass(0);
     assert_ne!(program(&host), second, "{}", text(&status().stdout));
@@ -772,8 +790,7 @@ struct File;
 impl File {
     /// Another build of the same behavior: bytes behind the end of the program change nothing.
     fn append(path: &Path, bytes: &[u8]) {
-        let mut file = fs::File::options().append(true).open(path).unwrap();
-        file.write_all(bytes).unwrap();
+        write_program(path, ">>", bytes);
     }
 }
 
@@ -1554,7 +1571,7 @@ fn no_campaign_leaves_while_its_own_program_is_lost() {
         "{said}"
     );
     assert_eq!(host.start(), "release one x");
-    fs::write(&own, body).unwrap();
+    write_program(&own, ">", &body);
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
     host.top(&["remove"], 0);
     assert_eq!(host.start(), "own x");
@@ -1716,11 +1733,7 @@ fn a_release_without_a_program_that_the_campaign_starts_does_not_pass() {
     let tree = host.dir.join("bare");
     script(&tree.join("bin/other"), "exit");
     script(&tree.join(".kit/checks/says"), "exit 0");
-    fs::write(
-        host.dir.join("store/checks/made/tool/own/says"),
-        "#!/bin/sh\n",
-    )
-    .unwrap();
+    script(&host.dir.join("store/checks/made/tool/own/says"), "");
     let words = [
         "ship",
         &host.path("channel.json"),
@@ -1808,9 +1821,7 @@ fn a_store_build_that_reads_the_records_otherwise_never_runs_a_pass() {
     ship_self(&host, |p| {
         let real = p.with_file_name("real");
         fs::rename(p, &real).unwrap();
-        let body = "#!/bin/sh\nr=\"$(dirname \"$(readlink -f \"$0\")\")/real\"\n[ \"$1\" != records ] || { echo 'made tool: unread'; exit; }\nexec \"$r\" \"$@\"\n";
-        fs::write(p, body).unwrap();
-        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+        script(p, "r=\"$(dirname \"$(readlink -f \"$0\")\")/real\"\n[ \"$1\" != records ] || { echo 'made tool: unread'; exit; }\nexec \"$r\" \"$@\"");
     });
     let said = host.pass();
     assert!(
@@ -1842,7 +1853,7 @@ fn a_damaged_program_of_the_store_is_repaired_by_the_unit_behind_the_failed_pass
     }
     let now = program(&host);
     fs::set_permissions(&now, Permissions::from_mode(0o700)).unwrap();
-    fs::write(&now, "no program").unwrap();
+    write_program(&now, ">", b"no program");
     assert!(run("program", "pass").is_err() || !run("program", "pass").unwrap().status.success());
     let back = run("previous", "back").unwrap();
     assert!(text(&back.stdout).contains("bytes had changed"), "{back:?}");
@@ -2478,9 +2489,7 @@ fn a_store_build_that_starts_no_job_is_refused_by_the_program_in_use() {
         let real = p.with_file_name("real");
         fs::rename(p, &real).unwrap();
         // Its own test passes, since a program that judges itself can be blind to its fault.
-        let body = "#!/bin/sh\nr=\"$(dirname \"$(readlink -f \"$0\")\")/real\"\ncase $1 in run) exit 5 ;; self-test) exit 0 ;; esac\nexec \"$r\" \"$@\"\n";
-        fs::write(p, body).unwrap();
-        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+        script(p, "r=\"$(dirname \"$(readlink -f \"$0\")\")/real\"\ncase $1 in run) exit 5 ;; self-test) exit 0 ;; esac\nexec \"$r\" \"$@\"");
     });
     let said = host.pass();
     assert!(said.contains("self-test: "), "{said}");
@@ -3589,7 +3598,7 @@ impl Fleet {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tree = self.host.dir.join(format!("tree-{n}"));
         script(&tree.join("bin/tool"), "");
-        fs::write(tree.join("bin/tool"), text).unwrap();
+        write_program(&tree.join("bin/tool"), ">", text.as_bytes());
         self.host.mark(&tree);
         let words = ["tool", "v1", tree.to_str().unwrap(), "says"];
         self.publish("ship", &[&words[..], stages].concat())
@@ -3702,7 +3711,7 @@ fn a_good_release_goes_from_stage_to_stage_and_a_bad_one_stops_at_the_first_host
     assert_eq!(fleet.latest(), 2);
     // This one passes its checks. In use its interpreter is gone, and the campaign's own program starts.
     let shell = fleet.host.path("shell");
-    fs::copy("/bin/sh", &shell).unwrap();
+    copy_program("/bin/sh", Path::new(&shell));
     let bad = format!("#!{shell}\necho release 3 \"$@\"\n");
     let said = fleet.ship_text(&bad, &["--stages", "h1 / h2 h3 / *"]);
     let digest = said.rsplit(' ').next().unwrap().to_owned();
@@ -4709,8 +4718,7 @@ fn a_program_of_the_store_goes_on_behind_ten_passes_and_an_entry_and_comes_back_
     ship_self(&host, |p| {
         let real = p.with_file_name("real");
         fs::rename(p, &real).unwrap();
-        fs::write(p, format!("#!/bin/sh\n[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n", host.path("store"))).unwrap();
-        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+        script(p, &format!("[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"", host.path("store")));
     });
     pass();
     let out = Command::new(host.dir.join("store/program"))
@@ -5230,11 +5238,10 @@ fn a_freeze_stops_the_stores_own_program_where_it_is() {
         let real = p.with_file_name("real");
         fs::rename(p, &real).unwrap();
         let body = format!(
-            "#!/bin/sh\n[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"\n",
+            "[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"",
             host.path("store")
         );
-        fs::write(p, body).unwrap();
-        fs::set_permissions(p, Permissions::from_mode(0o755)).unwrap();
+        script(p, &body);
     });
     pass();
     assert_eq!(pass().status.code(), Some(5));
@@ -8700,7 +8707,7 @@ fn a_freeze_gives_no_release_the_place_of_a_revision_that_was_cut_three_times() 
     let whole = fs::read(&verify).unwrap();
     fs::remove_file(&verify).unwrap();
     host.pass();
-    fs::write(&verify, whole).unwrap();
+    write_program(&verify, ">", &whole);
     fs::set_permissions(&verify, Permissions::from_mode(0o700)).unwrap();
     let arrived: Value = serde_json::from_slice(&fs::read(&desired).unwrap()).unwrap();
     assert_eq!(arrived["release"]["generation"], 2000);
@@ -9163,7 +9170,7 @@ fn an_urgent_release_reaches_every_host_at_the_next_pass_and_a_staged_one_the_fi
 fn a_bad_urgent_release_is_stopped_by_one_host_and_every_host_goes_back() {
     let fleet = Fleet::new();
     let shell = fleet.host.path("shell");
-    fs::copy("/bin/sh", &shell).unwrap();
+    copy_program("/bin/sh", Path::new(&shell));
     let bad = format!("#!{shell}\necho release bad\n");
     fleet.ship_text(&bad, &["--urgent", "a rush"]);
     fleet.round();
@@ -11321,7 +11328,7 @@ fn an_update_of_the_store_renews_its_units_and_the_way_back_restores_the_earlier
         .dir
         .join("store/checks/this-host/kit-store/own/self-test");
     let examines = fs::read_to_string(&examination).unwrap();
-    fs::write(&examination, "#!/bin/sh\nexit 0\n").unwrap();
+    write_program(&examination, ">", b"#!/bin/sh\nexit 0\n");
     ship_self(host, |_| {});
     login.pass();
     assert_ne!(program(host), first);
