@@ -1,0 +1,280 @@
+//! `owed` gives each expected campaign and kit one state, from the signed head and the hosts' reports alone.
+
+use super::*;
+use std::collections::BTreeMap;
+
+const DAY: &str = "2026-12-25T00:00Z";
+
+impl Fleet {
+    /// The tree of a page with TEXT, which is not shipped yet.
+    fn draft(&self, name: &str, text: &str) -> String {
+        let tree = self.host.dir.join(name);
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("PAGE.md"), text).unwrap();
+        self.host.mark(&tree);
+        tree.to_str().unwrap().to_owned()
+    }
+
+    fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
+        self.publish("ship", &[&["page", "v1", tree, "reads"][..], stages].concat())
+    }
+
+    fn expect(&self, rows: &[[&str; 6]]) {
+        let rows: Vec<_> = rows.iter().map(|row| row.join("\t")).collect();
+        fs::write(self.host.dir.join("expected"), rows.join("\n") + "\n").unwrap();
+    }
+
+    fn ask_owed(&self, words: &[&str]) -> Output {
+        let [file, channel] = ["expected", "channel.json"].map(|name| self.host.path(name));
+        let mut command = self.host.command();
+        command.args(["owed", &file, &channel]).args(words).output().unwrap()
+    }
+
+    fn owed_says(&self, words: &[&str]) -> (Option<i32>, String) {
+        let out = self.ask_owed(words);
+        (out.status.code(), text(&[out.stdout, out.stderr].concat()))
+    }
+
+    /// The rows by their campaigns, where the list is complete as COMPLETE says.
+    fn owed(&self, complete: bool) -> BTreeMap<String, Value> {
+        let out = self.ask_owed(&["--json"]);
+        assert_eq!(out.status.success(), complete, "{out:?}");
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["complete"], complete);
+        assert_eq!(said["faults"].as_array().unwrap().is_empty(), complete);
+        let rows = said["rows"].as_array().unwrap();
+        let name = |row: &Value| row["campaign"].as_str().unwrap().to_owned();
+        let all: BTreeMap<_, _> = rows.iter().map(|row| (name(row), row.clone())).collect();
+        assert_eq!(all.len(), rows.len(), "{said}");
+        all
+    }
+}
+
+#[track_caller]
+fn is(row: &Value, word: &str, why: &str) {
+    assert_eq!(row["state"], word, "{row}");
+    assert!(row["why"].as_str().unwrap().contains(why), "{row}");
+    assert!(row["since"].is_string(), "{row}");
+}
+
+/// Hosts 1 to 5 with a page each, where release 1 stands.
+fn five_pages() -> (Fleet, String) {
+    let fleet = pages(&[&["one"], &["two"], &["three"], &["four"], &["five"]]);
+    let first = fleet.draft("first", "first");
+    fleet.ship_draft(&first, &["--urgent", "the first", "--rest", "1"]);
+    stand(&fleet, 1);
+    (fleet, first)
+}
+
+/// Lets release N rest at each host and stand.
+fn stand(fleet: &Fleet, n: u64) {
+    fleet.round();
+    (1..=5).for_each(|host| fleet.age(host, 5));
+    fleet.round();
+    let said = fleet.advance();
+    assert!(said.contains(&format!("page release {n} stands")), "{said}");
+    fleet.round();
+}
+
+/// One fleet with five states at once. Rejects a list that lacks a row, one that takes the silence of a host for a good word, and
+/// one that writes in the channel.
+#[test]
+fn each_expected_campaign_has_one_state_with_its_reason_and_its_time() {
+    let (fleet, first) = five_pages();
+    let [second, third] = ["second", "third"].map(|name| fleet.draft(name, name));
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    let hosts = fleet.host.dir.join("channel/hosts");
+    change(&hosts.join("h3.json"), |report| report["at"] = ago(60).into());
+    fs::remove_file(hosts.join("h4.json")).unwrap();
+    let now = ago(0);
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &second, DAY],
+        ["h2", "two", DAY, "page", &second, DAY],
+        ["h3", "three", DAY, "page", &second, DAY],
+        ["h4", "four", DAY, "page", &second, DAY],
+        ["h5", "five", DAY, "page", &third, &now],
+        ["h5", "outside", DAY, "page", &second, DAY],
+        ["h5", "nameless", DAY, "-", "-", "-"],
+        ["h2", "away", DAY, "page", &first, DAY],
+    ]);
+    let stamps = || {
+        let mut find = Command::new("find");
+        let find = find.arg(fleet.host.dir.join("channel")).args(["-printf", "%p %T@\n"]);
+        text(&find.output().unwrap().stdout)
+    };
+    let before = stamps();
+    let rows = fleet.owed(true);
+    assert_eq!(rows.len(), 8);
+    is(&rows["one"], "current", "release 2 is on trial");
+    is(&rows["two"], "on-its-way", "release 2 is on trial at h1 since");
+    is(&rows["three"], "unknown", "its last report is of");
+    is(&rows["four"], "unknown", "no report of this host stands in the channel");
+    is(&rows["five"], "owed", "the approved tree is not shipped. Release 2 of");
+    is(&rows["outside"], "not-enrolled", "the host's store has no join of it");
+    is(&rows["away"], "not-enrolled", "the host's store has no join of it");
+    is(&rows["nameless"], "not-enrolled", "the file names no kit of it yet");
+    assert_eq!(rows["five"]["tree"], third);
+    assert_eq!(rows["three"]["since"], json_at(&hosts.join("h3.json"))["at"]);
+    let (status, said) = fleet.owed_says(&[]);
+    assert_eq!(status, Some(0), "{said}");
+    let line = "not enrolled: outside page at h5 since 2026-12-25T00:00:00.000Z, ";
+    assert!(said.contains(line), "{said}");
+    let counts = "8 rows: 0 failed, 1 owed, 3 not enrolled, 2 unknown, 0 waiting, 1 on its way, 1 current. 0 have ended";
+    assert!(said.ends_with(counts), "{said}");
+    assert_eq!(stamps(), before);
+    fleet.publish("freeze", &["a bad week"]);
+    is(&fleet.owed(true)["two"], "waiting", "it is frozen since");
+}
+
+/// Rejects a list that calls a tree owed which was shipped before, or which was approved ahead of the last release. A gate
+/// would ship such a tree over a later one.
+#[test]
+fn an_old_word_of_approval_owes_nothing() {
+    let (fleet, first) = five_pages();
+    let [second, never] = ["second", "never"].map(|name| fleet.draft(name, name));
+    fleet.ship_draft(&second, &["--urgent", "all at once", "--rest", "1"]);
+    stand(&fleet, 2);
+    let now = ago(0);
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &first, &now],
+        ["h2", "two", DAY, "page", &never, DAY],
+        ["h3", "three", DAY, "page", &never, "-"],
+        ["h4", "four", DAY, "page", "-", "-"],
+    ]);
+    let rows = fleet.owed(true);
+    let why = "the file approves the tree of release 1, and release 2 was shipped later";
+    is(&rows["one"], "unknown", why);
+    is(&rows["two"], "unknown", "no release has the approved tree. The file dates it");
+    is(&rows["three"], "unknown", "the file does not date it");
+    is(&rows["four"], "current", "release 2 stands");
+}
+
+/// Release 2 meets a campaign that has something in hand and a file that the campaign changed, and release 3 fails. Rejects a
+/// list that calls one of these under way.
+#[test]
+fn a_release_that_a_campaign_holds_back_or_refuses_is_named_so() {
+    let (fleet, _) = five_pages();
+    fs::write(fleet.host.dir.join("text/three/page/PAGE.md"), "mine").unwrap();
+    let file = fleet.host.dir.join("two.json");
+    script(&fleet.host.dir.join("busy"), "echo a run is at work; exit 1");
+    change(&file, |join| join["ready"] = "busy".into());
+    let out = fleet.on(2, &["join", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--urgent", "all at once", "--rest", "1"]);
+    fleet.round();
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &second, DAY],
+        ["h2", "two", DAY, "page", &second, DAY],
+        ["h3", "three", DAY, "page", &second, DAY],
+    ]);
+    let rows = fleet.owed(true);
+    is(&rows["one"], "current", "release 2 is on trial");
+    is(&rows["two"], "waiting", "a run is at work");
+    is(&rows["three"], "failed", "conflict: the campaign and this release both changed PAGE.md");
+    let bad = fleet.draft("bad", "a wrong page");
+    fleet.ship_draft(&bad, &["--urgent", "all at once", "--rest", "1"]);
+    fleet.pass(1);
+    fleet.expect(&[["h1", "one", DAY, "page", &bad, DAY]]);
+    is(&fleet.owed(true)["one"], "failed", "a wrong page");
+    fleet.advance();
+    fleet.pass(1);
+    is(&fleet.owed(true)["one"], "failed", "Release 3 was stopped at");
+}
+
+/// Rejects a list that ends well with an input unread, and one that drops the rows of that input.
+#[test]
+fn an_input_that_does_not_read_makes_the_list_incomplete_and_keeps_each_row() {
+    let (fleet, first) = five_pages();
+    let good = ["h1", "one", DAY, "page", &first, DAY];
+    let other = ["h2", "two", DAY, "page", &first, DAY];
+    let file = fleet.host.dir.join("expected");
+    let says = |words: &str| {
+        let (status, said) = fleet.owed_says(&[]);
+        assert_eq!(status, Some(1), "{said}");
+        assert!(said.contains("this list is INCOMPLETE: ") && said.contains(words), "{said}");
+    };
+    fleet.expect(&[good]);
+    fs::write(&file, fs::read_to_string(&file).unwrap() + "h2 two page\n").unwrap();
+    assert_eq!(fleet.owed(false).len(), 1);
+    says("expected line 2: expected the fields HOST, CAMPAIGN");
+    fleet.expect(&[good, good]);
+    assert_eq!(fleet.owed(false).len(), 1);
+    says("one has this kit twice");
+    fleet.expect(&[good, ["h2", "two", DAY, "page", "/absent", DAY]]);
+    is(&fleet.owed(false)["two"], "unknown", "the file's approved tree does not read");
+    fleet.expect(&[good, ["h2", "two", "yesterday", "page", &first, DAY]]);
+    says("\"yesterday\" is no time such as");
+    fs::write(&file, "# nothing\n").unwrap();
+    says("it names no campaign");
+    fleet.expect(&[good, other]);
+    let report = fleet.host.dir.join("channel/hosts/h2.json");
+    let kept = fs::read(&report).unwrap();
+    fs::write(&report, "{").unwrap();
+    let rows = fleet.owed(false);
+    is(&rows["one"], "current", "release 1 stands");
+    is(&rows["two"], "unknown", "one does not read: hosts/h2.json");
+    fs::write(&report, kept).unwrap();
+    let head = fleet.host.dir.join("channel/head.json");
+    fs::write(&head, "{").unwrap();
+    let rows = fleet.owed(false);
+    assert!(rows.len() == 2 && rows.values().all(|row| row["state"] == "unknown"));
+    fs::rename(fleet.host.dir.join("channel"), fleet.host.dir.join("away")).unwrap();
+    assert_eq!(fleet.owed(false).len(), 2);
+    fs::remove_file(&file).unwrap();
+    says("No such file");
+}
+
+/// Rejects a list from which a campaign goes because someone dropped its line.
+#[test]
+fn a_campaign_leaves_the_list_by_its_end_alone() {
+    let (fleet, first) = five_pages();
+    let line = |n: usize, end: &str| {
+        let name = ["one", "two", "three"][n - 1];
+        format!("h{n}\t{name}\t{DAY}\tpage\t{first}\t{DAY}{end}\n")
+    };
+    let earlier = fleet.host.path("earlier");
+    fs::write(&earlier, line(1, "") + &line(2, "") + &line(3, "")).unwrap();
+    let now = line(1, "") + &line(2, "\t2026-12-26T17:27Z the run is closed");
+    fs::write(fleet.host.dir.join("expected"), now).unwrap();
+    let (status, said) = fleet.owed_says(&[]);
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.ends_with("1 current. 1 have ended") && !said.contains("two page"), "{said}");
+    let (status, said) = fleet.owed_says(&["--before", &earlier]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("unknown: three page at h3 since 2026-12-25"), "{said}");
+    assert!(said.contains("INCOMPLETE: three page: the file has lost this row"), "{said}");
+    assert!(!said.contains("two page"), "{said}");
+}
+
+/// Rejects a form for programs that lacks the head, a trial or a report, and one that hides an unread report behind a good
+/// status.
+#[test]
+fn the_fleet_as_data_has_the_head_the_trials_and_the_reports() {
+    let (fleet, _) = five_pages();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    let ask = |status: i32| {
+        let mut command = fleet.host.command();
+        let out = command.args(["fleet", &fleet.host.path("channel.json"), "--json"]);
+        let out = out.output().unwrap();
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let said = ask(0);
+    assert_eq!(said["complete"], true);
+    let one = &said["channels"][0];
+    assert_eq!(one["head"]["kits"]["page"]["stands"]["generation"], 1);
+    let trial = &one["trials"][0];
+    assert_eq!((&trial["trial"]["release"]["generation"], &trial["verdict"]), (&json!(2), &json!("waits")));
+    assert!(trial["why"][0].as_str().unwrap().starts_with("h1: "), "{trial}");
+    assert_eq!(one["reports"].as_array().unwrap().len(), 5);
+    fs::write(fleet.host.dir.join("channel/hosts/h2.json"), "{").unwrap();
+    let said = ask(1);
+    assert_eq!(said["complete"], false);
+    let one = &said["channels"][0];
+    assert!(one["unread"][0].as_str().unwrap().contains("hosts/h2.json"));
+    assert_eq!(one["reports"].as_array().unwrap().len(), 4);
+}

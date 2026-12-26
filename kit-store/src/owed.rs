@@ -1,0 +1,633 @@
+//! `owed` compares a file of expected campaigns with the signed head and the hosts' reports, and gives each campaign and kit
+//! one state. The comparison is read-only.
+
+use crate::channel::{Channel, Parcel};
+use crate::deployment::bundle;
+use crate::files::{At, Res};
+use crate::head::{self, Frozen, Named, Row, Seen};
+use crate::late;
+use crate::pass::{moment, QUIET};
+use crate::text::rfc3339;
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
+
+#[derive(Clone, Debug)]
+pub struct Expected {
+    pub host: String,
+    pub campaign: String,
+    pub since: Option<SystemTime>,
+    pub kit: Option<String>,
+    pub approved: Approved,
+    pub approved_at: Option<SystemTime>,
+    pub ended: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Approved {
+    Newest,
+    Tree { digest: String, at: Option<String> },
+    Unread,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    Failed,
+    Owed,
+    NotEnrolled,
+    Unknown,
+    Waiting,
+    OnItsWay,
+    Current,
+}
+
+const STATES: [(State, &str); 7] = [
+    (State::Failed, "failed"),
+    (State::Owed, "owed"),
+    (State::NotEnrolled, "not enrolled"),
+    (State::Unknown, "unknown"),
+    (State::Waiting, "waiting"),
+    (State::OnItsWay, "on its way"),
+    (State::Current, "current"),
+];
+
+impl State {
+    fn word(self) -> &'static str {
+        let named = STATES.iter().find(|(state, _)| *state == self);
+        named.map_or("", |(_, word)| word)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Line {
+    pub state: State,
+    pub host: String,
+    pub campaign: String,
+    pub kit: Option<String>,
+    pub since: Option<String>,
+    pub why: String,
+    pub release: Option<u64>,
+    pub approved: Option<String>,
+    pub tree: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Owed {
+    pub complete: bool,
+    pub faults: Vec<String>,
+    pub rows: Vec<Line>,
+    pub ended: usize,
+}
+
+impl Owed {
+    pub fn sentences(&self) -> Vec<String> {
+        let mut said: Vec<_> = self.rows.iter().map(Line::sentence).collect();
+        let count = |state| self.rows.iter().filter(|row| row.state == state).count();
+        let counts = STATES.map(|(state, word)| format!("{} {word}", count(state)));
+        said.push(format!(
+            "{} rows: {}. {} have ended",
+            self.rows.len(),
+            counts.join(", "),
+            self.ended
+        ));
+        said
+    }
+}
+
+impl Line {
+    fn sentence(&self) -> String {
+        let since = self
+            .since
+            .as_deref()
+            .map_or("for an unknown time".into(), |since| {
+                let ago = moment(since).and_then(|at| at.elapsed().ok());
+                let minutes = ago.map_or(0, |ago| ago.as_secs() / 60);
+                format!("since {since}, {} h {} min", minutes / 60, minutes % 60)
+            });
+        format!(
+            "{}: {} {} at {} {since}: {}",
+            self.state.word(),
+            self.campaign,
+            self.kit.as_deref().unwrap_or("-"),
+            self.host,
+            self.why.replace('\n', " | ")
+        )
+    }
+}
+
+pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
+    let name = file.display();
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(why) => return (Vec::new(), vec![format!("{name}: {why}")]),
+    };
+    let (mut rows, mut faults) = (Vec::<Expected>::new(), Vec::new());
+    let mut trees = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut fault = |why: String| faults.push(format!("{name} line {}: {why}", n + 1));
+        let fields: Vec<_> = line.split('\t').map(str::trim).collect();
+        let ([host, campaign, since, kit, approved, approved_at]
+        | [host, campaign, since, kit, approved, approved_at, _]) = fields[..]
+        else {
+            fault(format!(
+                "expected the fields {FIELDS}, with a tab between them"
+            ));
+            continue;
+        };
+        if [host, campaign, kit].iter().any(|word| word.is_empty()) {
+            fault("a host, a campaign or a kit has no name".into());
+            continue;
+        }
+        let kit = (kit != "-").then(|| kit.to_owned());
+        if rows
+            .iter()
+            .any(|row| row.campaign == campaign && row.kit == kit)
+        {
+            fault(format!("{campaign} has this kit twice"));
+            continue;
+        }
+        let mut time = |text: &str| {
+            let at = moment(text);
+            if at.is_none() && text != "-" {
+                fault(format!("{text:?} is no time such as 2026-12-26T20:45Z"));
+            }
+            at
+        };
+        let (since, approved_at) = (time(since), time(approved_at));
+        let ended = fields.get(6).is_some_and(|why| !why.is_empty());
+        let approved = match approved {
+            _ if ended => Approved::Newest,
+            "-" => Approved::Newest,
+            digest if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Approved::Tree {
+                    digest: digest.to_ascii_lowercase(),
+                    at: None,
+                }
+            }
+            place if place.starts_with('/') => {
+                let read = || bundle::digest(Path::new(place)).at(place);
+                match trees.entry(place.to_owned()).or_insert_with(read) {
+                    Ok(digest) => Approved::Tree {
+                        digest: digest.clone(),
+                        at: Some(place.to_owned()),
+                    },
+                    Err(why) => {
+                        fault(format!("the approved tree does not read: {why}"));
+                        Approved::Unread
+                    }
+                }
+            }
+            other => {
+                fault(format!(
+                    "{other:?} is no digest of a tree and no absolute path"
+                ));
+                Approved::Unread
+            }
+        };
+        rows.push(Expected {
+            host: host.to_owned(),
+            campaign: campaign.to_owned(),
+            since,
+            kit,
+            approved,
+            approved_at,
+            ended,
+        });
+    }
+    if rows.is_empty() && faults.is_empty() {
+        faults.push(format!("{name}: it names no campaign"));
+    }
+    (rows, faults)
+}
+
+type Word = (State, Option<String>, String);
+
+fn word(state: State, since: Option<&str>, why: impl Into<String>) -> Word {
+    let since = since.filter(|since| !since.is_empty());
+    (state, since.map(str::to_owned), why.into())
+}
+
+fn rows<'a>(report: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
+    report[name].as_array().into_iter().flatten()
+}
+
+struct Join<'a> {
+    report: &'a Value,
+    campaign: Option<&'a Value>,
+    directory: Option<&'a Value>,
+    line: Option<&'a str>,
+}
+
+impl<'a> Join<'a> {
+    fn of(report: &'a Value, campaign: &str, kit: &str) -> Join<'a> {
+        let mine = |row: &Value| row["campaign"] == campaign && row["kit"] == kit;
+        let start = format!("{campaign} {kit}: ");
+        let mut lines = rows(report, "lines").filter_map(Value::as_str);
+        Join {
+            report,
+            campaign: rows(report, "campaigns").find(|row| mine(&row["subscription"])),
+            directory: rows(report, "directories").find(|row| mine(row)),
+            line: lines.find_map(|line| line.strip_prefix(&start)),
+        }
+    }
+
+    fn stands(&self) -> bool {
+        self.campaign.is_some() || self.directory.is_some() || self.line.is_some()
+    }
+
+    fn holds(&self) -> Option<(u64, &'a str)> {
+        let (row, digest) = match (self.directory, self.campaign) {
+            (Some(row), _) => (row, "digest"),
+            (None, Some(row)) => (row, "exercised_digest"),
+            (None, None) => return None,
+        };
+        let release = row["release"].as_u64().filter(|release| *release > 0)?;
+        Some((release, row[digest].as_str()?))
+    }
+
+    fn says(&self, words: &str) -> bool {
+        self.line.is_some_and(|line| line.contains(words))
+    }
+}
+
+struct Look<'a> {
+    channels: &'a [Channel],
+    seen: Vec<Res<Seen>>,
+    scratch: &'a Path,
+    parcels: BTreeMap<(usize, String, u64), Option<Parcel>>,
+    faults: BTreeSet<String>,
+}
+
+impl Look<'_> {
+    fn parcel(&mut self, at: usize, kit: &str, release: u64) -> Option<Parcel> {
+        let key = (at, kit.to_owned(), release);
+        if !self.parcels.contains_key(&key) {
+            let object = format!("releases/{release}");
+            let read = self.channels[at].parcel(kit, &object, self.scratch);
+            let parcel = match read {
+                Ok(seen) => seen.map(|(parcel, _)| parcel),
+                Err(why) => {
+                    self.faults.insert(why);
+                    None
+                }
+            };
+            self.parcels.insert(key.clone(), parcel);
+        }
+        self.parcels[&key].clone()
+    }
+
+    fn place(&self, host: &str, campaign: &str, kit: &str) -> Option<usize> {
+        let found = |at: &usize| {
+            let seen = self.seen[*at].as_ref().ok()?;
+            let mut reports = seen.reports.iter().flatten();
+            let report = reports.find(|report| head::host_of(report) == host);
+            let joined = report.is_some_and(|report| Join::of(report, campaign, kit).stands());
+            let has = seen.head.as_ref().is_some_and(|h| h.kits.contains_key(kit));
+            let known = report.is_some() || seen.removed.contains_key(host);
+            known.then_some((joined, report.is_some() && has))
+        };
+        let all = (0..self.seen.len()).rev();
+        all.filter(|at| found(at).is_some())
+            .max_by_key(|at| found(at))
+    }
+
+    fn judge(&mut self, row: &Expected, kit: &str) -> (Word, Option<u64>) {
+        let begun = row.since.map(rfc3339);
+        let begun = begun.as_deref();
+        let alone = |word| (word, None);
+        if matches!(row.approved, Approved::Unread) {
+            let why = "the file's approved tree does not read";
+            return alone(word(State::Unknown, begun, why));
+        }
+        let Some(at) = self.place(&row.host, &row.campaign, kit) else {
+            let mut unread = self.seen.iter().filter_map(|seen| match seen {
+                Err(why) => Some(why.clone()),
+                Ok(seen) => seen
+                    .reports
+                    .iter()
+                    .find_map(|report| report.as_ref().err().cloned()),
+            });
+            let why = unread.next().map_or_else(
+                || "no report of this host stands in the channel".into(),
+                |why| format!("no report of this host was read, and one does not read: {why}"),
+            );
+            return alone(word(State::Unknown, begun, why));
+        };
+        let Ok(seen) = &self.seen[at] else {
+            return alone(word(State::Unknown, begun, "the channel does not read"));
+        };
+        let mut reports = seen.reports.iter().flatten();
+        let Some(report) = reports
+            .find(|report| head::host_of(report) == row.host)
+            .cloned()
+        else {
+            let gone = &seen.removed[&row.host];
+            let why = match gone["forgotten"].as_str() {
+                Some(why) => format!("the publisher forgot this host: {why}"),
+                None => "the store of this host was removed".into(),
+            };
+            return alone(word(State::NotEnrolled, gone["removed"].as_str(), why));
+        };
+        let last = report["at"].as_str();
+        if head::age(&report).is_none_or(|age| age >= QUIET) {
+            let why = format!("its last report is of {}", last.unwrap_or("no time"));
+            return alone(word(State::Unknown, last, why));
+        }
+        let join = Join::of(&report, &row.campaign, kit);
+        if !join.stands() {
+            let unread = &report["faults"]["joins"];
+            if let Some(why) = unread[1].as_str() {
+                let why = format!("the record of a join does not read there: {why}");
+                return alone(word(State::Unknown, unread[0].as_str(), why));
+            }
+            let why = "the host's store has no join of it";
+            return alone(word(State::NotEnrolled, begun, why));
+        }
+        let Some(head) = seen.head.clone() else {
+            self.faults
+                .insert(format!("{}: it has no head", self.channels[at].source));
+            return alone(word(State::Unknown, begun, "the channel has no head"));
+        };
+        let approved_at = row.approved_at.map(rfc3339);
+        let Some(named) = head.kits.get(kit) else {
+            let why = "no release of this kit was shipped";
+            let since = approved_at.as_deref().or(begun);
+            return alone(word(State::Owed, since, why));
+        };
+        let target = match self.target(at, row, kit, named) {
+            Ok(target) => target,
+            Err(word) => return alone(word),
+        };
+        let release = target.generation;
+        let word = self.compare(at, &join, row, (kit, named), &target, head.frozen.as_ref());
+        (word, Some(release))
+    }
+
+    fn target(&mut self, at: usize, row: &Expected, kit: &str, named: &Row) -> Result<Named, Word> {
+        let force = named.trials().rev().map(|staged| &staged.release);
+        let mut force = force.chain(&named.stands);
+        let last = named.last().0.unwrap_or_default();
+        let stopped = |release: u64| {
+            let why = named.sentence(release).unwrap_or_default();
+            word(State::Failed, named.stopped_at(release), why)
+        };
+        let Approved::Tree { digest, .. } = &row.approved else {
+            return force.next().cloned().ok_or_else(|| stopped(last));
+        };
+        if let Some(named) = force.find(|named| named.digest == *digest) {
+            return Ok(named.clone());
+        }
+        for release in (1..=last).rev() {
+            let parcel = self.parcel(at, kit, release);
+            let Some(parcel) = parcel.filter(|parcel| parcel.release.digest == *digest) else {
+                continue;
+            };
+            if named.stops_at(release) {
+                return Err(stopped(release));
+            }
+            let why = format!(
+                "the file approves the tree of release {release}, and release {last} was shipped later"
+            );
+            return Err(word(State::Unknown, Some(&parcel.release.ready_at), why));
+        }
+        let newest = self.parcel(at, kit, last);
+        let shipped = newest.map(|parcel| parcel.release.ready_at);
+        let approved = row.approved_at.map(rfc3339);
+        let (state, since, why) = match (&approved, &shipped) {
+            (Some(approved), Some(shipped)) if approved > shipped => {
+                let why = format!(
+                    "the approved tree is not shipped. Release {last} of {shipped} is the last one"
+                );
+                (State::Owed, Some(approved), why)
+            }
+            (Some(approved), Some(shipped)) => {
+                let why = format!(
+                    "no release has the approved tree. The file dates it {approved}, and release {last} was shipped later, at \
+                     {shipped}"
+                );
+                (State::Unknown, Some(shipped), why)
+            }
+            (None, Some(_)) => {
+                let why = "no release has the approved tree, and the file does not date it";
+                (State::Unknown, shipped.as_ref(), why.into())
+            }
+            (_, None) => {
+                let why = format!("the channel does not show release {last} of this kit");
+                (State::Unknown, approved.as_ref(), why)
+            }
+        };
+        Err(word(state, since.map(String::as_str), why))
+    }
+
+    fn compare(
+        &mut self,
+        at: usize,
+        join: &Join,
+        row: &Expected,
+        (kit, named): (&str, &Row),
+        target: &Named,
+        frozen: Option<&Frozen>,
+    ) -> Word {
+        let n = target.generation;
+        let trial = named.trial(n);
+        let mut trials = rows(join.report, "trials");
+        let here = trials.find(|trial| trial["kit"] == kit && trial["release"] == n);
+        if let Some(failed) = here.filter(|trial| trial["verdict"] == "failed") {
+            let why = failed["why"].as_str().unwrap_or_default();
+            let why = format!("release {n} failed its trial there: {why}");
+            return word(State::Failed, failed["at"].as_str(), why);
+        }
+        let holds = join.holds();
+        let digest_of = |release: u64| {
+            let mut names = named.names().into_iter();
+            names.find_map(|(named, digest)| digest.filter(|_| named == release))
+        };
+        let same = |(release, digest): (u64, &str)| {
+            release == n
+                || digest == target.digest
+                || digest_of(release).as_ref() == Some(&target.digest)
+        };
+        if holds.is_some_and(same) {
+            let since = join.campaign.and_then(|row| row["exercised_at"].as_str());
+            let place = if trial.is_some() {
+                "is on trial"
+            } else {
+                "stands"
+            };
+            let changed = join.directory.and_then(|row| row["changed"].as_array());
+            let own = match changed.map_or(0, Vec::len) {
+                0 => String::new(),
+                changed => format!(", with {changed} files changed by the campaign"),
+            };
+            return word(State::Current, since, format!("release {n} {place}{own}"));
+        }
+        let shipped = self
+            .parcel(at, kit, n)
+            .map(|parcel| parcel.release.ready_at);
+        let shipped = shipped.as_deref();
+        if let Some((later, _)) = holds.filter(|(release, _)| *release > n) {
+            let why = format!(
+                "the campaign runs release {later}, which was shipped behind the approved release {n}"
+            );
+            return word(State::Unknown, shipped, why);
+        }
+        let line = join.line.unwrap_or_default();
+        if join.says(&format!("release {n} failed ")) {
+            let since = join
+                .campaign
+                .and_then(|row| row["failure"]["since"].as_str());
+            return word(State::Failed, since.or(shipped), line);
+        }
+        if join.says(&format!("release {n} does not fit")) {
+            return word(State::Failed, shipped, line);
+        }
+        let refusal = join.directory.map(|row| (row, &row["refusal"]));
+        let refusal = refusal.filter(|(row, _)| late::release(join.report, row) == Some(n));
+        if let Some((row, refusal)) = refusal {
+            let since = late::since(row);
+            let why = refusal["why"].as_str().unwrap_or_default();
+            return match (refusal["waits"] == true, refusal["both"] == true) {
+                (true, _) => word(State::Waiting, since, why),
+                (_, true) => word(State::Failed, since, format!("conflict: {why}")),
+                _ => word(
+                    State::Failed,
+                    since,
+                    format!("its files were not laid: {why}"),
+                ),
+            };
+        }
+        if join.says(&format!("Release {n} waits: ")) {
+            return word(State::Failed, shipped, format!("conflict: {line}"));
+        }
+        if join.says(&format!("Release {n} was withdrawn")) {
+            return word(State::Failed, shipped, line);
+        }
+        let part = format!("{}/{kit}", row.campaign);
+        for name in ["", "channel for ", "stop of "].map(|name| format!("{name}{part}")) {
+            let fault = &join.report["faults"][&name];
+            if let Some(why) = fault[1].as_str() {
+                return word(State::Failed, fault[0].as_str(), format!("{name}: {why}"));
+            }
+        }
+        if let Some(frozen) = frozen.filter(|frozen| frozen.covers(kit)) {
+            let why = format!("it is {}", frozen.sentence());
+            return word(State::Waiting, Some(&frozen.at), why);
+        }
+        let why = match trial {
+            Some(staged) if !staged.lists(&row.host) => format!(
+                "release {n} is on trial at {} since {}, and this host comes at a later stage",
+                head::names(&staged.hosts),
+                staged.since
+            ),
+            _ => format!("release {n} is this host's to take: {line}"),
+        };
+        word(State::OnItsWay, shipped, why)
+    }
+}
+
+pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &Path) -> Owed {
+    let (mut all, mut faults) = expected(file);
+    let mut lost = Vec::new();
+    if let Some(before) = before {
+        let (earlier, unread) = expected(before);
+        faults.extend(unread);
+        let named = |last: &Expected| {
+            let mine = all.iter().filter(|row| row.campaign == last.campaign);
+            let mut kits = mine.map(|row| &row.kit);
+            kits.any(|kit| *kit == last.kit || last.kit.is_none())
+        };
+        lost.extend(
+            earlier
+                .into_iter()
+                .filter(|last| !last.ended && !named(last)),
+        );
+    }
+    let count = all.len();
+    all.retain(|row| !row.ended);
+    let ended = count - all.len();
+    let seen: Vec<_> = channels
+        .iter()
+        .map(|channel| head::look(channel, scratch))
+        .collect();
+    for (channel, seen) in channels.iter().zip(&seen) {
+        let source = &channel.source;
+        match seen {
+            Err(why) => faults.push(format!("{source}: {why}")),
+            Ok(seen) => {
+                let unread = seen
+                    .reports
+                    .iter()
+                    .filter_map(|report| report.as_ref().err());
+                faults.extend(unread.map(|why| format!("{source}: {why}")));
+                faults.extend(seen.head.as_ref().and_then(|head| head.unread()));
+            }
+        }
+    }
+    let mut look = Look {
+        channels,
+        seen,
+        scratch,
+        parcels: BTreeMap::new(),
+        faults: BTreeSet::new(),
+    };
+    let line = |row: Expected, (word, release): (Word, Option<u64>)| {
+        let (state, since, why) = word;
+        let (approved, tree) = match row.approved {
+            Approved::Tree { digest, at } => (Some(digest), at),
+            _ => (None, None),
+        };
+        Line {
+            state,
+            host: row.host,
+            campaign: row.campaign,
+            kit: row.kit,
+            since,
+            why,
+            release,
+            approved,
+            tree,
+        }
+    };
+    let mut lines = Vec::new();
+    for row in all {
+        let judged = match &row.kit {
+            Some(kit) => look.judge(&row, kit),
+            None => {
+                let since = row.since.map(rfc3339);
+                let why = "the file names no kit of it yet";
+                (word(State::NotEnrolled, since.as_deref(), why), None)
+            }
+        };
+        lines.push(line(row, judged));
+    }
+    for row in lost {
+        let kit = row.kit.as_deref().unwrap_or("-");
+        let why = "the file has lost this row and does not say that the campaign has ended";
+        faults.push(format!("{} {kit}: {why}", row.campaign));
+        let since = row.since.map(rfc3339);
+        lines.push(line(
+            row,
+            (word(State::Unknown, since.as_deref(), why), None),
+        ));
+    }
+    lines.sort_by(|a, b| {
+        let key = |line: &Line| (line.state, line.campaign.clone(), line.kit.clone());
+        key(a).cmp(&key(b))
+    });
+    faults.extend(look.faults);
+    Owed {
+        complete: faults.is_empty(),
+        faults,
+        rows: lines,
+        ended,
+    }
+}

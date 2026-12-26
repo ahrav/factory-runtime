@@ -93,6 +93,11 @@ fn known(head: Option<Head>) -> Res<Option<Head>> {
 }
 
 impl Head {
+    /// Why this build does not read the whole head, where a later one signed it.
+    pub fn unread(&self) -> Option<String> {
+        known(Some(self.clone())).err()
+    }
+
     /// When the freeze covers `kit`, the refusal directs the publisher to `lift` the freeze and refreeze the other
     /// covered kits before shipping `kit`.
     pub fn refusal(&self, kit: &str) -> Option<String> {
@@ -357,6 +362,14 @@ impl Row {
                 .map(|staged| staged.release.generation)
                 .collect(),
         })
+    }
+
+    /// The time of the stop that ended the trial of RELEASE.
+    pub fn stopped_at(&self, release: u64) -> Option<&str> {
+        let own = self.halts().find(|back| back.of == release);
+        let later = self.halts().find(|back| back.of > release);
+        let stop = own.or(later).or(self.back.as_ref());
+        stop.map(|back| back.at.as_str())
     }
 
     /// Why no host lays RELEASE any more.
@@ -789,22 +802,22 @@ pub struct Plan {
 }
 
 /// One channel as a call finds it.
-struct Seen {
-    head: Option<Head>,
-    reports: Vec<Res<Value>>,
+pub struct Seen {
+    pub head: Option<Head>,
+    pub reports: Vec<Res<Value>>,
     /// `judge` uses these parcels to match releases across channels.
     parcels: BTreeMap<(String, u64), Parcel>,
-    removed: BTreeSet<String>,
+    pub removed: BTreeMap<String, Value>,
 }
 
-fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
+pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     let mut reports = channel.reports(scratch)?;
     // A host whose store was removed takes nothing and holds no stage.
-    let mut removed = BTreeSet::new();
+    let mut removed = BTreeMap::new();
     reports.retain(|report| {
         let gone = report.as_ref().ok();
         let gone = gone.filter(|report| report["removed"].is_string());
-        removed.extend(gone.map(|report| host_of(report).to_owned()));
+        removed.extend(gone.map(|report| (host_of(report).to_owned(), report.clone())));
         gone.is_none()
     });
     let head = read(channel, scratch)?.map(|(head, _)| head);
@@ -1077,7 +1090,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         }
     }
     let left = absent.len();
-    absent.retain(|host| !all.iter().flatten().any(|s| s.removed.contains(*host)));
+    absent.retain(|host| !all.iter().flatten().any(|s| s.removed.contains_key(*host)));
     let settled = absent.len() < left && !staged.then.is_empty() && !everyone;
     waits.extend(absent.iter().map(|host| format!("{host}: no report")));
     if !found && !settled && absent.is_empty() {
@@ -1510,6 +1523,49 @@ fn again(
     parcel.urgent = None;
     channel.number(key, &mut parcel, scratch)?;
     Ok(parcel.release.generation)
+}
+
+/// What `fleet` says of each channel, as data. The second value names each input that did not read.
+pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
+    let all = look_at_all(channels, scratch);
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
+        let source = &channel.source;
+        let seen = match seen {
+            Ok(seen) => seen,
+            Err(why) => {
+                faults.push(format!("{source}: {why}"));
+                said.push(serde_json::json!({"source": source, "fault": why}));
+                continue;
+            }
+        };
+        let unread: Vec<_> = seen
+            .reports
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .collect();
+        faults.extend(unread.iter().map(|why| format!("{source}: {why}")));
+        faults.extend(seen.head.as_ref().and_then(Head::unread));
+        let kits = seen.head.iter().flat_map(|head| &head.kits);
+        let trials = kits.flat_map(|(kit, row)| row.trials().map(move |staged| (kit, staged)));
+        let trials = trials.map(|(kit, staged)| {
+            let (word, why) = match judge(&all, at, kit, staged) {
+                Stage::Passed => ("passed", Vec::new()),
+                Stage::Failed(why) => ("failed", vec![why]),
+                Stage::Waits(waits) => ("waits", waits),
+            };
+            serde_json::json!({"kit": kit, "trial": staged, "verdict": word, "why": why})
+        });
+        said.push(serde_json::json!({
+            "source": source,
+            "head": seen.head,
+            "trials": trials.collect::<Vec<_>>(),
+            "reports": seen.reports.iter().flatten().collect::<Vec<_>>(),
+            "removed": seen.removed.values().collect::<Vec<_>>(),
+            "unread": unread,
+        }));
+    }
+    (said, faults)
 }
 
 /// What is in force in each channel and what each release on trial waits for, in sentences.
