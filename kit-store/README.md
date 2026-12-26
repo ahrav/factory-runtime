@@ -376,13 +376,15 @@ one of these as a whole line:
 - **One go, one lay.** The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.
+- **A go file** has at most 64 KiB. The store reads none of a longer one.
 - **`ready`** is asked behind the go, so the go stays good while `ready` holds a lay up.
 - **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file.
 - **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
   such a build.
 
 `kit-store offers CAMPAIGN` on the host prints one line for each release that waits: the text of its `ship`, how many files it
-changes and where, the two fields of `offer`, the command that writes the go, and the release that stands now.
+changes and where, the two fields of `offer`, the command that writes the go, and the release that stands now. A kit of the whole
+host is in the list of the campaign whose name the directory of its go file has.
 
 To put an offer into that list:
 

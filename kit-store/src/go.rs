@@ -5,7 +5,10 @@ use crate::host::{Join, Laid, Top};
 use crate::lay;
 use crate::pass;
 use crate::text::{parse_rfc3339, rfc3339};
+use rustix::fs::{renameat_with, RenameFlags, CWD};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -14,6 +17,9 @@ use std::time::{Duration, SystemTime};
 
 /// The start of the name that a used file gets. The name of a go file starts otherwise.
 const USED: &str = "KIT-STORE-USED-";
+
+/// The most bytes of a go file that the store reads.
+const LONGEST: u64 = 1 << 16;
 
 /// What a campaign has to do for a release of this kit, as its join says it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -44,6 +50,9 @@ pub struct Asks {
     /// The go was given, and the lay waits for `ready` alone.
     pub given: bool,
 }
+
+/// The mark of each go file that a join used and that still stands, with the release that it opened.
+pub type Used = BTreeMap<String, u64>;
 
 /// A go that opens one release.
 pub struct Go {
@@ -104,12 +113,22 @@ fn standing(go: &Path) -> Vec<Seen> {
     seen
 }
 
+/// A file as it stands: its number and the time of its last write.
+fn mark(meta: &fs::Metadata) -> String {
+    format!("{} {}.{:09}", meta.ino(), meta.mtime(), meta.mtime_nsec())
+}
+
 fn read(path: PathBuf) -> Option<Seen> {
-    let file = lay::regular(rustix::fs::CWD, &path).ok()?;
+    let file = lay::regular(CWD, &path).ok()?;
     let meta = file.metadata().ok()?;
-    let mut text = String::new();
-    file.take(1 << 16).read_to_string(&mut text).ok()?;
-    let mark = format!("{} {}.{:09}", meta.ino(), meta.mtime(), meta.mtime_nsec());
+    let mut text = Vec::new();
+    file.take(LONGEST + 1).read_to_end(&mut text).ok()?;
+    // The end of a longer file would be a part of a line.
+    if text.len() as u64 > LONGEST {
+        text.clear();
+    }
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let mark = mark(&meta);
     let at = meta.modified().ok()?;
     Some(Seen {
         path,
@@ -126,14 +145,14 @@ fn others<'a>(joins: &'a [Laid], join: &'a Join, path: &'a Path) -> impl Iterato
     all.filter(|other| other.go.as_ref().is_some_and(|go| covers(go, path)))
 }
 
-/// Whether the campaign has given its go for RELEASE, which waits since SINCE. USED is the mark of the last go that this
+/// Whether the campaign has given its go for RELEASE, which waits since SINCE. USED holds the mark of each file that this
 /// join used. The error says what the file that stands lacks, or nothing where none stands.
 pub fn given(
     top: &Top,
     join: &Join,
     release: u64,
     since: Option<&str>,
-    used: Option<&str>,
+    used: &Used,
 ) -> Res<Result<Go, Option<String>>> {
     let Some(go) = &join.go else {
         return Ok(Err(None));
@@ -142,7 +161,7 @@ pub fn given(
     let since = since.and_then(parse_rfc3339);
     let mut lacks = None;
     for seen in standing(go) {
-        if used == Some(&*seen.mark) {
+        if used.contains_key(&seen.mark) {
             continue;
         }
         let name = seen.path.file_name().unwrap_or_default();
@@ -185,19 +204,69 @@ fn names(text: &str, kit: &str, release: u64, alone: bool) -> Option<bool> {
 pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let Some(go) = &join.go else { continue };
-        let Some((mark, release)) = lay::record(top, join)?.and_then(|held| held.went) else {
+        let went = lay::record(top, join)?.unwrap_or_default().went;
+        if went.is_empty() {
             continue;
-        };
-        let Some(seen) = standing(go).into_iter().find(|seen| seen.mark == mark) else {
-            continue;
-        };
-        let needed = others(joins, join, &seen.path).any(|other| needs(top, other, &seen));
-        if !needed {
-            let at = rfc3339(SystemTime::now()).replace(['-', ':'], "");
-            let at = at.split('.').next().unwrap_or_default().to_owned();
-            let name = format!("{USED}{}-release-{release}-{at}Z", join.kit);
-            fs::rename(&seen.path, seen.path.with_file_name(name)).at(seen.path.display())?;
         }
+        for seen in standing(go) {
+            let Some(release) = went.get(&seen.mark) else {
+                continue;
+            };
+            if !others(joins, join, &seen.path).any(|other| needs(top, other, &seen)) {
+                let at = rfc3339(SystemTime::now()).replace(['-', ':', '.'], "");
+                put_by(&seen, &format!("{USED}{}-release-{release}-{at}", join.kit))?;
+            }
+        }
+        // A mark goes once its file has gone.
+        if let Some(stand) = marks(go) {
+            let stand: Used = went
+                .clone()
+                .into_iter()
+                .filter(|(mark, _)| stand.contains(mark))
+                .collect();
+            if stand != went {
+                lay::note_went(top, join, stand)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The mark of each go file of this path, one that does not read among them. None: the directory does not read.
+fn marks(go: &Path) -> Option<BTreeSet<String>> {
+    let all = fs::read_dir(go.parent()?)
+        .ok()?
+        .map(|entry| entry.map(|entry| entry.path()));
+    let all = all.collect::<Result<Vec<_>, _>>().ok()?;
+    let all = all.iter().filter(|path| covers(go, path));
+    Some(
+        all.filter_map(|path| Some(mark(&path.symlink_metadata().ok()?)))
+            .collect(),
+    )
+}
+
+/// Gives the file SEEN the name NAME, with a number behind it where that name stands. A file that the campaign wrote anew
+/// since keeps its own.
+fn put_by(seen: &Seen, name: &str) -> Res<()> {
+    let alone = |from: &Path, to: &Path| renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
+    let mut to = seen.path.with_file_name(name);
+    let mut more = 1;
+    while let Err(why) = alone(&seen.path, &to) {
+        if why == Errno::NOENT {
+            return Ok(());
+        }
+        if why != Errno::EXIST || more == 100 {
+            return Err(why).at(seen.path.display());
+        }
+        more += 1;
+        to.set_file_name(format!("{name}-{more}"));
+    }
+    if to
+        .symlink_metadata()
+        .is_ok_and(|meta| mark(&meta) != seen.mark)
+    {
+        // A still later one can stand there by now, and that one counts.
+        let _ = alone(&to, &seen.path);
     }
     Ok(())
 }
@@ -208,11 +277,7 @@ fn needs(top: &Top, other: &Join, seen: &Seen) -> bool {
         return true;
     };
     let held = held.unwrap_or_default();
-    if held
-        .went
-        .as_ref()
-        .is_some_and(|(mark, _)| *mark == seen.mark)
-    {
+    if held.went.contains_key(&seen.mark) {
         return false;
     }
     let asks = held
@@ -238,12 +303,28 @@ fn needs(top: &Top, other: &Join, seen: &Seen) -> bool {
     lines.any(|number| number.parse::<u64>().is_ok_and(|number| number > laid))
 }
 
+/// Whether JOIN asks CAMPAIGN. A kit of the whole host asks the campaign whose directory holds its go file.
+fn is_of(join: &Join, campaign: &str) -> bool {
+    let dir = join.go.as_ref().and_then(|go| go.parent()?.file_name());
+    join.campaign == campaign || dir.is_some_and(|dir| dir == campaign)
+}
+
+/// PATH as one word of a shell.
+fn word(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-".contains(c);
+    match path.chars().all(plain) {
+        true => path.into_owned(),
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
+}
+
 /// One line for each release that waits for the go of CAMPAIGN, or of any campaign of this host.
 pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
     let (joins, unread) = top.joins()?;
     let mut said = Vec::new();
     let joins = joins.iter().flat_map(|laid| &laid.join);
-    for join in joins.filter(|join| campaign.is_none_or(|campaign| campaign == join.campaign)) {
+    for join in joins.filter(|join| campaign.is_none_or(|campaign| is_of(join, campaign))) {
         let (Some(go), Some(held)) = (&join.go, lay::record(top, join)?) else {
             continue;
         };
@@ -300,9 +381,43 @@ fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
         0 => "the campaign's own files".to_owned(),
         held => pass::named(held),
     };
-    let file = written(go);
+    let file = word(&written(go));
     said + &format!(
         ". Go: echo '{kit} release {release}' >> {}. Way back: {stands}",
-        file.display()
+        file
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The campaign writes its file anew behind the store's look. Rejects a store that puts the new word by unread, and one
+    /// that writes over a used file.
+    #[test]
+    fn a_go_file_that_was_written_anew_keeps_its_name() {
+        let dir = std::env::temp_dir().join(format!("kit-store-go-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("GO");
+        fs::write(&path, "a release 1").unwrap();
+        let seen = read(path.clone()).unwrap();
+        fs::write(dir.join("new"), "a release 2").unwrap();
+        fs::rename(dir.join("new"), &path).unwrap();
+        put_by(&seen, "USED").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a release 2");
+        assert!(!dir.join("USED").exists());
+        put_by(&read(path.clone()).unwrap(), "USED").unwrap();
+        fs::write(&path, "a release 3").unwrap();
+        put_by(&read(path.clone()).unwrap(), "USED").unwrap();
+        for (name, text) in [("USED", "a release 2"), ("USED-2", "a release 3")] {
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), text);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_is_one_word_of_a_shell() {
+        assert_eq!(word(Path::new("/a/GO")), "/a/GO");
+        assert_eq!(word(Path::new("/a b/it's")), "'/a b/it'\\''s'");
+    }
 }

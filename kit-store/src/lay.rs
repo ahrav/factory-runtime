@@ -164,9 +164,11 @@ pub struct Record {
     /// Each file that a lay brought although the join's list of open files lacks it. The campaign had none of that name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     brought: BTreeSet<String>,
-    /// The mark of the last go file that this join used, and the release that it opened.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub went: go::Used,
+    /// The generation of the last lay that failed behind a go, its time and its reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub went: Option<(String, u64)>,
+    failed: Option<(u64, String, String)>,
 }
 
 /// The paths that the store may open in the campaign's directory: those of the join's list and those that a lay brought.
@@ -1162,8 +1164,7 @@ pub fn lay(
     if let Some(release) = asks.filter(|_| !steps.is_empty()) {
         let before = held.refusal.as_ref().filter(|r| r.generation == generation);
         let since = before.and_then(|refusal| Some(&*refusal.asks.as_ref()?.since));
-        let used = held.went.as_ref().map(|(mark, _)| &**mark);
-        match go::given(top, join, release, since, used)? {
+        match go::given(top, join, release, since, &held.went)? {
             Ok(go) => went = Some((go.mark, release)),
             Err(lacks) => {
                 let places = steps.iter().map(|step| match step.path.rsplit_once('/') {
@@ -1289,8 +1290,9 @@ pub fn lay(
     if !matches!(laid, Ok(None)) {
         undo(dir, &places)?;
         // A go is for one lay. One that the campaign's own change stopped has not been laid.
-        if laid.is_err() && went.is_some() {
-            held.went = went;
+        if let (Err(why), Some(went)) = (&laid, went) {
+            held.went.extend([went]);
+            held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
             files::save(&places.record, &held)?;
         }
         return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
@@ -1333,6 +1335,8 @@ pub fn lay(
     let before = before.filter(|path| new.contains_key(*path) || beyond.contains(path));
     let laid = steps.iter().filter(|step| step.to.is_some());
     let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
+    let mut used = held.went;
+    used.extend(went);
     let record = Record {
         brought: brought.cloned().collect(),
         beyond: beyond.into_iter().cloned().collect(),
@@ -1347,7 +1351,8 @@ pub fn lay(
         own,
         next: None,
         used: None,
-        went: went.or(held.went),
+        went: used,
+        failed: None,
     };
     files::save(&places.record, &record)?;
     finish(dir, &places, &journal)?;
@@ -1627,8 +1632,10 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
     let now = rfc3339(SystemTime::now());
     let earlier = held.refusal.take().filter(|r| r.generation == generation);
     let before = earlier.as_ref().and_then(|refusal| refusal.asks.clone());
-    let failed = earlier.as_ref().filter(|r| !r.waits && !r.both);
-    let failed = failed.map(|refusal| refusal.why.clone());
+    // What failed under an earlier form of the join is no word on this one.
+    let failed = held.failed.as_ref();
+    let failed = failed.filter(|(of, at, _)| *of == generation && *at >= join.since);
+    let failed = failed.map(|(_, _, why)| why.chars().take(2000).collect());
     let asks = match lay {
         Lay::Asks(asks) => {
             let before = before.unwrap_or_default();
@@ -1636,7 +1643,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
             Some(Asks {
                 since: since.unwrap_or_else(|| now.clone()),
                 text: before.text,
-                failed: failed.or(before.failed),
+                failed,
                 ..asks.clone()
             })
         }
@@ -1663,6 +1670,13 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         diff: diff.map(str::to_owned),
         asks,
     });
+    files::save(&places.record, &held)
+}
+
+pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
+    let places = places(top, join);
+    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
+    held.went = went;
     files::save(&places.record, &held)
 }
 

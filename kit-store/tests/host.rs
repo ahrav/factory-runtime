@@ -12259,6 +12259,11 @@ fn a_release_is_laid_behind_the_line_that_names_it_and_a_go_file_is_used_once() 
             "not release 2\nrelease 22\ncap release 2\n",
             "KIT-STORE-GO-release-2 has no line `camp release 2`",
         ),
+        // The bound of a go file lies behind the first digit of the number.
+        (
+            &format!("{}\nrelease 22", "-".repeat((1 << 16) - 10)),
+            "KIT-STORE-GO-release-2 has no line `camp release 2`",
+        ),
     ] {
         fs::write(&go, text).unwrap();
         let said = whole.host.pass();
@@ -12435,6 +12440,48 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
         "{said}"
     );
     assert!(whole.offers().contains(why));
+    // A new form of the join takes the reason away and not the wait.
+    whole.test("after", "exit 0");
+    let since = said.split(" since ").nth(1).unwrap().split(" UTC").next();
+    let said = whole.host.pass();
+    assert!(
+        said.contains(&format!("KIT-STORE-GO since {} UTC", since.unwrap())),
+        "{said}"
+    );
+    assert!(!said.contains("did not end well"), "{said}");
+    // Two used files stand, since each has a word for a kit that is yet to come. Neither opens the release again.
+    whole.test("after", "echo broken; exit 1");
+    whole.renew(&[("go", format!("{}*", go.display()).into())]);
+    let join = json!({"campaign": "whole", "kit": "aide", "contract": "v1", "checks": {"reads": null},
+        "tree": whole.host.path("side"), "go": format!("{}*", go.display())});
+    fs::write(whole.host.dir.join("aide.json"), join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("aide.json")], 0);
+    for name in ["KIT-STORE-GO-1", "KIT-STORE-GO-2"] {
+        fs::write(intake.join(name), "camp release 2\naide release 1\n").unwrap();
+        let said = whole.host.pass();
+        assert!(
+            said.contains("were not laid") && said.contains("broken"),
+            "{said}"
+        );
+    }
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(
+            said.contains("Release 2 waits for the campaign's go"),
+            "{said}"
+        );
+    }
+    whole.host.top(&["leave", "whole", "aide"], 0);
+    whole.host.pass();
+    assert_eq!(names_in(&intake).len(), 3);
+    assert!(!names_in(&intake)
+        .iter()
+        .any(|name| name.starts_with("KIT-STORE-GO")));
+    whole.renew(&[
+        ("go", go.to_str().unwrap().into()),
+        ("after", "after".into()),
+    ]);
+    whole.test("after", "exit 0");
     // A change of the campaign during the lay is no use of the go.
     whole.test(
         "ready",
@@ -12449,7 +12496,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("LEAD.md"), "read two\n", "{said}");
-    assert_eq!(names_in(&intake).len(), 2);
+    assert_eq!(names_in(&intake).len(), 4);
 }
 
 #[test]
@@ -12475,6 +12522,8 @@ fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back()
     let count = "1 release waits for the go of whole. Leaving it changes nothing\n";
     assert_eq!(said, format!("{count}{line}"));
     assert!(whole.host.top(&["offers"], 0).contains(&line));
+    // A kit of the whole host is in the list of the campaign that has the go file.
+    assert!(whole.host.top(&["offers", "intake"], 0).contains(&line));
     assert_eq!(
         whole.host.top(&["offers", "made"], 0),
         "No release waits for the go of made"
