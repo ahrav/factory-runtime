@@ -1188,6 +1188,8 @@ pub fn lay(
                 stage(&from, &spot, &staged(path, digest), *program, step.mode).at(path)?;
             }
         }
+        // A way back takes a missing copy for a file that was laid, so each name stands on the disk ahead of this word.
+        settle(dir, &steps)?;
         journal.staging = false;
         files::save(&places.journal, &journal)?;
         // Every copy stands beside its place now, so the change itself is one run of renames. The
