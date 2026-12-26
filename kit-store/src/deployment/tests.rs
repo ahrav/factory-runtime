@@ -15,7 +15,10 @@ const POLICY: &str = r#"{"contract":"v1","checks":["read"]}"#;
 const VERIFY: &str = r#"#!/bin/sh
 set -eu
 tree=$(jq -er 'select(.purpose == "exercise") | .tree' "$1")
-passed=$("$tree/run")
+# The store copied this program in the test's own process, so another test's fork can still hold it open, and it cannot start.
+# A shell that reads it needs no such start.
+[ -x "$tree/run" ]
+passed=$(sh "$tree/run")
 echo "$passed" >> "$(dirname "$0")/calls"
 jq --argjson passed "$passed" '
   {subscription, generation, loaded:(.tree | split("/") | last), passed:$passed}
@@ -157,9 +160,10 @@ fn on_target(seen: &Observation) -> bool {
         && seen.exercised == seen.active
 }
 
-/// The checks that the release at `tree` names.
+/// The checks that the release at `tree` names. A shell reads its program, as in `VERIFY`.
 fn run(tree: &Path) -> Value {
-    let result = Command::new(tree.join("run")).output().unwrap();
+    let program = tree.join("run");
+    let result = Command::new("sh").arg(program).output().unwrap();
     assert!(result.status.success());
     serde_json::from_slice(&result.stdout).unwrap()
 }
