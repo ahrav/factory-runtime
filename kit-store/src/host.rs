@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.3";
+pub const VERSION: &str = "0.3.4";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -106,6 +106,12 @@ pub struct Join {
     /// Setting `diff` requires `tree`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<PathBuf>,
+    /// The file that lists the paths of `tree` which the store may open. Setting it requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<PathBuf>,
+    /// The paths in the file `open`, as the join read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed: Option<BTreeSet<String>>,
     /// The digest of this file with its scripts, and the time since which it reads so. What an earlier form refused is
     /// no word on a release any more.
     #[serde(default)]
@@ -114,7 +120,8 @@ pub struct Join {
     pub since: String,
 }
 
-const FIELDS: [&str; 15] = [
+const FIELDS: [&str; 16] = [
+    "open",
     "diff",
     "used",
     "renewed",
@@ -155,7 +162,7 @@ impl Asked {
         if let Some(name) = value.as_object().and_then(|o| o.keys().find(known)) {
             return Err(format!("{}: unknown field {name}", file.display()));
         }
-        let join: Join = serde_json::from_value(value).at(file.display())?;
+        let mut join: Join = serde_json::from_value(value).at(file.display())?;
         for (value, what) in [
             (&join.campaign, "campaign"),
             (&join.kit, "kit"),
@@ -234,9 +241,11 @@ impl Asked {
             || join.revise_after_minutes.is_some()
             || join.renew.is_some()
             || join.diff.is_some()
+            || join.open.is_some()
         {
             return Err(
-                "`ready`, `after`, `renew`, `revise_after_minutes` and `diff` need a `tree`".into(),
+                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff` and `open` need a `tree`"
+                    .into(),
             );
         }
         if join.renew.is_some() == join.renewed.is_empty() {
@@ -255,6 +264,8 @@ impl Asked {
         let ready = join.ready.as_ref().map(read).transpose()?;
         let renew = join.renew.as_ref().map(read).transpose()?;
         let used = join.used.as_ref().map(read).transpose()?;
+        let open = join.open.as_ref().map(read).transpose()?;
+        join.listed = open.map(|text| listed(&text)).transpose()?;
         Ok(Asked {
             join,
             tests,
@@ -264,6 +275,23 @@ impl Asked {
             used,
         })
     }
+}
+
+/// The paths of an `open` file. A line that can name no file of a release is an error, since its file would stay closed.
+fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
+    let text = std::str::from_utf8(text).at("open")?;
+    let one = |line: &str| {
+        let parts = Path::new(line).components();
+        let plain = parts
+            .clone()
+            .all(|part| matches!(part, Component::Normal(_)));
+        match plain && parts.collect::<PathBuf>().as_os_str() == line {
+            true => Ok(line.to_owned()),
+            false => Err(format!("open: {line:?}: expected a path inside `tree`")),
+        }
+    };
+    let lines = text.lines().filter(|line| !line.is_empty());
+    lines.map(one).collect()
 }
 
 /// The directory of a store. Its last name is also the name of its units.

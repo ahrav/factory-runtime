@@ -64,6 +64,7 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
+| `open` | A file beside the join with the paths of `tree` that the store may open, one a line (below). None by default, and the store then reads each file of a release. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
@@ -373,6 +374,25 @@ and holds up no lay; `DIFF` is then not set.
 - A file that the campaign closed to others has its name and no text. That covers each file that its login made at umask 077.
 - Where the campaign has an entry of a name that its release leaves out, the patch counts it and does not name it.
 - The store reads its own copies of the two releases. It opens no file of the campaign for this.
+
+### The files that the store may open
+
+A campaign that holds files which nobody else may read gives the store a list of the others. The join copies the list, so a new
+list takes another `join`.
+
+- A release that holds a file which stands in the campaign and is off the list is refused. Nothing of it is laid. The refusal
+  says how many such files there are and names none, and it counts as a failure of a release on trial.
+- The store opens no file off the list: for no lay, no look at the campaign's changes, no revision and no patch. It reads the
+  kind of an entry alone. `revise` with a tree that holds such a file is refused, since a revision goes to the channel.
+- A path that the campaign lacks comes in. From then on the store opens that file, although the list lacks it. To close it later,
+  take the reading bits of others away, as without a list.
+- The list can lack a file that an earlier release brought. That file stays as it is: a release without it removes nothing, and a
+  stop that brings the earlier release back leaves it. `status` counts such files.
+- `status` says how many files the list has.
+
+A build ahead of 0.3.4 reads no list. A store that goes back to one opens each file of a release again, and its next lay
+forgets which files came in off the list. Behind a return to this build each of these counts as closed, so put them on the
+list ahead of the next release.
 
 Files below `.kit/` are for the store: no lay takes them. `status` names those of the last release that passed, all but
 `.kit/as-stands`.

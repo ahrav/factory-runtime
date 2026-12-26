@@ -79,7 +79,8 @@ the present key signed.
   last words of a failed check. The second is each revision that a campaign made, whole, whether a hand or
   `revise_after_minutes` made it. Every reader of the channel reads both, so a campaign that revises lets its
   kit's files leave the host. A file that the campaign closed to others behind its lay is in neither: the
-  store checks the mode of the name and of the opened file ahead of a read. A file that was closed ahead of
+  store checks the mode of the name and of the opened file ahead of a read. Where the join gives a list of open
+  files, the store opens no other file that the campaign had. A file that was closed ahead of
   the first lay, and that the kit holds, is read and can be in a revision. A publisher reads a revision as a
   proposal from an unknown hand.
 - **A campaign's revision runs on its own host ahead of its use.** Its checks start files that an agent of the

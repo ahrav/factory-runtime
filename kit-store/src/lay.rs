@@ -113,6 +113,8 @@ pub enum Own {
     Made,
     /// A revision that was copied from the directory.
     Copied,
+    /// The release that a stop brings back.
+    Back,
 }
 
 /// The release that a directory holds, and what the campaign changed in it.
@@ -149,6 +151,53 @@ pub struct Record {
     /// The same of the tree in use, where its files are not laid yet and `next` tells of a later tree.
     #[serde(default)]
     used: Option<(String, BTreeMap<String, Option<Entry>>)>,
+    /// Each file that a lay brought although the join's list of open files lacks it. The campaign had none of that name.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    brought: BTreeSet<String>,
+}
+
+/// The paths that the store may open in the campaign's directory: those of the join's list and those that a lay brought.
+/// A join without a list opens all.
+pub struct Open<'a> {
+    listed: Option<&'a BTreeSet<String>>,
+    brought: &'a BTreeSet<String>,
+}
+
+impl<'a> Open<'a> {
+    pub fn of(join: &'a Join, held: &'a Record) -> Open<'a> {
+        Open {
+            listed: join.listed.as_ref(),
+            brought: &held.brought,
+        }
+    }
+
+    fn holds(&self, path: &str) -> bool {
+        self.listed.is_none_or(|list| list.contains(path)) || self.brought.contains(path)
+    }
+
+    /// Whether PATH in DIR stands and may not be opened. A file in the place of a directory on the way to it counts as
+    /// standing.
+    pub fn shuts(&self, dir: &Path, path: &str) -> bool {
+        !self.holds(path) && files::stands(&dir.join(path))
+    }
+}
+
+/// Refuses TREE where the campaign has one of its files off its list of open files. The refusal says how many.
+pub fn open_alone(join: &Join, held: &Record, tree: &Path) -> Res<()> {
+    let (Some(dir), Some(_)) = (&join.tree, &join.listed) else {
+        return Ok(());
+    };
+    let (tree, open) = (whole(tree)?, Open::of(join, held));
+    match tree.keys().filter(|path| open.shuts(dir, path)).count() {
+        0 => Ok(()),
+        off => Err(left_out(off)),
+    }
+}
+
+fn left_out(off: usize) -> String {
+    format!(
+        "{off} of its files stand in the campaign and off its list of open files. The store opened none of them"
+    )
 }
 
 /// The acts of one lay, written ahead of the first of them. An interrupted one is undone whole.
@@ -220,7 +269,15 @@ pub fn lists(top: &Top, join: &Join) -> PathBuf {
 }
 
 pub fn record(top: &Top, join: &Join) -> Res<Option<Record>> {
-    files::optional(&places(top, join).record)
+    let mut held: Option<Record> = files::optional(&places(top, join).record)?;
+    if let Some(held) = &mut held {
+        // A name that was noted ahead of the list is shown no more.
+        let mut changed = std::mem::take(&mut held.changed);
+        let open = Open::of(join, held);
+        changed.retain(|path, _| open.holds(path));
+        held.changed = changed;
+    }
+    Ok(held)
 }
 
 /// Whether the fault WHY of the join PART, `CAMPAIGN/KIT`, is its lay's wait for the campaign's moment.
@@ -824,7 +881,7 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(false);
     };
-    let changed = changes(dir, &held);
+    let changed = changes(dir, &held, &Open::of(join, &held));
     // A record of an earlier build can hold a change and no time. Its rest begins now.
     let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
     if changed == held.changed && timed {
@@ -836,13 +893,15 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     Ok(true)
 }
 
-fn changes(dir: &Path, held: &Record) -> BTreeMap<String, Option<Entry>> {
+fn changes(dir: &Path, held: &Record, open: &Open) -> BTreeMap<String, Option<Entry>> {
+    let files = held.files.iter().filter(|(path, _)| open.holds(path));
+    let beyond = held.beyond.iter().filter(|path| open.holds(path));
     let differs = |(path, entry): (&String, &Entry)| {
         let now = theirs(CWD, &dir.join(path), held.closed.contains(path));
         (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
     };
-    let mut changed: BTreeMap<_, _> = held.files.iter().filter_map(differs).collect();
-    changed.extend(held.beyond.iter().filter_map(|path| {
+    let mut changed: BTreeMap<_, _> = files.filter_map(differs).collect();
+    changed.extend(beyond.filter_map(|path| {
         let now = theirs(CWD, &dir.join(path), held.closed.contains(path))?;
         Some((path.clone(), Some(now)))
     }));
@@ -899,10 +958,17 @@ pub fn lay(
     let first = held.digest.is_empty();
     let as_stands = first
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
+    let open = Open::of(join, &held);
+    let (mut left, mut off) = (BTreeSet::new(), 0);
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
-        let strict = matches!(own, Own::No) && (old.is_some() || to.is_some());
+        if open.shuts(dir, path) {
+            off += usize::from(to.is_some() && matches!(own, Own::No));
+            left.insert(path.clone());
+            continue;
+        }
+        let strict = matches!(own, Own::No | Own::Back) && (old.is_some() || to.is_some());
         if strict {
             real_parent(dir, path)?;
         }
@@ -960,8 +1026,11 @@ pub fn lay(
             both.insert(path.clone(), now);
         }
     }
+    if off > 0 {
+        return Err(left_out(off));
+    }
     let record_alone = match own {
-        Own::No => false,
+        Own::No | Own::Back => false,
         Own::Made => !both.is_empty(),
         Own::Copied => true,
     };
@@ -1138,7 +1207,11 @@ pub fn lay(
     let beyond = kept.iter().filter(|(_, now)| now.is_some());
     let beyond = beyond.map(|(path, _)| path);
     let beyond = beyond.filter(|path| !new.contains_key(*path));
+    let unlisted = |path: &&String| join.listed.as_ref().is_some_and(|l| !l.contains(*path));
+    let brought = new.keys().filter(unlisted);
+    let brought = brought.filter(|path| !left.contains(*path)).cloned();
     let record = Record {
+        brought: brought.collect(),
         beyond: beyond.cloned().collect(),
         generation,
         digest: digest.to_owned(),
@@ -1265,6 +1338,9 @@ pub fn carry(
     before: &[PathBuf],
 ) -> Res<Result<bool, Vec<String>>> {
     let (new, own) = (whole(tree)?, whole(now)?);
+    let held = record(top, join)?.unwrap_or_default();
+    let open = Open::of(join, &held);
+    let shut = |path: &str| join.tree.as_ref().is_some_and(|dir| open.shuts(dir, path));
     let differ = |base: &BTreeMap<String, Entry>| {
         let paths: BTreeSet<_> = base.keys().chain(new.keys()).collect();
         paths
@@ -1281,13 +1357,13 @@ pub fn carry(
     let base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
-        None => origin(own.clone(), record(top, join)?.unwrap_or_default().own),
+        None => origin(own.clone(), held.own.clone()),
     };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());
     for path in paths {
         let (now, was, to) = (own.get(path), base.get(path), new.get(path));
-        if now == was || now == to {
+        if now == was || now == to || shut(path) {
             continue;
         }
         if to == was {
@@ -1366,7 +1442,10 @@ pub enum Shown {
 }
 
 /// `held` indicates whether the campaign's release contains `path`.
-pub fn shown(dir: &Path, path: &str, held: bool) -> Shown {
+pub fn shown(open: &Open, dir: &Path, path: &str, held: bool) -> Shown {
+    if open.shuts(dir, path) {
+        return Shown::Count;
+    }
     let open = match dir.join(path).symlink_metadata() {
         Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
         Ok(seen) => held && !(seen.is_file() && closed(seen.permissions().mode())),
@@ -1494,10 +1573,11 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     let changed: Vec<_> = held.changed.keys().collect();
     // Null says that the list does not read.
     let left = left(&places(top, join)).ok();
+    let open = join.listed.as_ref().map(|list| list.len());
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "digest": held.digest, "changed": changed,
-        "refusal": held.refusal, "left": left}),
+        "refusal": held.refusal, "left": left, "open": open}),
     )
 }
 
@@ -1512,6 +1592,17 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         0 => format!("{} holds the campaign's own files", dir.display()),
         generation => format!("{} holds {}", dir.display(), named(generation)),
     };
+    if let Some(list) = &join.listed {
+        said += &format!(", under a list of {} open files", list.len());
+        let open = Open::of(join, &held);
+        match held.files.keys().filter(|p| open.shuts(dir, p)).count() {
+            0 => {}
+            off => {
+                said +=
+                    &format!(". {off} of the release's files stand off the list and stay unopened")
+            }
+        }
+    }
     let changed = held.changed.iter();
     let changed: Vec<_> = changed
         .map(|(path, now)| named_as(path, now.as_ref()))
