@@ -82,6 +82,8 @@ impl Host {
         command
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("TMPDIR", &self.dir)
+            // The store can start with a DIFF of its caller, which is no patch of this store.
+            .env("DIFF", "a patch of the caller")
             .stdin(Stdio::null());
         command
     }

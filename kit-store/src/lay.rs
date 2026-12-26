@@ -723,6 +723,7 @@ fn ask(
         .env("GENERATION", generation.to_string())
         .env("TREE", tree)
         .env("SINCE", since)
+        .env_remove("DIFF")
         .envs(diff.map(|file| ("DIFF", file)))
         .env("TMPDIR", &own)
         .stdin(Stdio::null())
