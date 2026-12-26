@@ -218,8 +218,9 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 2. `kit-store key NEW-KEY` makes the new key.
 3. Stop the timer of `advance`.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
-   both sign. The call signs the head and each release that is still read with the new key, and writes the new public key
-   into `CHANNEL.json`. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
+   both sign. The call signs the head and each release that a host takes now with the new key, and writes the new public key
+   into `CHANNEL.json`. Behind that it signs the earlier releases of each kit, with which a host that joins late compares its
+   files. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
 5. Start the timer again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
 6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
    host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
@@ -240,7 +241,8 @@ takes what the thief signs.
 1. Stop the timer of `advance`, and take the thief's access to the channel away where you can.
 2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
 3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
-   from the publisher's own copy of the head, which lies beside `KEY`.
+   from the publisher's own copy of the head, which lies beside `KEY`. It signs no earlier release, so a host that joins late
+   compares its files with none of those.
 4. Read what it printed. It names each release that it signed, with its digest and its origin. A running `advance` can have
    taken a head of the thief into that copy. Where a release is not yours, `ship` the right tree with `NEW-KEY` now. Where
    it refused a release, remove that object from the channel and ship its tree again.

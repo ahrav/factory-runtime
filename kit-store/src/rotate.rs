@@ -342,8 +342,9 @@ fn change(
         said.push(format!("it leads from the key {old} to {new}"));
     }
     let named = head.iter().flat_map(|head| head.kits.keys().cloned());
-    for kit in kits.into_iter().chain(named).collect::<BTreeSet<_>>() {
-        let row = head.as_ref().and_then(|head| head.kits.get(&kit));
+    let kits: BTreeSet<_> = kits.into_iter().chain(named).collect();
+    for kit in &kits {
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
         // A release that no head names has nobody's word but the stolen key's.
         if wanted.stolen && head.is_some() && row.is_none() {
             said.push(format!(
@@ -352,7 +353,7 @@ fn change(
             ));
             continue;
         }
-        let done = again(way, wanted.new, &kit, row, &mut said, &mut faults, scratch);
+        let done = again(way, wanted.new, kit, row, &mut said, &mut faults, scratch);
         faults.extend(done.err());
     }
     if let Some(head) = &mut head {
@@ -368,7 +369,36 @@ fn change(
         files::write(&way.file, &text, mode.mode() & 0o777)?;
     }
     said.push(format!("{} names the new key", way.file.display()));
+    // The hosts go on by now. A stolen key can have signed an earlier release too, so there each stays as it is.
+    for kit in kits.iter().filter(|_| !wanted.stolen) {
+        match history(way, wanted.new, kit, scratch) {
+            Ok(line) => said.extend(line),
+            Err(why) => faults.push(why),
+        }
+    }
     Ok((said, faults))
+}
+
+// Signs the earlier releases of KIT anew, with which a host that joins late compares its files. One that neither key
+// signed stays as it is and is named.
+fn history(way: &Way, key: &Path, kit: &str, scratch: &Path) -> Res<Option<String>> {
+    let (mut signed, mut left) = (0, Vec::new());
+    for name in way.named.names(&format!("{kit}/releases"), "")? {
+        let object = format!("releases/{}", name.trim_end_matches(".json"));
+        match sign(way, key, kit, &object, None, scratch) {
+            Ok(_) => signed += 1,
+            Err(why) => left.push(why),
+        }
+    }
+    let said = match left.first() {
+        None if signed == 0 => return Ok(None),
+        None => format!("{kit}: all {signed} releases are under the new key"),
+        Some(why) => format!(
+            "{kit}: {signed} releases are under the new key, and {} not: {why}",
+            left.len()
+        ),
+    };
+    Ok(Some(said))
 }
 
 fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {
@@ -379,7 +409,7 @@ fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {
 }
 
 // Signs anew each release of KIT that a host, or a later call of the publisher, still reads: those that its row in the
-// head names, or the newest one where the head names none. The rest is history that nobody reads.
+// head names, or the newest one where the head names none. `history` signs the rest.
 fn again(
     way: &Way,
     key: &Path,

@@ -11739,6 +11739,36 @@ fn a_release_whose_archive_is_gone_counts_as_none_and_one_that_does_not_read_is_
     assert_eq!(whole.read("a"), "3");
 }
 
+/// Rejects a planned change of the key that leaves the earlier releases under the old one.
+#[test]
+fn a_host_that_joins_late_behind_a_change_of_the_key_still_finds_the_earlier_releases() {
+    for stolen in [false, true] {
+        let whole = Whole::new();
+        whole.history(&["1", "2", "3"]);
+        let [channel, key, next] =
+            ["channel.json", "key", "next"].map(|name| whole.host.path(name));
+        whole.host.ok(&["key", &next]);
+        // One release of the past has the signature of neither key.
+        let odd = whole.host.dir.join("channel/camp/releases/2.json");
+        change(&odd, |sealed| sealed["signature"] = "00".into());
+        let mut words = vec!["rotate", &*channel, &*key, &*next];
+        words.extend(stolen.then_some("--stolen"));
+        let said = whole.host.ok(&words);
+        let line =
+            "camp: 2 releases are under the new key, and 1 not: camp: releases/2 is not signed";
+        assert_eq!(said.contains(line), !stolen, "{said}");
+        whole.hand("a", "1");
+        if stolen {
+            whole.host.top(&["setup", &channel], 0);
+        }
+        let said = whole.host.pass();
+        let laid = said.contains("camp holds release 3\n");
+        assert_eq!(laid, !stolen, "{said}");
+        let named = said.contains("Not compared yet: release 1 and 1 more does not read now");
+        assert_eq!(named, stolen, "{said}");
+    }
+}
+
 #[test]
 fn a_ship_says_where_a_stop_of_it_leads_nowhere() {
     let fleet = pages(&[&["one"], &["two"]]);
