@@ -14,7 +14,7 @@ impl Whole {
 /// back. Rejects a way back that gives a file the permissions of the release.
 #[test]
 fn a_way_back_gives_a_file_its_former_permissions() {
-    let modes = [("prog", 0o744), ("page", 0o664), ("both", 0o604)];
+    let modes = [("prog", 0o2744), ("page", 0o664), ("both", 0o604)];
     let now = |whole: &Whole| modes.map(|(path, _)| (path, whole.file_mode(path)));
     let made = |whole: &Whole, body: &str, program: bool| {
         let own = modes.map(|(path, _)| (path, body));
@@ -515,31 +515,40 @@ fn a_stop_of_a_release_that_let_a_file_go_waits_for_no_hand() {
     }
 }
 
-/// Release 3 makes a text of the program that release 2 took in at mode 744. Rejects a stop of 3 that gives the file another
-/// mode than it had under release 2.
-#[test]
-fn a_stop_gives_a_file_the_permissions_that_it_had_under_the_release_before() {
+impl Whole {
+    fn ship_prog(&self, body: &str, mode: u32) {
+        let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+        let tree = self.made(&[&both[..], &[("prog", body)]].concat());
+        fs::set_permissions(tree.join("prog"), Permissions::from_mode(mode)).unwrap();
+        self.ship_tree(&tree, &[]);
+        self.host.pass();
+    }
+}
+
+/// Release 2 takes `prog` in at mode 744 and release 3 makes a text of it.
+fn changed_program() -> Whole {
     let whole = Whole::new();
     whole.with(&[]);
     whole.host.pass();
     whole.publish(&["sign", "camp"]);
     whole.has("prog", "mine");
     whole.close("prog", 0o744);
-    let ship = |body: &str, mode: u32| {
-        let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
-        let tree = whole.made(&[&both[..], &[("prog", body)]].concat());
-        fs::set_permissions(tree.join("prog"), Permissions::from_mode(mode)).unwrap();
-        whole.ship_tree(&tree, &[]);
-        whole.host.pass()
-    };
-    ship("mine", 0o755);
-    ship("3", 0o644);
+    whole.ship_prog("mine", 0o755);
+    whole.ship_prog("3", 0o644);
+    whole
+}
+
+/// Release 3 makes a text of the program that release 2 took in at mode 744. Rejects a stop of 3 that gives the file another
+/// mode than it had under release 2.
+#[test]
+fn a_stop_gives_a_file_the_permissions_that_it_had_under_the_release_before() {
+    let whole = changed_program();
     assert_eq!(
         (whole.read("prog").as_str(), whole.file_mode("prog")),
         ("3", 0o644)
     );
     // Release 4 is the bytes of release 2 as a program again, whose mode a lay made.
-    ship("mine", 0o755);
+    whole.ship_prog("mine", 0o755);
     assert_eq!(
         (whole.read("prog").as_str(), whole.file_mode("prog")),
         ("mine", 0o744)
@@ -605,4 +614,79 @@ fn a_stop_leads_to_the_release_that_is_still_on_trial_behind_ten_stops() {
     }
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1", "{said}");
+}
+
+/// The campaign gives a revision that lacks `kept` and lays no file. Rejects a store that drops the former text of a file which
+/// still has the text of the kit.
+#[test]
+fn a_revision_that_lays_nothing_keeps_the_former_text_of_a_file_that_it_lacks() {
+    let whole = changed_by_three();
+    whole.renew(&[("revise_after_minutes", 30.into())]);
+    fs::write(whole.at("a"), "mine").unwrap();
+    let tree = whole.made(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "own")]);
+    let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+    whole.host.top(&words, 0);
+    whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("kept")], ["mine", "3"]);
+    let said = whole.host.top(&["leave", "whole", "camp"], 0);
+    let place = said
+        .split("Their former text lies in ")
+        .nth(1)
+        .expect(&said);
+    let place = Path::new(place.lines().next().unwrap()).join("kept");
+    assert_eq!(fs::read_to_string(place).unwrap(), "mine", "{said}");
+}
+
+/// Release 3 leaves `prog` out, so its lay changes the permissions of `prog` alone. Rejects a failed `after` that leaves those.
+#[test]
+fn a_failed_lay_takes_back_a_change_of_permissions_alone() {
+    let whole = changed_program();
+    whole.ship_prog("mine", 0o755);
+    whole.close("prog", 0o755);
+    whole.test(
+        "after",
+        "[ \"$GENERATION\" -lt 5000 ] || { echo a bad page; exit 1; }",
+    );
+    whole.with(&[("a", "5")]);
+    let said = whole.host.pass();
+    assert!(said.contains("a bad page"), "{said}");
+    assert_eq!(
+        (whole.read("prog"), whole.file_mode("prog")),
+        ("mine".into(), 0o755)
+    );
+    whole.test("after", "exit 0");
+    whole.with(&[("a", "6")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        (whole.read("prog"), whole.file_mode("prog")),
+        ("mine".into(), 0o744),
+        "{said}"
+    );
+}
+
+/// The campaign gives `kept` its first text again, as a program. Rejects a store that drops the copy of the program with the
+/// copy of the text, since both have one name.
+#[test]
+fn a_former_text_that_comes_back_as_a_program_keeps_its_copy() {
+    let whole = changed_by_three();
+    whole.has("kept", "mine");
+    whole.close("kept", 0o755);
+    let held = whole.revise();
+    whole.host.pass();
+    let files = [
+        ("LEAD.md", "read this\n"),
+        ("ops/tick", TICK),
+        ("a", "4"),
+        ("kept", "4"),
+    ];
+    whole.ship_on(&files, &[&held]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("kept"), "4", "{said}");
+    whole.with(&[("a", "5")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        (whole.read("kept"), whole.file_mode("kept")),
+        ("mine".into(), 0o755),
+        "{said}"
+    );
 }

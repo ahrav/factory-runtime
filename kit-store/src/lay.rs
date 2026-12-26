@@ -826,8 +826,10 @@ fn take_back(
         (None, Err(Errno::NOENT)) => false,
         (None, kind) => kind.at(path)? != FileType::RegularFile,
     };
+    // A step can change the permissions alone.
+    let moded = step.from == step.to && other(step.mode, spot.mode(spot.name).ok());
     // Someone changed the file behind the lay, or put another entry there. That stays.
-    if now == step.from || theirs {
+    if theirs || (now == step.from && !moded) {
         return Ok(());
     }
     let kept = places.back.join(path);
@@ -1187,7 +1189,7 @@ pub fn lay(
             steps.push(Step {
                 vacant,
                 path: path.clone(),
-                mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
+                mode: now.as_ref().and(mode).map(|mode| mode & 0o7777),
                 known: Some(known),
                 from: now,
                 to: to.cloned(),
@@ -1442,10 +1444,10 @@ pub fn lay(
     let stepped: BTreeSet<_> = steps.iter().map(|step| &step.path).collect();
     let taken_in =
         |path: &String| edited.contains(path) && !own.contains_key(path) && !stepped.contains(path);
-    was.retain(|path, _| new.contains_key(path) && !taken_in(path));
+    was.retain(|path, _| (new.contains_key(path) && !taken_in(path)) || beyond.contains(path));
     let gone = gone
         .into_iter()
-        .filter(|(path, last)| was.get(path) != Some(last));
+        .filter(|(path, last)| was.get(path).is_none_or(|was| was.0 != last.0));
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
     used.extend(went);
