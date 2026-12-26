@@ -304,6 +304,14 @@ struct Places {
     was: PathBuf,
 }
 
+impl Places {
+    /// The copy of the campaign's file PATH. The sum of the path names it, so no path meets the directory of another.
+    fn was_of(&self, path: &str) -> Res<PathBuf> {
+        let (_, name) = sha256(path.as_bytes()).at(path)?;
+        Ok(self.was.join(name))
+    }
+}
+
 fn places(top: &Top, join: &Join) -> Places {
     let base = top
         .at("lays")
@@ -1115,7 +1123,7 @@ pub fn lay(
         if let Some(was) = was {
             let_go.extend(stands.then(|| path.clone()));
             // A lay had changed it. Where the campaign did not since, it gets its former bytes back.
-            let copy = seen(CWD, places.was.join(path));
+            let copy = seen(CWD, places.was_of(path)?);
             if now.as_ref() == old
                 && now.as_ref() != Some(was)
                 && copy.is_some_and(|c| c.0 == was.0)
@@ -1262,9 +1270,8 @@ pub fn lay(
         };
         files::write(&to, &bytes, 0o600)?;
         if !held.made.contains(&step.path) && !held.was.contains_key(&step.path) {
-            let to = places.was.join(&step.path);
-            files::directory(to.parent().unwrap_or(&places.was))?;
-            files::write(&to, &bytes, 0o600)?;
+            files::directory(&places.was)?;
+            files::write(&places.was_of(&step.path)?, &bytes, 0o600)?;
         }
     }
     let mut journal = Journal {
@@ -1278,7 +1285,7 @@ pub fn lay(
             if let Some(Entry(_, program)) = &step.to {
                 let path = &step.path;
                 let from = match restored.contains(path) {
-                    true => places.was.join(path),
+                    true => places.was_of(path)?,
                     false => tree.join(path),
                 };
                 let spot = match Spot::of(dir, path, true) {
@@ -1430,7 +1437,7 @@ pub fn lay(
     };
     files::save(&places.record, &record)?;
     for path in gone {
-        files::remove(&places.was.join(path))?;
+        files::remove(&places.was_of(&path)?)?;
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
@@ -1573,7 +1580,8 @@ pub fn carry(
             continue;
         }
         // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
-        if to.is_none() && was.is_some() && !held.made.contains(path) {
+        let laid = join.tree.is_some() && held.files.contains_key(path);
+        if laid && to.is_none() && was.is_some() && !held.made.contains(path) {
             continue;
         }
         if to == was {
