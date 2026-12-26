@@ -1010,18 +1010,26 @@ pub fn lay(
     let as_stands = first
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
     let open = Open::of(join, &held);
-    let (mut left, mut off) = (BTreeSet::new(), 0);
+    let mut off = 0;
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
+        let may_read = open.holds(path);
+        let mut shut = || off += usize::from(to.is_some() && matches!(own, Own::No));
         if open.shuts(dir, path) {
-            off += usize::from(to.is_some() && matches!(own, Own::No));
-            left.insert(path.clone());
+            shut();
             continue;
         }
         let strict = matches!(own, Own::No | Own::Back) && (old.is_some() || to.is_some());
         if strict {
-            real_parent(dir, path)?;
+            match real_parent(dir, path) {
+                // A link of the campaign has the place of one of its directories.
+                Err(_) if !may_read => {
+                    shut();
+                    continue;
+                }
+                parent => parent?,
+            }
         }
         let mut blocked = false;
         let spot = match Spot::of(dir, path, false) {
@@ -1036,8 +1044,14 @@ pub fn lay(
         let known = held.closed.contains(path);
         // The mode comes ahead of the read, so a file that is closed from here on is not one of these.
         let mode = spot.and_then(|spot| spot.mode(spot.name).ok());
+        // A file off the list that has arrived since the look above. One that comes later still holds the lay's rename up.
+        if mode.is_some() && !may_read {
+            shut();
+            continue;
+        }
         let known = known && mode.is_some_and(closed);
-        let now = spot.and_then(|spot| spot.seen(known));
+        let now = spot.filter(|_| may_read);
+        let now = now.and_then(|spot| spot.seen(known));
         if known && now.is_some() {
             taken.insert(path.clone());
         }
@@ -1167,7 +1181,10 @@ pub fn lay(
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
                 let (from, path) = (tree.join(&step.path), &step.path);
-                let spot = Spot::of(dir, path, true).at(path)?;
+                let spot = match Spot::of(dir, path, true) {
+                    Err(_) if !open.holds(path) => return Ok(Some(left_out(1))),
+                    spot => spot.at(path)?,
+                };
                 stage(&from, &spot, &staged(path, digest), *program, step.mode).at(path)?;
             }
         }
@@ -1265,11 +1282,14 @@ pub fn lay(
     let beyond = beyond.map(|(path, _)| path);
     let beyond: BTreeSet<_> = beyond.filter(|path| !new.contains_key(*path)).collect();
     let unlisted = |path: &&String| join.listed.as_ref().is_some_and(|l| !l.contains(*path));
-    // The campaign can bring back a file of an earlier release that this one lacks.
-    let brought = new.keys().chain(beyond.iter().copied()).filter(unlisted);
-    let brought = brought.filter(|path| !left.contains(*path)).cloned();
+    // The campaign can bring back a file of an earlier release that this one lacks. A lay that changes the record alone
+    // brings none.
+    let before = held.brought.iter();
+    let before = before.filter(|path| new.contains_key(*path) || beyond.contains(path));
+    let laid = steps.iter().filter(|step| step.to.is_some());
+    let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
     let record = Record {
-        brought: brought.collect(),
+        brought: brought.cloned().collect(),
         beyond: beyond.into_iter().cloned().collect(),
         generation,
         digest: digest.to_owned(),

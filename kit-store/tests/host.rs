@@ -7141,7 +7141,7 @@ fn a_file_that_leaves_the_list_stays_as_it_is_through_a_revision_the_next_releas
 /// copies. Rejects a way back that opens the file to see whose it is, and a word that names it.
 #[test]
 fn a_file_off_the_list_that_arrives_during_a_lay_is_neither_opened_nor_named() {
-    for more in ["", "; touch d"] {
+    for more in ["", "; touch B"] {
         let whole = Whole::new();
         let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
         whole.list("LEAD.md\nops/tick\n");
@@ -7155,10 +7155,14 @@ fn a_file_off_the_list_that_arrives_during_a_lay_is_neither_opened_nor_named() {
             ("LEAD.md", "read two\n"),
             tick,
             ("a-private-name", "theirs"),
-            ("d/x", "2"),
+            ("B/x", "2"),
         ]);
         let said = whole.host.pass();
-        assert!(!said.contains("a-private-name"), "{more}: {said}");
+        let named = said.contains("a-private-name") || said.contains("B/x");
+        assert!(
+            !named && said.contains("1 of its files stand"),
+            "{more}: {said}"
+        );
         assert!(whole.at("a-private-name").exists(), "{more}: {said}");
         assert_eq!(whole.read("LEAD.md"), "read this\n", "{more}: {said}");
         assert_eq!(whole.strays(), "", "{more}: {said}");
@@ -7166,6 +7170,47 @@ fn a_file_off_the_list_that_arrives_during_a_lay_is_neither_opened_nor_named() {
         assert!(!said.contains("a-private-name"), "{more}: {said}");
         assert!(scanned() || !opened(), "{more}: {said}");
     }
+}
+
+/// The release has a file below that name. Rejects a refusal that names the link.
+#[test]
+fn a_link_off_the_list_in_the_place_of_a_directory_is_counted_and_not_named() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\n");
+    std::os::unix::fs::symlink("ops", whole.at("a-private-name")).unwrap();
+    whole.ship(&[lead, tick, ("a-private-name/x", "1")]);
+    let said = whole.host.pass();
+    let counted = said.contains("1 of its files stand in the campaign and off its list");
+    assert!(counted && !said.contains("a-private-name"), "{said}");
+}
+
+/// The given revision meets a change of the campaign, so its lay changes the record alone. Rejects a record that counts a
+/// file of that revision as brought: the campaign makes one of that name later, and it is private.
+#[test]
+fn a_file_of_a_revision_that_was_never_laid_stays_off_the_list() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\na\n");
+    whole.renew(&[("revise_after_minutes", 30.into())]);
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    let given = whole.made(&[lead, tick, ("a", "given"), ("a-private-name", "given")]);
+    let words = ["revise", "whole", "camp", given.to_str().unwrap()];
+    fs::write(whole.at("a"), "mine").unwrap();
+    whole.host.top(&words, 0);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("own revision 1") && !whole.at("a-private-name").exists(),
+        "{said}"
+    );
+    fs::write(whole.at("a-private-name"), "a secret").unwrap();
+    let opened = watched(&[whole.at("a-private-name")]);
+    for aged in [false, true, false] {
+        let said = whole.look(aged);
+        assert!(!said.contains("a-private-name"), "{said}");
+    }
+    assert!(scanned() || !opened());
 }
 
 /// The first way back lacks what it needs for another file. Rejects one that takes the copy away ahead of its end, so
