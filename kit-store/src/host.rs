@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.1";
+pub const VERSION: &str = "0.3.2";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -103,6 +103,9 @@ pub struct Join {
     /// judges a release on trial in place of the store's own count of starts.
     #[serde(default)]
     pub used: Option<PathBuf>,
+    /// Setting `diff` requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<PathBuf>,
     /// The digest of this file with its scripts, and the time since which it reads so. What an earlier form refused is
     /// no word on a release any more.
     #[serde(default)]
@@ -111,7 +114,8 @@ pub struct Join {
     pub since: String,
 }
 
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 15] = [
+    "diff",
     "used",
     "renewed",
     "renew",
@@ -195,8 +199,8 @@ impl Asked {
                 path.display()
             ));
         }
-        let paths = join.programs.keys().chain(&join.links).chain(&join.tree);
-        for path in paths {
+        let paths = join.programs.keys().chain(&join.links);
+        for path in paths.chain(&join.tree).chain(&join.diff) {
             if !path.is_absolute() {
                 return Err(format!("{}: expected an absolute path", path.display()));
             }
@@ -212,24 +216,27 @@ impl Asked {
                 ));
             }
             // The join makes the directory of a new kit where the one above it stands.
-            let there = match dir.symlink_metadata() {
-                Err(_) => dir.parent().unwrap_or(dir),
-                Ok(_) => dir,
-            };
-            let real = fs::canonicalize(there).at(there.display())?;
-            if real != *there || !there.is_dir() {
-                return Err(format!(
-                    "{}: expected a directory without links",
-                    there.display()
-                ));
+            for dir in [dir].into_iter().chain(&join.diff) {
+                let there = match dir.symlink_metadata() {
+                    Err(_) => dir.parent().unwrap_or(dir),
+                    Ok(_) => dir,
+                };
+                let real = fs::canonicalize(there).at(there.display())?;
+                if real != *there || !there.is_dir() {
+                    return Err(format!(
+                        "{}: expected a directory without links",
+                        there.display()
+                    ));
+                }
             }
         } else if join.after.is_some()
             || join.ready.is_some()
             || join.revise_after_minutes.is_some()
             || join.renew.is_some()
+            || join.diff.is_some()
         {
             return Err(
-                "`ready`, `after`, `renew` and `revise_after_minutes` need a `tree`".into(),
+                "`ready`, `after`, `renew`, `revise_after_minutes` and `diff` need a `tree`".into(),
             );
         }
         if join.renew.is_some() == join.renewed.is_empty() {
