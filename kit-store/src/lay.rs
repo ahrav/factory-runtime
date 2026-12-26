@@ -1316,7 +1316,8 @@ pub fn lay(
         if let (true, Some(from)) = (keeps && !held.made.contains(&step.path), &step.from) {
             files::directory(&places.was)?;
             let copy = places.was_of(&step.path, &from.0)?;
-            files::write(&copy, &bytes, step.mode.unwrap_or(0o600))?;
+            // The copy carries the permissions of the file, and the store has to read it again.
+            files::write(&copy, &bytes, step.mode.unwrap_or(0o600) | 0o400)?;
         }
     }
     let mut journal = Journal {
