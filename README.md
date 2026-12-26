@@ -28,16 +28,6 @@ They need the Rust toolchain that `rust-toolchain.toml` names, a C compiler, `jq
 pull request runs them on arm64 with the age and the advisories of its crates, and `main` runs them on
 amd64 as well.
 
-## The Temporal part
-
-Up to 25 December 2026 this repository also held a runtime on Temporal: one duty with one owner, a
-deadline, a handoff to a successor, a fenced application and a record. The factory's one task on it moved
-to a script of 49 lines, and no other task needed it. It left `main`, and nobody maintains it.
-
-- The tag `temporal-part` is the last commit that holds it, with its tests and its documents.
-- The releases `v0.1.0`, `v0.2.0` and `v0.2.1` stand as they were cut. They have faults that a later commit
-  repaired or that no commit did. [The decision](docs/decisions/436-temporal-part-archived.md) names them.
-
 ## Public text
 
 Every text of this repository is public. Commits, issues, logs and release files hold no credential, no
