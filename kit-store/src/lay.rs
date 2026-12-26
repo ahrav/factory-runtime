@@ -13,6 +13,7 @@
 
 use crate::deployment::PinnedRelease;
 use crate::durable::sha256;
+use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
@@ -53,7 +54,7 @@ const LAST: u64 = 16 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Entry(pub String, pub bool);
 
-/// The sum of a file that the campaign closed to others behind its lay. The store does not open it.
+/// The sum of a file that the campaign closed to others. The store does not open it.
 const CLOSED: &str = "closed";
 
 impl Entry {
@@ -120,7 +121,8 @@ pub struct Record {
     /// Each file that the campaign has and its revision lacks, because the campaign brought it back behind the copy.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     beyond: BTreeSet<String>,
-    /// Each file that others could not read when the release took it. The store goes on reading these.
+    /// Each file that was closed to others when a build ahead of 0.3.3 took it on a first lay. The store goes on reading
+    /// these.
     #[serde(default)]
     closed: BTreeSet<String>,
     /// The time at which `changed` last became what it is.
@@ -186,6 +188,7 @@ struct Places {
     journal: PathBuf,
     back: PathBuf,
     left: PathBuf,
+    lists: PathBuf,
 }
 
 fn places(top: &Top, join: &Join) -> Places {
@@ -198,7 +201,13 @@ fn places(top: &Top, join: &Join) -> Places {
         journal: with(".journal"),
         back: with(".back"),
         left: with(".left"),
+        lists: with(".earlier"),
     }
+}
+
+/// Where the lists of the kit's earlier releases stand until the first lay is done.
+pub fn lists(top: &Top, join: &Join) -> PathBuf {
+    places(top, join).lists
 }
 
 pub fn record(top: &Top, join: &Join) -> Res<Option<Record>> {
@@ -677,6 +686,7 @@ fn finish(dir: &Path, places: &Places, journal: &Journal) -> Res<()> {
         }
     }
     keep(places, left)?;
+    files::remove(&places.lists)?;
     files::remove(&places.journal)?;
     files::remove(&places.back)
 }
@@ -835,11 +845,10 @@ fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool
 pub fn lay(
     top: &Top,
     join: &Join,
-    tree: &Path,
-    generation: u64,
-    digest: &str,
+    (generation, digest, tree): (u64, &str, &Path),
     own: Own,
     diff: Option<&str>,
+    earlier: &mut Earlier,
 ) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
@@ -870,7 +879,8 @@ pub fn lay(
     let mut taken = BTreeSet::new();
     let mut kept = BTreeMap::new();
     let (mut both, mut dropped) = (BTreeMap::new(), Vec::new());
-    let as_stands = held.digest.is_empty()
+    let first = held.digest.is_empty();
+    let as_stands = first
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
@@ -889,8 +899,7 @@ pub fn lay(
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
-        // The first lay learns what the campaign has. A file that was closed to others then stays known.
-        let known = held.digest.is_empty() || held.closed.contains(path);
+        let known = held.closed.contains(path);
         // The mode comes ahead of the read, so a file that is closed from here on is not one of these.
         let mode = spot.and_then(|spot| spot.mode(spot.name).ok());
         let known = known && mode.is_some_and(closed);
@@ -903,9 +912,14 @@ pub fn lay(
         if now.as_ref() == to && (to.is_some() || !stands) {
             continue;
         }
+        // On the first lay a file of an earlier release is the kit's, whoever laid it. No release has a closed one.
+        let mut kits = || {
+            let now = now.as_ref().filter(|now| first && !now.closed());
+            now.is_some_and(|now| earlier.holds(path, now))
+        };
         if as_stands {
             kept.insert(path.clone(), now);
-        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked {
+        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
             if held
                 .own
                 .get(path)
@@ -940,9 +954,20 @@ pub fn lay(
         dropped.clear();
     }
     if !both.is_empty() {
-        let both = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
-        let both = list(&both.collect::<Vec<_>>());
-        let why = format!("the campaign and this release both changed {both}");
+        let named = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
+        let named = list(&named.collect::<Vec<_>>());
+        let mut why = format!("the campaign and this release both changed {named}");
+        if first && generation / STEP > 1 {
+            why += ". On a first lay a file that an earlier release in the channel has too counts as the kit's, and \
+                    none that was compared has these. The way out: move them away, or put an earlier release's file \
+                    in their place. The next try, within the hour, then lays this release";
+            if let Some(unread) = earlier.unread() {
+                why += &format!(". Not compared yet: {unread}");
+            }
+        }
+        if first && both.values().flatten().any(Entry::closed) {
+            why += ". The store reads no closed file, so it compares one only once it is open to others";
+        }
         return Ok(Lay::Both(why));
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
@@ -1438,6 +1463,7 @@ pub fn forget(top: &Top, join: &Join) -> Res<Vec<String>> {
     }
     let left = left(&places)?;
     files::remove(&places.left)?;
+    files::remove(&places.lists)?;
     files::remove(&places.record)?;
     Ok(left)
 }

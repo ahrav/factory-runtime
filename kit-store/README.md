@@ -120,7 +120,7 @@ that took the release go back to the tree that they ran ahead of it, with what t
 other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
 the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
 number. A kit's first release has nothing behind it, so its hosts keep it until the next one
-or a `leave`.
+or a `leave`. The same holds for each release that comes before one of the kit has stood, and `ship` says so.
 
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A release that gave way to the stopped one is stopped with
@@ -276,14 +276,30 @@ comes from one sealed release.
 A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
-A file that others may not read (600, 640 or 000) is closed. Where the campaign closed it behind its lay, the store
-names it as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no
-revision, which holds the release's own file there. So a change that the campaign wants in the kit needs a file that
-others can read. A file that was closed ahead of the kit's first lay is read and keeps its mode.
+A file that others may not read (600, 640 or 000) is closed, ahead of the kit's first lay as behind it. The store names it
+as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no revision, which holds
+the release's own file there. So a change that the campaign wants in the kit needs a file that others can read.
+
+Where such a file stands ahead of the first lay in the place of a file of the release, nothing is laid until the campaign
+opens it to others. That covers each file that its login made at umask 077. Builds ahead of 0.3.3 read such a file on the
+first lay, and a host whose first lay one of them made goes on reading the files that were closed then.
+
+**A host that joins late.** Where another hand laid the files of an earlier release there, the first lay takes them as the
+kit's: a file that an earlier release has byte for byte, as a program or not, gives way to the newest one. Each file is
+judged by itself. This holds for the first lay alone; behind it such a file is the campaign's change.
+
+- The record of a release holds one digest for its whole tree, so the store reads the archives of the earlier releases, the
+  newest first, and only where a file differs from the newest release. Each archive is read once for a host and a kit.
+- A stopped release counts, since its files are the publisher's too. One whose archive was taken out of the channel counts
+  as none, and so does a later release that is on trial elsewhere.
+- A file that equals none stays the campaign's, nothing is laid, and `status` names the way out: move the file away, or
+  put an earlier release's file in its place.
+- A file that the newest release leaves out stays where it is, also where an earlier release had it. No lay touches a file
+  that its release does not hold.
 
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
 store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
-A file that the campaign has changed since that copy then stays and counts as its own change.
+A file that the campaign has changed since that copy then stays and counts as its own change, and so does a closed one.
 
 ## A campaign's own changes
 

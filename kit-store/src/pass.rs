@@ -6,6 +6,7 @@ use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
+use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
@@ -242,6 +243,7 @@ fn moment(date: &str) -> Option<SystemTime> {
 // Keeps the campaign's directory at the release that passed.
 fn furnish(
     top: &Top,
+    config: &Config,
     join: &Join,
     seen: &Observation,
     tree: &Path,
@@ -288,7 +290,9 @@ fn furnish(
     // The patch is for readers, so a fault of it holds up no lay.
     let (diff, shown) = shown.map_or_else(|why| (None, Err(why)), |file| (file, Ok(())));
     let diff = diff.as_deref();
-    let laid = lay::lay(top, join, tree, generation, digest, own, diff);
+    let mut earlier = Earlier::of(&config.channel, top, join, generation / STEP);
+    let to = (generation, &**digest, tree);
+    let laid = lay::lay(top, join, to, own, diff, &mut earlier);
     let laid = laid.unwrap_or_else(Lay::Fails);
     lay::refuse(top, join, generation, &laid, diff)?;
     match laid {
@@ -1044,7 +1048,7 @@ pub fn older(at: &str, than: Duration) -> bool {
 }
 
 // Brings one campaign to its target, and its links to the release that passed.
-fn advance(top: &Top, join: &Join, read: bool, held: bool) -> Res<()> {
+fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> Res<()> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
         return Ok(());
@@ -1086,7 +1090,7 @@ fn advance(top: &Top, join: &Join, read: bool, held: bool) -> Res<()> {
         return Ok(());
     };
     let tree = store.join("releases").join(digest);
-    furnish(top, join, &seen, &tree, read, held)?;
+    furnish(top, config, join, &seen, &tree, read, held)?;
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
     if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
@@ -1217,7 +1221,7 @@ pub fn pass(top: &Top) -> Res<()> {
             .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
         let held = force.holds(&join.kit) || unkept.contains(&part);
-        state.note(&part, advance(top, join, read, held));
+        state.note(&part, advance(top, &config, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }

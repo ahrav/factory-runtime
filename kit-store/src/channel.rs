@@ -466,13 +466,19 @@ impl Channel {
 
     /// Unpacks the parcel's tree below SCRATCH and returns its directory.
     pub fn unpack(&self, parcel: &Parcel, scratch: &Path) -> Res<PathBuf> {
+        self.fetch(parcel, scratch)?.ok_or_else(|| {
+            let kit = &parcel.release.kit;
+            format!("{kit}: the channel lacks the archive of the newest release")
+        })
+    }
+
+    /// The same, or None where the channel lacks the archive.
+    pub fn fetch(&self, parcel: &Parcel, scratch: &Path) -> Res<Option<PathBuf>> {
         let kit = &parcel.release.kit;
         let file = scratch.join(format!("{kit}.archive"));
         let name = format!("{kit}/archives/{}.tar.zst", parcel.archive);
         if self.get(&name, &file, parcel.bytes)?.is_none() {
-            return Err(format!(
-                "{kit}: the channel lacks the archive of the newest release"
-            ));
+            return Ok(None);
         }
         let (_, sum) = sha256(File::open(&file).at(file.display())?).at(file.display())?;
         if sum != parcel.archive {
@@ -489,7 +495,7 @@ impl Channel {
             .arg("-C")
             .arg(&tree))?;
         fs::remove_file(&file).at(file.display())?;
-        Ok(tree)
+        Ok(Some(tree))
     }
 
     /// Ships TREE as the next generation of KIT. The same tree again ships nothing new.
@@ -570,6 +576,12 @@ impl Channel {
                 .map(|(p, _)| p),
             None => latest,
         };
+        let trap = match (given, row.as_ref().map(|row| row.stands.is_some())) {
+            (Some(n), Some(false)) => {
+                format!(" (release {n} has not stood yet, so a stop of this release leads nowhere)")
+            }
+            _ => String::new(),
+        };
         let last = newest.as_ref().map(|p| p.release.clone());
         if let (Some(last), Some(parcel)) = (&last, &newest) {
             let some = row.as_ref().and_then(|row| row.staged.as_ref());
@@ -648,7 +660,8 @@ impl Channel {
             });
             let mut head = head.unwrap_or_default();
             head::sign(self, key, &mut head, over, scratch)?;
-            return Ok((release, format!("on trial at {}", head::names(hosts))));
+            let word = format!("on trial at {}{trap}", head::names(hosts));
+            return Ok((release, word));
         }
         let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.

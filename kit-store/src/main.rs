@@ -6,6 +6,7 @@ mod check;
 mod deployment;
 mod diff;
 mod durable;
+mod earlier;
 mod files;
 mod head;
 mod host;
