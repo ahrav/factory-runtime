@@ -193,8 +193,8 @@ fn last_of(output: &File) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deployment::tests::executable;
     use crate::durable::staging;
-    use std::os::unix::fs::PermissionsExt;
 
     struct Scratch(PathBuf);
 
@@ -207,8 +207,7 @@ mod tests {
 
         fn run(&self, script: &str, limit: Duration) -> Result<PathBuf, String> {
             let program = self.0.join("verify");
-            fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+            executable(&program, &format!("#!/bin/sh\n{script}\n"));
             run(&program, "asked", &self.0.join("checks"), limit)
         }
     }

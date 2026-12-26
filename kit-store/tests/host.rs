@@ -24,8 +24,18 @@ struct Host {
 fn script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
-    fs::write(&new, format!("#!/bin/sh\n{text}\n")).unwrap();
-    fs::set_permissions(&new, Permissions::from_mode(0o755)).unwrap();
+    // A child writes the program: one that this process holds open for writing cannot start, nor while a process that another test
+    // forks at that moment holds the same file.
+    let mut child = Command::new("install")
+        .args(["-m", "755", "/dev/stdin"])
+        .arg(&new)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    write!(input, "#!/bin/sh\n{text}\n").unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
     fs::rename(new, path).unwrap();
 }
 

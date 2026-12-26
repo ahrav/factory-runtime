@@ -5,8 +5,9 @@ use super::*;
 use crate::durable::staging;
 use serde_json::{json, Value};
 use std::fs::{DirBuilder, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const READ: &[&str] = &["read"];
 const BOTH: &[&str] = &["read", "write"];
@@ -21,9 +22,19 @@ jq --argjson passed "$passed" '
   | FILTER' "$1" > "$2"
 "#;
 
-fn executable(path: &Path, script: &str) {
-    fs::write(path, script).unwrap();
-    fs::set_permissions(path, Permissions::from_mode(0o700)).unwrap();
+/// Writes a program by a child. A program cannot start while a process holds it open for writing, and a process that
+/// another test forks at that moment holds each file that this one has open.
+pub fn executable(path: &Path, script: &str) {
+    let mut child = Command::new("install")
+        .args(["-m", "700", "/dev/stdin"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(script.as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
 }
 
 /// A store with the subscription `sample/editor`, whose verifier asks each release for `read`.
