@@ -1285,11 +1285,17 @@ pub fn stop(
             .ok()
             .and_then(|(head, _)| head);
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
-        trees.extend(row.and_then(|row| Some(row.trial(n)?.release.digest.clone())));
+        let staged = row.and_then(|row| row.trial(n));
+        trees.extend(staged.map(|staged| staged.release.digest.clone()));
+        // A call ahead of this one can have stopped it in this channel and not in the others.
+        if row.is_some_and(|row| row.halts().any(|stop| stop.of == n)) {
+            let seen = channel.parcel(kit, &format!("releases/{n}"), scratch)?;
+            trees.extend(seen.map(|(parcel, _)| parcel.release.digest));
+        }
     }
     if trees.len() > 1 {
         return Err(format!(
-            "{kit}: each channel has another release on trial under this number. Stop it in one channel at a time"
+            "{kit}: each channel has another release under this number. Stop it in one channel at a time"
         ));
     }
     let which = |row: &Row| {

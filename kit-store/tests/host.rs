@@ -9510,6 +9510,25 @@ fn a_stop_reaches_each_channel_that_answers() {
     fs::rename(&away, &here).unwrap();
     assert!(call("stop", &["tool", "a doubt"]).status.success());
     assert!(staged(&here).is_null());
+    // The same by the number that the first channel gave it.
+    let words = ["ship", &host.path("channel.json"), &key, "tool", "v1"];
+    host.ok(&[&words[..], &[&tree(7), "says", "--urgent", "a rush"]].concat());
+    let words = ["tool", "v1", &tree(8), "says", "--urgent", "a rush"];
+    assert!(call("ship", &words).status.success());
+    let numbers = |at: &str| on_trial(&body(&host.dir.join(at).join("head.json"))["kits"]["tool"]);
+    let (first, second) = (numbers("channel"), numbers("other"));
+    assert_eq!((&first[..], &second[..]), (&[4, 5][..], &[4][..]));
+    // A number that means another release in each of them stops none.
+    let out = call("stop", &["tool", "4", "a doubt"]);
+    assert!(text(&out.stderr).contains("each channel has another release under this number"));
+    let releases = host.dir.join("other/tool/releases");
+    fs::set_permissions(&releases, Permissions::from_mode(0o500)).unwrap();
+    assert!(!call("stop", &["tool", "5", "a doubt"]).status.success());
+    assert_eq!((numbers("channel"), numbers("other")), (vec![4], vec![4]));
+    fs::set_permissions(&releases, Permissions::from_mode(0o700)).unwrap();
+    let out = call("stop", &["tool", "5", "a doubt"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!((numbers("channel"), numbers("other")), (vec![4], vec![]));
 }
 
 #[test]
@@ -13934,6 +13953,26 @@ fn a_stop_leads_to_no_release_that_failed_its_trial_here() {
     whole.publish(&["stop", "camp", "3", "a doubt"]);
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1", "{said}");
+    // Release 2 ran here well when a later one came, and fails once that one is stopped.
+    let (whole, go) = on_trial_by_a_go();
+    let turn = |n: u64| {
+        whole.turn(n, "read this\n");
+        fs::write(&go, format!("camp release {n}\n")).unwrap();
+        whole.host.pass();
+        assert_eq!(whole.read("a"), n.to_string());
+        whole.publish(&["stop", "camp", &n.to_string(), "a doubt"]);
+        let said = whole.host.pass();
+        (whole.read("a"), said)
+    };
+    assert_eq!(turn(3).0, "2");
+    fs::write(whole.at("LEAD.md"), "wrong\n").unwrap();
+    assert!(whole
+        .host
+        .pass()
+        .contains("release 2 failed its trial here"));
+    fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
+    let (now, said) = turn(5);
+    assert_eq!(now, "1", "{said}");
 }
 
 /// Release 2 is stopped, and release 3 is there ahead of the next pass. Rejects a store that leaves the stopped files until

@@ -565,8 +565,15 @@ fn wanted(
         state.held.insert(part, why);
         return Ok(None);
     };
-    let tried = state.tried.get(&part);
-    let stood = |release: u64| tried.is_some_and(|tried| tried.contains_key(&release));
+    let failed = |release: u64| {
+        let trial = state.trial(&part, release);
+        trial.is_some_and(|trial| trial.verdict == Verdict::Failed)
+    };
+    // One that ran here can have failed since.
+    let tried = state.tried.get(&part).into_iter();
+    let tried = tried.flat_map(BTreeMap::keys).copied();
+    let tried: BTreeSet<_> = tried.filter(|release| !failed(*release)).collect();
+    let stood = |release: u64| tried.contains(&release);
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
     let next = || row.wants(&config.host, base, least);
@@ -623,13 +630,11 @@ fn wanted(
             .numbered(&join.kit, &release, &top.scratch())?,
     };
     if let (None, Some((_, digest))) = (stopped, running) {
-        let trial = state.trial(&part, runs);
-        let failed = trial.is_some_and(|trial| trial.verdict == Verdict::Failed);
         if approved(top, join, row, runs)? {
             state.before.insert(part.clone(), digest);
             state.before_of.insert(part.clone(), runs);
             state.tried.remove(&part);
-        } else if row.trial(runs).is_some() && !failed {
+        } else if row.trial(runs).is_some() {
             let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
             let began = began.map_or_else(|| digest.clone(), |(_, began)| began.clone());
             let tried = state.tried.entry(part.clone()).or_default();
