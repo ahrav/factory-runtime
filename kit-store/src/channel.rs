@@ -717,6 +717,8 @@ impl Channel {
         why: &str,
         scratch: &Path,
     ) -> Res<Option<String>> {
+        // A second call can find all that it would sign done, and it still deletes.
+        self.pair(key)?;
         let object = format!("releases/{release}");
         let Some((parcel, version)) = self.parcel(kit, &object, scratch)? else {
             return Ok(None);

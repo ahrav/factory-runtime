@@ -5870,6 +5870,8 @@ fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() 
         &["tool", "1", "it held a closed file"],
         "AccessDenied",
     );
+    assert!(!record("releases/1")["withdrawn"].is_null());
+    refused("other", &["tool", "1", "why"], "it is not the key");
     fs::rename(root.join("denied"), root.join("deaf")).unwrap();
     refused(
         "key",
