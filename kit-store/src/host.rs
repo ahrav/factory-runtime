@@ -407,10 +407,16 @@ impl Top {
         for entry in fs::read_dir(self.at("tmp")).at("tmp")?.flatten() {
             let _ = files::remove(&entry.path());
         }
-        for (place, depth) in [("", 0), ("joins", 0), ("lays", 0), ("checks", 3)] {
-            files::clear(&self.at(place), depth);
+        self.clear();
+        for (place, depth) in [("joins", 0), ("lays", 0), ("checks", 3)] {
+            files::clear(&self.at(place), depth, &|_| true);
         }
         files::directory(&self.scratch())
+    }
+
+    /// The store's directory can hold a file of another hand, and that one stays whatever its name is.
+    fn clear(&self) {
+        files::clear(self.path(), 0, &|name| OWN.contains(&name));
     }
     pub fn checks(&self, campaign: &str, kit: &str) -> PathBuf {
         self.at("checks").join(campaign).join(kit)
@@ -953,7 +959,7 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     for name in OWN {
         files::remove(&top.at(name))?;
     }
-    files::clear(top.path(), 0);
+    top.clear();
     let place = top.path().display();
     let Err(why) = fs::remove_dir(top.path()) else {
         said.push(format!("{place} is removed"));

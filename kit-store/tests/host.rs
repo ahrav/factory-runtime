@@ -1712,14 +1712,23 @@ fn the_file_of_a_killed_writer_goes_with_the_next_pass_and_holds_no_removal() {
         })
     };
     let (dead, live) = (leave(ended.id()), leave(std::process::id()));
-    let note = host.dir.join("store/.note.new-one");
-    fs::write(&note, "no writer's").unwrap();
+    // Two files of another hand, the second with a name like those of the store.
+    let notes = [
+        ".note.new-one".to_owned(),
+        format!(".note.new-{}", ended.id()),
+    ];
+    let notes = notes.map(|name| host.dir.join("store").join(name));
+    for note in &notes {
+        fs::write(note, "no writer's").unwrap();
+    }
     let said = host.pass();
     assert!(!said.contains("fault"), "{said}");
     assert_eq!(dead.map(|file| file.exists()), [false; 4]);
     assert_eq!(live.each_ref().map(|file| file.exists()), [true; 4]);
-    fs::remove_file(note).unwrap();
     fs::remove_file(&live[0]).unwrap();
+    for note in notes {
+        fs::remove_file(note).unwrap();
+    }
     // No pass comes between this kill and the removal.
     leave(ended.id());
     let said = host.top(&["remove"], 0);
