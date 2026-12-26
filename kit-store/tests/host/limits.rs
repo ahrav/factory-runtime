@@ -519,6 +519,27 @@ fn a_stop_of_a_release_that_let_a_file_go_waits_for_no_hand() {
     }
 }
 
+/// The campaign puts a file in the place of a directory that release 3 has and release 4 lacks. Rejects a stop of 4 that waits for it.
+#[test]
+fn a_stop_keeps_a_file_in_the_place_of_a_directory_that_the_stopped_release_lacks() {
+    let whole = adopted();
+    whole.host.pass();
+    whole.with(&[("a", "3"), ("sub/file", "3")]);
+    whole.host.pass();
+    whole.with(&[("a", "4")]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    fs::remove_dir(whole.at("sub")).unwrap();
+    whole.has("sub", "mine");
+    whole.publish(&["stop", "camp", "4", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(
+        [whole.read("a"), whole.read("sub")],
+        ["3", "mine"],
+        "{said}"
+    );
+}
+
 impl Whole {
     fn ship_prog(&self, body: &str, mode: u32) {
         let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
