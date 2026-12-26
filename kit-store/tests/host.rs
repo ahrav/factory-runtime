@@ -6518,7 +6518,7 @@ fn a_revision_behind_a_stop_is_one_of_the_release_that_is_laid_also_where_both_s
     fs::write(&record, before).unwrap();
     whole.publish(&["stop", "camp", "a doubt"]);
     whole.host.pass();
-    assert_eq!(json_at(&record)["generation"], 1000);
+    assert_eq!(json_at(&record)["generation"], 3000);
     fs::write(whole.at("a"), "mine").unwrap();
     whole.host.top(&["revise", "whole", "camp"], 0);
     let said = whole.host.pass();
@@ -6526,7 +6526,7 @@ fn a_revision_behind_a_stop_is_one_of_the_release_that_is_laid_also_where_both_s
         said.contains("release 1 in this campaign's own revision 1"),
         "{said}"
     );
-    assert_eq!(json_at(&record)["generation"], 2001, "{said}");
+    assert_eq!(json_at(&record)["generation"], 3001, "{said}");
 }
 
 #[test]
@@ -12500,7 +12500,8 @@ fn a_ship_says_where_a_stop_of_it_leads_nowhere() {
     assert_eq!(fleet.page("one"), "first");
     fleet.publish("stop", &["page", "1", "a made reason"]);
     let said = ship("third");
-    let words = "page release 3 on trial at h1 (release 2 has not stood yet, so a stop of this release leads nowhere): ";
+    let words = "page release 3 on trial at h1 (release 2 has not stood yet, so a stop of this release leads back to what a host ran \
+                 ahead of it, and nowhere at another host): ";
     assert!(said.contains(words), "{said}");
     // This one too: the host keeps the files of the stopped release.
     fleet.pass(1);
@@ -14069,4 +14070,515 @@ fn a_note_of_an_earlier_build_lays_nothing_without_a_go() {
         assert_eq!(whole.read("a"), "1", "{said}");
     }
     assert!(whole.offers().contains("camp release 2: made"));
+}
+
+/// The lines of `fleet` that name a wait of more than an hour.
+fn late(said: &str) -> Vec<&str> {
+    said.lines()
+        .filter(|line| line.contains("FAULT of ours"))
+        .collect()
+}
+
+/// Release 2 waits for `ready`, for the go, and for the publisher. Rejects a fleet that is silent on one of these, one that
+/// calls a timed run a fault, one that takes a hold without an end for a timed run, and one that names a short wait.
+#[test]
+fn a_lay_that_waits_for_more_than_an_hour_is_a_fault_in_the_fleet_and_a_timed_run_is_none() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "1")]);
+    whole.host.pass();
+    whole.test("ready", "cat ../said; exit 1");
+    let said = whole.host.dir.join("said");
+    let ready = whole.host.dir.join("store/checks/whole/camp/ready");
+    script(&ready, &format!("cat {}; exit 1", said.display()));
+    fs::write(&said, "a gate run is at work\n").unwrap();
+    whole.ship(&[lead, tick, ("a", "2")]);
+    // A host reports a time that changed alone within ten minutes.
+    let state = whole.host.dir.join("store/state.json");
+    let fleet = || {
+        change(&state, |state| state["reported"] = Value::Null);
+        whole.host.pass();
+        whole.host.ok(&["fleet", &whole.host.path("channel.json")])
+    };
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let waited = |field: &str, minutes: i64| {
+        change(&record, |held| {
+            *held.pointer_mut(field).unwrap() = ago(minutes).into();
+        });
+    };
+    assert_eq!(late(&fleet()), [""; 0]);
+    waited("/refusal/since", 58);
+    assert_eq!(late(&fleet()), [""; 0]);
+    waited("/refusal/since", 61);
+    let now = fleet();
+    let named = late(&now);
+    assert_eq!(named.len(), 1, "{now}");
+    let words = [
+        ": whole/camp: release 2 has waited since ",
+        ": a gate run is at work",
+    ];
+    assert!(words.iter().all(|word| named[0].contains(word)), "{now}");
+    let holds = [
+        (
+            "a run holds the lay, by var/timed/one: hold-lay: runs of an hour until 23:00",
+            0,
+        ),
+        ("later 2099-12-26T23:00Z written hold-lay window", 0),
+        ("a run holds the lay: hold-lay: until the driver says so", 1),
+        ("hold-lay\\nat 23:00 a gate starts", 1),
+        ("keeps waiting for the driver at 23:00", 1),
+    ];
+    for (why, faults) in holds {
+        fs::write(&said, why.replace("\\n", "\n") + "\n").unwrap();
+        let now = fleet();
+        assert_eq!(late(&now).len(), faults, "{why}: {now}");
+    }
+    // The same for a release that waits for a go: the time of the first question counts.
+    whole.waits_for("KIT-STORE-GO");
+    let now = fleet();
+    assert!(now.contains("waits for the campaign's go"), "{now}");
+    waited("/refusal/since", 5);
+    assert_eq!(late(&fleet()), [""; 0]);
+    waited("/refusal/asks/since", 61);
+    let now = fleet();
+    let named = late(&now);
+    assert!(
+        named.len() == 1 && named[0].contains("release 2 waits for the campaign's go"),
+        "{now}"
+    );
+    // And for one whose file the campaign changed too.
+    whole.renew(&[("go", Value::Null)]);
+    fs::write(whole.at("a"), "mine").unwrap();
+    fleet();
+    waited("/refusal/since", 61);
+    let now = fleet();
+    let named = late(&now);
+    assert!(
+        named.len() == 1 && named[0].contains("both changed a"),
+        "{now}"
+    );
+    fs::write(whole.at("a"), "1").unwrap();
+    whole.test("ready", "exit 0");
+    assert_eq!(late(&fleet()), [""; 0]);
+    assert_eq!(whole.read("a"), "2");
+}
+
+/// Release 2 stays at its first host. Rejects a fleet that is silent on the hosts behind it, and one that names the last
+/// stage, which keeps the release from nobody.
+#[test]
+fn a_release_that_stays_at_one_host_for_more_than_an_hour_is_a_fault_in_the_fleet() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    let since = |minutes: i64| {
+        let mut own = body(&head);
+        own["kits"]["tool"]["staged"]["since"] = ago(minutes).into();
+        sign_head(&fleet.host, &own);
+        fleet.says()
+    };
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    assert_eq!(late(&since(68)), [""; 0]);
+    let said = since(71);
+    let named = late(&said);
+    let words = [
+        "tool release 2 has not gone on from h1 since ",
+        "h1: 0 of 5 uses",
+    ];
+    assert!(
+        named.len() == 1 && words.iter().all(|word| named[0].contains(word)),
+        "{said}"
+    );
+    fleet.work(1, 5);
+    fleet.pass(1);
+    assert!(fleet.advance().contains("goes on to *"));
+    assert_eq!(late(&since(71)), [""; 0]);
+}
+
+/// Release 1 ended its trial ahead of release 2, as a head by the publisher of 0.3.7 says it, and release 2 runs. Nothing of
+/// this kit stood yet.
+fn one_that_ran_ahead_of_two() -> (Whole, PathBuf) {
+    let whole = Whole::new();
+    let lead = ("LEAD.md", "read this\n");
+    let tick = ("ops/tick", TICK);
+    let first = whole.made(&[lead, tick, ("a", "1"), (".kit/as-stands", "whole\n")]);
+    for (path, body) in [lead, ("a", "1")] {
+        fs::write(whole.at(path), body).unwrap();
+    }
+    script(&whole.at("ops/tick"), TICK);
+    whole.ship_tree(&first, &[]);
+    assert!(whole.host.pass().contains("camp holds release 1\n"));
+    whole.publish(&["sign"]);
+    whole.ship(&[lead, tick, ("a", "2"), ("new", "2")]);
+    let head = whole.host.dir.join("channel/head.json");
+    let mut own = body(&head);
+    let row = own["kits"]["camp"].as_object_mut().unwrap();
+    row["stands"] = Value::Null;
+    row.remove("earlier");
+    sign_head(&whole.host, &own);
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+    (whole, first)
+}
+
+/// Rejects a store that keeps the files of a stopped release because the one ahead of it never stood.
+#[test]
+fn a_stop_leads_back_to_the_release_that_ran_here_where_none_stood_yet() {
+    let (whole, _) = one_that_ran_ahead_of_two();
+    fs::write(whole.at("mine"), "mine").unwrap();
+    whole.publish(&["stop", "camp", "2", "it starts a stopped job"]);
+    for _ in 0..3 {
+        let said = whole.host.pass();
+        assert!(said.contains("camp holds release 1\n"), "{said}");
+        assert!(said.contains("Release 2 was stopped at "), "{said}");
+        let now = ["a", "new", "mine"].map(|path| whole.read(path));
+        assert_eq!(now, ["1", "absent", "mine"], "{said}");
+    }
+    // The next release comes in like any other.
+    whole.turn(3, "read this\n");
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 3\n"), "{said}");
+}
+
+/// The way that a host takes whose build notes no such release.
+#[test]
+fn the_tree_of_an_earlier_release_shipped_again_takes_a_stopped_one_away() {
+    let (whole, first) = one_that_ran_ahead_of_two();
+    whole.publish(&["stop", "camp", "2", "it starts a stopped job"]);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| state["tried"] = json!({}));
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert!(
+        said.contains("Nothing that ran here stands behind it"),
+        "{said}"
+    );
+    whole.ship_tree(&first, &[]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 3\n"), "{said}");
+    let now = ["a", "new"].map(|path| whole.read(path));
+    assert_eq!(now, ["1", "absent"], "{said}");
+}
+
+/// Release 1 holds `a`, and the campaign has `kept` and `also` of its own. Release 2 holds these two as they stand, changes
+/// `a` and brings `new`.
+fn adopted() -> Whole {
+    let whole = Whole::new();
+    whole.with(&[("a", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    fs::write(whole.at("kept"), "mine").unwrap();
+    fs::create_dir_all(whole.at("deep")).unwrap();
+    fs::write(whole.at("deep/also"), "mine too").unwrap();
+    whole.with(&[
+        ("a", "2"),
+        ("kept", "mine"),
+        ("deep/also", "mine too"),
+        ("new", "2"),
+    ]);
+    whole
+}
+
+impl Whole {
+    /// Ships a release with the lead text, the tick and MORE.
+    fn with(&self, more: &[(&str, &str)]) {
+        let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+        self.ship(&[&both[..], more].concat());
+    }
+
+    /// What stands at `a`, `kept`, `deep/also` and `new`.
+    fn four(&self) -> [String; 4] {
+        ["a", "kept", "deep/also", "new"].map(|path| self.read(path))
+    }
+}
+
+/// Each way back from release 2: the campaign's test behind the lay, a stop, and a release without these files. Rejects a
+/// store that removes what the campaign had ahead of the kit, and one that keeps what the lay itself brought.
+#[test]
+fn a_way_back_removes_what_the_lay_brought_and_nothing_that_stood_there_before() {
+    let one = ["1", "mine", "mine too", "absent"];
+    let two = ["2", "mine", "mine too", "2"];
+    let whole = adopted();
+    whole.test(
+        "after",
+        "[ \"$GENERATION\" -lt 2000 ] || { echo a page is bad; exit 1; }",
+    );
+    let said = whole.host.pass();
+    assert!(said.contains("a page is bad"), "{said}");
+    assert_eq!(whole.four(), one, "{said}");
+    let whole = adopted();
+    whole.host.pass();
+    assert_eq!(whole.four(), two);
+    whole.publish(&["stop", "camp", "2", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(whole.four(), one, "{said}");
+    assert!(
+        said.contains("It has 2 no more, which stood here ahead of the kit"),
+        "{said}"
+    );
+    assert!(said.contains("stay: deep/also, kept"), "{said}");
+    let whole = adopted();
+    whole.host.pass();
+    whole.with(&[("a", "3")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.four(), ["3", "mine", "mine too", "absent"], "{said}");
+    // They are no more the kit's, so a change of one is none of the release's, and a later release that has one waits.
+    fs::write(whole.at("kept"), "later").unwrap();
+    let said = whole.host.pass();
+    assert!(!said.contains("changed by the campaign"), "{said}");
+    whole.with(&[("a", "4"), ("kept", "4")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed kept"), "{said}");
+    assert_eq!(whole.read("kept"), "later");
+}
+
+/// The campaign writes in a file that release 2 took as it stood. Rejects a way back that waits for the publisher because of
+/// it, and one that takes the change away, with and without a revision of the campaign.
+#[test]
+fn a_way_back_leaves_the_campaigns_change_in_a_file_that_stood_there_before() {
+    for (stops, revises) in [(true, false), (true, true), (false, false), (false, true)] {
+        let whole = adopted();
+        whole.host.pass();
+        fs::write(whole.at("kept"), "edited").unwrap();
+        whole.host.pass();
+        if revises {
+            whole.revise();
+            whole.host.pass();
+        }
+        match stops {
+            true => {
+                whole.publish(&["stop", "camp", "2", "a doubt"]);
+            }
+            false => whole.with(&[("a", "1")]),
+        }
+        let said = whole.host.pass();
+        let now = whole.four();
+        assert_eq!(
+            now,
+            ["1", "edited", "mine too", "absent"],
+            "{stops} {revises}: {said}"
+        );
+        assert!(!said.contains("both changed"), "{stops} {revises}: {said}");
+    }
+}
+
+/// Release 2 takes `kept` as it stands and release 3 changes it. Rejects a way back by one release that loses the file, and
+/// one by two that leaves the bytes of release 3 in the campaign's file.
+#[test]
+fn a_way_back_over_two_releases_gives_the_campaigns_file_its_former_bytes() {
+    for edited in [false, true] {
+        let whole = adopted();
+        whole.host.pass();
+        whole.with(&[
+            ("a", "3"),
+            ("kept", "3"),
+            ("deep/also", "mine too"),
+            ("new", "3"),
+        ]);
+        whole.host.pass();
+        assert_eq!(whole.four(), ["3", "3", "mine too", "3"]);
+        if edited {
+            fs::write(whole.at("kept"), "edited").unwrap();
+            whole.publish(&["stop", "camp", "2", "a doubt"]);
+            whole.publish(&["stop", "camp", "3", "a doubt"]);
+        } else {
+            whole.publish(&["stop", "camp", "3", "a doubt"]);
+            let said = whole.host.pass();
+            assert_eq!(whole.four(), ["2", "mine", "mine too", "2"], "{said}");
+            whole.publish(&["stop", "camp", "2", "a doubt"]);
+        }
+        let said = whole.host.pass();
+        let kept = if edited { "edited" } else { "mine" };
+        assert_eq!(whole.four(), ["1", kept, "mine too", "absent"], "{said}");
+        assert_eq!(whole.strays(), "");
+    }
+    let whole = adopted();
+    whole.host.pass();
+    whole.with(&[("a", "3"), ("kept", "3")]);
+    whole.host.pass();
+    assert_eq!(whole.four(), ["3", "3", "mine too", "absent"]);
+    // Its bytes of before the kit count, and not those of the release that changed it first.
+    whole.with(&[("a", "3"), ("kept", "33")]);
+    whole.host.pass();
+    assert_eq!(whole.read("kept"), "33");
+    whole.with(&[("a", "4")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.four(), ["4", "mine", "mine too", "absent"], "{said}");
+    let was = whole.host.dir.join("store/lays/whole.camp.was");
+    assert!(!was.join("kept").exists());
+}
+
+/// An earlier build laid release 2 and noted nothing of whose file each is. Rejects a way back that guesses.
+#[test]
+fn a_way_back_from_the_lay_of_an_earlier_build_removes_no_file() {
+    let whole = adopted();
+    whole.host.pass();
+    change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+        let held = held.as_object_mut().unwrap();
+        for field in ["made", "was", "let_go", "forgotten"] {
+            held.remove(field);
+        }
+    });
+    whole.publish(&["stop", "camp", "2", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(whole.four(), ["1", "mine", "mine too", "2"], "{said}");
+    assert!(
+        said.contains("or came by an earlier build of the store, so they stay: "),
+        "{said}"
+    );
+    assert!(said.contains("deep/also, kept, new"), "{said}");
+}
+
+/// Kills the pass at each moment of the lay of release 2, of the lay of release 3 and of each way back, and then leaves, removes or
+/// goes on. Rejects a store that loses a byte of what the campaign had ahead of the kit.
+#[test]
+fn a_kill_at_any_moment_of_a_lay_or_its_way_back_keeps_what_stood_there_before() {
+    let killed = |whole: &Whole, micros: u64| {
+        let mut command = whole.host.command();
+        let command = command.args(["pass", &whole.host.path("store")]);
+        let mut pass = command.stderr(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_micros(micros));
+        let _ = pass.kill();
+        pass.wait().unwrap();
+        let [_, kept, also, _] = whole.four();
+        assert!(
+            ["mine", "3"].contains(&&*kept) && also == "mine too",
+            "{kept} {also}"
+        );
+    };
+    for n in 0..36u64 {
+        let micros = 2000 + n * 1700;
+        let whole = adopted();
+        if n % 3 == 0 {
+            whole.test(
+                "after",
+                "[ \"$GENERATION\" -lt 2000 ] || { sleep 0.01; exit 1; }",
+            );
+        }
+        killed(&whole, micros);
+        whole.host.pass();
+        if n % 3 == 0 {
+            assert_eq!(whole.four(), ["1", "mine", "mine too", "absent"], "{n}");
+            continue;
+        }
+        assert_eq!(whole.four(), ["2", "mine", "mine too", "2"], "{n}");
+        whole.with(&[
+            ("a", "3"),
+            ("kept", "3"),
+            ("deep/also", "mine too"),
+            ("new", "2"),
+        ]);
+        killed(&whole, micros);
+        whole.host.pass();
+        assert_eq!(whole.four(), ["3", "3", "mine too", "2"], "{n}");
+        whole.publish(&["stop", "camp", "2", "a doubt"]);
+        whole.publish(&["stop", "camp", "3", "a doubt"]);
+        killed(&whole, micros);
+        if n % 3 == 1 {
+            let said = whole.host.pass();
+            assert_eq!(
+                whole.four(),
+                ["1", "mine", "mine too", "absent"],
+                "{n}: {said}"
+            );
+            assert_eq!(whole.strays(), "", "{n}");
+            continue;
+        }
+        // The campaign leaves right behind the kill, so its files are those of one of the two releases.
+        match n % 2 {
+            0 => whole.host.top(&["leave", "whole", "camp"], 0),
+            _ => whole.host.top(&["remove"], 0),
+        };
+        let now = whole.four();
+        let either = [
+            ["3", "3", "mine too", "2"],
+            ["1", "mine", "mine too", "absent"],
+        ];
+        assert!(either.iter().any(|one| now == *one), "{n}: {now:?}");
+        assert_eq!(whole.strays(), "", "{n}");
+    }
+}
+
+/// Rejects a `leave` and a `remove` that take a file with them.
+#[test]
+fn a_leave_and_a_removal_keep_each_file_of_the_kit() {
+    for words in [&["leave", "whole", "camp"][..], &["remove"]] {
+        let whole = adopted();
+        whole.host.pass();
+        whole.with(&[
+            ("a", "3"),
+            ("kept", "3"),
+            ("deep/also", "mine too"),
+            ("new", "2"),
+        ]);
+        whole.host.pass();
+        whole.host.top(words, 0);
+        assert_eq!(whole.four(), ["3", "3", "mine too", "2"], "{words:?}");
+        assert!(!whole.host.dir.join("store/lays/whole.camp.was").exists());
+    }
+}
+
+/// Rejects a store that still reads a file that was taken out, that lays or removes it, and a call that writes in the campaign
+/// or takes a wrong name.
+#[test]
+fn a_path_that_was_taken_out_is_opened_laid_and_removed_no_more() {
+    let whole = adopted();
+    whole.host.pass();
+    let list = whole.host.dir.join("list");
+    let call = |text: &str, status: i32| {
+        fs::write(&list, text).unwrap();
+        let words = ["forget-paths", "whole", "camp", &whole.host.path("list")];
+        whole.host.top(&words, status)
+    };
+    fs::write(whole.at("kept"), "secret").unwrap();
+    let read = || {
+        let state = whole.host.dir.join("store/state.json");
+        change(&state, |state| {
+            state["read_at"] = "2020-01-01T00:00:00.000Z".into()
+        });
+        whole.host.pass()
+    };
+    read();
+    let times = whole.times();
+    call("kept\nabsent\n", 1);
+    call("../kept\n", 1);
+    let journal = whole.host.dir.join("store/lays/whole.camp.journal");
+    fs::write(&journal, "{}").unwrap();
+    assert!(call("kept\n", 1).contains("a lay did not end"));
+    fs::remove_file(&journal).unwrap();
+    let said = read();
+    assert!(
+        said.contains("with 1 changed by the campaign: kept"),
+        "{said}"
+    );
+    let said = call("kept\n", 0);
+    assert!(said.contains("opens 1 files of camp no more"), "{said}");
+    call("kept\n", 0);
+    assert_eq!(whole.times(), times);
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let said = read();
+    assert!(
+        said.contains("holds release 2, without 1 that `forget-paths` took out"),
+        "{said}"
+    );
+    assert!(!said.contains("changed by"), "{said}");
+    assert_eq!(json_at(&record)["changed"], json!({}));
+    // A release that still has it is refused, a stop goes round it, and one without it leaves it alone.
+    whole.with(&[("a", "3"), ("kept", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("1 of its files stand in the campaign and off its list"),
+        "{said}"
+    );
+    assert_eq!(whole.four(), ["2", "secret", "mine too", "2"]);
+    whole.with(&[("a", "4"), ("deep/also", "mine too")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        whole.four(),
+        ["4", "secret", "mine too", "absent"],
+        "{said}"
+    );
+    whole.publish(&["stop", "camp", "4", "a doubt"]);
+    whole.publish(&["stop", "camp", "3", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(whole.four(), ["2", "secret", "mine too", "2"], "{said}");
+    assert!(!said.contains("changed by"), "{said}");
 }

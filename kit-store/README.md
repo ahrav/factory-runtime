@@ -126,8 +126,8 @@ calls it by its own number again. The
 other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
 the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
 number. A kit's first release has nothing behind it, so its hosts keep it until the next one
-or a `leave`. The same holds for each release that comes before one of the kit has stood, unless an earlier one is on trial
-and runs on that host. `ship` says so.
+or a `leave`, and `status` says so. Where none of the kit has stood yet, a host goes back to the last release that ran there
+ahead of the stopped one and was not stopped itself. The earlier tree shipped again takes the files away in any case.
 
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A stop leads to what the campaign ran, so it asks for no go. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
@@ -338,6 +338,33 @@ The first release of such a kit holds the campaign's files as they stand, so tha
 store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
 A file that the campaign has changed since that copy then stays and counts as its own change, and so does a closed one.
 
+### Whose file it is
+
+A lay notes each file that it brings to a place where none stood. Every other file of a release stood in the campaign
+already: `.kit/as-stands`, or a later release that takes in more of the campaign's own files as they are. **Those are the
+campaign's, and no lay removes one.**
+
+| The next release, or the one that a stop leads to, lacks a file | What happens to it |
+|---|---|
+| a lay of this store brought it | the lay removes it. Where the campaign changed it, the lay waits as for any such file |
+| it stood there ahead of the kit | it is let go: it stays as it reads now, a change of the campaign's in it too |
+| it stood there, and a lay changed it since | it gets its former bytes back, and is let go. Where the campaign changed it behind that lay, it stays as it reads |
+
+`status` names the files that the last lay let go. The store then reads them no more, and a later release that has one again
+finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so behind its lays each file counts as one that
+stood there: a stop leaves what that release brought, and `status` names it. `leave` and `remove` keep every file.
+
+**To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
+below the join's `tree` on each line:
+
+```sh
+kit-store forget-paths CAMPAIGN KIT FILE
+```
+
+It writes the store's own record alone. From then on the store opens, lays and removes none of them, and no change of one is
+shown. A later release that still has one is refused whole, so the publisher takes them out of it. A `leave` ends this, and so
+does a store that goes back to a build ahead of 0.3.9.
+
 ## A campaign's own changes
 
 `kit-store revise CAMPAIGN KIT` makes the campaign's changes a revision of the release it runs. With a tree
@@ -381,6 +408,13 @@ the last report of every host. `status --json` gives the same as data. `release`
 generation is the host's own count, which goes upward alone: a host that went back holds an earlier release under a later one.
 The campaign's programs get `GENERATION` as 1,000 times the release, plus the number of the campaign's own revision.
 
+**A wait of more than an hour is the publisher's fault,** since the store finds the moment of each lay by program. `fleet` puts
+a line `FAULT of ours` behind the head's for each release that has waited so long in a campaign's directory, whatever it waits
+for, and for each one that has stayed so long at a stage with hosts behind it. The line has the start of the wait and the
+reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
+`ready` then have `hold-lay` and the hour, such as `hold-lay: a run of an hour until 23:00`. Where such a run ends and another
+reason holds the lay on, the line counts from the start of the whole wait.
+
 ```text
 sample editor: runs release N. release N+1 failed 3 times since TIME: ... no such table
 sample editor: runs release N. release N+2 does not fit: it lacks the checks starts
@@ -403,7 +437,8 @@ one of these as a whole line:
 | `all` | each release that waited when the file was last written |
 
 - **What waits.** `status` and `fleet` say `KIT release N waits for the campaign's go in FILE since TIME`, and what a file that stands
-  lacks. This wait is no fault, however long it lasts, and it changes nothing in the campaign.
+  lacks. The host counts this wait as no fault, however long it lasts, and it changes nothing in the campaign. `fleet` names it
+  behind an hour like any other wait.
 - **One go, one lay.** A second line for the same kit does not count. The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.

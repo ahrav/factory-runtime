@@ -23,7 +23,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.8";
+pub const VERSION: &str = "0.3.9";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -311,7 +311,7 @@ impl Asked {
 }
 
 /// The paths of an `open` file. A line that can name no file of a release is an error, since its file would stay closed.
-fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
+pub fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
     let text = std::str::from_utf8(text).at("open")?;
     let one = |line: &str| {
         let parts = Path::new(line).components();
