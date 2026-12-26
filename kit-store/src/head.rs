@@ -270,13 +270,10 @@ impl Row {
         ))
     }
 
-    /// Whether a stop names RELEASE itself. One that ended its trial ahead of a stopped release has no such word.
+    /// Whether a stop names RELEASE itself. One that ended its trial ahead of a stopped release has no such word. A row that
+    /// has as many stops as it keeps has lost the names of others, so it says yes for each release.
     pub fn halted(&self, release: u64) -> bool {
-        let named = self.halts().any(|stop| stop.of == release);
-        // A full `stops` list may omit older stops. `halted` treats a release below every retained stop as stopped, unless it
-        // is on trial.
-        let dropped = self.stops.len() >= STOPS && self.stops.iter().all(|stop| stop.of > release);
-        named || dropped && self.trial(release).is_none()
+        self.stops.len() >= STOPS || self.halts().any(|stop| stop.of == release)
     }
 
     /// The stops since a release last stood, the last one at the end.
@@ -1590,22 +1587,20 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 let rest =
                     Duration::from_secs(60).saturating_mul(u32::try_from(rest).unwrap_or(u32::MAX));
                 let long = !then.is_empty() && older(&staged.since, late::LONG.max(rest));
-                let frozen = head.frozen.as_ref().filter(|frozen| frozen.covers(kit));
-                let waits = match (judged, frozen) {
-                    (Stage::Waits(waits), _) => waits,
-                    (Stage::Passed, Some(frozen)) => vec![format!("it is {}", frozen.sentence())],
-                    (Stage::Passed, None) => {
-                        vec!["it has passed there, and no `advance` has moved it on".into()]
+                let why = match judged {
+                    Stage::Waits(waits) if !waits.iter().all(|why| late::timed(why)) => waits.join("; "),
+                    Stage::Passed => {
+                        "it has passed there, and a freeze or an `advance` that does not run holds it".into()
                     }
-                    (Stage::Failed(_), _) => continue,
+                    _ => continue,
                 };
-                if long && !waits.iter().all(|why| late::timed(why)) {
+                if long {
                     said.push(format!(
                         "  FAULT of ours: {kit} release {release} has not gone on from {} since {}, so no host behind it \
                          has it: {}",
                         names(&staged.hosts),
                         staged.since,
-                        waits.join("; ")
+                        why
                     ));
                 }
             }

@@ -307,6 +307,14 @@ struct Places {
     was: PathBuf,
 }
 
+impl Places {
+    /// The copy of the campaign's file PATH. The sum of the path names it, so no path meets the directory of another.
+    fn was_of(&self, path: &str) -> Res<PathBuf> {
+        let (_, name) = sha256(path.as_bytes()).at(path)?;
+        Ok(self.was.join(name))
+    }
+}
+
 fn places(top: &Top, join: &Join) -> Places {
     let base = top
         .at("lays")
@@ -1118,15 +1126,13 @@ pub fn lay(
         if let Some(was) = was {
             let_go.extend(stands.then(|| path.clone()));
             // A lay had changed it. Where the campaign did not since, it gets its former bytes back.
-            let copy = seen(CWD, places.was.join(path));
+            let copy = seen(CWD, places.was_of(path)?);
             if now.as_ref() == old
                 && now.as_ref() != Some(was)
                 && copy.is_some_and(|c| c.0 == was.0)
             {
-                restored.insert(
-                    path.clone(),
-                    first_mode(held.was_mode.get(path).copied(), mode),
-                );
+                let was_mode = held.was_mode.get(path).copied();
+                restored.insert(path.clone(), first_mode(was_mode, mode));
                 steps.push(Step {
                     vacant: false,
                     path: path.clone(),
@@ -1268,7 +1274,8 @@ pub fn lay(
         };
         files::write(&to, &bytes, 0o600)?;
         if !held.made.contains(&step.path) && !held.was.contains_key(&step.path) {
-            keep_first(&places.was, &step.path, &bytes)?;
+            files::directory(&places.was)?;
+            files::write(&places.was_of(&step.path)?, &bytes, 0o600)?;
         }
     }
     let mut journal = Journal {
@@ -1282,7 +1289,7 @@ pub fn lay(
             if let Some(Entry(_, program)) = &step.to {
                 let path = &step.path;
                 let (from, mode) = match restored.get(path) {
-                    Some(mode) => (places.was.join(path), mode.or(step.mode)),
+                    Some(mode) => (places.was_of(path)?, mode.or(step.mode)),
                     None => (tree.join(path), step.mode),
                 };
                 let spot = match Spot::of(dir, path, true) {
@@ -1438,7 +1445,7 @@ pub fn lay(
     };
     files::save(&places.record, &record)?;
     for path in gone {
-        drop_first(&places.was, &path)?;
+        files::remove(&places.was_of(&path)?)?;
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
@@ -1449,38 +1456,6 @@ pub fn lay(
 fn first_mode(had: Option<u32>, now: Option<u32>) -> Option<u32> {
     let others = |mode: u32| mode & 0o666;
     had.filter(|had| now.is_some_and(|now| others(now) == others(*had)))
-}
-
-/// Keeps the first bytes of the campaign's file PATH below WAS. What a lay that was cut off left in that name gives way.
-fn keep_first(was: &Path, path: &str, bytes: &[u8]) -> Res<()> {
-    let to = was.join(path);
-    for above in Path::new(path).ancestors().skip(1) {
-        let above = was.join(above);
-        if above.symlink_metadata().is_ok_and(|kind| !kind.is_dir()) {
-            files::remove(&above)?;
-        }
-    }
-    if to.is_dir() {
-        files::remove(&to)?;
-    }
-    files::directory(to.parent().unwrap_or(was))?;
-    files::write(&to, bytes, 0o600)
-}
-
-/// Removes the first bytes of PATH and each directory below WAS that holds nothing more.
-fn drop_first(was: &Path, path: &str) -> Res<()> {
-    let file = was.join(path);
-    // The way to it can lead through a file, and then nothing of that name is kept.
-    if file.symlink_metadata().is_ok() {
-        files::remove(&file)?;
-    }
-    let above = Path::new(path).ancestors().skip(1);
-    for dir in above.filter(|dir| !dir.as_os_str().is_empty()) {
-        if fs::remove_dir(was.join(dir)).is_err() {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// Notes what of TREE, a joined tree or one that a stop brings back, is the campaign's own beside RELEASE. Its
@@ -1620,9 +1595,8 @@ pub fn carry(
             continue;
         }
         // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
-        // A file that no lay put in a directory has no other place than this tree.
-        let theirs = held.files.contains_key(path) && !held.made.contains(path);
-        if to.is_none() && was.is_some() && theirs {
+        let laid = join.tree.is_some() && held.files.contains_key(path);
+        if laid && to.is_none() && was.is_some() && !held.made.contains(path) {
             continue;
         }
         if to == was {

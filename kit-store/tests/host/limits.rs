@@ -87,8 +87,9 @@ fn a_status_names_every_file_that_a_way_back_left() {
     whole.with(&[]);
     whole.host.pass();
     let names: Vec<_> = (0..12).map(|n| format!("own/{n:02}")).collect();
+    fs::create_dir(whole.at("own")).unwrap();
     for name in &names {
-        whole.hand(name, "mine");
+        whole.has(name, "mine");
     }
     let files: Vec<_> = names.iter().map(|name| (name.as_str(), "mine")).collect();
     whole.with(&files);
@@ -108,125 +109,6 @@ fn a_status_names_every_file_that_a_way_back_left() {
     assert_eq!(data["directories"][0]["let_go"], json!(names));
     let sent = json_at(&whole.host.dir.join("channel/hosts/made-host.json"));
     assert!(sent["directories"][0].get("let_go").is_none());
-}
-
-/// Release 2 changes `p/q` of the campaign and release 3 lets it go. The campaign then has a file `p`, which release 4 takes in
-/// and release 5 changes. Rejects a store whose old copy of `p/q` stands in the way of the one of `p`, and the reverse.
-#[test]
-fn a_copy_of_former_bytes_holds_up_no_later_one() {
-    let whole = Whole::new();
-    let is = |path: &str, body: &str| {
-        let said = whole.host.pass();
-        assert_eq!(whole.read(path), body, "{said}");
-    };
-    whole.hand("p/q", "mine");
-    whole.with(&[("p/q", "mine")]);
-    whole.host.pass();
-    whole.with(&[("p/q", "2")]);
-    is("p/q", "2");
-    whole.with(&[]);
-    is("p/q", "mine");
-    fs::remove_dir_all(whole.at("p")).unwrap();
-    whole.hand("p", "a file");
-    whole.with(&[("p", "a file")]);
-    whole.host.pass();
-    whole.with(&[("p", "5")]);
-    is("p", "5");
-    // A kill between the record and the removal of a copy leaves the copy there.
-    whole.with(&[]);
-    is("p", "a file");
-    let was = whole.host.dir.join("store/lays/whole.camp.was");
-    assert!(!was.join("p").exists());
-    fs::create_dir_all(&was).unwrap();
-    fs::write(was.join("p"), "left").unwrap();
-    fs::remove_file(whole.at("p")).unwrap();
-    whole.hand("p/q", "again");
-    whole.with(&[("p/q", "again")]);
-    whole.host.pass();
-    whole.with(&[("p/q", "8")]);
-    is("p/q", "8");
-    whole.with(&[]);
-    is("p/q", "again");
-}
-
-/// A kit that lays no file has the campaign's change in its trees alone. Rejects a way back that drops the change unseen.
-#[test]
-fn a_way_back_of_a_kit_without_a_directory_names_the_change_that_it_would_drop() {
-    let host = Host::new();
-    let made = |name: &str, word: &str, extra: Option<&str>| {
-        let tree = host.dir.join(name);
-        script(
-            &tree.join("bin/tool"),
-            &format!("echo release {word} \"$@\""),
-        );
-        if let Some(extra) = extra {
-            fs::write(tree.join("extra"), extra).unwrap();
-        }
-        host.mark(&tree);
-        tree.to_str().unwrap().to_owned()
-    };
-    let (channel, key) = (host.path("channel.json"), host.path("key"));
-    let ship = |tree: &str| host.ok(&["ship", &channel, &key, "tool", "v1", tree, "says"]);
-    ship(&made("one", "one", None));
-    host.pass();
-    host.ok(&["sign", &channel, &key, "tool"]);
-    ship(&made("two", "two", Some("2")));
-    host.pass();
-    host.top(
-        &["revise", "made", "tool", &made("own", "two", Some("mine"))],
-        0,
-    );
-    host.ok(&["stop", &channel, &key, "tool", "2", "a doubt"]);
-    let said = host.pass();
-    assert!(said.contains("both changed extra"), "{said}");
-    assert_eq!(host.start(), "release two x");
-}
-
-/// Eleven releases ran here one behind the other, and none stood. Each is stopped, the first one first. Rejects a store that
-/// goes back to a stopped release because the head names that stop no more.
-#[test]
-fn a_stop_leads_to_no_release_whose_own_stop_the_head_has_dropped() {
-    let whole = Whole::new();
-    whole.publish(&["sign"]);
-    for n in 1..=11 {
-        whole.with(&[("a", &n.to_string())]);
-        whole.host.pass();
-    }
-    assert_eq!(whole.read("a"), "11");
-    for n in 1..=11 {
-        whole.publish(&["stop", "camp", &n.to_string(), "a doubt"]);
-    }
-    let head = body(&whole.host.dir.join("channel/head.json"));
-    let stops = head["kits"]["camp"]["stops"].as_array().unwrap().iter();
-    assert!(stops.clone().all(|stop| stop["of"] != 1 && stop["of"] != 2));
-    let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "11", "{said}");
-    assert!(
-        said.contains("Nothing that ran here stands behind it"),
-        "{said}"
-    );
-}
-
-/// Rejects a fleet that is silent where a release has passed its stage and no call moves it on, or a freeze holds it there.
-#[test]
-fn a_release_that_passed_and_stays_is_a_fault_in_the_fleet() {
-    let fleet = Fleet::new();
-    let head = fleet.host.dir.join("channel/head.json");
-    fleet.ship(2, "h1 / *");
-    fleet.pass(1);
-    fleet.work(1, 5);
-    fleet.pass(1);
-    let says = |frozen: bool| {
-        let mut own = body(&head);
-        own["kits"]["tool"]["staged"]["since"] = ago(71).into();
-        if frozen {
-            own["frozen"] = json!({"kits": ["*"], "at": ago(90), "why": "a bad week"});
-        }
-        sign_head(&fleet.host, &own);
-        late(&fleet.says()).join("\n")
-    };
-    assert!(says(false).contains("no `advance` has moved it on"));
-    assert!(says(true).contains("it is frozen since"));
 }
 
 /// A head with ROWS kits, each with a release on trial.

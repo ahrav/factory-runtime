@@ -12163,7 +12163,6 @@ fn undo_takes_back_the_lay_of_a_killed_pass() {
 impl Whole {
     /// A file of the campaign that every login may read, whatever the umask of this run is.
     fn hand(&self, path: &str, body: &str) {
-        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), body).unwrap();
         self.close(path, 0o644);
     }
@@ -14204,6 +14203,12 @@ fn a_release_that_stays_at_one_host_for_more_than_an_hour_is_a_fault_in_the_flee
     );
     fleet.work(1, 5);
     fleet.pass(1);
+    let said = since(71);
+    let named = late(&said);
+    assert!(
+        named.len() == 1 && named[0].contains("it has passed there, and a freeze"),
+        "{said}"
+    );
     assert!(fleet.advance().contains("goes on to *"));
     assert_eq!(late(&since(71)), [""; 0]);
 }
@@ -14216,7 +14221,7 @@ fn one_that_ran_ahead_of_two() -> (Whole, PathBuf) {
     let tick = ("ops/tick", TICK);
     let first = whole.made(&[lead, tick, ("a", "1"), (".kit/as-stands", "whole\n")]);
     for (path, body) in [lead, ("a", "1")] {
-        whole.hand(path, body);
+        whole.has(path, body);
     }
     script(&whole.at("ops/tick"), TICK);
     whole.ship_tree(&first, &[]);
@@ -14279,8 +14284,9 @@ fn adopted() -> Whole {
     whole.with(&[("a", "1")]);
     whole.host.pass();
     whole.publish(&["sign", "camp"]);
-    whole.hand("kept", "mine");
-    whole.hand("deep/also", "mine too");
+    whole.has("kept", "mine");
+    fs::create_dir_all(whole.at("deep")).unwrap();
+    whole.has("deep/also", "mine too");
     whole.with(&[
         ("a", "2"),
         ("kept", "mine"),
@@ -14291,6 +14297,12 @@ fn adopted() -> Whole {
 }
 
 impl Whole {
+    /// Writes a file of the campaign that others can read, at any umask.
+    fn has(&self, path: &str, body: &str) {
+        fs::write(self.at(path), body).unwrap();
+        fs::set_permissions(self.at(path), Permissions::from_mode(0o644)).unwrap();
+    }
+
     /// Ships a release with the lead text, the tick and MORE.
     fn with(&self, more: &[(&str, &str)]) {
         let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
@@ -14563,17 +14575,18 @@ fn a_path_that_was_taken_out_is_opened_laid_and_removed_no_more() {
         "{said}"
     );
     let said = call("kept\n", 0);
+    // The sum of a withheld file goes at once.
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    assert_eq!(json_at(&record)["changed"], json!({}));
     assert!(said.contains("opens 1 files of camp no more"), "{said}");
     call("kept\n", 0);
     assert_eq!(whole.times(), times);
-    let record = whole.host.dir.join("store/lays/whole.camp.json");
     let said = read();
     assert!(
         said.contains("holds release 2, without 1 that `forget-paths` took out"),
         "{said}"
     );
     assert!(!said.contains("changed by"), "{said}");
-    assert_eq!(json_at(&record)["changed"], json!({}));
     // A release that still has it is refused, a stop goes round it, and one without it leaves it alone.
     whole.with(&[("a", "3"), ("kept", "3")]);
     let said = whole.host.pass();
@@ -14594,4 +14607,99 @@ fn a_path_that_was_taken_out_is_opened_laid_and_removed_no_more() {
     let said = whole.host.pass();
     assert_eq!(whole.four(), ["2", "secret", "mine too", "2"], "{said}");
     assert!(!said.contains("changed by"), "{said}");
+}
+
+/// A kit that starts by its links has no directory in which a file could stay. Rejects a way back that drops the campaign's
+/// change of a file which the release ahead of it lacks.
+#[test]
+fn a_way_back_of_a_kit_without_a_directory_waits_where_it_would_lose_a_change() {
+    let host = Host::new();
+    let tree = |name: &str, lib: Option<&str>| {
+        let tree = host.dir.join(name);
+        script(&tree.join("bin/tool"), "echo release \"$@\"");
+        if let Some(lib) = lib {
+            fs::write(tree.join("lib"), lib).unwrap();
+        }
+        tree.to_str().unwrap().to_owned()
+    };
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let ship = |tree: &str| {
+        let words = ["ship", &channel, &key, "tool", "v1", tree, "says", "made"];
+        host.ok(&words);
+    };
+    ship(&tree("one", None));
+    host.pass();
+    host.ok(&["sign", &channel, &key, "tool"]);
+    ship(&tree("two", Some("2")));
+    host.pass();
+    host.top(&["revise", "made", "tool", &tree("own", Some("mine"))], 0);
+    host.ok(&["stop", &channel, &key, "tool", "a doubt"]);
+    let said = host.pass();
+    assert!(said.contains("both changed lib"), "{said}");
+    assert!(
+        said.contains("release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+}
+
+/// The campaign had `p/q` and later has a file `p`. Rejects a copy of the first that keeps the second from its place.
+#[test]
+fn a_file_in_the_place_of_a_former_directory_is_changed_like_any_other() {
+    let whole = Whole::new();
+    whole.with(&[("a", "1")]);
+    whole.host.pass();
+    fs::create_dir_all(whole.at("p")).unwrap();
+    whole.has("p/q", "mine");
+    whole.with(&[("p/q", "mine")]);
+    whole.host.pass();
+    whole.with(&[("p/q", "2")]);
+    whole.host.pass();
+    assert_eq!(whole.read("p/q"), "2");
+    whole.with(&[("a", "3")]);
+    whole.host.pass();
+    assert_eq!(whole.read("p/q"), "mine");
+    fs::remove_dir_all(whole.at("p")).unwrap();
+    whole.has("p", "a page");
+    whole.with(&[("p", "a page")]);
+    whole.host.pass();
+    whole.with(&[("p", "4")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("p"), "4", "{said}");
+}
+
+/// Release 1 was stopped, and so many others behind it that the head names it no more. Rejects a way back to it.
+#[test]
+fn a_stop_leads_to_no_release_whose_own_stop_the_head_can_have_lost() {
+    let whole = Whole::new();
+    let ship = |n: u32| {
+        let n = n.to_string();
+        whole.with(&[("a", &n)]);
+    };
+    let stop = |n: u32| {
+        whole.publish(&["stop", "camp", &n.to_string(), "a doubt"]);
+    };
+    whole.publish(&["sign"]);
+    ship(1);
+    whole.host.pass();
+    ship(2);
+    whole.host.pass();
+    stop(2);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    stop(1);
+    whole.host.pass();
+    for n in 3..12 {
+        ship(n);
+        stop(n);
+    }
+    ship(12);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "12");
+    stop(12);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "12", "{said}");
+    assert!(
+        said.contains("Nothing that ran here stands behind it"),
+        "{said}"
+    );
 }
