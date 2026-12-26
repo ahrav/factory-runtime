@@ -587,16 +587,24 @@ fn a_former_file_that_the_build_before_kept_comes_back() {
 /// Rejects a `leave` that drops the only copy of what the campaign had.
 #[test]
 fn a_leave_names_the_former_text_of_the_campaigns_files() {
-    let whole = changed_by_three();
-    let said = whole.host.top(&["leave", "whole", "camp"], 0);
-    assert_eq!(whole.read("kept"), "3");
-    let place = said.split("Their former text lies in ").nth(1).unwrap();
-    let place = Path::new(place.lines().next().unwrap());
-    assert_eq!(
-        fs::read_to_string(place.join("kept")).unwrap(),
-        "mine",
-        "{said}"
-    );
+    // Release 4 has the first text again, and the campaign edits it behind that.
+    for edited in [false, true] {
+        let whole = changed_by_three();
+        if edited {
+            whole.with(&[("a", "4"), ("kept", "mine")]);
+            whole.host.pass();
+            fs::write(whole.at("kept"), "edited").unwrap();
+        }
+        let said = whole.host.top(&["leave", "whole", "camp"], 0);
+        assert_eq!(whole.read("kept"), if edited { "edited" } else { "3" });
+        let place = said.split("Their former text lies in ").nth(1).unwrap();
+        let place = Path::new(place.lines().next().unwrap());
+        assert_eq!(
+            fs::read_to_string(place.join("kept")).unwrap(),
+            "mine",
+            "{said}"
+        );
+    }
 }
 
 /// Releases 2 to 11 of eleven on trial are stopped. Rejects a host that stays with the last one while release 1 is on trial.

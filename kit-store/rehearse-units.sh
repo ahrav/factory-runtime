@@ -99,19 +99,18 @@ echo Nice=9 >> "$units/$name-back.service"; s daemon-reload; laid > "$dir/change
 is "the changed units" "$(laid | sha256sum)" "$(sha256sum < "$dir/changed")"
 sed -i '$d' "$units/$name-back.service"; s daemon-reload
 
-ship 5 changes; pass; is "the campaign's file in a release that changes it" "$(cat "$camp/mine")" "the text of release 5"
+# 0.3.8 and earlier remove a file of the campaign that a release leaves out, so they get none.
+case $("$old" version) in 0.3.[0-8]) last=4 ;; *) last=6; ship 5 changes; pass; is "the changed file" "$(cat "$camp/mine")" "the text of release 5" ;; esac
+before_back=$(files)
 ship_self back "$old"; runs "$old"; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
-pass; is "the files" "$(files)" "5 5 "; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
+pass; is "the files" "$(files)" "$before_back"; [ $last != 4 ] || own "under the earlier build again"; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
 is "the manager's undo" "$(undo)" "$earlier"
 say "the earlier build runs again with its own units, byte for byte"
-ship 6; pass; is "the files" "$(files)" "6 6 "
-if grep -q '"made":' "$top"/lays/*.json; then
-    own "that the new build changed and the earlier one gives back"; say "the earlier build gives the campaign its former text back"
-else
-    is "the campaign's file" "$(cat "$camp/mine")" "the text of release 5"; say "the earlier build knows no former text, so the file stays as it reads"
-    echo "the campaign's words" > "$camp/mine"
+if [ $last = 6 ]; then
+    ship 6; pass; is "the files" "$(files)" "6 6 "; own "that the new build changed and the earlier one gives back"
+    say "the earlier build gives the campaign its former text back"
 fi
-ship_self again "$new"; runs "$new"; ship 7; pass; is "the files" "$(files)" "7 7 "; own "that the next release leaves out"
+ship_self again "$new"; runs "$new"; n=$((last + 1)); ship $n; pass; is "the files" "$(files)" "$n $n "; own "that the next release leaves out"
 say "the new build runs once more, and the campaign's file stays"
 "$new" --top "$top" remove > /dev/null; [ ! -e "$top" ]; own "behind the removal"
 [ -z "$(find "$units" -maxdepth 1 -name "$name*")" ]; say "the store and its units are removed"
