@@ -666,7 +666,7 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
             let copied = crate::lay::hand_back(top, join, &to)?;
             said.extend((copied > 0).then(|| {
                 format!(
-                    "{campaign}: {copied} files of its own keep the text of the kit. Their former text lies in {}",
+                    "{campaign}: {copied} files of its own read otherwise than ahead of the kit. Their former text lies in {}",
                     to.display()
                 )
             }));

@@ -719,12 +719,12 @@ fn fit(head: &mut Head) -> Res<()> {
             let last = row.back.iter_mut().filter(|_| all);
             for stop in row.stops.iter_mut().chain(last) {
                 stop.why = clip(&stop.why, most);
-                let minute = stop
+                let second = stop
                     .at
-                    .get(..16)
-                    .filter(|_| short_times && stop.at.len() > 17);
-                if let Some(minute) = minute.map(|minute| format!("{minute}Z")) {
-                    stop.at = minute;
+                    .get(..19)
+                    .filter(|_| short_times && stop.at.len() > 20);
+                if let Some(second) = second.map(|second| format!("{second}Z")) {
+                    stop.at = second;
                 }
             }
         }
@@ -1035,6 +1035,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         let here = trials.find(|here| same(here.release.generation));
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
+            // A stop without its milliseconds sorts behind each time of its own second.
             let mut stopped = row.halts().filter(|back| back.at >= staged.since);
             if let Some(back) = stopped.clone().find(|back| same(back.of)) {
                 return Stage::Failed(back.why.clone());

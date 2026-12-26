@@ -360,7 +360,7 @@ campaign's, and no lay removes one.**
 finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so behind its lays each file counts as one that
 stood there: a stop leaves what that release brought, and `status` names it. A store that ran such a build in
 between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
-stays. `leave` and `remove` keep every file. Where a lay had changed one of the campaign's, its former text goes to the directory
+stays. `leave` and `remove` keep every file. Where one of the campaign's reads otherwise than ahead of the kit, its former text goes to the directory
 `former` of the archive that `leave` makes, and the call names it.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path

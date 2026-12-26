@@ -1917,9 +1917,12 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<usize> {
     };
     undo(dir, &places)?;
     let held = files::optional::<Record>(&places.record)?.unwrap_or_default();
+    let open = Open::of(join, &held);
+    let changed = changes(dir, &held, &open);
     let mut copied = 0;
     for (path, was) in &held.was {
-        let same = held.files.get(path) == Some(was);
+        let read = open.holds(path) && !changed.contains_key(path);
+        let same = read && held.files.get(path) == Some(was);
         if let Some((copy, _)) = places.former(path, was)?.filter(|_| !same) {
             let to = to.join(path);
             files::directory(to.parent().unwrap_or(&to))?;
