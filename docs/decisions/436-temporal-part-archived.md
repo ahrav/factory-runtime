@@ -16,8 +16,8 @@ lines, moves into that package.
   at each pass and go on from it.
 - The part had about 18,000 lines outside its tests, a server, a database and a worker, for that one task.
 
-**What this leaves behind.** The three releases have these faults, and no release repairs them. Read the
-issues ahead of any use.
+**What this leaves behind.** A release has each of these faults, and no further release follows. Read the
+issues with the label `temporal-part` ahead of any use.
 
 | Fault | Issue | Repaired |
 |---|---|---|
@@ -25,8 +25,10 @@ issues ahead of any use.
 | A closed record of a resumed duty does not read in | #332 | at the tag |
 | `resume` takes a working file that a copy cut short | #359 | at the tag |
 | A target can resolve into one of the runtime's own directories | #286 | at the tag |
-| A stored version that was cut short reads as a smaller one | #413 | no, draft #425 |
-| A handoff strands where three installs reach nobody | #394 | no |
+| A stored version that was cut short reads as a smaller one | #413 | no, #425 holds a repair |
+| A handoff strands where three installs reach nobody | #394 | no, the branch `frt/frt-1/help/22-installs-go-on` holds a repair that nobody reviewed |
+| `request` can print `completed` for an update that failed, where another hand replaces the result as it reads | #438 | no, the issue names a branch |
+| Under a limit of its host the runner loses a started command | #439 | no, the issue names a branch |
 
 **What would change it:** jobs of several steps left half done by a crash reach about five a day, or one of
 them costs more than the few hours that a repair by hand takes. The work then begins with a plain workflow
