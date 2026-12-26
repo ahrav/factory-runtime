@@ -11799,3 +11799,80 @@ fn a_ship_says_where_a_stop_of_it_leads_nowhere() {
     let fleet = Fleet::new();
     assert!(!fleet.ship(2, "h1 / *").contains("nowhere"));
 }
+
+/// The campaign's own wait turns into a fault while a program of the store is on trial. Rejects a trial that such a wait
+/// holds back, and one that goes on beside another fault of the same join.
+#[test]
+fn a_campaign_that_holds_back_a_lay_holds_no_release_of_the_store() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.go();
+    ship_self(&whole.host, |p| File::append(p, b"one"));
+    let store = whole.host.path("store");
+    let pass = || {
+        let program = whole.host.dir.join("store/program");
+        let mut command = whole.host.command().arg0_program(&program);
+        let out = command.args(["pass", &store]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        // A host with a fault ends its status with 1.
+        let said = whole.host.command().args(["status", &store]).output();
+        text(&said.unwrap().stdout)
+    };
+    pass();
+    whole.publish(&["sign", "camp", "kit-store"]);
+    ship_self(&whole.host, |p| File::append(p, b"two"));
+    pass();
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    pass();
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    change(&record, |held| {
+        held["refusal"]["since"] = ago(25 * 60).into()
+    });
+    for _ in 0..10 {
+        pass();
+    }
+    let said = pass();
+    assert!(
+        said.contains("in whole/camp: release 2 has waited for the campaign's moment since"),
+        "{said}"
+    );
+    assert!(
+        said.contains("release 2 passed its trial here: 10 of 10 passes"),
+        "{said}"
+    );
+    let left = whole.host.dir.join("store/lays/whole.camp.left");
+    fs::write(left, "{").unwrap();
+    let said = pass();
+    assert!(
+        said.contains("release 2 is on trial here: a fault since"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_new_join_keeps_the_hour_since_which_a_release_waits() {
+    let whole = driven();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick]);
+    whole.go();
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    whole.host.pass();
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    let first = ago(50);
+    change(&record, |held| {
+        held["refusal"]["since"] = first.clone().into();
+        held["refusal"]["at"] = ago(1).into();
+    });
+    whole.renew(&[("diff", whole.host.path("other-notes").into())]);
+    let said = whole.host.pass();
+    let words = format!("wait for a moment that cuts nothing, since {first}: ");
+    assert!(said.contains(&words), "{said}");
+    // The next release has an hour of its own.
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("The files of release 3 wait") && !said.contains(&first),
+        "{said}"
+    );
+}

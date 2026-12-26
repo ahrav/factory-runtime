@@ -85,6 +85,15 @@ pub struct Refusal {
     pub diff: Option<String>,
 }
 
+impl Refusal {
+    /// The fault of a lay that has waited too long for the campaign's moment.
+    pub fn overdue(&self) -> String {
+        let (release, since) = (named(self.generation), &self.since);
+        let why = &self.why;
+        format!("{release} has waited for the campaign's moment since {since}: {why}")
+    }
+}
+
 /// How a lay ended.
 pub enum Lay {
     Done,
@@ -212,6 +221,14 @@ pub fn lists(top: &Top, join: &Join) -> PathBuf {
 
 pub fn record(top: &Top, join: &Join) -> Res<Option<Record>> {
     files::optional(&places(top, join).record)
+}
+
+/// Whether the fault WHY of the join PART, `CAMPAIGN/KIT`, is its lay's wait for the campaign's moment.
+pub fn waits_by_choice(top: &Top, part: &str, why: &str) -> bool {
+    let record = format!("{}.json", part.replacen('/', ".", 1));
+    let held = files::optional::<Record>(&top.at("lays").join(record));
+    let refusal = held.ok().flatten().and_then(|held| held.refusal);
+    refusal.is_some_and(|refusal| refusal.waits && refusal.overdue() == why)
 }
 
 /// A regular file to read. A link and any other entry is an error, and no open waits for a writer.
@@ -1400,11 +1417,13 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
-    let earlier = held
-        .refusal
-        .take()
-        .filter(|r| r.generation == generation && r.waits == waits && r.at >= join.since);
-    let (since, attempts) = earlier.map_or((now.clone(), 0), |r| (r.since, r.attempts));
+    let earlier = held.refusal.take();
+    let earlier = earlier.filter(|r| r.generation == generation && r.waits == waits);
+    // A new join is tried anew, and the first hour of the wait stays.
+    let (since, attempts) = earlier.map_or((now.clone(), 0), |r| {
+        let tried = if r.at >= join.since { r.attempts } else { 0 };
+        (r.since, tried)
+    });
     held.refusal = Some(Refusal {
         generation,
         since,
