@@ -150,9 +150,9 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
         let kit = (kit != "-").then(|| kit.to_owned());
         if rows
             .iter()
-            .any(|row| row.campaign == campaign && row.kit == kit)
+            .any(|row| row.host == host && row.campaign == campaign && row.kit == kit)
         {
-            fault(format!("{campaign} has this kit twice"));
+            fault(format!("{campaign} has this kit twice at {host}"));
             continue;
         }
         let mut time = |text: &str| {
@@ -457,6 +457,18 @@ impl Look<'_> {
                 || digest_of(release).as_ref() == Some(&target.digest)
         };
         if holds.is_some_and(same) {
+            // The approved files are in use, and what the campaign made of them did not pass.
+            let own = join.campaign.filter(|row| {
+                let failed = &row["failure"]["generation"];
+                failed.is_u64() && *failed == row["desired"]
+            });
+            if let Some(row) = own {
+                let why = row["failure"]["why"].as_str().unwrap_or_default();
+                let why = format!(
+                    "release {n} is in use, and the campaign's own revision of it failed: {why}"
+                );
+                return word(State::Failed, row["failure"]["since"].as_str(), why);
+            }
             let since = join.campaign.and_then(|row| row["exercised_at"].as_str());
             let place = if trial.is_some() {
                 "is on trial"
@@ -525,7 +537,10 @@ impl Look<'_> {
         let why = match trial {
             Some(staged) if !staged.lists(&row.host) => format!(
                 "release {n} is on trial at {} since {}, and this host comes at a later stage",
-                head::names(&staged.hosts),
+                match staged.hosts.len() {
+                    ..=5 => head::names(&staged.hosts),
+                    many => format!("{many} hosts"),
+                },
                 staged.since
             ),
             _ => format!("release {n} is this host's to take: {line}"),
@@ -540,10 +555,18 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
     if let Some(before) = before {
         let (earlier, unread) = expected(before);
         faults.extend(unread);
+        // A campaign can move, so a row at a host that the earlier file lacks takes the place of the lost one.
+        let old: BTreeSet<_> = earlier
+            .iter()
+            .map(|row| (row.campaign.clone(), row.host.clone()))
+            .collect();
         let named = |last: &Expected| {
-            let mine = all.iter().filter(|row| row.campaign == last.campaign);
-            let mut kits = mine.map(|row| &row.kit);
-            kits.any(|kit| *kit == last.kit || last.kit.is_none())
+            all.iter().any(|row| {
+                let place = (row.campaign.clone(), row.host.clone());
+                let here = row.host == last.host || !old.contains(&place);
+                let kit = row.kit == last.kit || last.kit.is_none();
+                row.campaign == last.campaign && here && kit
+            })
         };
         lost.extend(
             earlier

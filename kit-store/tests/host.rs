@@ -16,6 +16,8 @@ use std::time::Duration;
 
 #[path = "host/limits.rs"]
 mod limits;
+#[path = "host/owed.rs"]
+mod owed;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);

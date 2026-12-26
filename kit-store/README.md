@@ -430,6 +430,39 @@ sample editor: runs release N. release N+2 does not fit: it lacks the checks sta
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
 
+### What each campaign is owed
+
+`kit-store owed EXPECTED CHANNEL.json` compares a list of the campaigns that should run with the head and the reports, and
+changes nothing. It prints one line for each campaign and kit, with the state, its start and the reason. `--json` gives the
+rows as data, and `fleet CHANNEL.json --json` the head, each trial and each report.
+
+`EXPECTED` has one line for each campaign and kit, with a tab between the fields and `-` for one that is not known. A line that
+starts with `#` is a comment.
+
+| Field | What it holds |
+|---|---|
+| `HOST` | the name that the host reports under |
+| `CAMPAIGN` | the name in its join |
+| `SINCE` | when the store was to have it, such as `2026-12-26T20:45Z` |
+| `KIT` | `-` for a campaign whose kit has no name yet |
+| `APPROVED` | the absolute path of the approved tree or its digest. `-` approves the newest release |
+| `APPROVED_AT` | when that tree was approved |
+| when and why it ended | left out while the campaign runs |
+
+| State | What it says |
+|---|---|
+| `current` | the campaign runs the approved tree |
+| `on its way` | its release is shipped, and a stage or the next pass brings it |
+| `waiting` | the campaign holds the lay for now, or a freeze holds the kit |
+| `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
+| `owed` | the approved tree is younger than the last release, and nobody has shipped it |
+| `not enrolled` | the store of the host has no join of it, or that store was removed |
+| `unknown` | the last report is 20 minutes old or absent, or the file approves a tree that is older than the last release |
+
+A campaign leaves the list by its last field alone. `--before EARLIER` takes an earlier `EXPECTED`: a line that is in it and
+gone from the present file stays in the list as `unknown`. Where an input does not read, the list keeps each row, ends with
+`INCOMPLETE` and the reason, and the call fails.
+
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
 at once. The logs of the last five tries stand in the join's store. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
