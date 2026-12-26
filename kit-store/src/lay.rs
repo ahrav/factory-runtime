@@ -752,7 +752,10 @@ fn ask(
     let status = stopped.unwrap_or_else(|| ended.to_string());
     let said = tail(&log).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
-    let last: Vec<_> = said.lines().collect();
+    // The first line of a longer output can be the end of a line.
+    let cut = log.metadata().is_ok_and(|seen| seen.len() > LAST);
+    let said = format!("{}{said}", if cut { "..." } else { "" });
+    let last: Vec<_> = said.trim_end().lines().collect();
     let last = last[last.len().saturating_sub(10)..].join("\n");
     Ok(match status.as_str() {
         "exit status: 0" => Ok(last),

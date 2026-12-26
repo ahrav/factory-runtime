@@ -2585,6 +2585,15 @@ fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
     ] {
         says(days, other, true);
     }
+    // The store keeps the end of a long output. Empty lines take no word away, and the cut end of a line gives none.
+    let blank = "echo keeps its tools; yes '' | head -n 40; exit 1";
+    let cut = "printf 'it keeps '; head -c 16378 /dev/zero | tr '\\0' y; exit 1";
+    for (body, fault) in [(blank, false), (cut, true)] {
+        script(&ready, body);
+        let said = whole.host.pass();
+        let waited = said.contains("release 2 has waited");
+        assert_eq!(waited, fault, "{body}: {said}");
+    }
     // The word has to be the last one that is said.
     script(&ready, "echo keeps its tools; echo busy; exit 1");
     let said = whole.host.pass();
