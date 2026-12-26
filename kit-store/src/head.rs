@@ -1129,6 +1129,31 @@ pub fn forget(
     Ok((said, faults))
 }
 
+/// Takes the archive of RELEASE of KIT out of each channel that has that release.
+pub fn withdraw(
+    channels: &[Channel],
+    key: &Path,
+    (kit, release): (&str, u64),
+    why: &str,
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    if why.trim().is_empty() {
+        return Err("withdraw: it needs the reason".into());
+    }
+    let _turn = turn(key)?;
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    for channel in channels {
+        match channel.withdraw(key, kit, release, why, scratch) {
+            Ok(word) => said.extend(word.map(|word| format!("{}: {word}", channel.source))),
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
+    }
+    if said.is_empty() && faults.is_empty() {
+        return Err(format!("{kit} has no release {release} here"));
+    }
+    Ok((said, faults))
+}
+
 /// Takes the release of KIT back that is on trial, by the publisher's own word.
 pub fn stop(
     channels: &[Channel],

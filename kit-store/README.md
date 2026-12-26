@@ -145,6 +145,17 @@ has no fault, and the other campaigns keep it.
 A release that is shipped while another is on trial takes its place. The hosts that run the earlier one keep it
 until their stage comes.
 
+```sh
+kit-store withdraw CHANNEL.json KEY editor 3 "it held a file of the campaign"
+```
+
+This deletes the archive of a release that nobody should get any more, in a bucket each version of it. The signed record
+stays with the reason, which every reader of the channel reads. A host that has the release keeps it, and a stop still
+brings it back there. A host that lacks it takes the next one. Each other release with the same archive gets the reason too. A
+release on trial needs a `stop` first. Where the archive is of the release that stands, `withdraw` says so: a new host then gets
+nothing until a later one stands. In a bucket the call needs the rights to list and to delete versions. It deletes no copy on a
+host: that goes by the rules of the cleanup.
+
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
 last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE

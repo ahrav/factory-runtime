@@ -598,10 +598,22 @@ fn take(
         }
     }
     let arrived = |parcel: &Parcel| {
-        let release = parcel.release.generation;
-        let tree = config.channel.unpack(parcel, &top.scratch());
-        tree.at(format!("release {release} did not arrive"))
+        let tree = arrived(top, config, join, parcel);
+        tree.at(format!(
+            "release {} did not arrive",
+            parcel.release.generation
+        ))
     };
+    if let Some(gone) = &parcel.withdrawn {
+        if kept(&store, &join.kit, &parcel.release.digest).is_none() {
+            let why = format!(
+                "Release {release} was withdrawn at {}: {}. This host does not have it, so it waits for a later one",
+                gone.at, gone.why
+            );
+            state.held.insert(part, why);
+            return Ok(());
+        }
+    }
     let sent = arrived(&parcel)?;
     // The join changes this tree in its place.
     let brought = lay::whole(&sent)?;
@@ -745,10 +757,23 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
     let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
     let joined = last_revised(top, join)?.is_some_and(|last| last < held.generation)
         || sent.holds.contains(&sent.release.digest);
-    let release = config.channel.unpack(&sent, &top.scratch())?;
+    let release = arrived(top, config, join, &sent)?;
     let tree = whole(&store, &join.kit, &held.digest)?;
     lay::complete(top, join, &release, joined, &tree)?;
     files::remove(&release)
+}
+
+/// The tree of PARCEL below the scratch place. A copy of it that this host has comes ahead of the channel, which can have
+/// that release no more.
+fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Res<PathBuf> {
+    let store = top.store(&join.campaign, &join.kit);
+    let Some(tree) = kept(&store, &join.kit, &parcel.release.digest) else {
+        return config.channel.unpack(parcel, &top.scratch());
+    };
+    let own = top.scratch().join("arrived");
+    let own = own.join(parcel.release.generation.to_string());
+    files::remove(&own)?;
+    copy(&tree, &own).map(|()| own)
 }
 
 fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {

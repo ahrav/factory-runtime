@@ -63,6 +63,8 @@ At the publisher:
   kit-store fleet CHANNEL.json                   what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
   kit-store forget CHANNEL.json KEY HOST WHY     count a host no more that reports no more; its next report undoes it
+  kit-store withdraw CHANNEL.json KEY KIT RELEASE WHY
+                                                 delete the archive of a release in every version; its record stays
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
 Each of these takes several channels as one word, with a comma between their files.
 The words --top DIR and --host NAME ahead of a command set another store and this host's name. The
@@ -418,6 +420,13 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let channels = channels(files)?;
             each(within(|scratch| {
                 head::forget(&channels, Path::new(key), host, why, scratch)
+            })?)?;
+        }
+        ["withdraw", files, key, kit, release, why] => {
+            let channels = channels(files)?;
+            let of = (*kit, release.parse().at("RELEASE")?);
+            each(within(|scratch| {
+                head::withdraw(&channels, Path::new(key), of, why, scratch)
             })?)?;
         }
         ["serial", file] => {

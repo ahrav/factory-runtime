@@ -85,8 +85,17 @@ pub struct Parcel {
     /// The digests of the campaigns' own revisions whose changes this release holds.
     #[serde(default)]
     pub holds: BTreeSet<String>,
+    /// The publisher took the archive out of the channel, at this time and for this reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<Withdrawn>,
     #[serde(flatten)]
     more: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Withdrawn {
+    pub at: String,
+    pub why: String,
 }
 
 /// The signature covers `body` byte for byte, so its text is kept as it was signed.
@@ -588,6 +597,7 @@ impl Channel {
             let some = some.is_some_and(|staged| !staged.hosts.contains(ALL));
             let widens = plan.urgent.is_some() && some;
             let same = last.digest == digest && last.contract == contract && last.checks == checks;
+            let same = same && parcel.withdrawn.is_none();
             if same && !stopped && !widens && holds.is_subset(&parcel.holds) {
                 let word = match row.as_ref().and_then(|row| row.staged.as_ref()) {
                     Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
@@ -642,6 +652,7 @@ impl Channel {
             from: from.to_owned(),
             urgent: plan.urgent.clone(),
             holds,
+            withdrawn: None,
             more: BTreeMap::new(),
         };
         let file = self.number(key, &mut parcel, scratch)?;
@@ -694,6 +705,128 @@ impl Channel {
         );
         fs::remove_file(&archive).at("archive")?;
         sent.map(|_| ())
+    }
+
+    /// Signs the reason into the record of RELEASE and then takes its archive out of the channel. A call that was cut off in
+    /// between is run again. None: the channel has no such release.
+    pub fn withdraw(
+        &self,
+        key: &Path,
+        kit: &str,
+        release: u64,
+        why: &str,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        // A second call can find all that it would sign done, and it still deletes.
+        self.pair(key)?;
+        let object = format!("releases/{release}");
+        let Some((parcel, version)) = self.parcel(kit, &object, scratch)? else {
+            return Ok(None);
+        };
+        let latest = self.parcel(kit, "latest", scratch)?;
+        // The publisher's own copy of the head can be a later one than the channel shows.
+        let (head, _) = head::current(self, key, scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
+        let archive_of = |named: &Named| self.numbered(kit, named, scratch).map(|p| p.archive);
+        if let Some(staged) = row.and_then(|row| row.staged.as_ref()) {
+            if archive_of(&staged.release)? == parcel.archive {
+                return Err(format!(
+                    "{kit}: release {} is on trial with this archive. `stop` it first",
+                    staged.release.generation
+                ));
+            }
+        }
+        let current = match row.map(|row| row.stands.as_ref()) {
+            Some(stands) => stands.map(archive_of).transpose()?,
+            None => latest.as_ref().map(|(parcel, _)| parcel.archive.clone()),
+        };
+        let mut said = format!("{kit}: release {release} is withdrawn");
+        if current.as_ref() == Some(&parcel.archive) {
+            said += ". It is what the hosts take now, so one that lacks it takes nothing until a later release stands";
+        }
+        let archive = format!("{kit}/archives/{}.tar.zst", parcel.archive);
+        let gone = Withdrawn {
+            at: rfc3339(SystemTime::now()),
+            why: why.chars().take(500).collect(),
+        };
+        // A stop signs an earlier release again, and a tree can ship under another contract. Each such release has this
+        // archive too.
+        let sum = parcel.archive.clone();
+        let mut records = vec![(object, parcel, version)];
+        let last = latest
+            .as_ref()
+            .map_or(0, |(parcel, _)| parcel.release.generation);
+        for n in (1..).filter(|n| *n != release) {
+            let object = format!("releases/{n}");
+            let what = format!("{kit}: {object}");
+            let seen = self.seen::<Parcel>(&format!("{kit}/{object}.json"), &what, scratch)?;
+            match seen
+                .map(|(parcel, version)| parcel.map(|parcel| (parcel, version)))
+                .transpose()
+            {
+                Ok(Some((parcel, version)))
+                    if parcel.archive == sum && parcel.release.generation == n =>
+                {
+                    if parcel.withdrawn.is_none() {
+                        said += &format!(". Release {n} has the same archive and is withdrawn too");
+                    }
+                    records.push((object, parcel, version));
+                }
+                Ok(None) if n > last.max(release) => break,
+                Ok(_) => {}
+                // No host takes a record that the present key has not signed.
+                Err(why) => said += &format!(". {why}"),
+            }
+        }
+        // A host of a channel without a head reads the newest release alone.
+        let latest = latest.filter(|(parcel, _)| parcel.archive == sum);
+        records.extend(latest.map(|(parcel, version)| ("latest".to_owned(), parcel, version)));
+        for (object, mut parcel, version) in records.into_iter().rev() {
+            if parcel.withdrawn.is_some() {
+                continue;
+            }
+            parcel.withdrawn = Some(gone.clone());
+            let file = scratch.join("withdrawn");
+            self.seal(key, &parcel, &file).at(kit)?;
+            if !self.put(&file, &format!("{kit}/{object}.json"), When::Still(version))? {
+                return Err(format!("{kit}: {object} has changed meanwhile"));
+            }
+        }
+        self.purge(&archive)?;
+        Ok(Some(said))
+    }
+
+    /// Deletes the object NAME, in a bucket each version of it as well.
+    fn purge(&self, name: &str) -> Res<()> {
+        let Some((bucket, prefix)) = self.bucket() else {
+            return files::remove(&Path::new(&self.source).join(name));
+        };
+        let key = format!("{prefix}/{name}");
+        let versions = || -> Res<Vec<String>> {
+            let mut words = vec!["s3api", "list-object-versions", "--bucket", bucket];
+            words.extend(["--prefix", &key, "--output", "json"]);
+            let said = self.aws(&words)?;
+            // A prefix without any version can give no text at all.
+            let said: Value = match said.trim_ascii() {
+                [] => Value::Null,
+                said => serde_json::from_slice(said).at(name)?,
+            };
+            let all = ["Versions", "DeleteMarkers"].map(|kind| said[kind].as_array().cloned());
+            let all = all.into_iter().flatten().flatten();
+            let own = all.filter(|version| version["Key"] == *key);
+            Ok(own
+                .filter_map(|version| version["VersionId"].as_str().map(str::to_owned))
+                .collect())
+        };
+        for version in versions()? {
+            let mut words = vec!["s3api", "delete-object", "--bucket", bucket, "--key", &key];
+            words.extend(["--version-id", &version]);
+            self.aws(&words)?;
+        }
+        match versions()?.len() {
+            0 => Ok(()),
+            left => Err(format!("{name}: {left} versions of it are still there")),
+        }
     }
 
     /// Lays a host's own report, which is read by people and starts nothing.
