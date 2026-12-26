@@ -7,6 +7,8 @@ use crate::channel::{turn, Channel, Parcel, Release, When};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
+use crate::late;
+use crate::pass::older;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Trial, Verdict};
 use serde::{Deserialize, Serialize};
@@ -211,7 +213,7 @@ impl Back {
 pub struct Stopped {
     above: u64,
     /// The last one that was stopped, with the time and the reason. An earlier build takes it for the end of the range.
-    of: u64,
+    pub of: u64,
     at: String,
     why: String,
     #[serde(default)]
@@ -265,6 +267,11 @@ impl Row {
             "on trial: release {}. Name the one to stop by its number, ahead of the reason",
             all.join(", release ")
         ))
+    }
+
+    /// Whether a stop names RELEASE itself. One that ended its trial ahead of a stopped release has no such word.
+    pub fn halted(&self, release: u64) -> bool {
+        self.halts().any(|stop| stop.of == release)
     }
 
     /// The stops since a release last stood, the last one at the end.
@@ -753,7 +760,7 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
     all
 }
 
-fn host_of(report: &Value) -> &str {
+pub fn host_of(report: &Value) -> &str {
     report["host"].as_str().unwrap_or_default()
 }
 
@@ -1346,13 +1353,17 @@ fn stop_one(
     let left: Vec<_> = (row.trials())
         .map(|staged| staged.release.generation.to_string())
         .collect();
-    let word = match left.is_empty() {
+    let mut word = match left.is_empty() {
         true => format!("release {of} is stopped"),
         false => format!(
             "release {of} is stopped. Still on trial, until it stands or a `stop` with its number: release {}",
             left.join(", release ")
         ),
     };
+    if row.stands.is_none() {
+        word += ". No release of this kit has stood yet, so a host goes back to the one that it ran ahead of this one. \
+                 Where it ran none, it keeps these files until the next release";
+    }
     sign(channel, key, &mut head, over, scratch)?;
     Ok(Some(word))
 }
@@ -1474,7 +1485,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             for staged in row.trials() {
                 let release = staged.release.generation;
                 let then: Vec<_> = staged.then.iter().map(names).collect();
-                let what = match judge(&all, at, kit, staged) {
+                let judged = judge(&all, at, kit, staged);
+                let what = match &judged {
                     Stage::Passed => "it has passed there and goes on".to_owned(),
                     Stage::Failed(why) => format!("it failed at {why}"),
                     Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
@@ -1489,6 +1501,23 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         then.join(" / ")
                     }
                 ));
+                // The rest that the publisher asked for is no wait, and `advance` comes a few minutes behind it.
+                let rest = staged.rest.unwrap_or(0).saturating_add(10);
+                let rest =
+                    Duration::from_secs(60).saturating_mul(u32::try_from(rest).unwrap_or(u32::MAX));
+                let long = !then.is_empty() && older(&staged.since, late::LONG.max(rest));
+                let Stage::Waits(waits) = judged else {
+                    continue;
+                };
+                if long && !waits.iter().all(|why| late::timed(why)) {
+                    said.push(format!(
+                        "  FAULT of ours: {kit} release {release} has not gone on from {} since {}, so no host behind it \
+                         has it: {}",
+                        names(&staged.hosts),
+                        staged.since,
+                        waits.join("; ")
+                    ));
+                }
             }
         }
     }

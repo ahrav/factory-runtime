@@ -11,6 +11,7 @@ mod files;
 mod go;
 mod head;
 mod host;
+mod late;
 mod lay;
 mod pass;
 mod rotate;
@@ -43,6 +44,7 @@ On a campaign host:
   kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
+  kit-store forget-paths CAMPAIGN KIT FILE       open the paths in FILE no more, and lay and remove none of them
   kit-store pass [TOP]                           one pass now
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
 At the publisher:
@@ -234,6 +236,13 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         let reports = within(|scratch| channel.reports(scratch))?;
         seen.extend(reports.into_iter().map(|report| (&channel.key, report)));
     }
+    let reports = seen.iter().filter_map(|(_, report)| report.as_ref().ok());
+    let mut late: Vec<_> = reports
+        .filter(|report| !report["removed"].is_string())
+        .flat_map(late::lays)
+        .collect();
+    late.sort();
+    tell(&late.into_iter().map(|(_, line)| line).collect::<Vec<_>>());
     for (key, report) in seen {
         let report = match report {
             Ok(report) => report,
@@ -347,6 +356,17 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             }
             pass::pass(&top)?;
             return status(&top, false);
+        }
+        ["forget-paths", campaign, kit, file] => {
+            let top = given(top)?;
+            let _turn = top.turn()?;
+            let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
+            let join = laid.join.ok_or("the join did not finish")?;
+            let paths = host::listed(&std::fs::read(file).at(file)?)?;
+            let all = lay::forget_paths(&top, &join, paths)?;
+            say(&format!(
+                "{campaign}: the store opens {all} files of {kit} no more. Nothing was written in the campaign"
+            ));
         }
         ["remove"] => {
             let top = given(top)?;

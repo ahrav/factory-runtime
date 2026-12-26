@@ -596,7 +596,8 @@ impl Channel {
                      nowhere at another host)"
                 ),
                 None => format!(
-                    " (release {n} has not stood yet, so a stop of this release leads nowhere)"
+                    " (release {n} has not stood yet, so a stop of this release leads back to what a host ran ahead of \
+                     it, and nowhere at another host)"
                 ),
             }
         });

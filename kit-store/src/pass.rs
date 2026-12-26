@@ -9,7 +9,7 @@ use crate::diff::{self, Side};
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go;
-use crate::head::{self, Force, Row, Stopped};
+use crate::head::{self, Force, Named, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay, Own};
 use crate::rotate;
@@ -168,11 +168,17 @@ fn goes(top: &Top, key: &Subscription, held: bool, from: Option<u64>, to: u64) -
     let base = |generation| base_of(top, key, generation).ok();
     let from = from.and_then(base);
     let own = from.is_some() && from == base(to);
-    own || !is_stopped(top, key, to)
-        && match files::optional::<u64>(&back_file(top, key)) {
-            Ok(Some(back)) if to <= back => to == back,
-            back => back.is_ok() && !held,
-        }
+    let back = files::optional::<u64>(&back_file(top, key));
+    // A stop leads to a release that ended its trial ahead of the stopped one, where none stood.
+    let last = files::optional::<Stopped>(&stop_file(top, key));
+    let way = back == Ok(Some(to))
+        && last.is_ok_and(|last| last.is_none_or(|last| base(to) != Some(last.of)));
+    own || way
+        || !is_stopped(top, key, to)
+            && match back {
+                Ok(Some(back)) if to <= back => false,
+                back => back.is_ok() && !held,
+            }
 }
 
 fn back_file(top: &Top, key: &Subscription) -> PathBuf {
@@ -572,8 +578,19 @@ fn wanted(
     // One that ran here can have failed since.
     let tried = state.tried.get(&part).into_iter();
     let tried = tried.flat_map(BTreeMap::keys).copied();
-    let tried: BTreeSet<_> = tried.filter(|release| !failed(*release)).collect();
+    let tried = tried.filter(|release| !failed(*release) && !row.halted(*release));
+    let tried: BTreeSet<_> = tried.collect();
     let stood = |release: u64| tried.contains(&release);
+    // Where none stood and none that is on trial ran here, the last one that ran ahead of FROM is what this host has.
+    let last = |from: u64| -> Res<Option<Named>> {
+        let Some(last) = tried.range(..from).next_back() else {
+            return Ok(None);
+        };
+        let object = format!("releases/{last}");
+        let parcel = config.channel.parcel(&join.kit, &object, &top.scratch())?;
+        let parcel = parcel.filter(|(parcel, _)| parcel.withdrawn.is_none());
+        Ok(parcel.map(|(parcel, _)| Named::of(&parcel.release)))
+    };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
     let next = || row.wants(&config.host, base, least);
@@ -583,7 +600,10 @@ fn wanted(
     let (stopped, release) = match leaves(top, join, row, left, (base, target), runs)? {
         // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
         // never came into use.
-        Leaves::One(from) => match row.leads(from, stood) {
+        Leaves::One(from) => match row
+            .leads(from, stood)
+            .map_or_else(|| last(from), |to| Ok(Some(to)))?
+        {
             None => (None, next()),
             back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
                 None => (Some(from), back),
@@ -599,7 +619,12 @@ fn wanted(
         let why = row.sentence(stopped.unwrap_or(base));
         let why = why.or_else(|| row.sentence(runs));
         let why = why.or_else(|| row.sentence(left?));
-        let why = why.map(|why| (part.clone(), why));
+        let stays = stopped.is_none() && row.halted(runs) && row.stands_at() == 0;
+        let stays = match stays {
+            true => ". Nothing that ran here stands behind it, so this host keeps it until the next release",
+            false => "",
+        };
+        let why = why.map(|why| (part.clone(), why + stays));
         state.held.extend(why.clone());
         state.stops.extend(why);
     }
@@ -634,7 +659,7 @@ fn wanted(
             state.before.insert(part.clone(), digest);
             state.before_of.insert(part.clone(), runs);
             state.tried.remove(&part);
-        } else if row.trial(runs).is_some() {
+        } else if !row.halted(runs) {
             let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
             let began = began.map_or_else(|| digest.clone(), |(_, began)| began.clone());
             let tried = state.tried.entry(part.clone()).or_default();
