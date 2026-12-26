@@ -2911,6 +2911,7 @@ if [ "$verb" = head-object ]; then version | sed 's/"/\\"/g; s/.*/{"ETag": "&"}/
 if [ "$verb" = get-object ]; then
   [ -e "$o" ] || { echo NoSuchKey >&2; exit 254; }
   [ -s "$o" ] || { echo InvalidRange >&2; exit 254; }
+  [ ! -e "$root/away" ] || case $k in *"$(cat "$root/away")") echo Timeout >&2; exit 255 ;; esac
   case $k in *"$MADE_RACE") late=1 ;; *) late= ;; esac
   cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version
   [ -z "$late" ] || echo >> "$o"; exit
@@ -5909,8 +5910,26 @@ fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() 
     let out = call("ship", "key", &["tool", "v2", &tree, "says"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(archive(4), second);
+    // Nothing is deleted while the record of one release cannot be fetched. One that another key signed is no host's.
+    fs::write(root.join("away"), "releases/4.json").unwrap();
+    let out = call("withdraw", "key", &["tool", "3", "both"]);
+    assert!(
+        text(&out.stderr).contains("Timeout") && place.join(&second).exists(),
+        "{out:?}"
+    );
+    assert!(record("releases/3")["withdrawn"].is_null());
+    fs::remove_file(root.join("away")).unwrap();
+    fs::write(
+        place.join("releases/1.json"),
+        r#"{"body": "{}", "signature": "00"}"#,
+    )
+    .unwrap();
     let out = call("withdraw", "key", &["tool", "3", "both"]);
     let said = text(&out.stdout);
+    assert!(
+        said.contains("releases/1 is not signed by the publisher"),
+        "{out:?}"
+    );
     assert!(
         said.contains("Release 4 has the same archive and is withdrawn too"),
         "{out:?}"
@@ -5923,7 +5942,7 @@ fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() 
     ] {
         assert_eq!(record(object)["withdrawn"]["why"], why, "{object}");
     }
-    assert!(record("releases/1")["withdrawn"]["why"] != "both" && !place.join(&second).exists());
+    assert!(!place.join(&second).exists());
 }
 
 #[test]
@@ -5946,12 +5965,20 @@ fn a_host_keeps_a_withdrawn_release_and_goes_back_to_it_and_one_that_lacks_it_wa
         ": it held a closed file. This host does not have it, so it waits for a later one",
     );
     assert_eq!(fleet.work(6, 1), "own x");
+    // The second call finds the head of before, as behind a ship that was cut off ahead of its last write.
+    let head = fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
     fleet.ship(2, "h1 / *");
-    let out = fleet.call("withdraw", &["tool", "2", "a doubt"]);
-    assert!(
-        text(&out.stderr).contains("release 2 is on trial with this archive"),
-        "{out:?}"
-    );
+    let after = fs::read(&head).unwrap();
+    for shown in [&after, &before] {
+        fs::write(&head, shown).unwrap();
+        let out = fleet.call("withdraw", &["tool", "2", "a doubt"]);
+        assert!(
+            text(&out.stderr).contains("release 2 is on trial with this archive"),
+            "{out:?}"
+        );
+    }
+    fs::write(&head, &after).unwrap();
     assert_eq!(count(), 1);
     fine(1, "runs release 2");
     fleet.publish("stop", &["tool", "a doubt"]);

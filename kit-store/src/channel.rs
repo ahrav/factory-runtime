@@ -722,7 +722,8 @@ impl Channel {
             return Ok(None);
         };
         let latest = self.parcel(kit, "latest", scratch)?;
-        let head = head::read(self, scratch)?.map(|(head, _)| head);
+        // The publisher's own copy of the head can be a later one than the channel shows.
+        let (head, _) = head::current(self, key, scratch)?;
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         let archive_of = |named: &Named| self.numbered(kit, named, scratch).map(|p| p.archive);
         if let Some(staged) = row.and_then(|row| row.staged.as_ref()) {
@@ -755,8 +756,15 @@ impl Channel {
             .map_or(0, |(parcel, _)| parcel.release.generation);
         for n in (1..).filter(|n| *n != release) {
             let object = format!("releases/{n}");
-            match self.parcel(kit, &object, scratch) {
-                Ok(Some((parcel, version))) if parcel.archive == sum => {
+            let what = format!("{kit}: {object}");
+            let seen = self.seen::<Parcel>(&format!("{kit}/{object}.json"), &what, scratch)?;
+            match seen
+                .map(|(parcel, version)| parcel.map(|parcel| (parcel, version)))
+                .transpose()
+            {
+                Ok(Some((parcel, version)))
+                    if parcel.archive == sum && parcel.release.generation == n =>
+                {
                     if parcel.withdrawn.is_none() {
                         said += &format!(". Release {n} has the same archive and is withdrawn too");
                     }
@@ -764,8 +772,8 @@ impl Channel {
                 }
                 Ok(None) if n > last.max(release) => break,
                 Ok(_) => {}
-                Err(why) if n <= last => said += &format!(". Release {n} does not read: {why}"),
-                Err(why) => return Err(why),
+                // No host takes a record that the present key has not signed.
+                Err(why) => said += &format!(". {why}"),
             }
         }
         // A host of a channel without a head reads the newest release alone.
