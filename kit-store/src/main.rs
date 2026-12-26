@@ -54,7 +54,7 @@ At the publisher:
                                                  Where a head stands, it goes on trial at the first stage, which
                                                  is one host. --urgent sends it to every host at once and logs WHY
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
-  kit-store stop CHANNEL.json KEY KIT WHY        take the release on trial back
+  kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
   kit-store lift CHANNEL.json KEY                end the freeze
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
@@ -350,9 +350,11 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["remove"] => {
             let top = given(top)?;
-            for line in host::remove(&top)? {
+            let (said, held) = host::remove(&top)?;
+            for line in said {
                 say(&line);
             }
+            held.map_or(Ok(()), Err)?;
         }
         ["pass", rest @ ..] if rest.len() < 2 => {
             pass::pass(&given(rest.first().map(PathBuf::from).or(top))?)?;
@@ -409,10 +411,12 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
-        ["stop", files, key, kit, why] => {
+        ["stop", files, key, kit, release @ .., why] if release.len() < 2 => {
             let channels = channels(files)?;
+            let release = release.first().map(|n| n.parse().at("RELEASE"));
+            let of = (*kit, release.transpose()?);
             each(within(|scratch| {
-                head::stop(&channels, Path::new(key), kit, why, scratch)
+                head::stop(&channels, Path::new(key), of, why, scratch)
             })?)?;
         }
         ["forget", files, key, host, why] => {

@@ -7,7 +7,7 @@ use crate::deployment::{self, bundle, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::Plan;
 use crate::host::{remove, setup, Config, Top, HOST};
-use crate::pass::{pass, State};
+use crate::pass::{pass, told, State};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -54,6 +54,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             }
         }
     }
+    let number = told(top, &asked.subscription, asked.generation);
     let done = asked.checks.iter().try_for_each(|name| {
         let tests: Vec<_> = [own.join(name), asked.tree.join(".kit/checks").join(name)]
             .into_iter()
@@ -83,7 +84,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")
                 .env("TREE", &asked.tree)
                 .env("CAMPAIGN", campaign)
-                .env("GENERATION", asked.generation.to_string())
+                .env("GENERATION", number.to_string())
                 .current_dir(&scratch)
                 .status()
                 .at(test.display())?;
@@ -227,7 +228,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         state.faults.is_empty(),
         &format!("no fault stands: {:?}", state.faults),
     )?;
-    remove(&top)?;
+    remove(&top)?.1.map_or(Ok(()), Err)?;
     expect(
         started()? == "own x",
         "the campaign starts its own program behind the removal",

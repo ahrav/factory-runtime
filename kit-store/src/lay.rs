@@ -11,13 +11,13 @@
 //! The campaign's jobs go on during a lay and can put a link in the place of a file or a directory. The lay
 //! and its way back follow none: such a link is an entry of the campaign and stays.
 
-use crate::deployment::PinnedRelease;
+use crate::deployment::{PinnedRelease, Subscription};
 use crate::durable::sha256;
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go::{self, Asks};
 use crate::host::{Join, Top};
-use crate::pass::{named, STEP};
+use crate::pass::{key_of, named, told, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
@@ -95,8 +95,9 @@ impl Refusal {
     }
 
     /// The fault of a lay that has waited too long for the campaign's moment.
-    pub fn overdue(&self) -> String {
-        let (release, since) = (named(self.generation), &self.since);
+    pub fn overdue(&self, top: &Top, key: &Subscription) -> String {
+        let generation = told(top, key, self.generation);
+        let (release, since) = (named(generation), &self.since);
         let why = &self.why;
         format!("{release} has waited for the campaign's moment since {since}: {why}")
     }
@@ -318,7 +319,12 @@ pub fn waits_by_choice(top: &Top, part: &str, why: &str) -> bool {
     let record = format!("{}.json", part.replacen('/', ".", 1));
     let held = files::optional::<Record>(&top.at("lays").join(record));
     let refusal = held.ok().flatten().and_then(|held| held.refusal);
-    refusal.is_some_and(|refusal| refusal.waits && refusal.overdue() == why)
+    let (campaign, kit) = part.split_once('/').unwrap_or_default();
+    let key = Subscription {
+        campaign: campaign.to_owned(),
+        kit: kit.to_owned(),
+    };
+    refusal.is_some_and(|refusal| refusal.waits && refusal.overdue(top, &key) == why)
 }
 
 /// A regular file to read. A link and any other entry is an error, and no open waits for a writer.
@@ -998,6 +1004,7 @@ pub fn lay(
         return Ok(Lay::Done);
     };
     let places = places(top, join);
+    let number = told(top, &key_of(join), generation);
     files::directory(&top.at("lays"))?;
     undo(dir, &places)?;
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
@@ -1125,7 +1132,7 @@ pub fn lay(
         let named = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
         let named = list(&named.collect::<Vec<_>>());
         let mut why = format!("the campaign and this release both changed {named}");
-        if first && generation / STEP > 1 {
+        if first && number / STEP > 1 {
             why += ". On a first lay a file that an earlier release in the channel has too counts as the kit's, and \
                     none that was compared has these. The way out: move them away, or put an earlier release's file \
                     in their place. The next try, within the hour, then lays this release";
@@ -1185,14 +1192,7 @@ pub fn lay(
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
-        if let Err(why) = ask(
-            &ready,
-            dir,
-            (tree, generation, ""),
-            diff,
-            &top.scratch(),
-            READY,
-        )? {
+        if let Err(why) = ask(&ready, dir, (tree, number, ""), diff, &top.scratch(), READY)? {
             return Ok(Lay::Waits(why));
         }
     }
@@ -1263,14 +1263,7 @@ pub fn lay(
         settle(dir, &steps)?;
         if join.after.is_some() && !steps.is_empty() {
             let after = checks.join("after");
-            if let Err(why) = ask(
-                &after,
-                dir,
-                (tree, generation, ""),
-                diff,
-                &top.scratch(),
-                AFTER,
-            )? {
+            if let Err(why) = ask(&after, dir, (tree, number, ""), diff, &top.scratch(), AFTER)? {
                 return Err(format!(
                     "the campaign's test behind the lay ended with {why}"
                 ));
@@ -1562,7 +1555,8 @@ pub fn used(
     let used = top.checks(&join.campaign, &join.kit).join("used");
     let scratch = top.scratch();
     let dir = join.tree.as_deref().unwrap_or(&scratch);
-    ask(&used, dir, (tree, generation, since), None, &scratch, READY)
+    let number = told(top, &key_of(join), generation);
+    ask(&used, dir, (tree, number, since), None, &scratch, READY)
 }
 
 pub enum Shown {
@@ -1643,7 +1637,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
             let since = Some(before.since).filter(|since| !since.is_empty());
             Some(Asks {
                 since: since.unwrap_or_else(|| now.clone()),
-                text: before.text,
+                text: before.text.or(asks.text.clone()),
                 failed,
                 ..asks.clone()
             })
@@ -1678,20 +1672,6 @@ pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     held.went = went;
-    files::save(&places.record, &held)
-}
-
-/// Notes TEXT, the publisher's words on the release that asks for the campaign's go.
-pub fn note_text(top: &Top, join: &Join, text: String) -> Res<()> {
-    let places = places(top, join);
-    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
-    if let Some(asks) = held
-        .refusal
-        .as_mut()
-        .and_then(|refusal| refusal.asks.as_mut())
-    {
-        asks.text = Some(text);
-    }
     files::save(&places.record, &held)
 }
 
@@ -1730,6 +1710,22 @@ pub fn gone(top: &Top, join: &Join) -> Res<Vec<String>> {
     Ok(gone.map(|(path, _)| path).collect())
 }
 
+/// What a campaign keeps of the kit behind the end of its join, in words.
+pub fn stays(top: &Top, join: &Join) -> Option<String> {
+    let dir = join.tree.as_ref()?;
+    let held = record(top, join).ok()??;
+    (!held.files.is_empty()).then(|| {
+        format!(
+            "{}: the files of {} stay in {} at {}: {}",
+            join.campaign,
+            join.kit,
+            dir.display(),
+            named(told(top, &key_of(join), held.generation)),
+            held.files.len()
+        )
+    })
+}
+
 /// Forgets the lay. The files stay as they are and are the campaign's own from then on. The answer names what a closed
 /// directory kept back.
 pub fn forget(top: &Top, join: &Join) -> Res<Vec<String>> {
@@ -1750,12 +1746,13 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     join.tree.as_ref()?;
     let held = record(top, join).ok()?.unwrap_or_default();
     let changed: Vec<_> = held.changed.keys().collect();
+    let release = told(top, &key_of(join), held.generation) / STEP;
     // Null says that the list does not read.
     let left = left(&places(top, join)).ok();
     let open = join.listed.as_ref().map(|list| list.len());
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
-        "generation": held.generation, "digest": held.digest, "changed": changed,
+        "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
         "refusal": held.refusal, "left": left, "open": open}),
     )
 }
@@ -1767,6 +1764,7 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         Ok(held) => held.unwrap_or_default(),
         Err(why) => return Some(format!("the record of its files does not read: {why}")),
     };
+    let named = |generation| named(told(top, &key_of(join), generation));
     let mut said = match held.generation {
         0 => format!("{} holds the campaign's own files", dir.display()),
         generation => format!("{} holds {}", dir.display(), named(generation)),

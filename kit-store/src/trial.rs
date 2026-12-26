@@ -52,6 +52,10 @@ pub struct Trial {
     /// The new program of the store has entered a release.
     #[serde(default)]
     entered: bool,
+    /// The word of a release that passed here ahead of a later one, which was in use here since. Only a failure takes it
+    /// back.
+    #[serde(default)]
+    passed: Option<String>,
 }
 
 /// Why a release has not passed: it waits, or it failed.
@@ -78,12 +82,10 @@ impl Look<'_> {
     /// The word of this pass on STAGED. One failure is the last word on a release.
     pub fn at(&self, join: &Join, staged: &Staged) -> Trial {
         let release = staged.release.generation;
-        let earlier = self.state.trials.get(&part_of(join));
+        let earlier = self.state.trial(&part_of(join), release);
         // A failure under an earlier form of the join is no word on the release.
-        let earlier = earlier.filter(|trial| {
-            let stale = trial.verdict == Verdict::Failed && trial.at < join.since;
-            trial.release == release && !stale
-        });
+        let earlier =
+            earlier.filter(|trial| !(trial.verdict == Verdict::Failed && trial.at < join.since));
         let earlier = earlier.cloned();
         let mut trial = earlier.unwrap_or_else(|| Trial {
             kit: join.kit.clone(),
@@ -94,9 +96,17 @@ impl Look<'_> {
             since: None,
             ended: BTreeSet::new(),
             entered: false,
+            passed: None,
         });
         if trial.verdict != Verdict::Failed {
-            let word = match self.in_use(join, release) {
+            let seen = self.in_use(join, release);
+            let passed = trial.verdict == Verdict::Passed;
+            if passed && matches!(seen, Ok(None)) {
+                trial.passed.get_or_insert_with(|| trial.why.clone());
+            }
+            let keeps = passed && seen.is_ok();
+            let later = "a later release is in use here, and this one waits for its end";
+            let word = match seen.and_then(|seen| seen.ok_or_else(|| waits(later))) {
                 Ok((generation, digest)) => {
                     self.used(join, staged, generation, &digest, &mut trial)
                 }
@@ -106,6 +116,10 @@ impl Look<'_> {
                     Err(short)
                 }
             };
+            let word = match (word, &trial.passed) {
+                (Err((Verdict::Waits, _)), Some(why)) if keeps => Ok(why.clone()),
+                (word, _) => word,
+            };
             let (verdict, why) = word.map_or_else(|short| short, |why| (Verdict::Passed, why));
             trial.verdict = verdict;
             trial.at = rfc3339(SystemTime::now());
@@ -114,23 +128,49 @@ impl Look<'_> {
         trial
     }
 
-    /// The generation and the digest of RELEASE as the campaign runs it with no fault.
-    fn in_use(&self, join: &Join, release: u64) -> Result<(u64, String), Short> {
+    /// The generation and the digest of RELEASE as the campaign runs it with no fault. None: a later one is in use here.
+    fn in_use(&self, join: &Join, release: u64) -> Result<Option<(u64, String)>, Short> {
         let (part, key) = (part_of(join), key_of(join));
         let bases = bases(self.top, &key).map_err(waits)?;
         let mine = |generation: u64| base_in(&bases, generation) == release;
         let seen = observed(self.top, &key).map_err(waits)?;
-        let Some(seen) = seen.filter(|seen| seen.desired / STEP == release) else {
+        let held = lay::record(self.top, join)
+            .map_err(waits)?
+            .unwrap_or_default();
+        // The store judges the faults of its own program by itself.
+        let fault = self.state.faults.get(&part);
+        let fault = fault.filter(|_| join.campaign != HOST);
+        let fault = fault.map_or(Ok(()), |(at, why)| {
+            Err(waits(format!("a fault since {at}: {why}")))
+        });
+        let (seen, other) = match seen {
+            Some(seen) if mine(seen.desired) => (Some(seen), None),
+            other => (None, other),
+        };
+        let Some(seen) = seen else {
+            let base = other.as_ref().map_or(0, |o| base_in(&bases, o.desired));
+            if base > release {
+                // The later one can still wait or have failed, and this one is what the campaign runs.
+                let runs = match &join.tree {
+                    Some(_) => Some((held.generation, held.digest)),
+                    None => other.and_then(|o| Some((o.exercised?, o.exercised_digest?))),
+                };
+                // A fault that began under the later one says nothing on this one.
+                return match runs.filter(|(generation, _)| mine(*generation)) {
+                    None => Ok(None),
+                    runs => fault.map(|()| runs),
+                };
+            }
+            let own = |desired: u64| desired / STEP == release && !desired.is_multiple_of(STEP);
+            if other.is_some_and(|other| own(other.desired)) {
+                return Err(waits(format!(
+                    "the campaign runs its own revision of release {base}"
+                )));
+            }
             let fault = self.state.faults.get(&format!("channel for {part}"));
             let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
             return Err(waits(why.map_or("it has not arrived", String::as_str)));
         };
-        if !mine(seen.desired) {
-            return Err(waits(format!(
-                "the campaign runs its own revision of release {}",
-                base_in(&bases, seen.desired)
-            )));
-        }
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
@@ -144,9 +184,6 @@ impl Look<'_> {
                 return Err(failed(failure.why.chars().skip(long).collect::<String>()));
             }
         }
-        let held = lay::record(self.top, join)
-            .map_err(waits)?
-            .unwrap_or_default();
         if let Some(refusal) = held
             .refusal
             .filter(|r| mine(r.generation) && r.at >= join.since)
@@ -159,11 +196,7 @@ impl Look<'_> {
                 false => failed(format!("its files were not laid: {}", refusal.why)),
             });
         }
-        // The store judges the faults of its own program by itself.
-        let fault = self.state.faults.get(&part);
-        if let Some((at, why)) = fault.filter(|_| join.campaign != HOST) {
-            return Err(waits(format!("a fault since {at}: {why}")));
-        }
+        fault?;
         match (
             seen.exercised.filter(|generation| mine(*generation)),
             seen.exercised_digest,
@@ -172,7 +205,7 @@ impl Look<'_> {
             (Some(_), Some(digest)) if join.tree.is_some() && held.digest != digest => {
                 Err(waits("its files are not laid"))
             }
-            (Some(generation), Some(digest)) => Ok((generation, digest)),
+            (Some(generation), Some(digest)) => Ok(Some((generation, digest))),
             _ => Err(waits("its checks have not ended")),
         }
     }
@@ -206,7 +239,7 @@ impl Look<'_> {
         } else {
             trial
                 .ended
-                .extend(self.ends(join, &since, generation / STEP)?);
+                .extend(self.ends(join, &since, staged.release.generation)?);
             trial.ended.len() as u64
         };
         let uses = staged.uses;
@@ -265,6 +298,7 @@ impl Look<'_> {
     /// one counts, and it has to end well. A program that a launcher started leaves no word on how it ended.
     fn ends(&self, join: &Join, since: &str, release: u64) -> Result<Vec<String>, Short> {
         let store = self.top.store(&join.campaign, &join.kit);
+        let bases = bases(self.top, &key_of(join)).map_err(waits)?;
         let starts = deployment::starts(&store, &key_of(join)).at("uses.jsonl");
         let mut starts = starts.map_err(waits)?;
         starts.retain(|start| start.at.as_str() >= since);
@@ -276,7 +310,7 @@ impl Look<'_> {
         starts.retain(|start| {
             start
                 .generation
-                .is_some_and(|generation| generation / STEP == release)
+                .is_some_and(|generation| base_in(&bases, generation) == release)
                 && !Path::new(&format!("/proc/{}", start.pid)).exists()
         });
         let mut last = BTreeMap::new();
