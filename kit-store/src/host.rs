@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.5";
+pub const VERSION: &str = "0.3.6";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.

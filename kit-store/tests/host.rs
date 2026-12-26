@@ -2883,6 +2883,11 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
 /// changes behind each read.
 const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
+if [ "$2" = list-object-versions ]; then
+  cd "$root/versions/$4" 2>/dev/null || exit 0
+  list() { find . -type f -path "./$1*/$2*" | sed 's|^\./\(.*\)/\(.*\)$|{"Key": "\1", "VersionId": "\2"}|' | paste -sd, | sed 's/.*/[&]/'; }
+  printf '{"Versions": %s, "DeleteMarkers": %s}' "$(list "$6" v)" "$(list "$6" marker)" | sed 's/: ,/: [],/; s/: }/: []}/'; exit
+fi
 if [ "$2" = list-objects-v2 ]; then
   if [ "$7" = --delimiter ]; then
     cd "$root/$4/$6"; ls -d */ | sed "s|.*|{\"Prefix\": \"$6&\"}|" | paste -sd, | sed 's/.*/{"CommonPrefixes": [&]}/'; exit
@@ -2893,8 +2898,14 @@ fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
 while [ $# -gt 0 ]; do case $1 in
   --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
-  --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; *) at=$1; shift ;;
+  --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; --version-id) v=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
+all=$root/versions/$b/$k
+if [ "$verb" = delete-object ]; then
+  [ ! -e "$root/denied" ] || { echo AccessDenied >&2; exit 254; }
+  [ ! -e "$root/deaf" ] || exit 0
+  rm "$all/$v"; [ -n "$(ls -A "$all")" ] || rm -f "$root/$b/$k"; exit
+fi
 o=$root/$b/$k; version() { printf '"%s"' "$(cksum < "$o" | tr -d ' ')"; }
 if [ "$verb" = head-object ]; then version | sed 's/"/\\"/g; s/.*/{"ETag": "&"}/'; exit; fi
 if [ "$verb" = get-object ]; then
@@ -2910,7 +2921,7 @@ end=0
 if { [ -n "$none" ] && [ -e "$o" ]; } || { [ -n "$if_match" ] && [ "$(version)" != "$if_match" ]; }; then
   end=254
 else
-  mkdir -p "$(dirname "$o")"; mv "$body" "$o"
+  mkdir -p "$(dirname "$o")" "$all"; mv "$body" "$o"; cp "$o" "$all/v$(ls "$all" | wc -l)"
 fi
 [ -z "$late" ] || : > "$root/landed"
 [ $end = 0 ] || echo PreconditionFailed >&2
@@ -5798,6 +5809,196 @@ fn a_report_that_arrives_in_a_directory_while_its_host_is_forgotten_stays() {
     assert_eq!(fs::read_dir(&hosts).unwrap().count(), 1);
 }
 
+#[test]
+fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() {
+    let host = Host::bare();
+    let root = host.dir.join("s3");
+    fs::create_dir(&root).unwrap();
+    script(&host.dir.join("bin/aws"), AWS);
+    change(&host.dir.join("channel.json"), |channel| {
+        channel["source"] = "s3://made/channel".into()
+    });
+    let call = |word: &str, key: &str, words: &[&str]| {
+        let path = format!("{}:{}", host.path("bin"), std::env::var("PATH").unwrap());
+        let mut command = host.command();
+        command.env("PATH", path).env("MADE_S3", &root);
+        command.env("MADE_HOLD", "none").env("MADE_RACE", "none");
+        command.args([word, &host.path("channel.json"), &host.path(key)]);
+        command.args(words).output().unwrap()
+    };
+    let ship = |n: u32| {
+        let tree = host.made(&format!("tree-{n}"), &format!("echo release {n}"));
+        call("ship", "key", &["tool", "v1", &tree, "says"])
+    };
+    let place = root.join("made/channel/tool");
+    let record = |object: &str| body(&place.join(format!("{object}.json")));
+    let archive = |n: u32| {
+        let sum = record(&format!("releases/{n}"))["archive"].clone();
+        format!("archives/{}.tar.zst", sum.as_str().unwrap())
+    };
+    let versions = |object: &str| {
+        let all = fs::read_dir(root.join("versions/made/channel/tool").join(object));
+        all.map_or(0, Iterator::count)
+    };
+    for n in [1, 2] {
+        assert!(ship(n).status.success());
+    }
+    let (first, second) = (archive(1), archive(2));
+    // A later upload of the same bytes, the mark of a deletion, and an object whose name only begins the same.
+    let all = root.join("versions/made/channel/tool");
+    fs::write(all.join(&first).join("v1"), "").unwrap();
+    fs::write(all.join(&first).join("marker2"), "").unwrap();
+    let longer = format!("{first}.kept");
+    fs::create_dir(all.join(&longer)).unwrap();
+    fs::write(all.join(&longer).join("v0"), "").unwrap();
+    let refused = |key: &str, words: &[&str], why: &str| {
+        let out = call("withdraw", key, words);
+        assert!(!out.status.success(), "{words:?}: {out:?}");
+        assert!(text(&out.stderr).contains(why), "{words:?}: {out:?}");
+        assert_eq!(versions(&first), 3);
+    };
+    refused("key", &["tool", "1", " "], "it needs the reason");
+    refused("key", &["tool", "9", "why"], "tool has no release 9 here");
+    refused("key", &["tool", "one", "why"], "RELEASE: ");
+    host.ok(&["key", &host.path("other")]);
+    refused("other", &["tool", "1", "why"], "it is not the key");
+    // The reason is signed ahead of the deletion, so a call that S3 refuses is run again.
+    fs::write(root.join("denied"), "").unwrap();
+    refused(
+        "key",
+        &["tool", "1", "it held a closed file"],
+        "AccessDenied",
+    );
+    fs::rename(root.join("denied"), root.join("deaf")).unwrap();
+    refused(
+        "key",
+        &["tool", "1", "why"],
+        "3 versions of it are still there",
+    );
+    fs::remove_file(root.join("deaf")).unwrap();
+    let out = call("withdraw", "key", &["tool", "1", "once more"]);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("tool: release 1 is withdrawn") && !said.contains("take now"),
+        "{out:?}"
+    );
+    assert_eq!(
+        [&first, &second, &longer].map(|name| versions(name)),
+        [0, 1, 1]
+    );
+    assert!(!place.join(&first).exists());
+    assert_eq!(
+        record("releases/1")["withdrawn"]["why"],
+        "it held a closed file"
+    );
+    assert!(record("releases/2")["withdrawn"].is_null());
+    assert!(record("latest")["withdrawn"].is_null());
+    let out = call("withdraw", "key", &["tool", "2", "it too"]);
+    assert!(
+        text(&out.stdout).contains("It is what the hosts take now"),
+        "{out:?}"
+    );
+    assert_eq!(record("latest")["withdrawn"]["why"], "it too");
+    // The same tree again is a new release with an archive.
+    let out = ship(2);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(archive(3), second);
+    assert!(place.join(&second).exists() && record("latest")["release"]["generation"] == 3);
+    // Another release can have the same archive. A host that waits for it gets the reason too.
+    let tree = host.path("tree-2");
+    let out = call("ship", "key", &["tool", "v2", &tree, "says"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(archive(4), second);
+    let out = call("withdraw", "key", &["tool", "3", "both"]);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("Release 4 has the same archive and is withdrawn too"),
+        "{out:?}"
+    );
+    for (object, why) in [
+        ("releases/2", "it too"),
+        ("releases/3", "both"),
+        ("releases/4", "both"),
+        ("latest", "both"),
+    ] {
+        assert_eq!(record(object)["withdrawn"]["why"], why, "{object}");
+    }
+    assert!(record("releases/1")["withdrawn"]["why"] != "both" && !place.join(&second).exists());
+}
+
+#[test]
+fn a_host_keeps_a_withdrawn_release_and_goes_back_to_it_and_one_that_lacks_it_waits() {
+    let fleet = Fleet::new();
+    let archives = fleet.host.dir.join("channel/tool/archives");
+    let count = || fs::read_dir(&archives).unwrap().count();
+    let said = fleet.publish("withdraw", &["tool", "1", "it held a closed file"]);
+    assert!(said.contains("It is what the hosts take now"), "{said}");
+    assert_eq!(count(), 0);
+    let fine = |n: u32, line: &str| {
+        let said = fleet.pass(n);
+        assert!(said.contains(line) && !said.contains("fault"), "{said}");
+    };
+    fine(1, "runs release 1, the newest");
+    fleet.add(6, "channel.json");
+    fine(6, "was withdrawn at ");
+    fine(
+        6,
+        ": it held a closed file. This host does not have it, so it waits for a later one",
+    );
+    assert_eq!(fleet.work(6, 1), "own x");
+    fleet.ship(2, "h1 / *");
+    let out = fleet.call("withdraw", &["tool", "2", "a doubt"]);
+    assert!(
+        text(&out.stderr).contains("release 2 is on trial with this archive"),
+        "{out:?}"
+    );
+    assert_eq!(count(), 1);
+    fine(1, "runs release 2");
+    fleet.publish("stop", &["tool", "a doubt"]);
+    fine(1, "c1 tool: runs release ");
+    assert_eq!(fleet.work(1, 1), "release 1 x");
+    fleet.publish("withdraw", &["tool", "2", "a doubt"]);
+    assert_eq!(count(), 0);
+    fleet.advance();
+    fleet.ship(4, "h1 / *");
+    fine(1, "runs release 4");
+    assert_eq!(fleet.work(1, 5), "release 4 x");
+    fleet.pass(1);
+    fleet.advance();
+    fine(6, "runs release 4");
+    assert_eq!(
+        [fleet.work(5, 1), fleet.work(6, 1)],
+        ["release 1 x", "release 4 x"]
+    );
+}
+
+/// The campaign has the files alone behind a `leave`: each as it is, and no copy of the store's beside it.
+#[test]
+fn a_leave_puts_nothing_of_a_closed_file_back() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("a", "a first text"), ("b", "a first text")]);
+    whole.host.pass();
+    let secret = ["a", "b"].map(|path| whole.at(path));
+    fs::write(&secret[0], "a secret").unwrap();
+    whole.close("a", 0o600);
+    fs::write(&secret[1], "a secret").unwrap();
+    whole.list("LEAD.md\nops/tick\n");
+    let opened = watched(&secret);
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    assert!(scanned() || !opened());
+    assert_eq!([whole.read("a"), whole.read("b")], ["a secret", "a secret"]);
+    assert_eq!([whole.mode("a"), whole.mode("b") & 0o600], [0o600, 0o600]);
+    let mut find = Command::new("find");
+    find.args([whole.host.dir.join("store"), whole.host.dir.join("state")]);
+    let out = find.args(["-type", "f", "-size", "-20c", "-exec", "cat", "{}", "+"]);
+    let left = text(&out.output().unwrap().stdout);
+    assert!(
+        !left.contains("a first text") && !left.contains("a secret"),
+        "{left}"
+    );
+}
+
 /// The wrapper runs `body` first. If `body` returns, the wrapper executes the original program with the caller's arguments.
 fn wrapped(program: &Path, body: &str) {
     let real = program.with_file_name("real");
@@ -8201,6 +8402,10 @@ fn a_change_that_an_earlier_build_forgot_through_a_join_is_found_again() {
         fs::write(whole.at("b"), "mine again").unwrap();
         whole.host.top(&["revise", "whole", "camp"], 1);
         fs::rename(&away, &here).unwrap();
+        // This host has the tree of a release that is the very revision which it names.
+        if c == "1" {
+            whole.publish(&["withdraw", "camp", "2", "a doubt"]);
+        }
         whole.revise();
         whole.ship(&[
             ("LEAD.md", "read three\n"),
