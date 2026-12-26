@@ -632,6 +632,9 @@ impl Channel {
                 // A host takes a kit only where the signed head names it.
                 let shown = |head: &Head| named && head::shows(self, head, scratch);
                 if let Some(head) = head.as_mut().filter(|head| !shown(head)) {
+                    if !named {
+                        head::room(head).at(kit)?;
+                    }
                     head::sign(self, key, head, over, scratch)?;
                 }
                 return Ok((last.clone(), word));
@@ -960,12 +963,12 @@ impl Channel {
             let whole = said["KeyCount"] == count("Contents") + count("CommonPrefixes");
             let next = said["NextContinuationToken"].as_str().map(str::to_owned);
             rows.extend(said[kind].as_array().into_iter().flatten().cloned());
+            if rows.len() > MOST {
+                return Err(format!("{} has more than {MOST} rows", what()));
+            }
             match (said["IsTruncated"].as_bool(), next) {
                 (Some(false), _) if whole => return Ok(rows),
                 (Some(true), Some(next)) if whole && token.as_ref() != Some(&next) => {
-                    if rows.len() > MOST {
-                        return Ok(rows);
-                    }
                     token = Some(next);
                 }
                 _ => return Err(format!("{} broke off", what())),

@@ -662,6 +662,15 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     if let Some(join) = &laid.join {
         said.extend(crate::lay::stays(top, join));
         said.extend(crate::go::stays(join));
+        if let Some(to) = kept.as_ref().map(|kept| kept.join("former")) {
+            let copied = crate::lay::hand_back(top, join, &to)?;
+            said.extend((copied > 0).then(|| {
+                format!(
+                    "{campaign}: {copied} files of its own keep the text of the kit. Their former text lies in {}",
+                    to.display()
+                )
+            }));
+        }
         let left = crate::lay::forget(top, join)?;
         said.extend(
             left.iter()
