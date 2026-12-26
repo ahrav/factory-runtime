@@ -865,13 +865,17 @@ pub fn lay(
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
-        let written = !matches!(own, Own::Copied) && (old.is_some() || to.is_some());
-        if written {
+        let strict = matches!(own, Own::No) && (old.is_some() || to.is_some());
+        if strict {
             real_parent(dir, path)?;
         }
+        let mut blocked = false;
         let spot = match Spot::of(dir, path, false) {
             Err(Errno::NOENT) => None,
-            Err(Errno::NOTDIR) if !written => None,
+            Err(Errno::NOTDIR) if !strict => {
+                blocked = true;
+                None
+            }
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
@@ -891,7 +895,7 @@ pub fn lay(
         }
         if as_stands {
             kept.insert(path.clone(), now);
-        } else if now.as_ref() == old && (old.is_some() || !stands) {
+        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked {
             if held
                 .own
                 .get(path)

@@ -278,27 +278,28 @@ fn furnish(
 /// Tells whether `revise` made `generation` of the release that the directory holds as generation `laid`. A record that does
 /// not read gives `Own::No`.
 fn own(top: &Top, join: &Join, laid: u64, generation: u64) -> Own {
-    let (Ok(Some(last)), Ok(bases)) = (last_revised(top, join), bases(top, &key_of(join))) else {
-        return Own::No;
-    };
-    if generation > last || base_in(&bases, laid) != base_in(&bases, generation) {
-        return Own::No;
-    }
-    match copies(top, join).contains(&generation) {
-        true => Own::Copied,
-        false if join.revise_after_minutes.is_some() => Own::Made,
-        false => Own::No,
+    let same = bases(top, &key_of(join))
+        .is_ok_and(|bases| base_in(&bases, laid) == base_in(&bases, generation));
+    match revisions(top, join).get(&generation).filter(|_| same) {
+        Some(true) => Own::Copied,
+        Some(false) if join.revise_after_minutes.is_some() => Own::Made,
+        _ => Own::No,
     }
 }
 
-fn copies_file(top: &Top, join: &Join) -> PathBuf {
-    top.checks(&join.campaign, &join.kit).join("copies")
+fn revisions_file(top: &Top, join: &Join) -> PathBuf {
+    top.checks(&join.campaign, &join.kit).join("revisions")
 }
 
-/// The revisions that `revise` copied from the directory. A file that does not read counts as empty.
-fn copies(top: &Top, join: &Join) -> BTreeSet<u64> {
-    let copies = files::optional(&copies_file(top, join));
-    copies.ok().flatten().unwrap_or_default()
+/// Each number that `revise` gave a revision that is not laid yet, with true for a copy of the directory. An earlier build
+/// noted the last number alone. A file that does not read counts as empty.
+fn revisions(top: &Top, join: &Join) -> BTreeMap<u64, bool> {
+    let noted = files::optional(&revisions_file(top, join));
+    let mut all: BTreeMap<u64, bool> = noted.ok().flatten().unwrap_or_default();
+    if let Ok(Some(last)) = last_revised(top, join) {
+        all.entry(last).or_insert(false);
+    }
+    all
 }
 
 /// `revise` writes the number of each revision to `spared` ahead of its entry.
@@ -755,12 +756,12 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let tested = |name: &String| join.checks.contains_key(name) || tests.join(name).is_file();
     let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
     let place = top.checks(&join.campaign, &join.kit).join("spared");
+    let mut revisions = revisions(top, join);
     files::save(&place, &(generation, spared))?;
+    revisions.retain(|revision, _| *revision > held.generation);
     // A call that ended ahead of its entry can have noted this number for another tree.
-    let mut copies = copies(top, join);
-    copies.retain(|copy| *copy > held.generation && *copy != generation);
-    copies.extend(copied.then_some(generation));
-    files::save(&copies_file(top, join), &copies)?;
+    revisions.insert(generation, copied);
+    files::save(&revisions_file(top, join), &revisions)?;
     let release = base_of(top, &key, base.generation)?;
     note_base(top, &key, generation, release)?;
     let description = Release {
