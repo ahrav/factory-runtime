@@ -32,6 +32,7 @@ ship() {
     t=$dir/tree-$1; mkdir -p "$t/.kit/checks"; printf "#!/bin/sh\n# %s\n" "$name" > "$t/.kit/checks/reads"
     chmod 755 "$t/.kit/checks/reads"; echo "$1" > "$t/one"; echo "$1" > "$t/two"
     [ "${2:-}" != adopts ] || { cp "$camp/mine" "$t/mine"; echo brought > "$t/brought"; }
+    [ "${2:-}" != changes ] || echo "the text of release $1" > "$t/mine"
     "$old" ship "$dir/channel.json" "$key" made v1 "$t" reads rehearsal > /dev/null
 }
 ship_self() {
@@ -98,11 +99,19 @@ echo Nice=9 >> "$units/$name-back.service"; s daemon-reload; laid > "$dir/change
 is "the changed units" "$(laid | sha256sum)" "$(sha256sum < "$dir/changed")"
 sed -i '$d' "$units/$name-back.service"; s daemon-reload
 
+ship 5 changes; pass; is "the campaign's file in a release that changes it" "$(cat "$camp/mine")" "the text of release 5"
 ship_self back "$old"; runs "$old"; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
-pass; is "the files" "$(files)" "4 4 "; own "under the earlier build again"; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
+pass; is "the files" "$(files)" "5 5 "; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
 is "the manager's undo" "$(undo)" "$earlier"
 say "the earlier build runs again with its own units, byte for byte"
-ship_self again "$new"; runs "$new"; ship 5; pass; is "the files" "$(files)" "5 5 "; own "that the next release leaves out"
+ship 6; pass; is "the files" "$(files)" "6 6 "
+if grep -q '"made":' "$top"/lays/*.json; then
+    own "that the new build changed and the earlier one gives back"; say "the earlier build gives the campaign its former text back"
+else
+    is "the campaign's file" "$(cat "$camp/mine")" "the text of release 5"; say "the earlier build knows no former text, so the file stays as it reads"
+    echo "the campaign's words" > "$camp/mine"
+fi
+ship_self again "$new"; runs "$new"; ship 7; pass; is "the files" "$(files)" "7 7 "; own "that the next release leaves out"
 say "the new build runs once more, and the campaign's file stays"
 "$new" --top "$top" remove > /dev/null; [ ! -e "$top" ]; own "behind the removal"
 [ -z "$(find "$units" -maxdepth 1 -name "$name*")" ]; say "the store and its units are removed"

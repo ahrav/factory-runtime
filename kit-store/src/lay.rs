@@ -31,7 +31,7 @@ use std::ffi::CString;
 use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -313,6 +313,17 @@ impl Places {
     fn was_before_0_3_10(&self, path: &str) -> Res<PathBuf> {
         let (_, name) = sha256(path.as_bytes()).at(path)?;
         Ok(self.was.join(name))
+    }
+
+    /// Gives the copy of PATH the name under which 0.3.9 looks for it too, for a store that goes back to that build.
+    fn link_for_0_3_9(&self, path: &str, was: &Entry) -> Res<()> {
+        let (copy, name) = (self.was_of(path, &was.0)?, self.was_before_0_3_10(path)?);
+        let inode = |path: &Path| path.symlink_metadata().ok().map(|seen| seen.ino());
+        if inode(&copy).is_some_and(|of| inode(&name) != Some(of)) {
+            files::remove(&name)?;
+            fs::hard_link(&copy, &name).at(name.display())?;
+        }
+        Ok(())
     }
 
     fn former(&self, path: &str, was: &Entry) -> Res<Option<(PathBuf, Option<u32>)>> {
@@ -1476,6 +1487,9 @@ pub fn lay(
     for (path, last) in gone {
         files::remove(&places.was_of(&path, &last.0)?)?;
         files::remove(&places.was_before_0_3_10(&path)?)?;
+    }
+    for (path, was) in &record.was {
+        places.link_for_0_3_9(path, was)?;
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)

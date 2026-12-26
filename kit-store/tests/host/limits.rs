@@ -562,18 +562,17 @@ fn a_stop_gives_a_file_the_permissions_that_it_had_under_the_release_before() {
     assert_eq!(whole.file_mode("prog"), 0o744);
 }
 
-/// Copies of former bytes by 0.3.9 stand under the sum of the path alone, at mode 600. Rejects a store that finds them no more.
+/// Copies of former bytes by 0.3.9 stand under the sum of the path alone, at mode 600. Rejects a store that finds them no more, and
+/// one that gives its own copies no such name for a way back to 0.3.9.
 #[test]
 fn a_former_file_that_the_build_before_kept_comes_back() {
     let whole = changed_by_three();
     let was = whole.host.dir.join("store/lays/whole.camp.was");
-    let copies: Vec<_> = fs::read_dir(&was).unwrap().flatten().collect();
-    let kept = copies
-        .iter()
-        .find(|copy| fs::read(copy.path()).unwrap() == b"mine")
-        .unwrap();
     let old = was.join(sum_of("kept"));
-    fs::rename(kept.path(), &old).unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), "mine");
+    fs::remove_dir_all(&was).unwrap();
+    fs::create_dir(&was).unwrap();
+    fs::write(&old, "mine").unwrap();
     fs::set_permissions(&old, Permissions::from_mode(0o600)).unwrap();
     whole.with(&[("a", "4")]);
     let said = whole.host.pass();
