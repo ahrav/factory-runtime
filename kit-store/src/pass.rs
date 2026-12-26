@@ -89,6 +89,9 @@ pub struct State {
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
+    /// The directory that a join's own program named in the last pass, where the store has not taken it in.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub moves: BTreeMap<String, PathBuf>,
     /// What this host saw of each release on trial. The newest of a join stands under `campaign/kit`, and each other one
     /// under that with `#` and its number.
     #[serde(default)]
@@ -1317,7 +1320,11 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
         let from = in_use(top, join)?.map(|(generation, _)| generation);
         let may = |to| goes(top, key, held, from, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        if let Err(error) = deployment::reconcile(&store, &verifier, key, &join.since, may) {
+        let limit = join
+            .check_seconds
+            .map_or(deployment::PROBE, Duration::from_secs);
+        let word = (&*join.since, limit);
+        if let Err(error) = deployment::reconcile(&store, &verifier, key, word, may) {
             if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
                 return Err(error.to_string());
             }
@@ -1411,7 +1418,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.changing = false;
     let me = running(top).then(|| digest_of(&top.program())).flatten();
     top.sweep()?;
-    let (joins, unread) = top.joins()?;
+    let (mut joins, unread) = top.joins()?;
     state.note(
         "joins",
         if unread.is_empty() {
@@ -1438,6 +1445,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.tried.retain(|part, _| stands(part));
     state.left.retain(|part, _| stands(part));
     state.stops.retain(|part, _| stands(part));
+    state.moves.retain(|part, _| stands(part));
     state.urgent.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
@@ -1463,9 +1471,19 @@ pub fn pass(top: &Top) -> Res<()> {
     if read {
         state.read_at = rfc3339(SystemTime::now());
     }
-    for laid in &joins {
+    for laid in &mut joins {
+        let Some(part) = laid.join.as_ref().map(part_of) else {
+            continue;
+        };
+        // The store lays nothing in the former directory and nothing in the new one until it has taken that in.
+        match follow(top, laid, &mut state) {
+            Ok(true) => state.note(&format!("directory of {part}"), Ok(())),
+            other => {
+                state.note(&format!("directory of {part}"), other.map(|_| ()));
+                continue;
+            }
+        }
         let Some(join) = &laid.join else { continue };
-        let part = part_of(join);
         let took = complete(top, &config, join)
             .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
@@ -1532,6 +1550,37 @@ pub fn pass(top: &Top) -> Res<()> {
     let told = tell(top, &config, &mut state);
     state.note("report", told);
     files::save(&top.at("state.json"), &state)
+}
+
+/// Asks the program of a join whose directory changes its name. True: the files of the join lie where it says. A new
+/// directory counts once two passes in a row were given it, since the campaign can be at work on its own pointer.
+fn follow(top: &Top, laid: &mut Laid, state: &mut State) -> Res<bool> {
+    let Some(join) = laid.join.as_mut().filter(|join| join.tree_from.is_some()) else {
+        return Ok(true);
+    };
+    let part = part_of(join);
+    let last = state.moves.remove(&part);
+    let to = lay::live(
+        &top.checks(&join.campaign, &join.kit).join("live"),
+        &top.scratch(),
+    )
+    .map_err(|why| format!("{why}. Nothing is laid until it names one"))?;
+    if join.tree.as_ref() == Some(&to) {
+        return Ok(true);
+    }
+    if last.as_ref() != Some(&to) {
+        let why = format!(
+            "Its directory is {} now. The store takes it in at the next pass and lays nothing until then",
+            to.display()
+        );
+        state.held.insert(part.clone(), why);
+        state.moves.insert(part, to);
+        return Ok(false);
+    }
+    lay::go_over(top, join, &to)?;
+    join.tree = Some(to);
+    files::save(&top.laid(&join.campaign, &join.kit), laid)?;
+    Ok(true)
 }
 
 // Whether this process is the store's current program.
