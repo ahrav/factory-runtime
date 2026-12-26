@@ -299,11 +299,7 @@ fn furnish(
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
             match waiting.filter(|refusal| overdue(&refusal.since, &why)) {
-                Some(refusal) => Err(format!(
-                    "{} has waited for the campaign's moment since {}: {why}",
-                    named(generation),
-                    refusal.since
-                )),
+                Some(refusal) => Err(refusal.overdue()),
                 None => shown,
             }
         }

@@ -111,7 +111,7 @@ holds the stage. Behind the last stage the release stands: every other host take
 | `units` | the last start of the unit, looked at once a pass, where it ended with success |
 | `programs` | a start that ended. The launcher becomes the job, so only the job's own caller learns how it ended. A crash counts as a use, so name `used` where that matters |
 | `tree` without `used` | nothing. The release passes once its files have stood for `--rest MINUTES` without a fault, 60 by default |
-| the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it |
+| the store's own program | a pass that ended well: 10 by default, with one release entered among them or two hours of passes, and no fault that began under it. A campaign's `ready` that holds back a lay for more than a day is a fault of that campaign alone |
 
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the

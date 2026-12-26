@@ -236,8 +236,12 @@ impl Look<'_> {
                 "its first pass failed, and the program before it runs again",
             ));
         }
-        // It can be the cause of any fault that began under it.
-        let new = self.state.faults.iter().find(|(_, (at, _))| at >= since);
+        // It can be the cause of any fault that began under it. A campaign that holds back a lay does so by its own
+        // choice, and its wait is a day old when it becomes a fault.
+        let new =
+            self.state.faults.iter().find(|(part, (at, why))| {
+                at >= since && !lay::waits_by_choice(self.top, part, why)
+            });
         if let Some((part, (at, why))) = new {
             return Err(waits(format!("a fault since {at} in {part}: {why}")));
         }
