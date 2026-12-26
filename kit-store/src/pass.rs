@@ -1559,6 +1559,12 @@ fn follow(top: &Top, laid: &mut Laid, state: &mut State) -> Res<bool> {
         return Ok(true);
     };
     let part = part_of(join);
+    // A kill between the two writes of a move leaves the join at the former directory, whose files are let go already.
+    if let Some(at) = lay::stands_at(top, join)?.filter(|at| join.tree.as_ref() != Some(at)) {
+        join.tree = Some(at);
+        files::save(&top.laid(&join.campaign, &join.kit), laid)?;
+        return follow(top, laid, state);
+    }
     let last = state.moves.remove(&part);
     let to = lay::live(
         &top.checks(&join.campaign, &join.kit).join("live"),

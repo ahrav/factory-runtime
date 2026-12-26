@@ -137,8 +137,20 @@ impl Look<'_> {
         let held = lay::record(self.top, join)
             .map_err(waits)?
             .unwrap_or_default();
+        let lacks = held.lacks();
+        if lacks > 0 && mine(held.generation) {
+            return Err(waits(format!(
+                "{lacks} of its files are left out of the directory that the campaign went on to"
+            )));
+        }
         // The store judges the faults of its own program by itself.
+        // Where nobody knows which directory the campaign runs in, no file of the release is known to stand there.
+        if self.state.moves.contains_key(&part) {
+            return Err(waits("the campaign has gone on to another directory"));
+        }
+        let place = format!("directory of {part}");
         let fault = self.state.faults.get(&part);
+        let fault = fault.or_else(|| self.state.faults.get(&place));
         let fault = fault.filter(|_| join.campaign != HOST);
         let fault = fault.map_or(Ok(()), |(at, why)| {
             Err(waits(format!("a fault since {at}: {why}")))
@@ -205,6 +217,7 @@ impl Look<'_> {
             (Some(_), Some(digest)) if join.tree.is_some() && held.digest != digest => {
                 Err(waits("its files are not laid"))
             }
+
             (Some(generation), Some(digest)) => Ok(Some((generation, digest))),
             _ => Err(waits("its checks have not ended")),
         }

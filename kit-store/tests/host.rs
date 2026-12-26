@@ -14781,6 +14781,18 @@ fn a_kit_whose_directory_gets_another_name_is_taken_in_there_as_it_stands() {
     let held = json_at(&record);
     let files: Vec<_> = held["files"].as_object().unwrap().keys().collect();
     assert_eq!(files, ["LEAD.md", "ops/tick"]);
+    // The publisher gets each of them that is open, and no release is on trial where its files are left out.
+    let sent = whole.host.dir.join("sent");
+    whole
+        .host
+        .top(&["changed", "whole", "camp", sent.to_str().unwrap()], 0);
+    let sent =
+        ["a", "b", "c"].map(|path| fs::read_to_string(sent.join(path)).unwrap_or("none".into()));
+    assert_eq!(sent, ["1", "mine", "none"]);
+    assert!(
+        said.contains("release 2 is on trial here: 4 of its files are left out"),
+        "{said}"
+    );
     // The next release lays what the new directory has in an earlier form or lacks. It leaves the campaign's change and its
     // closed file where it changes neither.
     whole.test("ready", "exit 0");
@@ -14812,6 +14824,16 @@ fn nothing_is_laid_while_the_program_names_no_directory() {
     let whole = moving();
     whole.fold("kit.2", &[]);
     std::os::unix::fs::symlink(whole.at("kit.2"), whole.at("link")).unwrap();
+    let trial = |said: &str, why: &str| {
+        let line = format!("whole/camp: release 2 is on trial here: {why}");
+        assert!(said.contains(&line), "{said}");
+    };
+    trial(
+        &whole.host.pass(),
+        "the campaign has gone on to another directory",
+    );
+    whole.points("");
+    trial(&whole.host.pass(), "a fault since ");
     whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
     let link = whole.at("link").to_str().unwrap().to_owned();
     for word in [&*link, "kit.2", "", "/absent"] {
@@ -14861,8 +14883,16 @@ fn a_kill_between_the_two_writes_of_a_move_loses_no_name() {
     whole.fold("kit.2", &[("b", "mine")]);
     whole.host.pass();
     whole.host.pass();
+    // The campaign points back to the former directory behind that kill. The store lets it go like any other.
+    fs::write(&joined, &before).unwrap();
+    whole.points(whole.at("kit.1").to_str().unwrap());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Its directory is ") && said.contains("/kit.1 now"),
+        "{said}"
+    );
     fs::write(&joined, before).unwrap();
-    whole.host.pass();
+    whole.points(whole.at("kit.2").to_str().unwrap());
     let said = whole.host.pass();
     assert!(
         said.contains("Left out, as they read otherwise there: a, b, new"),
@@ -14975,4 +15005,27 @@ fn a_join_names_how_long_its_checks_may_take() {
             "{said}"
         );
     }
+}
+
+/// The campaign's revision took `c` out of the kit and changed `b`. Rejects a store that forgets this as the campaign goes on to
+/// another directory, and brings the file back with the next release.
+#[test]
+fn what_the_campaigns_revision_took_out_stays_out_behind_a_move() {
+    let whole = moving();
+    fs::remove_file(whole.at("kit.1/c")).unwrap();
+    fs::write(whole.at("kit.1/b"), "mine").unwrap();
+    whole.revise();
+    assert!(whole.host.pass().contains("own revision 1"));
+    whole.fold("kit.2", &[("a", "2"), ("b", "mine"), ("new", "2")]);
+    fs::remove_file(whole.at("kit.2/c")).unwrap();
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("kit.2 holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert!(!said.contains("Left out"), "{said}");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["3", "mine", "absent", "2"], "{said}");
 }

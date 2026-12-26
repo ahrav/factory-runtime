@@ -196,6 +196,7 @@ pub struct Record {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Moved {
     from: PathBuf,
+    to: PathBuf,
     at: String,
     /// No release was laid in it since.
     new: bool,
@@ -273,7 +274,7 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
     let open = Open::of(join, &bare);
     let others = others(top, join)?;
     let (mut files, mut left_out) = (Tree::new(), Tree::new());
-    // A kill behind the record leaves the join at the former directory, and the next pass comes here with the names again.
+
     for (path, entry) in held.files.into_iter().chain(held.left_out) {
         if !open.holds(&path) {
             continue;
@@ -285,9 +286,8 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
             false => left_out.insert(path, entry),
         };
     }
-    let own = held.own.into_iter();
     let record = Record {
-        own: own.filter(|(path, _)| files.contains_key(path)).collect(),
+        own: held.own,
         generation: held.generation,
         digest: held.digest,
         kit: held.kit,
@@ -296,6 +296,7 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
         went: held.went,
         moved: join.tree.clone().map(|from| Moved {
             from,
+            to: to.to_owned(),
             at: rfc3339(SystemTime::now()),
             new: true,
         }),
@@ -307,6 +308,11 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
     // What a lay left beside the former files, and what they were ahead of the kit, has no use behind this.
     files::remove(&places.left)?;
     files::remove(&places.was)
+}
+
+/// The directory that the record of JOIN is of, where the store has gone over to it.
+pub fn stands_at(top: &Top, join: &Join) -> Res<Option<PathBuf>> {
+    Ok(record(top, join)?.and_then(|held| Some(held.moved?.to)))
 }
 
 /// Each file that another kit of this host has laid or taken in, by its whole path, with the name of its join.
@@ -397,6 +403,11 @@ struct Step {
 }
 
 impl Record {
+    /// How many files of the release the directory did not have when the store took it in, with no release laid since.
+    pub fn lacks(&self) -> usize {
+        self.left_out.len()
+    }
+
     /// An earlier build laid this revision, and its record of what is the campaign's own can lack something: what the
     /// campaign took back of a release that it was joined to, and what it changed while a newer release was refused.
     pub fn earlier(&self) -> bool {
@@ -1946,7 +1957,16 @@ pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
 pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
     let dir = join.tree.as_ref().ok_or("this kit lays no files")?;
     look(top, join)?;
-    let held = record(top, join)?.unwrap_or_default();
+    let mut held = record(top, join)?.unwrap_or_default();
+    // The publisher joins a release with these too. No revision takes one, since it can be an earlier form of the kit's.
+    let open = Open::of(join, &held);
+    let left_out = held.left_out.keys().filter(|path| open.holds(path));
+    let left_out = left_out.filter_map(|path| {
+        let now = theirs(CWD, &dir.join(path), false)?;
+        Some((path.clone(), Some(now)))
+    });
+    let left_out: Vec<_> = left_out.collect();
+    held.changed.extend(left_out);
     for (path, now) in &held.changed {
         if let Some(Entry(_, program)) = now.as_ref().filter(|now| !now.closed()) {
             let target = to.join(path);

@@ -375,7 +375,10 @@ nothing reads, with every check green. `tree_from` names a program of the join t
 - **A new answer counts once two passes in a row were given it.** Until then nothing is laid in either directory, and `status` says so.
 - **The store takes the new directory in as it stands and writes no file there.** A file that reads as the release has it is the
   release's. Each other one is left out, and `status` names all of them. A closed file is not opened.
-- **The former directory is let go** with each of its files.
+- **The former directory is let go** with each of its files. `kit-store changed` copies the open files that were left out for the
+  publisher, and no revision takes one, since it can be an earlier form of the kit's own. What the campaign's last revision took
+  out of the kit stays out.
+- **A release on trial waits** while the campaign goes over, and for as long as one of its files is left out.
 - **The next release** lays each file that was left out and is absent there or reads as an earlier release has it, since the
   campaign can have copied its kit from before the last one. A file that the campaign changed stays, and the release waits only
   where it changes that file itself.
