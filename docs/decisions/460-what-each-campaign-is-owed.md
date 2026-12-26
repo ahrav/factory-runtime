@@ -6,6 +6,10 @@ in that file by its place or its digest, with the time of the approval.
 A tree counts as owed only where its approval is later than the last release. An earlier one, or one with no time, is `unknown`,
 since a program that ships owed trees by itself would put an old tree over a later release.
 
+Every other doubt gives `unknown` too: two rows that approve two trees at one time, a release record that the channel does not show,
+a head that has ended or is behind what a host has seen, and a release that lies in the channel and is not in the head. A wrong
+`owed` puts an old tree over a later one, and a wrong `unknown` costs a look.
+
 A campaign that runs the approved release and fails with its own revision of it is `failed`. The host then keeps the approved
 files, but no later change of the campaign comes into use there.
 

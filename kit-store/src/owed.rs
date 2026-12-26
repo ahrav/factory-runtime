@@ -4,7 +4,7 @@
 use crate::channel::{Channel, Parcel};
 use crate::deployment::bundle;
 use crate::files::{At, Res};
-use crate::head::{self, Frozen, Named, Row, Seen};
+use crate::head::{self, Frozen, Head, Named, Row, Seen};
 use crate::late;
 use crate::pass::{moment, QUIET};
 use crate::text::rfc3339;
@@ -13,7 +13,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+/// How far the clock of another machine can be ahead.
+const AHEAD: Duration = Duration::from_secs(300);
 
 const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
 
@@ -148,12 +151,11 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
             continue;
         }
         let kit = (kit != "-").then(|| kit.to_owned());
-        if rows
-            .iter()
-            .any(|row| row.host == host && row.campaign == campaign && row.kit == kit)
-        {
+        let twice = rows.iter().position(|row: &Expected| {
+            row.host == host && row.campaign == campaign && row.kit == kit
+        });
+        if twice.is_some() {
             fault(format!("{campaign} has this kit twice at {host}"));
-            continue;
         }
         let mut time = |text: &str| {
             let at = moment(text);
@@ -163,10 +165,16 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
             at
         };
         let (since, approved_at) = (time(since), time(approved_at));
-        let ended = fields.get(6).is_some_and(|why| !why.is_empty());
+        let soon = SystemTime::now() + AHEAD;
+        let ahead = approved_at.is_some_and(|at| at > soon);
+        if ahead {
+            fault("the approval lies in the future".into());
+        }
+        let ended = fields.get(6).is_some_and(|why| !["", "-"].contains(why));
         let approved = match approved {
             _ if ended => Approved::Newest,
             "-" => Approved::Newest,
+            _ if ahead => Approved::Unread,
             digest if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => {
                 Approved::Tree {
                     digest: digest.to_ascii_lowercase(),
@@ -193,7 +201,7 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
                 Approved::Unread
             }
         };
-        rows.push(Expected {
+        let row = Expected {
             host: host.to_owned(),
             campaign: campaign.to_owned(),
             since,
@@ -201,7 +209,13 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
             approved,
             approved_at,
             ended,
-        });
+        };
+        match twice {
+            None => rows.push(row),
+            // One word that a campaign runs outweighs one that it has ended.
+            Some(at) if rows[at].ended => rows[at] = row,
+            Some(_) => {}
+        }
     }
     if rows.is_empty() && faults.is_empty() {
         faults.push(format!("{name}: it names no campaign"));
@@ -257,11 +271,23 @@ impl<'a> Join<'a> {
     fn says(&self, words: &str) -> bool {
         self.line.is_some_and(|line| line.contains(words))
     }
+
+    /// Whether the line says that release N failed, or the campaign's own revision of it.
+    fn fails(&self, n: u64) -> bool {
+        let own = format!("release {n} in this campaign's own revision ");
+        let rest = self.line.and_then(|line| line.split_once(&own));
+        let rest = rest.map(|(_, rest)| rest.trim_start_matches(|c: char| c.is_ascii_digit()));
+        self.says(&format!("release {n} failed "))
+            || rest.is_some_and(|r| r.starts_with(" failed "))
+    }
 }
 
 struct Look<'a> {
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
+    /// Why the head of a channel is not the last word there.
+    behind: Vec<Option<String>>,
+    approvals: Vec<Expected>,
     scratch: &'a Path,
     parcels: BTreeMap<(usize, String, u64), Option<Parcel>>,
     faults: BTreeSet<String>,
@@ -285,19 +311,25 @@ impl Look<'_> {
         self.parcels[&key].clone()
     }
 
-    fn place(&self, host: &str, campaign: &str, kit: &str) -> Option<usize> {
-        let found = |at: &usize| {
-            let seen = self.seen[*at].as_ref().ok()?;
+    /// The channels in which HOST has reported or was removed, the one that says most of the join first. The second value of each
+    /// is whether a store with the join reports there now.
+    fn places(&self, host: &str, campaign: &str, kit: &str) -> Vec<(usize, bool)> {
+        let mut all = Vec::new();
+        for (at, seen) in self.seen.iter().enumerate() {
+            let Ok(seen) = seen else { continue };
             let mut reports = seen.reports.iter().flatten();
             let report = reports.find(|report| head::host_of(report) == host);
+            if report.is_none() && !seen.removed.contains_key(host) {
+                continue;
+            }
             let joined = report.is_some_and(|report| Join::of(report, campaign, kit).stands());
+            let fresh = report.and_then(head::age).is_some_and(|age| age < QUIET);
             let has = seen.head.as_ref().is_some_and(|h| h.kits.contains_key(kit));
-            let known = report.is_some() || seen.removed.contains_key(host);
-            known.then_some((joined, report.is_some() && has))
-        };
-        let all = (0..self.seen.len()).rev();
-        all.filter(|at| found(at).is_some())
-            .max_by_key(|at| found(at))
+            let has = report.is_some() && has;
+            all.push(((joined && fresh, joined, has), at));
+        }
+        all.sort_by_key(|(says, at)| (std::cmp::Reverse(*says), *at));
+        all.into_iter().map(|(says, at)| (at, says.0)).collect()
     }
 
     fn judge(&mut self, row: &Expected, kit: &str) -> (Word, Option<u64>) {
@@ -305,10 +337,15 @@ impl Look<'_> {
         let begun = begun.as_deref();
         let alone = |word| (word, None);
         if matches!(row.approved, Approved::Unread) {
-            let why = "the file's approved tree does not read";
+            let why = "what the file approves does not read";
             return alone(word(State::Unknown, begun, why));
         }
-        let Some(at) = self.place(&row.host, &row.campaign, kit) else {
+        let places = self.places(&row.host, &row.campaign, kit);
+        if places.iter().filter(|(_, joined)| *joined).count() > 1 {
+            let why = "stores of two channels report this join under this host's name";
+            return alone(word(State::Unknown, begun, why));
+        }
+        let Some(&(at, _)) = places.first() else {
             let mut unread = self.seen.iter().filter_map(|seen| match seen {
                 Err(why) => Some(why.clone()),
                 Ok(seen) => seen
@@ -357,11 +394,16 @@ impl Look<'_> {
                 .insert(format!("{}: it has no head", self.channels[at].source));
             return alone(word(State::Unknown, begun, "the channel has no head"));
         };
+        if let Some(why) = &self.behind[at] {
+            return alone(word(State::Unknown, begun, why.as_str()));
+        }
         let approved_at = row.approved_at.map(rfc3339);
         let Some(named) = head.kits.get(kit) else {
-            let why = "no release of this kit was shipped";
             let since = approved_at.as_deref().or(begun);
-            return alone(word(State::Owed, since, why));
+            return alone(match self.unshipped(at, &head, row, kit) {
+                Some(why) => word(State::Unknown, since, why),
+                None => word(State::Owed, since, "no release of this kit was shipped"),
+            });
         };
         let target = match self.target(at, row, kit, named) {
             Ok(target) => target,
@@ -370,6 +412,46 @@ impl Look<'_> {
         let release = target.generation;
         let word = self.compare(at, &join, row, (kit, named), &target, head.frozen.as_ref());
         (word, Some(release))
+    }
+
+    /// Why a kit that HEAD does not name is not known to be owed.
+    fn unshipped(&mut self, at: usize, head: &Head, row: &Expected, kit: &str) -> Option<String> {
+        if let Some(why) = head.unread() {
+            return Some(why);
+        }
+        if matches!(row.approved, Approved::Newest) {
+            return Some(
+                "no release of this kit was shipped, and the file approves no tree".into(),
+            );
+        }
+        match self.channels[at].newest(kit, self.scratch) {
+            Err(why) => {
+                self.faults.insert(why.clone());
+                Some(why)
+            }
+            Ok(Some(parcel)) => Some(format!(
+                "the head does not name this kit, and release {} of it lies in the channel. `sign` names it",
+                parcel.release.generation
+            )),
+            Ok(None) => self.rival(row, kit),
+        }
+    }
+
+    /// Another row of the file that approves a tree of KIT which can be the later one.
+    fn rival(&self, row: &Expected, kit: &str) -> Option<String> {
+        let Approved::Tree { digest, .. } = &row.approved else {
+            return None;
+        };
+        let other = self.approvals.iter().find(|other| {
+            let same = matches!(&other.approved, Approved::Tree { digest: of, .. } if of == digest);
+            let none = matches!(other.approved, Approved::Newest);
+            let earlier = other.approved_at.is_some() && other.approved_at < row.approved_at;
+            other.kit.as_deref() == Some(kit) && !same && !none && !earlier
+        })?;
+        Some(format!(
+            "the row of {} at {} approves another tree of this kit, and not at an earlier time",
+            other.campaign, other.host
+        ))
     }
 
     fn target(&mut self, at: usize, row: &Expected, kit: &str, named: &Row) -> Result<Named, Word> {
@@ -388,9 +470,16 @@ impl Look<'_> {
         }
         for release in (1..=last).rev() {
             let parcel = self.parcel(at, kit, release);
-            let Some(parcel) = parcel.filter(|parcel| parcel.release.digest == *digest) else {
-                continue;
+            let Some(parcel) = parcel else {
+                let why = format!(
+                    "the channel does not show release {release}, which can have the approved tree"
+                );
+                let approved = row.approved_at.map(rfc3339);
+                return Err(word(State::Unknown, approved.as_deref(), why));
             };
+            if parcel.release.digest != *digest {
+                continue;
+            }
             if named.stops_at(release) {
                 return Err(stopped(release));
             }
@@ -399,10 +488,25 @@ impl Look<'_> {
             );
             return Err(word(State::Unknown, Some(&parcel.release.ready_at), why));
         }
+        let signed = named.back.as_ref().map_or(0, |back| back.generation);
+        let next = last.max(signed) + 1;
+        let hidden = self
+            .parcel(at, kit, next)
+            .map(|_| format!("release {next} lies in the channel, and the head does not name it"));
+        let head = self.seen[at]
+            .as_ref()
+            .ok()
+            .and_then(|seen| seen.head.as_ref());
+        let doubt = hidden
+            .or_else(|| head.and_then(Head::unread))
+            .or_else(|| self.rival(row, kit));
         let newest = self.parcel(at, kit, last);
         let shipped = newest.map(|parcel| parcel.release.ready_at);
         let approved = row.approved_at.map(rfc3339);
         let (state, since, why) = match (&approved, &shipped) {
+            (Some(approved), Some(shipped)) if approved > shipped && doubt.is_some() => {
+                (State::Unknown, Some(approved), doubt.unwrap_or_default())
+            }
             (Some(approved), Some(shipped)) if approved > shipped => {
                 let why = format!(
                     "the approved tree is not shipped. Release {last} of {shipped} is the last one"
@@ -439,12 +543,18 @@ impl Look<'_> {
     ) -> Word {
         let n = target.generation;
         let trial = named.trial(n);
-        let mut trials = rows(join.report, "trials");
-        let here = trials.find(|trial| trial["kit"] == kit && trial["release"] == n);
-        if let Some(failed) = here.filter(|trial| trial["verdict"] == "failed") {
-            let why = failed["why"].as_str().unwrap_or_default();
+        // A trial in the report names no campaign, and its line does.
+        let start = format!(
+            "{}/{kit}: release {n} failed its trial here: ",
+            row.campaign
+        );
+        let mut lines = rows(join.report, "lines").filter_map(Value::as_str);
+        if let Some(why) = lines.find_map(|line| line.strip_prefix(&start)) {
+            let mut trials = rows(join.report, "trials");
+            let mine = trials.find(|t| t["kit"] == kit && t["release"] == n && t["why"] == why);
+            let since = mine.and_then(|trial| trial["at"].as_str());
             let why = format!("release {n} failed its trial there: {why}");
-            return word(State::Failed, failed["at"].as_str(), why);
+            return word(State::Failed, since, why);
         }
         let holds = join.holds();
         let digest_of = |release: u64| {
@@ -456,11 +566,16 @@ impl Look<'_> {
                 || digest == target.digest
                 || digest_of(release).as_ref() == Some(&target.digest)
         };
+        let since = join.campaign.and_then(|row| row["exercised_at"].as_str());
+        if join.directory.is_none() && join.says(" has passed its checks") {
+            let why = "the record of its files does not read there";
+            return word(State::Unknown, since, why);
+        }
         if holds.is_some_and(same) {
             // The approved files are in use, and what the campaign made of them did not pass.
             let own = join.campaign.filter(|row| {
                 let failed = &row["failure"]["generation"];
-                failed.is_u64() && *failed == row["desired"]
+                failed.is_u64() && *failed == row["desired"] && join.fails(n)
             });
             if let Some(row) = own {
                 let why = row["failure"]["why"].as_str().unwrap_or_default();
@@ -469,7 +584,11 @@ impl Look<'_> {
                 );
                 return word(State::Failed, row["failure"]["since"].as_str(), why);
             }
-            let since = join.campaign.and_then(|row| row["exercised_at"].as_str());
+            let paused = join.campaign.is_some_and(|row| row["paused"] == true);
+            let own = paused || join.says("the last start took the campaign's own program");
+            if join.directory.is_none() && own {
+                return word(State::Failed, since, join.line.unwrap_or_default());
+            }
             let place = if trial.is_some() {
                 "is on trial"
             } else {
@@ -493,7 +612,7 @@ impl Look<'_> {
             return word(State::Unknown, shipped, why);
         }
         let line = join.line.unwrap_or_default();
-        if join.says(&format!("release {n} failed ")) {
+        if join.fails(n) {
             let since = join
                 .campaign
                 .and_then(|row| row["failure"]["since"].as_str());
@@ -549,6 +668,24 @@ impl Look<'_> {
     }
 }
 
+/// Why the head of a channel does not say what is in force: it has ended, or a host has seen a later one.
+fn late(seen: &Seen) -> Option<String> {
+    let head = seen.head.as_ref()?;
+    if moment(&head.expires).is_none_or(|end| end <= SystemTime::now()) {
+        return Some(format!(
+            "the head {} ended at {}",
+            head.serial, head.expires
+        ));
+    }
+    let reports = seen.reports.iter().flatten();
+    let mut later = reports.filter_map(|r| Some((head::host_of(r), r["head"].as_u64()?)));
+    let (host, serial) = later.find(|(_, n)| (head.serial + 1..head::GREATEST).contains(n))?;
+    Some(format!(
+        "it shows the head {}, and {host} has seen {serial}",
+        head.serial
+    ))
+}
+
 pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &Path) -> Owed {
     let (mut all, mut faults) = expected(file);
     let mut lost = Vec::new();
@@ -556,23 +693,23 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
         let (earlier, unread) = expected(before);
         faults.extend(unread);
         // A campaign can move, so a row at a host that the earlier file lacks takes the place of the lost one.
-        let old: BTreeSet<_> = earlier
-            .iter()
+        let old: BTreeSet<_> = (earlier.iter())
             .map(|row| (row.campaign.clone(), row.host.clone()))
             .collect();
-        let named = |last: &Expected| {
-            all.iter().any(|row| {
-                let place = (row.campaign.clone(), row.host.clone());
-                let here = row.host == last.host || !old.contains(&place);
-                let kit = row.kit == last.kit || last.kit.is_none();
-                row.campaign == last.campaign && here && kit
-            })
-        };
-        lost.extend(
-            earlier
-                .into_iter()
-                .filter(|last| !last.ended && !named(last)),
-        );
+        let new = |row: &&Expected| !old.contains(&(row.campaign.clone(), row.host.clone()));
+        let mut moved: Vec<_> = all.iter().filter(new).collect();
+        for last in earlier.into_iter().filter(|last| !last.ended) {
+            let same = |row: &Expected| {
+                row.campaign == last.campaign && (row.kit == last.kit || last.kit.is_none())
+            };
+            if all.iter().any(|row| row.host == last.host && same(row)) {
+                continue;
+            }
+            match moved.iter().position(|row| same(row)) {
+                Some(at) => drop(moved.remove(at)),
+                None => lost.push(last),
+            }
+        }
     }
     let count = all.len();
     all.retain(|row| !row.ended);
@@ -595,9 +732,18 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
             }
         }
     }
+    let behind: Vec<_> = seen
+        .iter()
+        .map(|seen| seen.as_ref().ok().and_then(late))
+        .collect();
+    for (channel, why) in channels.iter().zip(&behind) {
+        faults.extend(why.iter().map(|why| format!("{}: {why}", channel.source)));
+    }
     let mut look = Look {
         channels,
         seen,
+        behind,
+        approvals: all.clone(),
         scratch,
         parcels: BTreeMap::new(),
         faults: BTreeSet::new(),

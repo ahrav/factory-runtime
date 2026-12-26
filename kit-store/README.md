@@ -455,12 +455,15 @@ starts with `#` is a comment.
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
 | `waiting` | the campaign holds the lay for now, or a freeze holds the kit |
 | `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
-| `owed` | the approved tree is younger than the last release, and nobody has shipped it |
+| `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already |
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
-| `unknown` | the last report is 20 minutes old or absent, or the file approves a tree that is older than the last release |
+| `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
-A campaign leaves the list by its last field alone. `--before EARLIER` takes an earlier `EXPECTED`: a line that is in it and
-gone from the present file stays in the list as `unknown`. Where an input does not read, the list keeps each row, ends with
+The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for a person, and the others for time.
+
+A campaign leaves the list by its last field alone. A `-` there counts as empty. `--before EARLIER` takes an earlier
+`EXPECTED`: a line that is in it and gone from the present file stays in the list as `unknown`. A line of the same campaign and
+kit at a new host takes the place of one lost line. Where an input does not read, the list keeps each row, ends with
 `INCOMPLETE` and the reason, and the call fails.
 
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
