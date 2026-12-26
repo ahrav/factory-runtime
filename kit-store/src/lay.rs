@@ -1800,7 +1800,8 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
     {
         let since: String = asks.since.replace('T', " ").chars().take(16).collect();
         said += &format!(
-            ". Release {} waits for the campaign's go in {} since {since} UTC",
+            ". {} release {} waits for the campaign's go in {} since {since} UTC",
+            join.kit,
             asks.release,
             go::written(go).display()
         );

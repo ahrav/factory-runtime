@@ -61,7 +61,7 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
-| `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. |
+| `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
 | `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
@@ -371,13 +371,15 @@ one of these as a whole line:
 | `release N` | the same, where one kit alone reads the file |
 | `all` | each release that waited when the file was last written |
 
-- **What waits.** `status` and `fleet` say `Release N waits for the campaign's go in FILE since TIME`, and what a file that stands
+- **What waits.** `status` and `fleet` say `KIT release N waits for the campaign's go in FILE since TIME`, and what a file that stands
   lacks. This wait is no fault, however long it lasts, and it changes nothing in the campaign.
-- **One go, one lay.** The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
+- **One go, one lay.** A second line for the same kit does not count. The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.
 - **A go file** has at most 64 KiB. The store reads none of a longer one.
-- **`ready`** is asked behind the go, so the go stays good while `ready` holds a lay up.
+- **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
+  who holds his work for a while holds it no longer behind that.
+- **An urgent release** waits for the go too.
 - **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file.
 - **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
   such a build.

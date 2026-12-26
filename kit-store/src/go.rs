@@ -1,6 +1,7 @@
 //! The campaign's go: a file in which the campaign names the release that the store may lay now.
 
 use crate::files::{At, Res};
+use crate::head;
 use crate::host::{Join, Laid, Top};
 use crate::lay;
 use crate::pass;
@@ -91,11 +92,20 @@ pub fn check(go: &Path) -> Res<()> {
     let name = start.and_then(|start| Some(start.rsplit_once('/')?.1));
     let own = |name: &str| !name.starts_with(USED) && !USED.starts_with(name);
     match go.is_absolute() && name.is_some_and(own) {
-        true => Ok(()),
+        true => Ok::<_, String>(()),
         false => Err(format!(
             "go: {}: expected the absolute path of a file, with a `*` at its end at most, and no name that a used \
              file gets, {USED}...",
             go.display()
+        )),
+    }?;
+    // Two joins that read one file have to name it by one path.
+    let dir = go.parent().unwrap_or(go);
+    match fs::canonicalize(dir).at(dir.display())? == *dir {
+        true => Ok(()),
+        false => Err(format!(
+            "go: {}: expected a directory without links",
+            dir.display()
         )),
     }
 }
@@ -113,16 +123,21 @@ fn standing(go: &Path) -> Vec<Seen> {
     seen
 }
 
-/// A file as it stands: its number and the time of its last write.
+/// A file as it stands: its number, its length and the time of its last write.
 fn mark(meta: &fs::Metadata) -> String {
-    format!("{} {}.{:09}", meta.ino(), meta.mtime(), meta.mtime_nsec())
+    let (at, more) = (meta.mtime(), meta.mtime_nsec());
+    format!("{} {} {at}.{more:09}", meta.ino(), meta.len())
 }
 
 fn read(path: PathBuf) -> Option<Seen> {
-    let file = lay::regular(CWD, &path).ok()?;
+    let mut file = lay::regular(CWD, &path).ok()?;
     let meta = file.metadata().ok()?;
     let mut text = Vec::new();
-    file.take(LONGEST + 1).read_to_end(&mut text).ok()?;
+    (&mut file).take(LONGEST + 1).read_to_end(&mut text).ok()?;
+    // The next pass reads a file that the campaign writes at this moment.
+    if mark(&file.metadata().ok()?) != mark(&meta) {
+        return None;
+    }
     // The end of a longer file would be a part of a line.
     if text.len() as u64 > LONGEST {
         text.clear();
@@ -225,6 +240,11 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
                 .filter(|(mark, _)| stand.contains(mark))
                 .collect();
             if stand != went {
+                // Else a loss of power could bring the file back behind its mark.
+                let dir = go.parent().unwrap_or(go);
+                fs::File::open(dir)
+                    .and_then(|dir| dir.sync_all())
+                    .at(dir.display())?;
                 lay::note_went(top, join, stand)?;
             }
         }
@@ -344,6 +364,12 @@ pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
         more => format!("{more} releases wait for the go of {of}. Leaving them changes nothing"),
     };
     said.insert(0, count);
+    if let Some(frozen) = head::frozen(top) {
+        said.push(format!(
+            "The channel is {}. A go opens such a kit behind the freeze",
+            frozen.sentence()
+        ));
+    }
     let unread = unread
         .iter()
         .map(|why| format!("A join does not read: {why}"));
@@ -381,10 +407,20 @@ fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
         0 => "the campaign's own files".to_owned(),
         held => pass::named(held),
     };
-    let file = word(&written(go));
+    // A file of its own takes no word of another file along. Where the join allows one name alone, the new word stands for
+    // the whole file.
+    let mut file = written(go);
+    if file != *go {
+        let start = file
+            .as_os_str()
+            .to_string_lossy()
+            .trim_end_matches('-')
+            .to_owned();
+        file = format!("{start}-{kit}-{release}").into();
+    }
     said + &format!(
-        ". Go: echo '{kit} release {release}' >> {}. Way back: {stands}",
-        file
+        ". Go: echo '{kit} release {release}' > {}. Way back: {stands}",
+        word(&file)
     )
 }
 

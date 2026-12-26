@@ -12241,7 +12241,7 @@ fn a_release_is_laid_behind_the_line_that_names_it_and_a_go_file_is_used_once() 
     whole.ship(&[lead, tick, ("a", "2"), ("d/e/x", "2"), ("d/e/y", "2")]);
     let said = whole.host.pass();
     let waits = format!(
-        "Release 2 waits for the campaign's go in {}/KIT-STORE-GO since 20",
+        "camp release 2 waits for the campaign's go in {}/KIT-STORE-GO since 20",
         intake.display()
     );
     assert!(
@@ -12298,7 +12298,7 @@ fn a_release_is_laid_behind_the_line_that_names_it_and_a_go_file_is_used_once() 
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
     assert!(
-        said.contains("Release 5 waits for the campaign's go"),
+        said.contains("camp release 5 waits for the campaign's go"),
         "{said}"
     );
 }
@@ -12436,7 +12436,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     let said = whole.host.pass();
     let why = "Its last lay here did not end well: the campaign's test behind the lay ended with";
     assert!(
-        said.contains("Release 2 waits for the campaign's go") && said.contains(why),
+        said.contains("camp release 2 waits for the campaign's go") && said.contains(why),
         "{said}"
     );
     assert!(whole.offers().contains(why));
@@ -12467,7 +12467,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     for _ in 0..2 {
         let said = whole.host.pass();
         assert!(
-            said.contains("Release 2 waits for the campaign's go"),
+            said.contains("camp release 2 waits for the campaign's go"),
             "{said}"
         );
     }
@@ -12515,7 +12515,7 @@ fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back()
     whole.host.pass();
     let line = format!(
         "whole: camp release 2: made. It changes 3 files in d, the directory itself. It takes 5 minutes. Behind it: \
-         start the readers anew. Go: echo 'camp release 2' >> {}/KIT-STORE-GO. Way back: release 1",
+         start the readers anew. Go: echo 'camp release 2' > {}/KIT-STORE-GO-camp-2. Way back: release 1",
         intake.display()
     );
     let said = whole.offers();
@@ -12528,6 +12528,15 @@ fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back()
         whole.host.top(&["offers", "made"], 0),
         "No release waits for the go of made"
     );
+    whole.publish(&["sign", "camp"]);
+    whole.publish(&["freeze", "a look"]);
+    whole.host.pass();
+    let frozen = whole.offers();
+    assert!(
+        frozen.contains(&line) && frozen.contains("The channel is frozen since "),
+        "{frozen}"
+    );
+    whole.publish(&["lift"]);
     // The line does what it says.
     let act = said
         .split("Go: ")
@@ -12569,9 +12578,13 @@ fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back()
     ]);
     let said = whole.host.pass();
     assert!(
-        said.contains("Release 3 waits for the campaign's go"),
+        said.contains("camp release 3 waits for the campaign's go"),
         "{said}"
     );
+    whole.renew(&[("go", intake.join("KIT-STORE-GO").to_str().unwrap().into())]);
+    whole.host.pass();
+    let word = format!("> {}/KIT-STORE-GO. Way back: release 2", intake.display());
+    assert!(whole.offers().contains(&word), "{}", whole.offers());
     fs::write(intake.join("KIT-STORE-GO"), "camp release 3").unwrap();
     whole.host.pass();
     assert_eq!(
@@ -12605,6 +12618,9 @@ fn an_earlier_build_lays_no_release_of_a_join_with_a_go() {
     whole.test("ready", "echo mine; exit 7");
     assert_eq!(ready(true), (Some(7), "mine".into()));
     assert_eq!(ready(false).0, Some(1));
+    // A renewal that was cut off can leave the campaign's own test out, and its word is then no yes.
+    fs::remove_file(whole.host.dir.join("store/checks/whole/camp/ready-own")).unwrap();
+    assert_ne!(ready(true).0, Some(0));
 }
 
 #[test]
@@ -12612,6 +12628,7 @@ fn a_join_with_a_go_that_can_name_no_go_file_is_refused() {
     let whole = Whole::new();
     let good = fs::read(whole.host.dir.join("whole.json")).unwrap();
     let intake = whole.host.path("");
+    std::os::unix::fs::symlink(whole.at(""), whole.host.dir.join("link")).unwrap();
     for (fields, why) in [
         (
             json!({"go": "KIT-STORE-GO"}),
@@ -12633,6 +12650,11 @@ fn a_join_with_a_go_that_can_name_no_go_file_is_refused() {
             json!({"go": format!("{intake}/KIT-STORE-USED-1")}),
             "expected the absolute path of a file",
         ),
+        (
+            json!({"go": format!("{intake}/link/GO")}),
+            "expected a directory without links",
+        ),
+        (json!({"go": format!("{intake}/absent/GO")}), "No such file"),
         (
             json!({"go_minutes": 5}),
             "`go_minutes` and `offer` need a `go`",

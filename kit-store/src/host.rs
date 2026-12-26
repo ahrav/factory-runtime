@@ -155,9 +155,9 @@ const FIELDS: [&str; 19] = [
 /// The `ready` of a join with a go. It refuses each lay of a build that does not look at the go file.
 const GO_ALONE: &str = "#!/bin/sh
 [ -n \"${KIT_STORE_READS_GO-}\" ] || { echo 'keeps waiting: this build of the store reads no go file'; exit 1; }
-own=$(dirname \"$0\")/ready-own
-[ ! -e \"$own\" ] || exec \"$own\"
 ";
+/// The end of that script where the campaign has a `ready` too.
+const THEN_OWN: &str = "exec \"$(dirname \"$0\")/ready-own\"\n";
 
 /// A join's file with the text of each test it names, read ahead of any change.
 struct Asked {
@@ -510,13 +510,15 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
     let own = checks.join("ready-own");
-    files::remove(&own)?;
-    let mut ready = asked.ready.clone();
-    if join.go.is_some() {
-        if let Some(text) = ready.replace(GO_ALONE.into()) {
-            files::write(&own, &text, 0o700)?;
+    let ready = match (&join.go, &asked.ready) {
+        (Some(_), Some(text)) => {
+            // It stands ahead of the script that starts it.
+            files::write(&own, text, 0o700)?;
+            Some([GO_ALONE, THEN_OWN].concat().into_bytes())
         }
-    }
+        (Some(_), None) => Some(GO_ALONE.into()),
+        (None, text) => text.clone(),
+    };
     for (name, text) in [
         ("after", &asked.after),
         ("ready", &ready),
