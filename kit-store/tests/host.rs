@@ -12483,7 +12483,9 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
             "{said}"
         );
     }
-    for _ in 0..2 {
+    // In the first of these passes the names of the directory read and its files do not.
+    for mode in [0o400, 0o755, 0o755] {
+        fs::set_permissions(&intake, Permissions::from_mode(mode)).unwrap();
         let said = whole.host.pass();
         assert!(
             said.contains("camp release 2 waits for the campaign's go"),

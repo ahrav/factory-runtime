@@ -51,7 +51,10 @@ round() { for n in "$@"; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { # WHAT and a word for each host: prints what each host runs, and ends the script where one runs another
     sleep 3; say "$1:"
     for n in $hosts; do
-        now=$(tail -n 1 "$dir/ticks-$n"); shift; printf ' host-%s: %s' "$n" "$now"
+        shift
+        # A busy host starts a job of the timer late.
+        for _ in $(seq 40); do now=$(tail -n 1 "$dir/ticks-$n"); [ "$now" != "$1" ] || break; sleep 0.5; done
+        printf ' host-%s: %s' "$n" "$now"
         [ "$now" = "$1" ] || { printf '\nhost-%s has to run %s\n' "$n" "$1"; return 1; }
     done; echo
 }

@@ -11,7 +11,7 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -253,17 +253,21 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
     Ok(())
 }
 
-/// The mark of each go file of this path, one that does not read among them. None: the directory does not read.
+/// The mark of each go file of this path. None: one that stands cannot be looked at, so nothing says which are gone.
 fn marks(go: &Path) -> Option<BTreeSet<String>> {
     let all = fs::read_dir(go.parent()?)
         .ok()?
         .map(|entry| entry.map(|entry| entry.path()));
     let all = all.collect::<Result<Vec<_>, _>>().ok()?;
-    let all = all.iter().filter(|path| covers(go, path));
-    Some(
-        all.filter_map(|path| Some(mark(&path.symlink_metadata().ok()?)))
-            .collect(),
-    )
+    let mut marks = BTreeSet::new();
+    for path in all.iter().filter(|path| covers(go, path)) {
+        match path.symlink_metadata() {
+            Ok(meta) => _ = marks.insert(mark(&meta)),
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(marks)
 }
 
 /// Gives the file SEEN the name NAME, with a number behind it where that name stands. A file that the campaign wrote anew
