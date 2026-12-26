@@ -1549,6 +1549,10 @@ fn running(top: &Top) -> bool {
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
     let shape = format!("{} {}", report["lines"], report["key"]);
+    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
+    for row in report["directories"].as_array_mut().into_iter().flatten() {
+        row.as_object_mut().map(|row| row.remove("let_go"));
+    }
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());

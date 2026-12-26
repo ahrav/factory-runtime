@@ -71,8 +71,8 @@ the present key signed.
   a fault.
 - **It moves on by the hosts' own reports, which nobody signs.** Every host can write the report of each other
   one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
-  put none in the channel. The publisher reads at most 200 reports of 256 KiB each. More of them hold every
-  stage and leave the hourly signing as it is. The program counts the hosts of a kit by these reports as well:
+  put none in the channel. The publisher reads at most 2,000 reports of 256 KiB each. More of them, or a list of
+  them that breaks off, hold every stage and leave the hourly signing as it is. The program counts the hosts of a kit by these reports as well:
   a host that hides the others' reports can make it look as if one host or none has the kit. The stages bound
   the reach of a mistake. They are no defense against the holder of the key, or against a host that lies.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the
