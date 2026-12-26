@@ -343,6 +343,7 @@ fn change(
     }
     let named = head.iter().flat_map(|head| head.kits.keys().cloned());
     let kits: BTreeSet<_> = kits.into_iter().chain(named).collect();
+    let mut past = Vec::new();
     for kit in &kits {
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         // A release that no head names has nobody's word but the stolen key's.
@@ -353,8 +354,10 @@ fn change(
             ));
             continue;
         }
-        let done = again(way, wanted.new, kit, row, &mut said, &mut faults, scratch);
-        faults.extend(done.err());
+        match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
+            Ok(newest) => past.push((kit, newest)),
+            Err(why) => faults.push(why),
+        }
     }
     if let Some(head) = &mut head {
         head::sign(&way.new, wanted.new, head, over, scratch)?;
@@ -370,35 +373,31 @@ fn change(
     }
     said.push(format!("{} names the new key", way.file.display()));
     // The hosts go on by now. A stolen key can have signed an earlier release too, so there each stays as it is.
-    for kit in kits.iter().filter(|_| !wanted.stolen) {
-        match history(way, wanted.new, kit, scratch) {
-            Ok(line) => said.extend(line),
-            Err(why) => faults.push(why),
-        }
+    if !wanted.stolen {
+        let past = past.into_iter();
+        said.extend(
+            past.filter_map(|(kit, newest)| history(way, wanted.new, kit, newest, scratch)),
+        );
     }
     Ok((said, faults))
 }
 
-// Signs the earlier releases of KIT anew, with which a host that joins late compares its files. One that neither key
-// signed stays as it is and is named.
-fn history(way: &Way, key: &Path, kit: &str, scratch: &Path) -> Res<Option<String>> {
+// Signs each release of KIT ahead of NEWEST anew, with which a host that joins late compares its files. One that neither
+// key signed stays as it is and is named.
+fn history(way: &Way, key: &Path, kit: &str, newest: u64, scratch: &Path) -> Option<String> {
     let (mut signed, mut left) = (0, Vec::new());
-    for name in way.named.names(&format!("{kit}/releases"), "")? {
-        let object = format!("releases/{}", name.trim_end_matches(".json"));
-        match sign(way, key, kit, &object, None, scratch) {
-            Ok(_) => signed += 1,
+    for n in 1..newest {
+        match sign(way, key, kit, &format!("releases/{n}"), None, scratch) {
+            Ok(parcel) => signed += u64::from(parcel.is_some()),
             Err(why) => left.push(why),
         }
     }
-    let said = match left.first() {
-        None if signed == 0 => return Ok(None),
-        None => format!("{kit}: all {signed} releases are under the new key"),
-        Some(why) => format!(
-            "{kit}: {signed} releases are under the new key, and {} not: {why}",
-            left.len()
-        ),
-    };
-    Ok(Some(said))
+    let said = format!("{kit}: {signed} earlier releases are under the new key");
+    match left.first() {
+        None if signed == 0 => None,
+        None => Some(said),
+        Some(why) => Some(format!("{said}, and {} not: {why}", left.len())),
+    }
 }
 
 fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {
@@ -409,7 +408,8 @@ fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {
 }
 
 // Signs anew each release of KIT that a host, or a later call of the publisher, still reads: those that its row in the
-// head names, or the newest one where the head names none. `history` signs the rest.
+// head names, or the newest one where the head names none. The answer is the greatest of their numbers, and `history`
+// signs the releases ahead of it.
 fn again(
     way: &Way,
     key: &Path,
@@ -418,7 +418,7 @@ fn again(
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
     scratch: &Path,
-) -> Res<()> {
+) -> Res<u64> {
     let mut one = |object: &str, digest: Option<&str>| {
         let parcel = sign(way, key, kit, object, digest, scratch)?;
         if let Some(Parcel { release, from, .. }) = &parcel {
@@ -435,13 +435,14 @@ fn again(
             newest.into_iter().collect()
         }
     };
+    let most = named.iter().map(|(n, _)| *n).max().unwrap_or(0);
     for (n, digest) in named {
         faults.extend(one(&format!("releases/{n}"), digest.as_deref()).err());
     }
-    match row.and_then(|row| row.stands.as_ref()) {
-        Some(stands) => newest(way, kit, stands, scratch),
-        None => Ok(()),
+    if let Some(stands) = row.and_then(|row| row.stands.as_ref()) {
+        newest(way, kit, stands, scratch)?;
     }
+    Ok(most)
 }
 
 // The release that stands is the newest one for a build that reads no head.

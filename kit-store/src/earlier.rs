@@ -59,8 +59,10 @@ impl<'a> Earlier<'a> {
     /// None: the channel has no release of the number N, or its archive was taken out.
     fn list(&self, n: u64) -> Res<Option<Tree>> {
         let file = self.lists.join(format!("{n}.json"));
-        let kept: Option<(String, Tree)> = files::optional(&file).ok().flatten();
-        if let Some((_, tree)) = kept.filter(|(source, _)| *source == self.channel.source) {
+        // Another key can stand here because the last one was stolen, and then that one has no word on a release.
+        let of = (self.channel.source.clone(), self.channel.key.clone());
+        let kept: Option<((String, String), Tree)> = files::optional(&file).ok().flatten();
+        if let Some((_, tree)) = kept.filter(|(kept, _)| *kept == of) {
             return Ok(Some(tree));
         }
         let object = format!("releases/{n}");
@@ -73,7 +75,7 @@ impl<'a> Earlier<'a> {
         let tree = lay::whole(&sent)?;
         files::remove(&sent)?;
         files::directory(&self.lists)?;
-        files::save(&file, &(&self.channel.source, &tree))?;
+        files::save(&file, &(of, &tree))?;
         Ok(Some(tree))
     }
 }

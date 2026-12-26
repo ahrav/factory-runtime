@@ -11555,7 +11555,7 @@ fn a_file_that_no_earlier_release_has_stays_the_campaigns_and_the_status_names_t
     // A list of another channel says nothing on this one.
     let list = whole.host.dir.join("store/lays/whole.camp.earlier/1.json");
     let kept = fs::read_to_string(&list).unwrap();
-    change(&list, |list| *list = json!(["another channel", {}]));
+    change(&list, |list| list[0][0] = "another channel".into());
     assert!(whole.retry().contains(WAY_OUT));
     assert_eq!(fs::read_to_string(&list).unwrap(), kept);
     // Each archive is read once, so what follows needs none of the earlier two.
@@ -11748,20 +11748,29 @@ fn a_host_that_joins_late_behind_a_change_of_the_key_still_finds_the_earlier_rel
         let [channel, key, next] =
             ["channel.json", "key", "next"].map(|name| whole.host.path(name));
         whole.host.ok(&["key", &next]);
+        // The host has the list of each earlier release, by the word of the old key.
+        whole.hand("a", "1");
+        whole.hand("LEAD.md", "mine\n");
+        assert!(whole.host.pass().contains(WAY_OUT));
         // One release of the past has the signature of neither key.
         let odd = whole.host.dir.join("channel/camp/releases/2.json");
         change(&odd, |sealed| sealed["signature"] = "00".into());
+        // More objects than a list of the hosts' reports may hold.
+        for n in 0..201 {
+            let name = format!("channel/camp/releases/other-{n}.json");
+            fs::write(whole.host.dir.join(name), "{}").unwrap();
+        }
         let mut words = vec!["rotate", &*channel, &*key, &*next];
         words.extend(stolen.then_some("--stolen"));
         let said = whole.host.ok(&words);
         let line =
-            "camp: 2 releases are under the new key, and 1 not: camp: releases/2 is not signed";
+            "camp: 1 earlier releases are under the new key, and 1 not: camp: releases/2 is not signed";
         assert_eq!(said.contains(line), !stolen, "{said}");
-        whole.hand("a", "1");
+        whole.hand("LEAD.md", "read this\n");
         if stolen {
             whole.host.top(&["setup", &channel], 0);
         }
-        let said = whole.host.pass();
+        let said = whole.retry();
         let laid = said.contains("camp holds release 3\n");
         assert_eq!(laid, !stolen, "{said}");
         let named = said.contains("Not compared yet: release 1 and 1 more does not read now");
