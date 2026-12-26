@@ -61,7 +61,21 @@ fn a_way_back_gives_a_file_its_former_permissions() {
     }
     assert_eq!(now(&whole), modes, "{said}");
 
-    // The campaign closed one to others since, and that word is a later one.
+    // Release 5 has the first bytes of a program again, and the way back still owes it its permissions.
+    let whole = stands();
+    for (body, program) in [("3", false), ("mine", true)] {
+        whole.ship_tree(&made(&whole, body, program), &[]);
+        whole.host.pass();
+    }
+    whole.with(&[]);
+    let said = whole.host.pass();
+    assert_eq!(
+        (now(&whole), whole.read("prog")),
+        (modes, "mine".into()),
+        "{said}"
+    );
+
+    // The campaign changed who may write one since, and its word is the later one.
     let whole = stands();
     whole.ship_tree(&made(&whole, "3", false), &[]);
     whole.host.pass();
@@ -111,22 +125,32 @@ fn a_status_names_every_file_that_a_way_back_left() {
     assert!(sent["directories"][0].get("let_go").is_none());
 }
 
-/// A head with ROWS kits, each with a release on trial.
-fn crowded(fleet: &Fleet, rows: usize, why: &str) -> Value {
+/// The present head with ROWS more kits, as an earlier build left them: each stands, or has a stop with the reason WHY behind
+/// it, or has one on trial at forty hosts as well.
+fn crowded(fleet: &Fleet, rows: usize, why: &str, trials: bool) -> Value {
     let mut own = body(&fleet.host.dir.join("channel/head.json"));
     let digest = "d".repeat(64);
+    let hosts: Vec<_> = (0..40).map(|n| format!("host-{n:03}")).collect();
     for n in 0..rows {
-        let mut row = json!({"stands": {"generation": 1, "digest": digest}});
+        let mut row =
+            json!({"stands": {"generation": 1, "digest": digest}, "staged": null, "back": null});
         if !why.is_empty() {
             row["back"] = json!({"generation": 3, "of": 2, "at": ago(5), "why": why});
-        } else {
-            // A build ahead of 0.3.10 writes these two.
-            (row["staged"], row["back"]) = (Value::Null, Value::Null);
+        }
+        if trials {
+            row["staged"] = json!({"release": {"generation": 4, "digest": digest}, "hosts": hosts, "then": [["*"]],
+                "since": ago(5), "uses": 5, "rest": 60});
         }
         own["kits"][format!("kit-{n:04}")] = row;
     }
     own["serial"] = (own["serial"].as_u64().unwrap() + 1).into();
     own
+}
+
+/// Lays OWN as the head and gives its length in the channel.
+fn sealed(fleet: &Fleet, own: &Value) -> usize {
+    sign_head(&fleet.host, own);
+    length(fleet) as usize
 }
 
 fn length(fleet: &Fleet) -> u64 {
@@ -139,7 +163,7 @@ fn length(fleet: &Fleet) -> u64 {
 #[test]
 fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     let fleet = Fleet::new();
-    sign_head(&fleet.host, &crowded(&fleet, 255, ""));
+    sign_head(&fleet.host, &crowded(&fleet, 255, "", false));
     let ship = |n: u32| {
         let tree = fleet.host.dir.join(format!("crowd-{n}"));
         script(&tree.join("bin/tool"), &format!("echo release {n}"));
@@ -192,43 +216,35 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
-/// An earlier build left a head of 65,536 bytes, with reasons in it and without. Rejects a stop, a freeze and an hourly
-/// signing that fail for want of room.
+/// An earlier build left a head of 65,536 bytes. Rejects a stop, a freeze and an hourly signing that fail for want of room,
+/// with long reasons in the head, with none, and with short ones between long lists of hosts.
 #[test]
 fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
-    for why in ["", "the first host lost its rows"] {
+    for (why, trials) in [
+        ("", false),
+        ("the first host lost its rows", false),
+        ("x", true),
+    ] {
         let fleet = Fleet::new();
         fleet.ship(2, "h1 / *");
-        let sealed = |own: &Value| {
-            sign_head(&fleet.host, own);
-            length(&fleet)
-        };
-        let mut rows = 100;
-        while sealed(&crowded(&fleet, rows, why)) < 65536 {
-            sign_head(&fleet.host, &crowded(&fleet, 0, ""));
-            rows += 1;
+        let whole = crowded(&fleet, 600, why, trials);
+        let mut own = whole.clone();
+        let kits = own["kits"].as_object_mut().unwrap();
+        kits.retain(|kit, _| kit == "tool");
+        let mut left = 65536 - sealed(&fleet, &own);
+        for (kit, row) in whole["kits"].as_object().unwrap() {
+            let mut next = own.clone();
+            next["kits"][kit] = row.clone();
+            let now = sealed(&fleet, &next);
+            if now > 65536 {
+                break;
+            }
+            (own, left) = (next, 65536 - now);
         }
-        let mut own = crowded(&fleet, rows - 1, why);
-        own["kits"]
-            .as_object_mut()
-            .unwrap()
-            .remove(&format!("kit-{:04}", rows - 1));
-        // A longer name fills what is left.
-        let row = own["kits"]
-            .as_object_mut()
-            .unwrap()
-            .remove("kit-0000")
-            .unwrap();
-        let left = 65536 - (sealed(&own) + 100);
-        let mut pad = own.clone();
-        pad["kits"][format!("kit-{}", "a".repeat(left as usize % 90))] = row;
-        assert!(
-            (65300..=65536).contains(&sealed(&pad)),
-            "{}",
-            length(&fleet)
-        );
+        let row = own["kits"].as_object_mut().unwrap().remove("kit-0000");
+        own["kits"][format!("kit-0000{}", "a".repeat(left))] = row.unwrap();
+        assert_eq!(sealed(&fleet, &own), 65536);
         fleet.publish("freeze", &["a bad week"]);
-        assert!(length(&fleet) <= 65536);
         fleet.publish("stop", &["tool", "2", "it loses rows"]);
         assert!(length(&fleet) <= 65536);
         let head = body(&fleet.host.dir.join("channel/head.json"));
@@ -383,7 +399,7 @@ fn a_release_moves_on_with_more_than_200_reports_and_stays_behind_a_broken_listi
 #[test]
 fn a_new_kit_enters_no_head_that_has_no_room_for_it() {
     let fleet = Fleet::new();
-    let mut full = crowded(&fleet, 480, "");
+    let mut full = crowded(&fleet, 480, "", false);
     for row in full["kits"].as_object_mut().unwrap().values_mut() {
         row.as_object_mut()
             .unwrap()
@@ -408,10 +424,185 @@ fn a_new_kit_enters_no_head_that_has_no_room_for_it() {
         said.contains("late: nothing is signed. The channel's head would have"),
         "{said}"
     );
+    // A ship of the tree that the channel has already adds the kit as well.
+    let tree = fleet.host.dir.join("late");
+    script(&tree.join("bin/tool"), "echo release 1 \"$@\"");
+    fleet.host.mark(&tree);
+    let words = [
+        "late",
+        "v1",
+        tree.to_str().unwrap(),
+        "says",
+        "--stages",
+        "h1",
+    ];
+    let said = text(&fleet.call("ship", &words).stderr);
+    assert!(said.contains("late: nothing is signed"), "{said}");
     let (some, kits) = (full.clone(), full["kits"].as_object_mut().unwrap());
     kits.retain(|kit, _| kit.as_str() < "kit-0300");
     assert!(some["kits"].as_object().unwrap().len() > kits.len());
     kits.insert("tool".into(), some["kits"]["tool"].clone());
     sign_head(&fleet.host, &full);
     fleet.publish("sign", &["late"]);
+}
+
+/// Release 2 takes `kept` in as it stands and release 3 changes it.
+fn changed_by_three() -> Whole {
+    let whole = adopted();
+    whole.host.pass();
+    whole.with(&[("a", "3"), ("kept", "3")]);
+    whole.host.pass();
+    assert_eq!(whole.read("kept"), "3");
+    whole
+}
+
+/// The campaign writes in `kept` and makes that its own revision. Rejects a store that gives the file an earlier text of the
+/// campaign, with a stop, with a release that lacks the file, and with one that took the revision in first.
+#[test]
+fn a_revision_of_the_campaign_is_its_latest_text_of_a_file_that_stood_there() {
+    for way in ["stop", "drop", "hold", "hold and change"] {
+        let whole = changed_by_three();
+        fs::write(whole.at("kept"), "edited").unwrap();
+        let held = whole.revise();
+        whole.host.pass();
+        let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+        let mut said = String::new();
+        match way {
+            "stop" => {
+                whole.publish(&["stop", "camp", "2", "a doubt"]);
+                whole.publish(&["stop", "camp", "3", "a doubt"]);
+            }
+            "drop" => whole.with(&[("a", "4")]),
+            _ => {
+                whole.ship_on(
+                    &[&both[..], &[("a", "4"), ("kept", "edited")]].concat(),
+                    &[&held],
+                );
+                said += &whole.host.pass();
+                assert_eq!(whole.read("kept"), "edited", "{said}");
+                if way != "hold" {
+                    whole.with(&[("a", "5"), ("kept", "5")]);
+                    said += &whole.host.pass();
+                    assert_eq!(whole.read("kept"), "5", "{said}");
+                }
+                whole.with(&[("a", "6")]);
+            }
+        }
+        said += &whole.host.pass();
+        assert_eq!(whole.read("kept"), "edited", "{way}: {said}");
+        assert!(!said.contains("both changed"), "{way}: {said}");
+    }
+}
+
+/// Release 4 lets go what release 3 has, with and without an edit of the campaign behind it. Rejects a stop that waits because
+/// of a file which the stopped release lacks.
+#[test]
+fn a_stop_of_a_release_that_let_a_file_go_waits_for_no_hand() {
+    for edited in [false, true] {
+        let whole = changed_by_three();
+        whole.with(&[("a", "4")]);
+        whole.host.pass();
+        assert_eq!(whole.read("kept"), "mine");
+        if edited {
+            fs::write(whole.at("kept"), "edited").unwrap();
+        }
+        whole.publish(&["stop", "camp", "4", "a doubt"]);
+        let said = whole.host.pass();
+        let kept = if edited { "edited" } else { "mine" };
+        let now = [whole.read("a"), whole.read("kept")];
+        assert_eq!(now, ["3", kept], "{said}");
+        assert!(said.contains("changed by the campaign: kept"), "{said}");
+    }
+}
+
+/// Release 3 makes a text of the program that release 2 took in at mode 744. Rejects a stop of 3 that gives the file another
+/// mode than it had under release 2.
+#[test]
+fn a_stop_gives_a_file_the_permissions_that_it_had_under_the_release_before() {
+    let whole = Whole::new();
+    whole.with(&[]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    whole.has("prog", "mine");
+    whole.close("prog", 0o744);
+    let ship = |body: &str, mode: u32| {
+        let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+        let tree = whole.made(&[&both[..], &[("prog", body)]].concat());
+        fs::set_permissions(tree.join("prog"), Permissions::from_mode(mode)).unwrap();
+        whole.ship_tree(&tree, &[]);
+        whole.host.pass()
+    };
+    ship("mine", 0o755);
+    ship("3", 0o644);
+    assert_eq!(
+        (whole.read("prog").as_str(), whole.file_mode("prog")),
+        ("3", 0o644)
+    );
+    // Release 4 is the bytes of release 2 as a program again, whose mode a lay made.
+    ship("mine", 0o755);
+    assert_eq!(
+        (whole.read("prog").as_str(), whole.file_mode("prog")),
+        ("mine", 0o744)
+    );
+    for n in ["4", "3"] {
+        whole.publish(&["stop", "camp", n, "a doubt"]);
+        let said = whole.host.pass();
+        let body = if n == "4" { "3" } else { "mine" };
+        assert_eq!(whole.read("prog"), body, "{said}");
+    }
+    assert_eq!(whole.file_mode("prog"), 0o744);
+}
+
+/// Copies of former bytes by 0.3.9 stand under the sum of the path alone, at mode 600. Rejects a store that finds them no more.
+#[test]
+fn a_former_file_that_the_build_before_kept_comes_back() {
+    let whole = changed_by_three();
+    let was = whole.host.dir.join("store/lays/whole.camp.was");
+    let copies: Vec<_> = fs::read_dir(&was).unwrap().flatten().collect();
+    let kept = copies
+        .iter()
+        .find(|copy| fs::read(copy.path()).unwrap() == b"mine")
+        .unwrap();
+    let old = was.join(sum_of("kept"));
+    fs::rename(kept.path(), &old).unwrap();
+    fs::set_permissions(&old, Permissions::from_mode(0o600)).unwrap();
+    whole.with(&[("a", "4")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        (whole.read("kept").as_str(), whole.file_mode("kept")),
+        ("mine", 0o644),
+        "{said}"
+    );
+    assert!(!old.exists());
+}
+
+/// Rejects a `leave` that drops the only copy of what the campaign had.
+#[test]
+fn a_leave_names_the_former_text_of_the_campaigns_files() {
+    let whole = changed_by_three();
+    let said = whole.host.top(&["leave", "whole", "camp"], 0);
+    assert_eq!(whole.read("kept"), "3");
+    let place = said.split("Their former text lies in ").nth(1).unwrap();
+    let place = Path::new(place.lines().next().unwrap());
+    assert_eq!(
+        fs::read_to_string(place.join("kept")).unwrap(),
+        "mine",
+        "{said}"
+    );
+}
+
+/// Releases 2 to 11 of eleven on trial are stopped. Rejects a host that stays with the last one while release 1 is on trial.
+#[test]
+fn a_stop_leads_to_the_release_that_is_still_on_trial_behind_ten_stops() {
+    let whole = Whole::new();
+    whole.publish(&["sign"]);
+    for n in 1..=11 {
+        whole.with(&[("a", &n.to_string())]);
+        whole.host.pass();
+    }
+    for n in 2..=11 {
+        whole.publish(&["stop", "camp", &n.to_string(), "a doubt"]);
+    }
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
 }

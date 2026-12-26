@@ -182,8 +182,8 @@ last head beside its key and goes on from that, whatever the channel shows. Keep
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
-lack room for a stop of each release on trial and one freeze, each with the longest reason. It says so ahead of any upload. The
-reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
+lack room for a stop of each release on trial and one freeze, each with the longest reason. It says so ahead of its upload to that
+channel. The reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
 letter with an accent two. A head that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut
 shorter, those of the earlier stops first.
 
@@ -358,7 +358,10 @@ campaign's, and no lay removes one.**
 
 `status` names each file that the last lay let go. The store then reads them no more, and a later release that has one again
 finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so behind its lays each file counts as one that
-stood there: a stop leaves what that release brought, and `status` names it. `leave` and `remove` keep every file.
+stood there: a stop leaves what that release brought, and `status` names it. A store that ran such a build in
+between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
+stays. `leave` and `remove` keep every file. Where a lay had changed one of the campaign's, its former text goes to the directory
+`former` of the archive that `leave` makes, and the call names it.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
 below the join's `tree` on each line:

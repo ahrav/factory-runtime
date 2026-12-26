@@ -271,9 +271,10 @@ impl Row {
     }
 
     /// Whether a stop names RELEASE itself. One that ended its trial ahead of a stopped release has no such word. A row that
-    /// has as many stops as it keeps has lost the names of others, so it says yes for each release.
+    /// has as many stops as it keeps has lost the names of others, so it says yes for each release that is on no trial.
     pub fn halted(&self, release: u64) -> bool {
-        self.stops.len() >= STOPS || self.halts().any(|stop| stop.of == release)
+        let full = self.stops.len() >= STOPS && self.trial(release).is_none();
+        full || self.halts().any(|stop| stop.of == release)
     }
 
     /// The stops since a release last stood, the last one at the end.
@@ -691,7 +692,13 @@ fn clip(why: &str, most: usize) -> String {
 /// Shortens reasons in `head` while its sealed length exceeds `MAX_ENVELOPE`. Each limit applies to `stops` first, and then
 /// to `back` and `frozen` too.
 fn fit(head: &mut Head) -> Res<()> {
-    for (most, all) in [(SHORT, false), (SHORT, true), (0, false), (0, true)] {
+    for (most, all, short_times) in [
+        (SHORT, false, false),
+        (SHORT, true, false),
+        (0, false, false),
+        (0, true, false),
+        (0, true, true),
+    ] {
         if Channel::sealed_length(head)? <= MAX_ENVELOPE {
             break;
         }
@@ -699,6 +706,13 @@ fn fit(head: &mut Head) -> Res<()> {
             let last = row.back.iter_mut().filter(|_| all);
             for stop in row.stops.iter_mut().chain(last) {
                 stop.why = clip(&stop.why, most);
+                let minute = stop
+                    .at
+                    .get(..16)
+                    .filter(|_| short_times && stop.at.len() > 17);
+                if let Some(minute) = minute.map(|minute| format!("{minute}Z")) {
+                    stop.at = minute;
+                }
             }
         }
         if let Some(frozen) = head.frozen.as_mut().filter(|_| all) {
