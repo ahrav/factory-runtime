@@ -215,6 +215,29 @@ fn note_base(top: &Top, key: &Subscription, generation: u64, release: u64) -> Re
     files::save(&top.checks(&key.campaign, &key.kit).join("bases"), &all)
 }
 
+/// Returns true when a lay that waits since `since` is a fault. `why` is how `ready` ended. The last line that `ready` printed
+/// can start `PATIENCE` at a later date (`later DATE REASON`) or rule the fault out (`keeps REASON`).
+fn overdue(since: &str, why: &str) -> bool {
+    let said = why.strip_prefix("exit status: ");
+    let said = said.and_then(|end| Some(end.split_once(": ")?.1));
+    let last = said.and_then(|said| said.lines().rfind(|line| !line.trim().is_empty()));
+    let mut words = last.unwrap_or_default().split_whitespace();
+    let from = match [words.next(), words.next(), words.next()] {
+        [Some("keeps"), Some(_), _] => return false,
+        [Some("later"), Some(date), Some(_)] => moment(date),
+        _ => None,
+    };
+    older(since, PATIENCE) && from.is_none_or(|from| from + PATIENCE <= SystemTime::now())
+}
+
+/// Reads a date in UTC that ends with its minutes, seconds or milliseconds.
+fn moment(date: &str) -> Option<SystemTime> {
+    let date = date.strip_suffix('Z')?;
+    let ends = [":00.000Z", ".000Z", "Z"];
+    ends.iter()
+        .find_map(|end| parse_rfc3339(&format!("{date}{end}")))
+}
+
 // Keeps the campaign's directory at the release that passed.
 fn furnish(
     top: &Top,
@@ -262,7 +285,7 @@ fn furnish(
     match laid {
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
-            match waiting.filter(|refusal| older(&refusal.since, PATIENCE)) {
+            match waiting.filter(|refusal| overdue(&refusal.since, &why)) {
                 Some(refusal) => Err(format!(
                     "{} has waited for the campaign's moment since {}: {why}",
                     named(generation),
