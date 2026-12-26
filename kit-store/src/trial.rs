@@ -1,13 +1,13 @@
 //! What this host saw of a release on trial. The host's report carries it, and the publisher moves the
 //! release on by it. A quiet host is no evidence, so each word counts ordinary uses that ended well.
 
+use crate::deployment::{self, INTERRUPTED_TRIES};
 use crate::files::At;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
 use crate::pass::{base_in, bases, earlier, key_of, observed, older, part_of, State, STEP};
-use factory_runtime::deployment::{self, INTERRUPTED_TRIES};
-use factory_runtime::update::rfc3339;
+use crate::text::rfc3339;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

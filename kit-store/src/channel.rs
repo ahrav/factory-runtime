@@ -3,14 +3,14 @@
 //! away takes the newest one when it returns. Everyone who can write to the channel can put bytes
 //! there. Only the holder of the private key can make a release that a host takes.
 
+use crate::deployment::{self, bundle};
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Staged, ALL};
 use crate::pass::QUIET;
+use crate::text::{check_id, parse_rfc3339, rfc3339};
 use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
-use factory_runtime::checkpoint::sha256;
-use factory_runtime::deployment::{self, bundle};
-use factory_runtime::update::{check_id, parse_rfc3339, rfc3339};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

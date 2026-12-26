@@ -1,9 +1,9 @@
 //! Puts a campaign's programs behind the store and gives them back. Every change outside the store
 //! is on record ahead of the act, so an interrupted one can be finished or undone.
 
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{systemctl, unit_directory, Config, Join, Top};
-use factory_runtime::checkpoint::sha256;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;

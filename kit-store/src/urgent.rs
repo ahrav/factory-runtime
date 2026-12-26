@@ -2,7 +2,7 @@
 
 use crate::channel::{Channel, Release, When};
 use crate::files::{self, At, Res};
-use factory_runtime::update::rfc3339;
+use crate::text::rfc3339;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};

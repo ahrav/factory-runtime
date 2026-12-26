@@ -10,8 +10,7 @@
 # the merge it reads the same commit once more and reports that read on the pull request.
 #
 # A failure stands against its head, also where a later run of the same check passed. The rules are
-# those of docs/DECISIONS.md, "Every condition of a merge is read again at the one head it lands",
-# and of the entries that change it.
+# those of docs/decisions/436-how-a-change-lands.md.
 set -euo pipefail
 repo=ahrav/factory-runtime
 refuse() {

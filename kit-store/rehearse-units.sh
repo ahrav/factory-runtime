@@ -58,6 +58,8 @@ killed() {
         if [ "$(files)" = "$(($1 - 1)) $(($1 - 1)) " ] || [ "$(at)" != "$before" ]; then break; fi; sleep 0.05
     done
     took=$((($(date +%s%N) - start) / 1000000))
+    # The kill ends the service a moment behind the undo, and a start in between would share its end.
+    while [ "$(s show -p ActiveState --value "$name.service")" = deactivating ]; do sleep 0.05; done
 }
 timed() {
     before=$(at); for _ in $(seq 90); do [ "$(at)" = "$before" ] || break; sleep 1; done
@@ -66,7 +68,8 @@ timed() {
 
 ship 1
 "$old" --top "$top" --host "$name" setup "$dir/channel.json" "$dir/join/join.json" > /dev/null
-is "the first lay" "$(files)" "1 1 "; laid > "$dir/earlier"; timed; say "the earlier build lays release 1"
+undo() { s show -p ExecStopPost --value "$name.service" | sed "s/ ; start_time.*//"; }
+is "the first lay" "$(files)" "1 1 "; laid > "$dir/earlier"; earlier=$(undo); timed; say "the earlier build lays release 1"
 killed 2; pass; is "the next lay" "$(files)" "2 2 "
 say "the earlier build: $took ms from the kill of a lay to whole files"
 
@@ -89,7 +92,7 @@ sed -i '$d' "$units/$name-back.service"; s daemon-reload
 
 ship_self back "$old"; runs "$old"; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
 pass; is "the files" "$(files)" "3 3 "; is "the units" "$(laid | sha256sum)" "$(sha256sum < "$dir/earlier")"
-is "the manager's undo" "$(s show -p ExecStopPost --value "$name.service")" ""
+is "the manager's undo" "$(undo)" "$earlier"
 say "the earlier build runs again with its own units, byte for byte"
 "$old" --top "$top" remove > /dev/null; [ ! -e "$top" ]
 [ -z "$(find "$units" -maxdepth 1 -name "$name*")" ]; say "the store and its units are removed"

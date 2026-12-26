@@ -1,5 +1,5 @@
 # docs/TRUST.md, "Hosted CI", says what these jobs are trusted with, and
-# tests/workflows.rs holds the rules it states.
+# kit-store/tests/workflows.rs holds the rules it states.
 name: checks
 
 on:
@@ -11,8 +11,8 @@ on:
 permissions:
   contents: read
 
-# A new head ends the runs of the one before it. On main the run at work goes on,
-# and of the commits that wait behind it the newest alone gets a run.
+# A new head ends the runs of the one before it. On main the run at work goes
+# on, and of the commits that wait behind it the newest alone gets a run.
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -26,16 +26,16 @@ env:
 jobs:
   checks:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps: &steps
-      # The two-build runs need the history and origin/main.
+      # The age check of the crates reads Cargo.lock at an earlier commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      # For a pull request, the merge commit's first parent identifies the target
-      # revision. For a push to main, BEFORE identifies the previous tip.
+      # For a pull request, the merge commit's first parent identifies the
+      # target revision. For a push to main, BEFORE identifies the previous tip.
       - name: The change
         id: change
         env:
@@ -49,54 +49,29 @@ jobs:
           esac
           echo "base=$base" >>"$GITHUB_OUTPUT"
 
-      - name: PostgreSQL 19 and strace
-        id: postgres
-        background: true
-        run: |
-          conf=/etc/postgresql-common/createcluster.d
-          sudo mkdir -p "$conf"
-          echo 'create_main_cluster = false' | sudo tee "$conf/none.conf"
-          sudo apt-get update -q
-          sudo apt-get install -qy postgresql-common strace
-          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
-          sudo apt-get install -qy postgresql-19
-          echo /usr/lib/postgresql/19/bin >>"$GITHUB_PATH"
-
-      # The compiled dependencies are kept from one run to the next. Runs of main alone
-      # save them, under a name that changes with the lock file, so no pull request
-      # writes what another run reads. The workspace's own packages are built anew.
+      # The compiled dependencies are kept from one run to the next. Runs of
+      # main alone save them, under a name that changes with the lock file, so
+      # no pull request writes what another run reads. The workspace's own
+      # package is built anew.
       - name: The compiled dependencies
         id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: &built |
             ~/.cargo/registry
-            ~/.cache/factory-runtime
             target
           key: checks-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'kit-store/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: checks-${{ runner.arch }}-
 
-      # The manifest builds the package optimized for the walks, which is most of a
-      # build's time. The configuration file stands over the manifest.
-      - run: |
-          printf '[profile.dev.package.factory-runtime]\nopt-level = 0\n' >>~/.cargo/config.toml
-      # The first call of cargo installs the toolchain, and two at once break that install.
+      # The first call of cargo installs the toolchain, and two at once break
+      # that install.
       - run: cargo --version
-
-      - name: The walks
-        background: true
-        run: |
-          nice -n 19 cargo \
-            --config profile.dev.package.factory-runtime.opt-level=2 \
-            test --workspace --all-features --locked --no-fail-fast \
-            --target-dir target/walks --test transitions --test '*_walk' \
-            -- --test-threads=1
 
       - name: rustfmt and clippy
         background: true
         run: |
           cargo fmt --all --check
-          nice -n 19 cargo clippy --workspace --all-targets --all-features --locked \
+          nice -n 19 cargo clippy --workspace --all-targets --locked \
             --target-dir target/clippy -- -D warnings
 
       - name: The crates
@@ -108,41 +83,17 @@ jobs:
           git diff --quiet "$BASE" HEAD -- Cargo.lock deny.toml .github ||
             .github/advisories.sh
 
-      - name: The test programs
-        run: cargo test --workspace --all-features --locked --no-run
-
-      - wait: postgres
-
-      - name: The stack's cases
-        background: true
-        env:
-          RUST_TEST_THREADS: 8
-        run: ./check.sh cases
-
-      - name: The plain tests
-        background: true
-        run: |
-          targets=$(cargo metadata --no-deps --format-version 1 --locked |
-            jq -r '.packages[].targets[] | select(.kind == ["test"]) | .name' |
-            sort -u | grep -vxE 'transitions|.*_walk|host')
-          mapfile -t rest <<<"$targets"
-          nice -n 19 cargo test --workspace --all-features --locked --no-fail-fast \
-            --lib --bins --examples "${rest[@]/#/--test=}"
-          nice -n 19 cargo test --workspace --all-features --locked --doc
-
-      - name: The kit store's tests
-        background: true
-        run: nice -n 19 cargo test --workspace --all-features --locked --test host
+      - name: The tests
+        run: cargo test --workspace --locked --no-fail-fast
 
       - wait-all:
 
       - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         run: |
-          for dir in target target/walks target/clippy; do
-            cargo clean --locked --target-dir "$dir" \
-              --package factory-runtime --package kit-store
+          for dir in target target/clippy; do
+            cargo clean --locked --target-dir "$dir" --package kit-store
           done
-          rm -rf target/tmp ~/.cache/factory-runtime/replay/factory-runtime
+          rm -rf target/tmp
       - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -152,5 +103,5 @@ jobs:
   amd64:
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps: *steps

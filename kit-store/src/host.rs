@@ -2,12 +2,12 @@
 
 use crate::attach::{self, Laid};
 use crate::channel::Channel;
+use crate::deployment::{Keep, Subscription};
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::head;
+use crate::text::rfc3339;
 use crate::units;
-use factory_runtime::checkpoint::sha256;
-use factory_runtime::deployment::{Keep, Subscription};
-use factory_runtime::update::rfc3339;
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,7 +157,7 @@ impl Asked {
             (&join.kit, "kit"),
             (&join.contract, "contract"),
         ] {
-            factory_runtime::update::check_id(what, value).at(file.display())?;
+            crate::text::check_id(what, value).at(file.display())?;
         }
         // The records of a release take shorter names than the check above.
         for kit in [&join.kit, &join.contract]
@@ -239,7 +239,7 @@ impl Asked {
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
         let mut tests = BTreeMap::new();
         for (name, test) in &join.checks {
-            factory_runtime::update::check_id("check", name).at(file.display())?;
+            crate::text::check_id("check", name).at(file.display())?;
             if let Some(test) = test {
                 tests.insert(name.clone(), read(test)?);
             }
@@ -648,8 +648,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     } else {
         NOTHING
     };
-    let cleaned =
-        factory_runtime::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
+    let cleaned = crate::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
     if cleaned.kept.is_empty() {
         files::remove(&store)?;
     }

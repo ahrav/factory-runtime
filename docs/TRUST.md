@@ -1,115 +1,4 @@
-# What the runtime trusts on its host
-
-This is a stated limit of the first increment. A review reads a change against it, and a later
-change that moves it says so here.
-
-The worker, the commands and the example's scripts run as one user on one host. They act in
-directories that a request, a caller or a command names: the request's directory with its target
-and its result, the runtime's three trees beside the result (`assignments`, `runs` and `holds`),
-a checkpoint directory that `next
---from` or `resume --from` names, the checkpoint directory that `export --to` names with its
-parent, where the
-export stages the set and renames it into place, the scratch and cache directories of
-`./check.sh`, a test's temporary directory, and the worker's temporary directory, in which the
-example's verifier keeps its copy of the dashboard while it runs.
-
-Those directories, and every directory through which their paths resolve, are trusted. They are
-writable by that user and by parties it trusts with its own rights, and by nobody else. The caller
-sees to that, as it sees to it that no untrusted local user reaches the local stack's server,
-which authenticates no client.
-
-A new file or directory that the runtime creates for a request takes the request file's access
-bits only while that file holds the accepted request's bytes, a file its read and write bits with
-owner read and no execute bit, a directory with owner `rwx` and with search where read stands,
-narrowed by the creating thread's umask, or by 077 where the thread reports none; where the file at
-the request's path cannot be read or holds other bytes, the entry is its owner's alone. An
-instruction laid in the place of a lower version's, and a notice laid in the place of a former
-holder's instruction, each take only the bits that both the mode it would take as a new file, for
-a notice the request's bits as they read at the notice's making, and the instruction that stood
-there hold, and the group that the file system gives it at its creation, a set-group-id parent's
-included, and not a copy of the standing one's group. A mode short of owner `rwx` for a directory the worker creates
-in, or of owner read for a file it reads back, is refused ahead of that entry. A parent's default
-ACL, under which the kernel applies no umask, can narrow an entry further. Equal bits do not copy
-the request file's group, its access lists or the rights to traverse its path, and a shared `runs`
-or `assignments` directory that was created narrower can still restrict a later request.
-A request file that carries an access list, or whose list cannot be asked for, lends its owner's
-bits alone, so a reader whom the owner named by a list on the request file does not read what the
-runtime creates, and on a host where the list cannot be asked for every entry of a request is its
-owner's alone; an instruction or a notice laid in the place of an instruction whose list stands or
-cannot be asked for
-takes only the bits that its mode as a new file and that one's owner bits both hold. Where the
-directory in which the entry is made, or the deepest above it that stands, holds a default list, the
-file's mode is lent as it reads, and that list names who else reads the entry: so a request file
-whose own list denies its group, inside a directory whose default list admits that group, lends its
-mask; and a `runs`, `assignments` or `holds` that stood ahead of the result directory's default list
-did not take it; where such a directory holds no default list of its own, a request file that carries
-a list, or whose list cannot be asked for, lends its owner's bits alone there. Where the directory
-that is asked cannot be looked at, the owner's bits alone are lent. To share the
-entries, the owner gives the request file the mode bits to lend, with no list on it or with a
-default list on the directory in which they are made, or sets the entries' modes afterwards.
-The lists meant are the POSIX access lists that the file system shows as the attributes
-`system.posix_acl_access` and `system.posix_acl_default`. A list of another kind, as a server of
-another protocol keeps it, is not seen, and the README's part "The record" says what an operator does.
-
-A command that the worker starts, an applier or a verifier, runs as the worker's user with the
-worker's environment but for the two connection settings, `TEMPORAL_ADDRESS` and
-`TEMPORAL_NAMESPACE`. Neither stage inherits them, and this is not client authentication or
-isolation from other processes of the same user. An operator who wants a command to hold less
-starts the worker with its required connection settings plus only the variables its commands
-need. What a command prints stays in the attempt's directory.
-
-The clock of the host that serves the engine is slewed and never stepped while an update is open.
-A request's and a duty's deadlines count by the engine's time, read at a workflow task, so a step
-of that clock moves them, and it moves the heartbeat's timeout of an install, an application or a
-read: a forward step of a few seconds can end an attempt whose command heartbeats each second. A
-step of it moves neither an attempt's latest start, which the worker counts on its monotonic
-clock from the time the engine allowed the attempt, its deadline less its start as the engine
-stamped both, nor the worker's stop of a command at its 60 seconds, a timer of the worker that
-started the command. The operator sees to that clock as the caller sees to the directories.
-
-Inside that boundary the runtime keeps its own names apart from the caller's, refuses a request
-that is spelled wrongly, compares paths as they resolve, and writes each file so that its own
-crash, retry, second process or second request leaves no half state and loses no data of the
-caller's. A failure of that kind is a defect of the runtime.
-
-The runtime owes no defense against another party that writes, links, mounts or swaps a name in
-those directories between two of its steps. So the directories a request names are writable by the
-worker's user and by parties it trusts alone, and the one helper through which the runtime syncs
-an update's files owes no defense against a party that swaps a name there between its steps
-(issue #12). The hold of a result's path is held to the runtime's own second request, and to no
-party that swaps a name in `holds` (issue #77).
-
-The first change that lets a request reach a worker from a party other than the worker's user
-owns the file operations that hold against such a party: opens relative to a held directory, with
-no link followed, for every path that party names.
-
-The workshop adapter, `adapter/workshop.sh`, is that change: a holder's place lies outside the
-trusted directories, and there the adapter acts from the place as its working directory, opens
-nothing through a link, replaces nothing that stands and takes a plain file's bytes alone, where it
-reads the kind by a test of the name ahead of the open, so that an entry swapped behind the test is
-read as bytes, through no link, while the runtime's own file operations stay as this file states
-them. Its tests of a name's kind and its change into a place look up what a link names and read no
-byte through it, so a link to a file system that does not answer holds that run.
-
-Kit adoption (`docs/KIT-ADOPTION.md`) adds one store to that boundary. The store's root, the
-verifier, the reader, and the publisher's tree and file during a delivery are the service account's
-own. They and every directory through which their paths resolve are writable by that account and by
-parties it trusts with its own rights, and by nobody else. The runtime
-refuses a root, a subscription's directory, a verifier or a reader of another owner, reached
-through a link, or writable by its group or by others. It checks the store's `registry/` and
-`releases/` for links alone, and neither their owner nor their mode. A job that pins runs as the
-service account, so each campaign's job can read the whole store, the policies and the selections of
-other campaigns among it. Its digest covers each entry's name, kind
-and bytes, and shows that a tree changed; it says nothing of who built the tree or whether it is
-fit to run. A verifier and a reader run as that account and are believed: what they report of the
-loaded release is their word. The order of a store's writers rests on file locks, so every process
-on one store runs on hosts whose file system honors them, one host in the tree's own cases. A
-release's `ready_at` is read against the host's clock once, where its description enters the store,
-and one ahead of the clock is refused there; the stored record is held to its form alone, so a clock
-set back later stops no job. A verifier or a reader that lies inside the store is refused, since the
-store's own trees are what they judge.
-
-## The kit store
+# What the kit store trusts
 
 The kit store (`kit-store/README.md`) brings each release of a kit to many hosts. In short:
 
@@ -202,29 +91,44 @@ the present key signed.
   programs that a join names, the directory that `tree` names, and the login's unit files. The store sets the
   mode of its own directory and checks none of the others. `tar`, `zstd` and `aws` run as the login.
 
+## A store on its host
+
+A store's root, its subscriptions and the verifier belong to the login that runs the store. They and every
+directory through which their paths resolve are writable by that login and by parties it trusts with its own
+rights, and by nobody else. The program refuses a root, a subscription's directory or a verifier of another
+owner, reached through a link, or writable by its group or by others. It checks the store's `registry/` and
+`releases/` for links alone.
+
+- A digest covers the name, the kind and the bytes of each entry of a tree. It shows that a tree changed, and
+  says nothing of who built the tree.
+- A verifier is believed: what it reports of the loaded release is its word. It lies outside the store, whose
+  trees it judges.
+- The order of a store's writers rests on file locks, so a store lies on a file system that honors them.
+- A release's `ready_at` is read against the host's clock once, where its description enters the store. A clock
+  that is set back later stops no job.
+
 ## Hosted CI
 
 This repository is public, so anyone can open a pull request, and its code runs in CI ahead of any review. The
 code host asks for an approval only ahead of an account's first contribution. `.github/workflows/` rests on
-these rules, and `tests/workflows.rs` fails where a workflow breaks one of the first three or the last:
+these rules, and `kit-store/tests/workflows.rs` fails where a workflow breaks one of the first three or the last:
 
 - **Each job runs on a runner of the code host,** a machine made for that job and thrown away behind it. A
   runner of our own would run a stranger's code on a machine that keeps state and reaches other hosts.
 - **Each action is held to a commit.** A tag can be moved to other code.
 - **The jobs hold no secret, and their token can only read.** The code they run can print everything they
   hold.
-- **What a job installs is trusted.** The PostgreSQL packages come from Ubuntu's and PostgreSQL's signed
-  archives at their newest build of the pinned major. The Rust toolchain comes from rustup at the pinned
-  version. The server's archive is held to its SHA-256, and each crate to its checksum in `Cargo.lock`.
+- **What a job installs is trusted.** The Rust toolchain comes from rustup at the pinned version, and each crate
+  is held to its checksum in `Cargo.lock`.
 - **Runs of `main` alone save the cache of compiled dependencies.** A pull request's run reads it.
   `Cargo.lock`'s checksums hold the crates that were compiled, and no check holds the compiled files: code
-  that `main` ran could change what later runs link. `tests/workflows.rs` fails where a job saves a cache on
+  that `main` ran could change what later runs link. `kit-store/tests/workflows.rs` fails where a job saves a cache on
   another event.
 
 **A green check says that the head, merged into its base as the base stood when the run began, passed the
 checks in that same merge.** Three things follow:
 
-- A pull request that changes `.github/`, `check.sh` or a test also changes what green means. It can even add
+- A pull request that changes `.github/` or a test also changes what green means. It can even add
   a job that reports under the name `checks`. A reader of such a change reads those files first.
 - `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run
   on `main` then shows it.

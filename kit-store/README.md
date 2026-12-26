@@ -5,8 +5,7 @@ last release that passed its checks, and starts its own copy of a program where 
 give one. No person and no agent takes part in an ordinary update.
 
 One store serves one host. It runs as a timer of the login's service manager and needs no server.
-Each join's store has the form of [kit adoption](../docs/KIT-ADOPTION.md), so the Temporal worker of that
-document can serve it as well. The host needs `aws` for an S3 channel, `tar` and `zstd`.
+The host needs `aws` for an S3 channel, `tar` and `zstd`.
 
 ## Set up a host
 
@@ -333,7 +332,7 @@ the process, the release and, where the campaign's own program started, the reas
 
 Each pass removes the releases that nothing needs. A release stays while one of these holds:
 
-- a record names it: the release in use, the one before it, the target or a staged one;
+- a record names it: the release in use, the one before it, the target or the last one delivered;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Refuses a commit that adds a Python file or a file of Python packaging. Enable it once in a
 # clone: git config core.hooksPath hooks. The whole rule, which also reads each line for a call
-# of the interpreter, is tests/no_python.rs, and `cargo test` runs it.
+# of the interpreter, is kit-store/tests/no_python.rs, and `cargo test` runs it.
 # With -z git prints each name as it stands, where its plain listing puts a name with a letter
 # outside ASCII or with a double quote between quotes, which hides the name's end from grep.
 # grep reads the NUL-ended names as bytes and in either case, and prints each on a line.

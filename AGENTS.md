@@ -30,7 +30,7 @@ outside it: a measurement, a probe and an edit of a file are done in Rust or
 shell as well. Each prompt a session writes for a subagent carries this
 paragraph.
 
-`tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
+`kit-store/tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
 each clone, `git config core.hooksPath hooks` enables `hooks/pre-commit`,
 which refuses a commit that adds a Python file.
 
@@ -66,8 +66,7 @@ your own judgment.
 - A change is done when you have verified it: tests pass, benchmarks are not
   worse, and you ran it. Don't report work you haven't checked.
 - If you break something, you fix it. Revert first, then investigate.
-- Keep the project's records current: DECISIONS.md, SPEND.md, the roadmap, and
-  this file. If an instruction here is outdated, rewrite it and say why in the
+- Keep the project's records current: docs/decisions/, SPEND.md and this file. If an instruction here is outdated, rewrite it and say why in the
   commit.
 - Track what you provision and its running cost in docs/SPEND.md so the total is
   always known.

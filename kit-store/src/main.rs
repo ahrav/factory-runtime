@@ -3,19 +3,21 @@
 mod attach;
 mod channel;
 mod check;
+mod deployment;
+mod durable;
 mod files;
 mod head;
 mod host;
 mod lay;
 mod pass;
 mod rotate;
+mod text;
 mod trial;
 mod units;
 mod urgent;
 
 use channel::{Channel, Shipment};
-use factory_runtime::deployment::{self, BrokenPipe, Subscription};
-use factory_runtime::update::shown;
+use deployment::{BrokenPipe, Subscription};
 use files::{At, Res};
 use host::{Config, Top};
 use pass::State;
@@ -26,6 +28,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use text::shown;
 
 const USAGE: &str = "usage:
 On a campaign host:
