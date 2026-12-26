@@ -7062,13 +7062,16 @@ fn a_release_with_a_file_off_the_campaigns_list_is_refused_with_no_name_and_noth
         said.contains("1 of its files stand") && !names(&said),
         "{said}"
     );
-    // The tree can be the campaign's own directory.
-    let words = ["revise", "whole", "camp", &whole.host.path("camp")];
-    let said = whole.host.top(&words, 1);
-    assert!(
-        said.contains("of its files stand") && !names(&said),
-        "{said}"
-    );
+    // The tree can be the campaign's own directory, lie in it or hold it.
+    let part = whole.at("part");
+    fs::create_dir(&part).unwrap();
+    fs::rename(whole.at("another-name"), part.join("another-name-in-part")).unwrap();
+    for tree in [whole.at(""), part, whole.host.path("").into()] {
+        let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
+        let said = whole.host.top(&words, 1);
+        let why = "of its files stand in the campaign and off its list";
+        assert!(said.contains(why) && !names(&said), "{said}");
+    }
     assert!(scanned() || !opened());
     whole.revise();
     let said = whole.host.pass();
@@ -7132,6 +7135,71 @@ fn a_file_that_leaves_the_list_stays_as_it_is_through_a_revision_the_next_releas
     let said = look();
     assert!(scanned() || !opened());
     quiet(&said);
+}
+
+/// The file comes behind the lay's first look, by way of `ready`. In the second case the lay ends while it still makes its
+/// copies. Rejects a way back that opens the file to see whose it is, and a word that names it.
+#[test]
+fn a_file_off_the_list_that_arrives_during_a_lay_is_neither_opened_nor_named() {
+    for more in ["", "; touch d"] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.list("LEAD.md\nops/tick\n");
+        whole.ship(&[lead, tick]);
+        whole.host.pass();
+        let secret = whole.host.dir.join("secret");
+        fs::write(&secret, "theirs").unwrap();
+        let opened = watched(&[secret]);
+        whole.test("ready", &format!("mv ../secret a-private-name{more}"));
+        whole.ship(&[
+            ("LEAD.md", "read two\n"),
+            tick,
+            ("a-private-name", "theirs"),
+            ("d/x", "2"),
+        ]);
+        let said = whole.host.pass();
+        assert!(!said.contains("a-private-name"), "{more}: {said}");
+        assert!(whole.at("a-private-name").exists(), "{more}: {said}");
+        assert_eq!(whole.read("LEAD.md"), "read this\n", "{more}: {said}");
+        assert_eq!(whole.strays(), "", "{more}: {said}");
+        let said = whole.host.pass();
+        assert!(!said.contains("a-private-name"), "{more}: {said}");
+        assert!(scanned() || !opened(), "{more}: {said}");
+    }
+}
+
+/// The first way back lacks what it needs for another file. Rejects one that takes the copy away ahead of its end, so
+/// that the second opens the campaign's file to see whose it is.
+#[test]
+fn a_second_way_back_still_knows_a_file_that_the_lay_never_brought() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.list("LEAD.md\nops/tick\n");
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    let lays = whole.host.dir.join("store/lays");
+    fs::write(whole.at("LEAD.md"), "read two\n").unwrap();
+    fs::write(whole.at("a-private-name"), "theirs").unwrap();
+    fs::write(whole.at(".a-private-name.kit-store-cut"), "theirs").unwrap();
+    let opened = watched(&[whole.at("a-private-name")]);
+    let journal = json!({"digest": "cut", "steps": [
+        {"path": "LEAD.md", "from": [sum_of("read this\n"), false], "to": [sum_of("read two\n"), false], "mode": 0o644},
+        {"path": "a-private-name", "from": null, "to": [sum_of("theirs"), false]},
+    ]});
+    fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+    whole.ship(&[("LEAD.md", "read three\n"), tick]);
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for LEAD.md"), "{said}");
+    fs::create_dir_all(lays.join("whole.camp.back")).unwrap();
+    fs::write(lays.join("whole.camp.back/LEAD.md"), "read this\n").unwrap();
+    change(&lays.join("whole.camp.json"), |held| {
+        held["refusal"]["at"] = ago(120).into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read three\n", "{said}");
+    assert!(whole.at("a-private-name").exists(), "{said}");
+    assert_eq!(whole.strays(), "", "{said}");
+    assert!(scanned() || !opened(), "{said}");
 }
 
 /// The release has no more file `a`, and the campaign's own revision changed it. Rejects a store that goes on with its
@@ -11250,11 +11318,15 @@ fn a_change_that_the_campaign_takes_back_behind_the_copy_stays_back() {
 }
 
 /// The copy lacks a file that the campaign had removed, and the campaign brings the file back ahead of the lay. In the
-/// second case a release arrives ahead of the next revision. Rejects a record that forgets such a file at its next look.
+/// second case a release arrives ahead of the next revision, and in the last two the campaign has a list that lacks the
+/// file. Rejects a record that forgets such a file at its next look.
 #[test]
 fn a_file_that_the_campaign_brings_back_behind_the_copy_goes_into_the_next_revision() {
-    for release in [false, true] {
+    for (release, listed) in [(false, false), (true, false), (false, true), (true, true)] {
         let whole = Whole::new();
+        if listed {
+            whole.list("LEAD.md\nops/tick\na\n");
+        }
         whole.renew(&[("revise_after_minutes", 30.into())]);
         let tick = ("ops/tick", TICK);
         let ship = |lead: &str| whole.ship(&[("LEAD.md", lead), tick, ("a", "1"), ("b", "1")]);
@@ -11273,7 +11345,7 @@ fn a_file_that_the_campaign_brings_back_behind_the_copy_goes_into_the_next_revis
         }
         let said = whole.look(false);
         let changed = said.contains("with 1 changed by the campaign: b");
-        assert!(changed, "{release}: {said}");
+        assert!(changed, "{release} {listed}: {said}");
         whole.look(true);
         let said = whole.host.pass();
         assert!(!said.contains("changed by"), "{release}: {said}");

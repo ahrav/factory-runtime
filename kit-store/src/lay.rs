@@ -187,14 +187,23 @@ pub fn open_alone(join: &Join, held: &Record, tree: &Path) -> Res<()> {
     let (Some(dir), Some(_)) = (&join.tree, &join.listed) else {
         return Ok(());
     };
-    // TREE can be the campaign's own directory, so its names count ahead of any read.
+    // TREE can be the campaign's own directory, lie in it or hold it, so its names count ahead of any read.
+    let (root, home) = (tree.canonicalize().at(tree.display())?, dir.canonicalize());
     let mut names = Vec::new();
     paths(tree, "", &mut names)?;
     if tree.join(META).is_dir() {
         paths(tree, META.trim_end_matches('/'), &mut names)?;
     }
     let open = Open::of(join, held);
-    match names.iter().filter(|path| open.shuts(dir, path)).count() {
+    let source_is_shut = |path: &str| {
+        let (Ok(home), path) = (&home, root.join(path)) else {
+            return false;
+        };
+        let own = path.strip_prefix(home).ok().and_then(Path::to_str);
+        own.is_some_and(|own| !open.holds(own))
+    };
+    let shut = |path: &&String| open.shuts(dir, path) || source_is_shut(path);
+    match names.iter().filter(shut).count() {
         0 => Ok(()),
         off => Err(left_out(off)),
     }
@@ -210,6 +219,9 @@ fn left_out(off: usize) -> String {
 #[derive(Deserialize, Serialize)]
 struct Journal {
     digest: String,
+    /// The copies are being made beside their places, and no place has changed yet. An earlier build never says so.
+    #[serde(default)]
+    staging: bool,
     steps: Vec<Step>,
 }
 
@@ -589,9 +601,13 @@ fn stage(
 
 /// Brings the names that STEPS change to the disk.
 fn settle(dir: &Path, steps: &[Step]) -> Res<()> {
-    let changed: BTreeSet<_> = steps
-        .iter()
-        .flat_map(|step| Path::new(&step.path).ancestors().skip(1))
+    sync_beside(dir, steps.iter().map(|step| &step.path))
+}
+
+/// Brings the directories of PATHS, and those on the way to them, to the disk.
+fn sync_beside<'a>(dir: &Path, paths: impl Iterator<Item = &'a String>) -> Res<()> {
+    let changed: BTreeSet<_> = paths
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
         .collect();
     for parent in changed {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
@@ -632,9 +648,14 @@ fn discard(spot: &Spot, name: &str) -> Result<(), Errno> {
 
 /// Tries again each name that a lay left.
 pub fn sweep(top: &Top, join: &Join) -> Res<()> {
-    let places = places(top, join);
-    let left = files::optional::<Left>(&places.left)?;
-    let (Some(dir), Some(left)) = (&join.tree, left) else {
+    match &join.tree {
+        Some(dir) => tidy(dir, &places(top, join)),
+        None => Ok(()),
+    }
+}
+
+fn tidy(dir: &Path, places: &Places) -> Res<()> {
+    let Some(left) = files::optional::<Left>(&places.left)? else {
         return Ok(());
     };
     let stays = |(path, name): &&(String, String)| match Spot::of(dir, path, false) {
@@ -642,11 +663,13 @@ pub fn sweep(top: &Top, join: &Join) -> Res<()> {
         spot => spot.and_then(|spot| discard(&spot, name)).is_err(),
     };
     let still: Left = left.iter().filter(stays).cloned().collect();
-    if still.is_empty() {
-        return files::remove(&places.left);
+    if still == left {
+        return Ok(());
     }
-    match still == left {
-        true => Ok(()),
+    // A name that a loss of power brings back must still be noted.
+    sync_beside(dir, left.iter().map(|(path, _)| path))?;
+    match still.is_empty() {
+        true => files::remove(&places.left),
         false => files::save(&places.left, &still),
     }
 }
@@ -677,7 +700,7 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
     for step in journal.steps.iter().rev() {
-        if let Err(why) = take_back(dir, places, step, &journal.digest, &mut left) {
+        if let Err(why) = take_back(dir, places, step, &journal, &mut left) {
             stuck.push(why);
         }
     }
@@ -688,24 +711,32 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     settle(dir, &journal.steps)?;
     keep(places, left)?;
     files::remove(&places.journal)?;
-    files::remove(&places.back)
+    files::remove(&places.back)?;
+    tidy(dir, places)
 }
 
 /// Takes one step of a lay back. A way back that was cut off does it again and goes on from what stands.
-fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str, left: &mut Left) -> Res<()> {
-    let path = &step.path;
+fn take_back(
+    dir: &Path,
+    places: &Places,
+    step: &Step,
+    journal: &Journal,
+    left: &mut Left,
+) -> Res<()> {
+    let (path, digest) = (&step.path, &journal.digest);
     let spot = match Spot::of(dir, path, step.from.is_some()) {
         // The new file went with its directory, or a link has that directory's place.
         Err(Errno::NOENT | Errno::NOTDIR) if step.from.is_none() => return Ok(()),
         spot => spot.at(path)?,
     };
     let (staged, aside) = (staged(path, digest), aside(path, digest));
-    if discard(&spot, &staged).is_err() {
-        left.insert((path.clone(), staged.clone()));
-    }
-    let now = spot.seen(step.known());
     let Some(Entry(_, program)) = &step.from else {
-        if now.is_some() && now == step.to {
+        // The lay renames its copy to the place. While the copy stands, or none was renamed yet, the file in the place
+        // is the campaign's and stays unopened. The copy shows this to a second way back, so it goes behind the journal.
+        let laid = !journal.staging && spot.kind(&staged) == Err(Errno::NOENT);
+        if !laid {
+            left.insert((path.clone(), staged));
+        } else if step.to.is_some() && spot.seen(step.known()) == step.to {
             spot.remove(spot.name).at(path)?;
         }
         if step.vacant && spot.kind(&aside) == Ok(FileType::Directory) {
@@ -721,6 +752,10 @@ fn take_back(dir: &Path, places: &Places, step: &Step, digest: &str, left: &mut 
         }
         return refill(dir, &step.cleared).at(path);
     };
+    if discard(&spot, &staged).is_err() {
+        left.insert((path.clone(), staged.clone()));
+    }
+    let now = spot.seen(step.known());
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
         (None, Err(Errno::NOENT)) => false,
@@ -1122,8 +1157,9 @@ pub fn lay(
         };
         files::write(&to, &bytes, 0o600)?;
     }
-    let journal = Journal {
+    let mut journal = Journal {
         digest: digest.to_owned(),
+        staging: true,
         steps: steps.clone(),
     };
     files::save(&places.journal, &journal)?;
@@ -1135,6 +1171,8 @@ pub fn lay(
                 stage(&from, &spot, &staged(path, digest), *program, step.mode).at(path)?;
             }
         }
+        journal.staging = false;
+        files::save(&places.journal, &journal)?;
         // Every copy stands beside its place now, so the change itself is one run of renames. The
         // programs come last.
         let mut order: Vec<_> = steps.iter().collect();
@@ -1150,7 +1188,10 @@ pub fn lay(
             // What has arrived since the first look is the campaign's, and the lay goes back. It says nothing on
             // the release, so the next pass tries again.
             if !as_seen {
-                return Ok(Some(format!("{path} changed during the lay")));
+                return Ok(Some(match open.holds(path) {
+                    true => format!("{path} changed during the lay"),
+                    false => left_out(1),
+                }));
             }
             if step.vacant {
                 spot.rename(spot.name, &aside(path, digest)).at(path)?;
@@ -1222,13 +1263,14 @@ pub fn lay(
     }
     let beyond = kept.iter().filter(|(_, now)| now.is_some());
     let beyond = beyond.map(|(path, _)| path);
-    let beyond = beyond.filter(|path| !new.contains_key(*path));
+    let beyond: BTreeSet<_> = beyond.filter(|path| !new.contains_key(*path)).collect();
     let unlisted = |path: &&String| join.listed.as_ref().is_some_and(|l| !l.contains(*path));
-    let brought = new.keys().filter(unlisted);
+    // The campaign can bring back a file of an earlier release that this one lacks.
+    let brought = new.keys().chain(beyond.iter().copied()).filter(unlisted);
     let brought = brought.filter(|path| !left.contains(*path)).cloned();
     let record = Record {
         brought: brought.collect(),
-        beyond: beyond.cloned().collect(),
+        beyond: beyond.into_iter().cloned().collect(),
         generation,
         digest: digest.to_owned(),
         files: new,
