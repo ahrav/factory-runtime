@@ -250,6 +250,10 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
         let head = body(&fleet.host.dir.join("channel/head.json"));
         assert_eq!(head["frozen"]["kits"], json!(["*"]));
         assert_eq!(head["kits"]["tool"]["back"]["of"], 2);
+        // Another channel compares these with the start of a trial, so each keeps its second.
+        let backs = head["kits"].as_object().unwrap().values();
+        let mut backs = backs.filter_map(|row| row["back"]["at"].as_str());
+        assert!(backs.all(|at| at.len() >= "2026-12-26T12:00:05Z".len()));
         assert!(fleet.pass(1).contains("the channel is frozen since"));
         fleet.publish("lift", &[]);
         fleet.advance();
