@@ -71,6 +71,9 @@ At the publisher:
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
                                                  --stolen vouches for nothing, and `setup` brings each host the new key
+  kit-store rotate CHANNEL.json NEW-KEY --lost [--gone 'HOST ...']
+                                                 the same where KEY is lost: the head in the channel says what is in
+                                                 force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
@@ -273,12 +276,16 @@ fn rotate(words: &[&str]) -> Res<ExitCode> {
     let gone = option(&mut words, "--gone")?.unwrap_or_default();
     let stolen = words.iter().position(|word| *word == "--stolen");
     let stolen = stolen.map(|at| words.remove(at)).is_some();
-    let [files, key, new] = words[..] else {
-        return usage();
+    let lost = words.iter().position(|word| *word == "--lost");
+    let lost = lost.map(|at| words.remove(at)).is_some();
+    let (files, key, new) = match words[..] {
+        [files, new] if lost && !stolen => (files, None, new),
+        [files, key, new] if !lost => (files, Some(Path::new(key)), new),
+        _ => return usage(),
     };
     let wanted = rotate::Wanted {
         files: files.split(',').collect(),
-        key: Path::new(key),
+        key,
         new: Path::new(new),
         stolen,
         gone: gone.split_whitespace().map(str::to_owned).collect(),

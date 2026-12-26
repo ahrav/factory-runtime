@@ -612,17 +612,19 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
     Ok((known(head)?, when))
 }
 
-/// The head that goes over from the first of KEYS to the second, with the greatest serial that anyone has seen. LEAST is
-/// what the hosts have reported of that. Where the first key is STOLEN, a head by it in the channel counts for its
-/// serial alone, and the publisher's own copy says what is in force.
+/// The head that goes over from the key OLD to NEW, with the greatest serial that anyone has seen. LEAST is
+/// what the hosts have reported of that. Where the old key is STOLEN, a head by it in the channel counts for its serial
+/// alone, and the publisher's own copy says what is in force. A lost key has no file, and the channel's head is the only word.
 pub fn handed(
-    keys: [(&Channel, &Path); 2],
+    old: (&Channel, Option<&Path>),
+    new: (&Channel, &Path),
     stolen: bool,
     least: u64,
     scratch: &Path,
 ) -> Res<(Option<Head>, When)> {
-    let [(old, key), (new, new_key)] = keys;
-    let (by_new, by_old) = (saved(new, new_key)?, saved(old, key)?);
+    let ((old, key), (new, new_key)) = (old, new);
+    let by_old = key.map(|key| saved(old, key)).transpose()?.flatten();
+    let by_new = saved(new, new_key)?;
     let mut seen = shown(new, scratch)?;
     let changed = !matches!(seen, Some((Err(_), _)));
     if !changed {
@@ -648,7 +650,7 @@ pub fn handed(
                 return Err(format!(
                     "it shows a head, and no copy of the last one lies beside {}. Bring the copy there, or remove \
                      head.json from the channel where the publisher signed none",
-                    key.display()
+                    key.unwrap_or(new_key).display()
                 ));
             }
             newest(&[by_new, shown.filter(|_| changed)]).or(by_old)

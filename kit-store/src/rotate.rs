@@ -10,7 +10,7 @@ use crate::host::{Config, Top};
 use crate::pass::QUIET;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -120,7 +120,8 @@ struct Way {
 
 pub struct Wanted<'a> {
     pub files: Vec<&'a str>,
-    pub key: &'a Path,
+    /// None where the key is lost. The channel then says by the old public key what is in force.
+    pub key: Option<&'a Path>,
     pub new: &'a Path,
     /// Nothing vouches for the old key, and what the channel shows by it counts for nothing.
     pub stolen: bool,
@@ -128,21 +129,33 @@ pub struct Wanted<'a> {
     pub gone: BTreeSet<String>,
 }
 
+impl Wanted<'_> {
+    /// Whether each host gets the new key by `setup`, since nothing in the channel leads to it.
+    fn outside(&self) -> bool {
+        self.stolen || self.key.is_none()
+    }
+}
+
 /// Puts each channel under the key NEW. The change of one that does not answer comes with the same call again. The
 /// second value holds each fault.
 pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<String>)> {
-    let [from, to] = [wanted.key, wanted.new].map(channel::pair);
-    let (from, to) = (from?, to?);
-    let [old, new] = [&from, &to].map(channel::public);
-    if old == new {
+    let from = wanted.key.map(channel::pair).transpose()?;
+    let to = channel::pair(wanted.new)?;
+    let (old, new) = (from.as_ref().map(channel::public), channel::public(&to));
+    if old.as_ref() == Some(&new) {
         return Err("both files hold the same key".into());
     }
-    let mut ways = Vec::new();
+    let (mut said, mut ways) = (Vec::new(), Vec::new());
     for file in &wanted.files {
         // The new key goes into the file itself, where the name is a link to it.
         let file = fs::canonicalize(file).at(file)?;
         let named = Channel::given(&file)?;
         named.check()?;
+        let old = old.clone().unwrap_or_else(|| named.key.clone());
+        if wanted.key.is_none() && old == new {
+            said.push(format!("{} names the new key already", file.display()));
+            continue;
+        }
         if named.key != old && named.key != new {
             return Err(format!(
                 "{}: it names neither of the two keys",
@@ -161,8 +174,11 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
             new,
         });
     }
-    let _turns = [channel::turn(wanted.key)?, channel::turn(wanted.new)?];
-    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    let _turns = (
+        wanted.key.map(channel::turn).transpose()?,
+        channel::turn(wanted.new)?,
+    );
+    let mut faults = Vec::new();
     let (mut open, mut held) = (Vec::new(), Vec::new());
     // Every channel that answers is asked ahead of the first write to any.
     for way in &ways {
@@ -183,22 +199,20 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     if !held.is_empty() {
         return Err(format!("nothing is changed. {}", held.join("; ")));
     }
-    let body = |way: &Way| {
+    let body = |way: &Way, from| {
         let named = Rotation {
             source: way.named.source.clone(),
             old: way.old.key.clone(),
             new: way.new.key.clone(),
         };
         let body = serde_json::to_string(&named).at("rotation")?;
-        let [old, new] = [&from, &to].map(|pair| channel::signature(pair, &body));
+        let [old, new] = [from, &to].map(|pair| channel::signature(pair, &body));
         Ok::<_, String>(Envelope { body, old, new })
     };
     for (way, least) in open {
         let source = &way.named.source;
-        let vouch = match wanted.stolen {
-            true => None,
-            false => Some(body(way)?),
-        };
+        let from = from.as_ref().filter(|_| !wanted.stolen);
+        let vouch = from.map(|from| body(way, from)).transpose()?;
         match change(way, wanted, vouch, least, scratch) {
             Ok((lines, missed)) => {
                 said.extend(lines.into_iter().map(|line| format!("{source}: {line}")));
@@ -227,7 +241,7 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
     }
     if let Some((Ok(next), _)) = look(&way.old, scratch)? {
         let other = short(&next);
-        if next != way.new.key && wanted.stolen {
+        if next != way.new.key && wanted.outside() {
             notes.push(format!(
                 "it leads each host that still has the old key to {other}, by an object that the old key signed"
             ));
@@ -237,13 +251,13 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             ));
         }
     }
-    let mut least = 0;
+    let (mut least, mut seen_by) = (0, BTreeMap::new());
     for report in way.named.reports(scratch)? {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
                 let gone = |host: &String| why.starts_with(&format!("hosts/{host}.json:"));
-                if !wanted.stolen && !wanted.gone.iter().any(gone) {
+                if !wanted.outside() && !wanted.gone.iter().any(gone) {
                     holds.push(format!("a report does not read: {why}"));
                 }
                 continue;
@@ -253,9 +267,12 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             continue;
         }
         let host = report["host"].as_str().unwrap_or_default();
-        if wanted.stolen {
+        if wanted.outside() {
             match report["head"].as_u64().unwrap_or(0) {
-                seen if seen < head::GREATEST => least = least.max(seen),
+                seen if seen < head::GREATEST => {
+                    least = least.max(seen);
+                    seen_by.insert(host.to_owned(), seen);
+                }
                 seen => notes.push(format!(
                     "{host} says that it has seen the head {seen}, and none can follow that. Remove its store and \
                      set it up anew"
@@ -265,8 +282,11 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             holds.extend(waits(&report).map(|why| format!("{host}: {why}")));
         }
     }
-    let keys = [(&way.old, wanted.key), (&way.new, wanted.new)];
-    let (head, _) = head::handed(keys, wanted.stolen, least, scratch)?;
+    let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
+    let (head, _) = head::handed(old, new, wanted.stolen, least, scratch)?;
+    if wanted.key.is_none() {
+        holds.extend(behind(way, wanted, &seen_by, scratch)?);
+    }
     for place in PLACES {
         let named = head.as_ref().map(|head| head.kits.contains_key(place));
         // When `wanted.stolen` is true and a head exists, only entries in `head.kits` can trigger a reserved-name hold.
@@ -297,6 +317,36 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
     })
 }
 
+// With the key the publisher's own copy of the head is lost. A host that has seen a later head than the channel shows can know a
+// stop or a freeze that would end here.
+fn behind(
+    way: &Way,
+    wanted: &Wanted<'_>,
+    seen_by: &BTreeMap<String, u64>,
+    scratch: &Path,
+) -> Res<Option<String>> {
+    let shown = [&way.new, &way.old].map(|channel| head::read(channel, scratch));
+    let shown = shown.into_iter().flatten().flatten();
+    let shown = shown.map(|(head, _)| head.serial).max().unwrap_or(0);
+    let later = seen_by
+        .iter()
+        .filter(|(host, seen)| **seen > shown && !wanted.gone.contains(*host));
+    let later: Vec<_> = later
+        .map(|(host, seen)| format!("{host} has seen {seen}"))
+        .collect();
+    let what = match shown {
+        0 => "it shows no head that a key of these signed".to_owned(),
+        shown => format!("it shows the head {shown}"),
+    };
+    Ok((!later.is_empty()).then(|| {
+        format!(
+            "{what}, and {}. A stop or a freeze can be missing. Bring the later head back from an earlier version of \
+             head.json, or name each of these hosts in --gone to go on without it",
+            later.join(", ")
+        )
+    }))
+}
+
 // Why the host of REPORT would not follow the change of the key.
 fn waits(report: &Value) -> Option<String> {
     let remedy = "or name it in --gone where it does not come back";
@@ -323,8 +373,8 @@ fn change(
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
-    let keys = [(&way.old, wanted.key), (&way.new, wanted.new)];
-    let (mut head, over) = head::handed(keys, wanted.stolen, least, scratch)?;
+    let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
+    let (mut head, over) = head::handed(old, new, wanted.stolen, least, scratch)?;
     let mut kits = way.named.kits()?;
     kits.retain(|kit| !PLACES.contains(&kit.as_str()));
     if let Some(vouch) = vouch {

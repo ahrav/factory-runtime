@@ -352,6 +352,29 @@ takes what the thief signs.
 A new key does not clean a host. Where a host ran a release of the thief, treat the login as his. That host also stays on a
 release whose number is above yours. `remove` the store there, clean the host, and set it up anew with its joins.
 
+### A lost key, with the machine that held it
+
+The key, the publisher's own copy of the head and `channel.json` are gone, and nobody else is known to have them. The channel
+still shows the last head that the key signed. It names each release that stands or is on trial, each stop and the freeze.
+
+1. Go to another machine with the right to write in the channel. `jq .channel ~/.local/share/systemd/kit-store/config.json` on
+   any host prints the channel's file, which holds no secret. Save it as `CHANNEL.json`, and a second time as `OLD.json`: `fleet
+   OLD.json` still reads the log of urgent releases that the old key signed.
+2. `kit-store key NEW-KEY`.
+3. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
+   and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
+   shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
+   the bucket's earlier versions, or name the host in `--gone`.
+4. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
+5. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timers of `advance` and `gate`, and ship.
+
+`kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. From the loss to the new key on each host it took
+7 s, and to a first new release that stands on all five 20 s. Each `setup` took under 2 s there. A real fleet adds
+the time of its ssh and of its stages.
+
+If the machine can be in other hands, its holder can still sign for each host that step 4 has not reached. Take its rights to the
+channel away first, and read what step 3 prints: a head or a release that you did not sign counts as yours here.
+
 ## A kit whose programs work inside the campaign's directory
 
 Many kits find their campaign by the place they stand in, so their files have to lie there. `tree`
@@ -686,6 +709,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
+`kit-store/rehearse-loss.sh PROGRAM` loses the key with its machine and ends with a new release on five hosts.
 `kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.
 `kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
 under each.
