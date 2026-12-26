@@ -469,6 +469,10 @@ A pass that ends inside the copy of a release leaves that copy unfinished under 
 beside the finished ones. It is no release: no record names it and no start takes it. A cleanup removes it
 once it is more than a day old. An unfinished copy that a killed repair left under `fresh/` stays.
 
+A pass that is killed inside a write leaves the new file beside its record, under a name such as `.state.json.new-4711`. The
+number is that of the process, and the next pass removes the file once that process is gone. `remove` does so too, and it
+names each entry that keeps the directory.
+
 Each join has a store of its own. Where a record of one does not read, the cleanup removes nothing there
 and says which.
 

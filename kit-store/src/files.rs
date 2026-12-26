@@ -39,6 +39,22 @@ fn beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.new-{}", std::process::id()))
 }
 
+/// Removes from DIR, and DEPTH directories below it, each new file whose writer ended ahead of its rename. A writer that
+/// still runs keeps its own.
+pub fn clear(dir: &Path, depth: u32) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, name) = (entry.path(), entry.file_name());
+        if depth > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            clear(&path, depth - 1);
+        }
+        let name = name.to_str().filter(|name| name.starts_with('.'));
+        let writer = name.and_then(|name| name.rsplit_once(".new-")?.1.parse::<u32>().ok());
+        if writer.is_some_and(|writer| !stands(Path::new(&format!("/proc/{writer}")))) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub fn directory(path: &Path) -> Res<()> {
     DirBuilder::new()
         .recursive(true)

@@ -1673,11 +1673,58 @@ fn a_directory_that_is_no_store_is_neither_taken_nor_emptied() {
     );
     fs::write(host.dir.join("store/notes"), "mine").unwrap();
     let said = host.top(&["remove"], 0);
-    assert!(said.contains("holds other files, which stay"), "{said}");
+    assert!(
+        said.contains("holds other files, which stay: notes"),
+        "{said}"
+    );
+    assert!(!said.contains("store is removed\n"), "{said}");
     assert_eq!(
         fs::read_to_string(host.dir.join("store/notes")).unwrap(),
         "mine"
     );
+}
+
+/// A kill inside a write leaves the new file beside its record. Rejects a pass that lets these pile up, one that takes the
+/// file of a writer that still runs, and a removal that keeps its directory for them.
+#[test]
+fn the_file_of_a_killed_writer_goes_with_the_next_pass_and_holds_no_removal() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let mut ended = Command::new("true").spawn().unwrap();
+    ended.wait().unwrap();
+    let places = [
+        "state.json",
+        "joins/made.tool.json",
+        "lays/x.json",
+        "checks/made/tool/bases",
+    ];
+    let leave = |writer: u32| {
+        places.map(|place| {
+            let (dir, name) = place.rsplit_once('/').unwrap_or(("", place));
+            let file = host
+                .dir
+                .join("store")
+                .join(dir)
+                .join(format!(".{name}.new-{writer}"));
+            fs::write(&file, "{").unwrap();
+            file
+        })
+    };
+    let (dead, live) = (leave(ended.id()), leave(std::process::id()));
+    let note = host.dir.join("store/.note.new-one");
+    fs::write(&note, "no writer's").unwrap();
+    let said = host.pass();
+    assert!(!said.contains("fault"), "{said}");
+    assert_eq!(dead.map(|file| file.exists()), [false; 4]);
+    assert_eq!(live.each_ref().map(|file| file.exists()), [true; 4]);
+    fs::remove_file(note).unwrap();
+    fs::remove_file(&live[0]).unwrap();
+    // No pass comes between this kill and the removal.
+    leave(ended.id());
+    let said = host.top(&["remove"], 0);
+    assert!(said.ends_with("store is removed"), "{said}");
+    assert!(!host.dir.join("store").exists());
 }
 
 #[test]
