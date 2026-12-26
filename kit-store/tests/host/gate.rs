@@ -509,11 +509,8 @@ fn an_owed_tree_is_handed_in_by_the_timer() {
     rows([&first; 5]);
     assert_eq!(gate(), (true, String::new()));
     rows([&second, &second, &second, &second, &third]);
-    let (_, said) = gate();
-    assert!(
-        said.contains("page: its approved tree is not handed in: the file approves 2 trees of it"),
-        "{said}"
-    );
+    // The file does not tell which of the two is the later one.
+    assert_eq!(gate(), (true, String::new()));
     rows([&second; 5]);
     let (_, said) = gate();
     assert!(said.contains(": shipped as release 2"), "{said}");

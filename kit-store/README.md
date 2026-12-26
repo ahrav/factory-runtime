@@ -251,8 +251,8 @@ the gate reads the head again behind that. Each release names its candidate. A p
 and ships it once.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
-last release. It goes to the host in the first line of its kit in `EXPECTED`, and then to all. Where the lines of a kit approve
-two trees, or have a digest and no path, the gate names the kit and hands none in. An owed tree that was refused is tried again
+last release. It goes to the host in the first line of its kit in `EXPECTED`, and then to all. Where the lines have a digest and
+no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree that was refused is tried again
 behind an hour.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and

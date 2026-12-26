@@ -2,8 +2,8 @@
 # Two releases with no hand: rehearse-gate.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made hosts is a store with
 # its own timer under this login's systemd. Two more timers are the publisher: one runs `gate` and one runs `advance`. The script
 # hands a tree in, kills the first pass of the gate, and then only reads until the release stands. It then approves a second tree
-# in the file of expected campaigns and reads until that one stands too. It takes about fifteen minutes and touches no store and
-# no unit but its own.
+# in the file of expected campaigns and reads until that one stands too. It takes about
+# half an hour, since a host counts one use in each minute. It touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-gate-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
@@ -57,7 +57,7 @@ s start "$name-gate.timer" "$name-advance.timer"
 runs() { for n in $hosts; do printf ' host-%s: %s' "$n" "$(tail -n 1 "$dir/ticks-$n")"; done; echo; }
 stands() { # RELEASE WORD: reads until RELEASE stands and each host's own job runs it
     start=$(date +%s) seen=
-    for _ in $(seq 900); do
+    for _ in $(seq 2400); do
         now=$(runs); [ "$now" = "$seen" ] || { say "$now"; seen=$now; }
         if [ "$(jq -r '.body | fromjson | .kits.made | "\(.stands.generation) \(.staged)"' "$dir/channel/head.json")" = "$1 null" ] &&
             [ "$(for n in $hosts; do tail -n 1 "$dir/ticks-$n"; done | sort | uniq -c | tr -s ' ')" = " 5 $2" ]; then

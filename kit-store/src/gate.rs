@@ -256,10 +256,6 @@ impl Gate<'_> {
     }
 
     fn owe(&self, inbox: &Path, kit: &str, lines: &[owed::Line], first: &str) -> Res<()> {
-        let trees: BTreeSet<_> = lines.iter().map(|line| &line.approved).collect();
-        if trees.len() > 1 {
-            return Err(format!("the file approves {} trees of it", trees.len()));
-        }
         let tree = lines.iter().find_map(|line| line.tree.as_ref());
         let tree = Path::new(tree.ok_or("the file has its digest and no path")?);
         let at = lines
