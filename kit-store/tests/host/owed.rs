@@ -444,6 +444,10 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
     fs::write(&record, "{").unwrap();
     unknown(&first, &now, "the channel does not show release 1", false);
     fs::write(&record, kept).unwrap();
+    let next = channel.join("page/releases/4.json");
+    fs::write(&next, "{").unwrap();
+    unknown(&second, &now, "page.releases.4", false);
+    fs::remove_file(next).unwrap();
     // A release was laid under a number that the head does not name yet.
     let mut own = good.clone();
     let page = own["kits"]["page"].as_object_mut().unwrap();
@@ -486,6 +490,14 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
         true,
     );
     fs::remove_file(channel.join("page/latest.json")).unwrap();
+    // A first ship was cut off between its release and the head.
+    unknown(
+        &second,
+        &now,
+        "release 1 lies in the channel, and the head does not name it",
+        true,
+    );
+    fs::remove_dir_all(channel.join("page/releases")).unwrap();
     is(
         &one(&row(&second, &now)).0,
         "owed",
@@ -594,5 +606,76 @@ fn a_row_ends_by_a_plain_word_and_a_moved_row_stands_for_one() {
     assert!(
         said.contains("2 rows: ") && said.contains("one page at h2"),
         "{said}"
+    );
+}
+
+/// Release 2 is stopped, and release 3 is the way back from it. Rejects a list that calls a tree owed which was approved between
+/// the two.
+#[test]
+fn an_approval_from_before_the_way_back_owes_nothing() {
+    let (fleet, _) = five_pages();
+    let [second, third] = ["second", "third"].map(|name| fleet.draft(name, name));
+    fleet.ship_draft(&second, &["--stages", "h1 / *"]);
+    let wait = || std::thread::sleep(Duration::from_millis(1100));
+    wait();
+    let between = ago(0);
+    wait();
+    fleet.publish("stop", &["page", "2", "it loses a word"]);
+    let owed = |at: &str| {
+        fleet.expect(&[["h2", "two", DAY, "page", &third, at]]);
+        fleet.owed(true)["two"].clone()
+    };
+    is(&owed(&between), "unknown", "release 3 was shipped later");
+    is(&owed(&ago(-1)), "owed", "Release 3 of");
+}
+
+/// One of two channel files does not read. Rejects a call that lists nothing then, and one that takes a host of the unread channel
+/// for one with no store.
+#[test]
+fn a_channel_file_that_does_not_read_costs_no_row() {
+    let (fleet, first) = five_pages();
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &first, DAY],
+        ["far", "nine", DAY, "page", &first, DAY],
+    ]);
+    let files = format!(
+        "{},{}",
+        fleet.host.path("absent.json"),
+        fleet.host.path("channel.json")
+    );
+    let mut command = fleet.host.command();
+    let out = command
+        .args(["owed", &fleet.host.path("expected"), &files, "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["complete"], false);
+    let rows = said["rows"].as_array().unwrap();
+    is(&rows[0], "unknown", "absent.json");
+    assert_eq!(rows[0]["campaign"], "nine");
+    is(&rows[1], "current", "release 1 stands");
+}
+
+/// Rejects `current` for a host whose store runs a later program than the approved release.
+#[test]
+fn a_store_that_runs_the_program_of_its_setup_runs_no_release() {
+    let fleet = Fleet::new();
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    let mut row = json_at(&report)["campaigns"][0].clone();
+    row["subscription"] = json!({"campaign": "this-host", "kit": "kit-store"});
+    let line = "this-host kit-store: runs the program that setup laid, version 0.3.11. release 1 is an earlier build, so a later one takes its place";
+    change(&report, |report| {
+        report["campaigns"] = json!([row]);
+        report["lines"] = json!([line]);
+    });
+    let mut head = body(&fleet.host.dir.join("channel/head.json"));
+    head["kits"]["kit-store"] = head["kits"]["tool"].clone();
+    sign_head(&fleet.host, &head);
+    fleet.expect(&[["h1", "this-host", DAY, "kit-store", "-", "-"]]);
+    is(
+        &fleet.owed(true)["this-host"],
+        "unknown",
+        "runs the program that setup laid",
     );
 }
