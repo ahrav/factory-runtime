@@ -25,6 +25,8 @@ pub const ALL: &str = "*";
 /// The least ordinary uses at each host of a stage. The store's own are its passes.
 const USES: u64 = 5;
 const PASSES: u64 = 10;
+/// `REST` sets the default rest of a trial in minutes.
+const REST: u64 = 60;
 /// The holder of a stolen key can sign a head of the greatest number, and none could follow it. So a change of a stolen key
 /// counts no serial from here on.
 pub const GREATEST: u64 = 1 << 62;
@@ -663,6 +665,17 @@ fn has_kit(report: &Value, kit: &str) -> bool {
         || rows("campaigns").any(|row| row["subscription"]["kit"] == kit)
 }
 
+/// A report younger than `LASTS` that omits `frozen` blocks an explicit `--rest` and defers the default.
+fn knows_no_rest(report: &Value) -> bool {
+    report.get("frozen").is_none() && age(report).is_some_and(|age| age < LASTS)
+}
+
+/// `default_rest` returns `REST` once each of `reports` reads and none blocks a rest.
+fn default_rest(reports: &[Res<Value>]) -> Option<u64> {
+    let knows = |report: &Res<Value>| report.as_ref().is_ok_and(|report| !knows_no_rest(report));
+    reports.iter().all(knows).then_some(REST)
+}
+
 pub fn plan(
     channels: &[Channel],
     kit: &str,
@@ -674,8 +687,10 @@ pub fn plan(
 ) -> Res<Plan> {
     let (mut reports, mut unread) = (Vec::new(), "");
     let mut without = Vec::new();
+    let mut default = Some(REST);
     for channel in channels {
         let seen = look(channel, scratch)?;
+        default = default.and(default_rest(&seen.reports));
         if seen.head.is_none() {
             without.push(channel.source.as_str());
         }
@@ -750,9 +765,7 @@ pub fn plan(
         }
     }
     // A store that does not know a rest refuses the whole head, and with it every kit.
-    let old = |report: &&Value| {
-        report.get("frozen").is_none() && age(report).is_some_and(|age| age < LASTS)
-    };
+    let old = |report: &&Value| knows_no_rest(report);
     if let (Some(_), Some(old)) = (rest, reports.iter().find(old)) {
         let host = host_of(old);
         return Err(format!(
@@ -763,7 +776,7 @@ pub fn plan(
     Ok(Plan {
         stages,
         uses,
-        rest,
+        rest: rest.or(default),
         urgent,
     })
 }
@@ -910,7 +923,9 @@ pub fn advance(
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
-        if let Err(why) = step(channel, key, judged, &mut said, &mut faults, scratch) {
+        let seen = all[at].as_ref().ok();
+        let rest = seen.and_then(|seen| default_rest(&seen.reports));
+        if let Err(why) = step(channel, key, judged, rest, &mut said, &mut faults, scratch) {
             faults.push(format!("{}: {why}", channel.source));
         }
     }
@@ -922,6 +937,7 @@ fn step(
     channel: &Channel,
     key: &Path,
     judged: impl Fn(&str, &Staged) -> Stage,
+    rest: Option<u64>,
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
     scratch: &Path,
@@ -931,6 +947,10 @@ fn step(
     let frozen = head.frozen.clone();
     let mut changed = false;
     for (kit, row) in &mut head.kits {
+        if let Some(staged) = row.staged.as_mut().filter(|staged| staged.rest.is_none()) {
+            staged.rest = rest;
+            changed |= rest.is_some();
+        }
         let Some(staged) = &row.staged else {
             continue;
         };

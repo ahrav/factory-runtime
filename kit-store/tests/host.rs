@@ -4445,7 +4445,8 @@ fn a_directory_whose_join_counts_no_use_holds_its_release_on_trial() {
     whole.ship(&[("LEAD.md", "read two\n"), tick]);
     let said = whole.host.pass();
     assert!(
-        said.contains("is on trial here: its join names no program `used`"),
+        said.contains("is on trial here: its files stand since")
+            && said.contains("60 minutes without a fault are asked, and nothing counts its uses"),
         "{said}"
     );
     assert!(whole
@@ -5198,6 +5199,10 @@ fn a_build_of_the_stages_alone_takes_nothing_under_a_freeze_and_goes_on_behind_t
             .output();
         text(&out.unwrap().stdout)
     };
+    // Its report has no `frozen`, so the head of a ship leaves the rest out.
+    change(&fleet.host.dir.join("channel/hosts/h5.json"), |report| {
+        report.as_object_mut().unwrap().remove("frozen");
+    });
     fleet.ship(2, "*");
     // A head without a freeze has no word that such a build does not know.
     let head = fleet.host.dir.join("channel/head.json");
@@ -5388,14 +5393,19 @@ fn a_page_of_text_goes_through_many_campaigns_by_its_lay_and_a_time_without_a_fa
         .contains("page release 3 is stopped: h3: its files were not laid"));
     round();
     assert_eq!(all(), ["first", "first", "first", "first"]);
-    // Without a rest nothing ends the trial of such a kit, and the host says so.
+    // Where the publisher names no rest, it is an hour.
     assert!(fleet
         .ship_page("third", &["--stages", "h1 / *"])
         .status
         .success());
     round();
-    fleet.age(1, 6000);
-    assert!(fleet.pass(1).contains("its publisher named no --rest"));
+    fleet.age(1, 59);
+    let said = fleet.pass(1);
+    assert!(said.contains("60 minutes without a fault"), "{said}");
+    assert!(fleet.advance().contains("waits at h1: h1: its files"));
+    fleet.age(1, 61);
+    fleet.pass(1);
+    assert!(fleet.advance().contains("goes on to *"));
     // A store that does not know the word would refuse the whole head.
     let report = fleet.host.dir.join("channel/hosts/h2.json");
     change(&report, |report| {
@@ -5406,6 +5416,45 @@ fn a_page_of_text_goes_through_many_campaigns_by_its_lay_and_a_time_without_a_fa
         text(&out.stderr).contains("--rest: the store of h2 does not know it"),
         "{out:?}"
     );
+}
+
+/// One store in the channel does not know a rest, so a ship leaves the hour out, as an earlier publisher does. Rejects
+/// a default that such a store would meet, and a trial that nothing ends once it is gone.
+#[test]
+fn a_release_on_trial_with_no_rest_gets_the_hour_once_every_store_knows_it() {
+    let fleet = pages(&[&["one"], &["two"]]);
+    let report = fleet.host.dir.join("channel/hosts/h2.json");
+    let rest = || {
+        let head = body(&fleet.host.dir.join("channel/head.json"));
+        head["kits"]["page"]["staged"]["rest"].clone()
+    };
+    change(&report, |report| {
+        report.as_object_mut().unwrap().remove("frozen");
+    });
+    let stages = ["--stages", "h1 / *"];
+    let out = fleet.ship_page("first", &stages);
+    assert!(out.status.success(), "{out:?}");
+    fleet.pass(1);
+    fleet.age(1, 900);
+    assert!(fleet.pass(1).contains("its publisher named no --rest"));
+    assert!(fleet.advance().contains("page release 1 waits at h1"));
+    assert_eq!(rest(), Value::Null);
+    change(&report, |report| report["frozen"] = Value::Null);
+    let unread = report.with_file_name("other.json");
+    fs::write(&unread, "{").unwrap();
+    fleet.advance();
+    assert_eq!(rest(), Value::Null);
+    fs::remove_file(unread).unwrap();
+    fleet.advance();
+    assert_eq!(rest(), 60);
+    // The files have stood long enough already.
+    fleet.pass(1);
+    assert!(fleet.advance().contains("page release 1 goes on to *"));
+    // The publisher's own word stays.
+    let out = fleet.ship_page("second", &[&stages[..], &["--rest", "5"]].concat());
+    assert!(out.status.success(), "{out:?}");
+    fleet.advance();
+    assert_eq!(rest(), 5);
 }
 
 #[test]
@@ -6238,7 +6287,7 @@ fn a_file_of_a_stop_that_does_not_read_holds_each_release_back_until_a_head_read
             None => {}
         }
         let said = whole.go();
-        assert!(!said.contains("fault"), "{name}: {said}");
+        assert!(!said.contains("fault since"), "{name}: {said}");
         let now = if name == "stopped" { "1" } else { "3" };
         assert_eq!(whole.read("a"), now, "{name}: {said}");
     }
