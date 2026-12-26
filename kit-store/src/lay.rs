@@ -1120,6 +1120,11 @@ pub fn lay(
                     shut();
                     continue;
                 }
+                // The stopped release lacks it, so what the campaign has on the way to it stays.
+                Err(_) if matches!(own, Own::Back) && old.is_none() => {
+                    kept.insert(path.clone(), None);
+                    continue;
+                }
                 parent => parent?,
             }
         }
