@@ -1,0 +1,308 @@
+//! The campaign's go: a file in which the campaign names the release that the store may lay now.
+
+use crate::files::{At, Res};
+use crate::host::{Join, Laid, Top};
+use crate::lay;
+use crate::pass;
+use crate::text::{parse_rfc3339, rfc3339};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// The start of the name that a used file gets. The name of a go file starts otherwise.
+const USED: &str = "KIT-STORE-USED-";
+
+/// What a campaign has to do for a release of this kit, as its join says it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Offer {
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    /// What the driver does behind the lay.
+    #[serde(default)]
+    pub then: String,
+}
+
+/// A release that asks for the campaign's go.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Asks {
+    /// The number of the release in the channel.
+    pub release: u64,
+    pub since: String,
+    /// What a file that stands lacks.
+    pub lacks: Option<String>,
+    /// How many files the lay changes, and the directories that hold them.
+    pub files: usize,
+    pub places: Vec<String>,
+    /// What the publisher wrote for this release. None: it was not read yet.
+    pub text: Option<String>,
+    /// How the last lay by a go ended.
+    pub failed: Option<String>,
+    /// The go was given, and the lay waits for `ready` alone.
+    pub given: bool,
+}
+
+/// A go that opens one release.
+pub struct Go {
+    /// The file as it stood: its number and the time of its last write.
+    pub mark: String,
+}
+
+struct Seen {
+    path: PathBuf,
+    text: String,
+    at: SystemTime,
+    mark: String,
+}
+
+/// Whether the `go` of a join leads to PATH. A `*` at its end takes each file whose name starts so.
+fn covers(go: &Path, path: &Path) -> bool {
+    match go.to_str().and_then(|go| go.strip_suffix('*')) {
+        Some(start) => {
+            go.parent() == path.parent()
+                && path.to_str().is_some_and(|path| path.starts_with(start))
+        }
+        None => go == path,
+    }
+}
+
+/// The file that the campaign writes.
+pub fn written(go: &Path) -> PathBuf {
+    let go = go.to_string_lossy();
+    PathBuf::from(go.strip_suffix('*').unwrap_or(&go))
+}
+
+/// Refuses a path that no go file can have.
+pub fn check(go: &Path) -> Res<()> {
+    let start = written(go);
+    let start = start.to_str().filter(|start| !start.contains('*'));
+    let name = start.and_then(|start| Some(start.rsplit_once('/')?.1));
+    let own = |name: &str| !name.starts_with(USED) && !USED.starts_with(name);
+    match go.is_absolute() && name.is_some_and(own) {
+        true => Ok(()),
+        false => Err(format!(
+            "go: {}: expected the absolute path of a file, with a `*` at its end at most, and no name that a used \
+             file gets, {USED}...",
+            go.display()
+        )),
+    }
+}
+
+/// The go files of this path that read now, with the last one that was written first.
+fn standing(go: &Path) -> Vec<Seen> {
+    let dir = go.parent().unwrap_or(go);
+    let all = fs::read_dir(dir).into_iter().flatten().flatten();
+    let all = all.map(|entry| entry.path());
+    let mut seen: Vec<_> = all
+        .filter(|path| covers(go, path))
+        .filter_map(read)
+        .collect();
+    seen.sort_by_key(|seen| std::cmp::Reverse(seen.at));
+    seen
+}
+
+fn read(path: PathBuf) -> Option<Seen> {
+    let file = lay::regular(rustix::fs::CWD, &path).ok()?;
+    let meta = file.metadata().ok()?;
+    let mut text = String::new();
+    file.take(1 << 16).read_to_string(&mut text).ok()?;
+    let mark = format!("{} {}.{:09}", meta.ino(), meta.mtime(), meta.mtime_nsec());
+    let at = meta.modified().ok()?;
+    Some(Seen {
+        path,
+        text,
+        at,
+        mark,
+    })
+}
+
+/// The joins of this store beside this one that read PATH.
+fn others<'a>(joins: &'a [Laid], join: &'a Join, path: &'a Path) -> impl Iterator<Item = &'a Join> {
+    let all = joins.iter().flat_map(|laid| &laid.join);
+    let all = all.filter(|other| (&other.campaign, &other.kit) != (&join.campaign, &join.kit));
+    all.filter(|other| other.go.as_ref().is_some_and(|go| covers(go, path)))
+}
+
+/// Whether the campaign has given its go for RELEASE, which waits since SINCE. USED is the mark of the last go that this
+/// join used. The error says what the file that stands lacks, or nothing where none stands.
+pub fn given(
+    top: &Top,
+    join: &Join,
+    release: u64,
+    since: Option<&str>,
+    used: Option<&str>,
+) -> Res<Result<Go, Option<String>>> {
+    let Some(go) = &join.go else {
+        return Ok(Err(None));
+    };
+    let (joins, _) = top.joins()?;
+    let since = since.and_then(parse_rfc3339);
+    let mut lacks = None;
+    for seen in standing(go) {
+        if used == Some(&*seen.mark) {
+            continue;
+        }
+        let name = seen.path.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        let old = join.go_minutes.filter(|minutes| {
+            let old = seen.at.elapsed().unwrap_or_default();
+            old > Duration::from_secs(minutes.saturating_mul(60))
+        });
+        let alone = others(&joins, join, &seen.path).next().is_none();
+        let line = names(&seen.text, &join.kit, release, alone);
+        let named = line == Some(true) || line.is_some() && since.is_some_and(|at| at <= seen.at);
+        match (named, old) {
+            (true, None) => return Ok(Ok(Go { mark: seen.mark })),
+            (true, Some(minutes)) => {
+                lacks.get_or_insert(format!("{name} is older than {minutes} minutes"));
+            }
+            (false, _) => {
+                lacks.get_or_insert(match line {
+                    Some(_) => format!("{name} is older than the wait of this release"),
+                    None => format!("{name} has no line `{} release {release}`", join.kit),
+                });
+            }
+        }
+    }
+    Ok(Err(lacks))
+}
+
+/// True: a line names this release. False: a line says `all`. A line that names no kit counts where this join is ALONE.
+fn names(text: &str, kit: &str, release: u64, alone: bool) -> Option<bool> {
+    let bare = format!("release {release}");
+    let whole = format!("{kit} {bare}");
+    let lines = || text.lines().map(str::trim);
+    match lines().any(|line| line == whole || alone && line == bare) {
+        true => Some(true),
+        false => lines().any(|line| line == "all").then_some(false),
+    }
+}
+
+/// Gives each go file that was used its other name, once no other join of this store waits for a word in it.
+pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
+    for join in joins.iter().flat_map(|laid| &laid.join) {
+        let Some(go) = &join.go else { continue };
+        let Some((mark, release)) = lay::record(top, join)?.and_then(|held| held.went) else {
+            continue;
+        };
+        let Some(seen) = standing(go).into_iter().find(|seen| seen.mark == mark) else {
+            continue;
+        };
+        let needed = others(joins, join, &seen.path).any(|other| needs(top, other, &seen));
+        if !needed {
+            let at = rfc3339(SystemTime::now()).replace(['-', ':'], "");
+            let at = at.split('.').next().unwrap_or_default().to_owned();
+            let name = format!("{USED}{}-release-{release}-{at}Z", join.kit);
+            fs::rename(&seen.path, seen.path.with_file_name(name)).at(seen.path.display())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether SEEN holds a word for a release that OTHER has not laid.
+fn needs(top: &Top, other: &Join, seen: &Seen) -> bool {
+    let Ok(held) = lay::record(top, other) else {
+        return true;
+    };
+    let held = held.unwrap_or_default();
+    if held
+        .went
+        .as_ref()
+        .is_some_and(|(mark, _)| *mark == seen.mark)
+    {
+        return false;
+    }
+    let asks = held
+        .refusal
+        .as_ref()
+        .and_then(|refusal| refusal.asks.as_ref());
+    if let Some(asks) = asks {
+        let since = parse_rfc3339(&asks.since).is_some_and(|at| at <= seen.at);
+        match names(&seen.text, &other.kit, asks.release, false) {
+            Some(true) => return true,
+            Some(false) if since => return true,
+            _ => {}
+        }
+    }
+    // The line can stand ahead of its release.
+    let start = format!("{} release ", other.kit);
+    let mut lines = seen
+        .text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&start));
+    let laid = pass::base_of(top, &pass::key_of(other), held.generation);
+    let laid = laid.unwrap_or(held.generation / pass::STEP);
+    lines.any(|number| number.parse::<u64>().is_ok_and(|number| number > laid))
+}
+
+/// One line for each release that waits for the go of CAMPAIGN, or of any campaign of this host.
+pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
+    let (joins, unread) = top.joins()?;
+    let mut said = Vec::new();
+    let joins = joins.iter().flat_map(|laid| &laid.join);
+    for join in joins.filter(|join| campaign.is_none_or(|campaign| campaign == join.campaign)) {
+        let (Some(go), Some(held)) = (&join.go, lay::record(top, join)?) else {
+            continue;
+        };
+        let Some(asks) = held
+            .refusal
+            .as_ref()
+            .and_then(|refusal| refusal.asks_for_go())
+        else {
+            continue;
+        };
+        said.push(line(join, go, asks, held.generation));
+    }
+    let of = campaign.map_or("a campaign on this host".to_owned(), str::to_owned);
+    let count = match said.len() {
+        0 => format!("No release waits for the go of {of}"),
+        1 => format!("1 release waits for the go of {of}. Leaving it changes nothing"),
+        more => format!("{more} releases wait for the go of {of}. Leaving them changes nothing"),
+    };
+    said.insert(0, count);
+    let unread = unread
+        .iter()
+        .map(|why| format!("A join does not read: {why}"));
+    said.extend(unread);
+    Ok(said)
+}
+
+fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
+    let (kit, release) = (&join.kit, asks.release);
+    let mut said = format!("{}: {kit} release {release}", join.campaign);
+    match asks.text.as_deref().map(str::trim) {
+        Some("") | None => said += ": the publisher wrote no text",
+        Some(text) => said += &format!(": {}", text.trim_end_matches('.')),
+    }
+    let files = if asks.files == 1 { "file" } else { "files" };
+    said += &format!(
+        ". It changes {} {files} in {}",
+        asks.files,
+        lay::list(&asks.places)
+    );
+    let offer = join.offer.clone().unwrap_or_default();
+    if let Some(minutes) = offer.minutes {
+        said += &format!(". It takes {minutes} minutes");
+    }
+    if !offer.then.trim().is_empty() {
+        said += &format!(". Behind it: {}", offer.then.trim().trim_end_matches('.'));
+    }
+    if let Some(why) = &asks.failed {
+        said += &format!(
+            ". Its last lay here did not end well: {}",
+            why.replace('\n', " | ")
+        );
+    }
+    let stands = match held {
+        0 => "the campaign's own files".to_owned(),
+        held => pass::named(held),
+    };
+    let file = written(go);
+    said + &format!(
+        ". Go: echo '{kit} release {release}' >> {}. Way back: {stands}",
+        file.display()
+    )
+}

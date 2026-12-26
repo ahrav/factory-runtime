@@ -151,6 +151,9 @@ impl Look<'_> {
             .refusal
             .filter(|r| mine(r.generation) && r.at >= join.since)
         {
+            if let Some(why) = refusal.asks_for_go().and_then(|asks| asks.failed.as_ref()) {
+                return Err(failed(format!("its files were not laid: {why}")));
+            }
             return Err(match refusal.waits || refusal.both {
                 true => waits(format!("its files wait: {}", refusal.why)),
                 false => failed(format!("its files were not laid: {}", refusal.why)),
