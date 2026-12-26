@@ -14,6 +14,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/limits.rs"]
+mod limits;
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -2945,10 +2948,20 @@ if [ "$2" = list-object-versions ]; then
   printf '{"Versions": %s, "DeleteMarkers": %s}' "$(list "$6" v)" "$(list "$6" marker)" | sed 's/: ,/: [],/; s/: }/: []}/'; exit
 fi
 if [ "$2" = list-objects-v2 ]; then
-  if [ "$7" = --delimiter ]; then
-    cd "$root/$4/$6"; ls -d */ | sed "s|.*|{\"Prefix\": \"$6&\"}|" | paste -sd, | sed 's/.*/{"CommonPrefixes": [&]}/'; exit
+  b=$4; p=$6; shift 6; after=; by=
+  while [ $# -gt 0 ]; do case $1 in --delimiter) by=/; shift 2 ;; --start-after|--continuation-token) after=$2; shift 2 ;; --output) shift 2 ;; *) shift ;; esac; done
+  if [ -n "$by" ]; then
+    cd "$root/$b/$p"; ls -d */ | sed "s|.*|{\"Prefix\": \"$p&\"}|" > "$root/rows"; kind=CommonPrefixes
+  else
+    [ ! -d "$root/$b/$p" ] || (cd "$root/$b"; LC_ALL=C ls -d "$p" "$p"* | LC_ALL=C awk -v after="$after" '$0 > after' | sed 's/.*/{"Key": "&"}/') > "$root/rows"; kind=Contents
   fi
-  printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; LC_ALL=C ls -d "$6" "$6"* | LC_ALL=C awk -v after="${12}" '$0 > after' | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
+  size=$(cat "$root/page" 2>/dev/null || echo 1000); all=$(wc -l < "$root/rows"); n=$((all < size ? all : size)); more=false next=
+  if [ "$all" -gt "$size" ]; then more=true; next=$(sed -n "${size}s/.*: \"\(.*\)\"}/\1/p" "$root/rows"); fi
+  case $(cat "$root/breaks" 2>/dev/null) in
+    token) next= ;; count) n=$((n + 1)) ;; word) [ $more = true ] || more=null ;; page) [ -z "$after" ] || { echo Timeout >&2; exit 255; } ;;
+  esac
+  printf '{"IsTruncated": %s, "KeyCount": %s, "%s": [%s]' $more $n $kind "$(head -n "$size" "$root/rows" | paste -sd,)"
+  [ -z "$next" ] || printf ', "NextContinuationToken": "%s"' "$next"
   echo '}'; exit
 fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
@@ -5693,22 +5706,22 @@ fn the_reports_that_a_publisher_reads_are_bounded_and_none_of_them_stops_the_hou
         .advance()
         .contains("a report does not read: hosts/long.json"));
     fs::remove_file(hosts.join("long.json")).unwrap();
-    for n in 0..200 {
+    for n in 0..2000 {
         fs::write(hosts.join(format!("many-{n}.json")), "{}").unwrap();
     }
     let serial = body(&head)["serial"].as_u64().unwrap();
     fs::remove_file(&head).unwrap();
     let said = fleet.advance();
     assert!(
-        said.contains("waits at") && said.contains("more than 200 objects under hosts/"),
+        said.contains("waits at") && said.contains("more than 2000 objects under hosts/"),
         "{said}"
     );
     assert_eq!(body(&head)["serial"], serial + 1);
     assert!(fleet
         .says_with(1)
-        .contains("more than 200 objects under hosts/"));
+        .contains("more than 2000 objects under hosts/"));
     // A head near its end, and one behind it.
-    for n in 0..200 {
+    for n in 0..2000 {
         fs::remove_file(hosts.join(format!("many-{n}.json"))).unwrap();
     }
     let mut now = body(&head);
@@ -12150,6 +12163,7 @@ fn undo_takes_back_the_lay_of_a_killed_pass() {
 impl Whole {
     /// A file of the campaign that every login may read, whatever the umask of this run is.
     fn hand(&self, path: &str, body: &str) {
+        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), body).unwrap();
         self.close(path, 0o644);
     }
@@ -12457,7 +12471,7 @@ fn a_host_that_joins_late_behind_a_change_of_the_key_still_finds_the_earlier_rel
         let odd = whole.host.dir.join("channel/camp/releases/2.json");
         change(&odd, |sealed| sealed["signature"] = "00".into());
         // More objects than a list of the hosts' reports may hold.
-        for n in 0..201 {
+        for n in 0..2001 {
             let name = format!("channel/camp/releases/other-{n}.json");
             fs::write(whole.host.dir.join(name), "{}").unwrap();
         }
@@ -14202,7 +14216,7 @@ fn one_that_ran_ahead_of_two() -> (Whole, PathBuf) {
     let tick = ("ops/tick", TICK);
     let first = whole.made(&[lead, tick, ("a", "1"), (".kit/as-stands", "whole\n")]);
     for (path, body) in [lead, ("a", "1")] {
-        fs::write(whole.at(path), body).unwrap();
+        whole.hand(path, body);
     }
     script(&whole.at("ops/tick"), TICK);
     whole.ship_tree(&first, &[]);
@@ -14265,9 +14279,8 @@ fn adopted() -> Whole {
     whole.with(&[("a", "1")]);
     whole.host.pass();
     whole.publish(&["sign", "camp"]);
-    fs::write(whole.at("kept"), "mine").unwrap();
-    fs::create_dir_all(whole.at("deep")).unwrap();
-    fs::write(whole.at("deep/also"), "mine too").unwrap();
+    whole.hand("kept", "mine");
+    whole.hand("deep/also", "mine too");
     whole.with(&[
         ("a", "2"),
         ("kept", "mine"),

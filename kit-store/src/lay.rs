@@ -43,7 +43,7 @@ pub const META: &str = ".kit/";
 /// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
-const NAMED: usize = 5;
+pub const NAMED: usize = 5;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
@@ -172,6 +172,9 @@ pub struct Record {
     /// Each file that stood there ahead of the kit and that a lay changed, as it was. Its bytes lie in `Places::was`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     was: BTreeMap<String, Entry>,
+    /// The permissions of each of these files, as they were. An earlier build noted none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    was_mode: BTreeMap<String, u32>,
     /// The files that the last lay left to the campaign, since the release has them no more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     let_go: Vec<String>,
@@ -1057,7 +1060,7 @@ pub fn lay(
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
     let open = Open::of(join, &held);
     let mut off = 0;
-    let (mut let_go, mut restored) = (Vec::new(), BTreeSet::new());
+    let (mut let_go, mut restored) = (Vec::new(), BTreeMap::new());
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -1120,7 +1123,10 @@ pub fn lay(
                 && now.as_ref() != Some(was)
                 && copy.is_some_and(|c| c.0 == was.0)
             {
-                restored.insert(path.clone());
+                restored.insert(
+                    path.clone(),
+                    first_mode(held.was_mode.get(path).copied(), mode),
+                );
                 steps.push(Step {
                     vacant: false,
                     path: path.clone(),
@@ -1262,9 +1268,7 @@ pub fn lay(
         };
         files::write(&to, &bytes, 0o600)?;
         if !held.made.contains(&step.path) && !held.was.contains_key(&step.path) {
-            let to = places.was.join(&step.path);
-            files::directory(to.parent().unwrap_or(&places.was))?;
-            files::write(&to, &bytes, 0o600)?;
+            keep_first(&places.was, &step.path, &bytes)?;
         }
     }
     let mut journal = Journal {
@@ -1277,15 +1281,15 @@ pub fn lay(
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
                 let path = &step.path;
-                let from = match restored.contains(path) {
-                    true => places.was.join(path),
-                    false => tree.join(path),
+                let (from, mode) = match restored.get(path) {
+                    Some(mode) => (places.was.join(path), mode.or(step.mode)),
+                    None => (tree.join(path), step.mode),
                 };
                 let spot = match Spot::of(dir, path, true) {
                     Err(_) if !open.holds(path) => return Ok(Some(left_out(1))),
                     spot => spot.at(path)?,
                 };
-                stage(&from, &spot, &staged(path, digest), *program, step.mode).at(path)?;
+                stage(&from, &spot, &staged(path, digest), *program, mode).at(path)?;
             }
         }
         // A way back takes a missing copy for a file that was laid, so each name stands on the disk ahead of this word.
@@ -1391,18 +1395,21 @@ pub fn lay(
     let laid = steps.iter().filter(|step| step.to.is_some());
     let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
     let gone: Vec<_> = held.was.keys().cloned().collect();
-    let (mut made, mut was) = (held.made, held.was);
+    let (mut made, mut was, mut was_mode) = (held.made, held.was, held.was_mode);
     for step in &steps {
         match &step.from {
             None => made.extend([step.path.clone()]),
             Some(_) if made.contains(&step.path) => {}
-            Some(from) => {
-                was.entry(step.path.clone()).or_insert(from.clone());
+            Some(from) if !was.contains_key(&step.path) => {
+                was.insert(step.path.clone(), from.clone());
+                was_mode.extend(step.mode.map(|mode| (step.path.clone(), mode)));
             }
+            Some(_) => {}
         }
     }
     made.retain(|path| new.contains_key(path));
     was.retain(|path, _| new.contains_key(path));
+    was_mode.retain(|path, _| new.contains_key(path));
     let gone = gone.into_iter().filter(|path| !was.contains_key(path));
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
@@ -1410,6 +1417,7 @@ pub fn lay(
     let record = Record {
         made,
         was,
+        was_mode,
         let_go,
         forgotten: held.forgotten,
         brought: brought.cloned().collect(),
@@ -1430,10 +1438,49 @@ pub fn lay(
     };
     files::save(&places.record, &record)?;
     for path in gone {
-        files::remove(&places.was.join(path))?;
+        drop_first(&places.was, &path)?;
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
+}
+
+/// The permissions that a file gets back with its former bytes: those that it HAD, unless the campaign has changed who may
+/// read or write it since. A lay changes the bits of a program alone.
+fn first_mode(had: Option<u32>, now: Option<u32>) -> Option<u32> {
+    let others = |mode: u32| mode & 0o666;
+    had.filter(|had| now.is_some_and(|now| others(now) == others(*had)))
+}
+
+/// Keeps the first bytes of the campaign's file PATH below WAS. What a lay that was cut off left in that name gives way.
+fn keep_first(was: &Path, path: &str, bytes: &[u8]) -> Res<()> {
+    let to = was.join(path);
+    for above in Path::new(path).ancestors().skip(1) {
+        let above = was.join(above);
+        if above.symlink_metadata().is_ok_and(|kind| !kind.is_dir()) {
+            files::remove(&above)?;
+        }
+    }
+    if to.is_dir() {
+        files::remove(&to)?;
+    }
+    files::directory(to.parent().unwrap_or(was))?;
+    files::write(&to, bytes, 0o600)
+}
+
+/// Removes the first bytes of PATH and each directory below WAS that holds nothing more.
+fn drop_first(was: &Path, path: &str) -> Res<()> {
+    let file = was.join(path);
+    // The way to it can lead through a file, and then nothing of that name is kept.
+    if file.symlink_metadata().is_ok() {
+        files::remove(&file)?;
+    }
+    let above = Path::new(path).ancestors().skip(1);
+    for dir in above.filter(|dir| !dir.as_os_str().is_empty()) {
+        if fs::remove_dir(was.join(dir)).is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Notes what of TREE, a joined tree or one that a stop brings back, is the campaign's own beside RELEASE. Its
@@ -1573,7 +1620,9 @@ pub fn carry(
             continue;
         }
         // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
-        if to.is_none() && was.is_some() && !held.made.contains(path) {
+        // A file that no lay put in a directory has no other place than this tree.
+        let theirs = held.files.contains_key(path) && !held.made.contains(path);
+        if to.is_none() && was.is_some() && theirs {
             continue;
         }
         if to == was {
@@ -1867,7 +1916,7 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
-        "refusal": held.refusal, "left": left, "open": open}),
+        "refusal": held.refusal, "left": left, "open": open, "let_go": held.let_go}),
     )
 }
 

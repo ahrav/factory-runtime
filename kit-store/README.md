@@ -181,6 +181,12 @@ a valid one: it runs on with what it has, and `status` says why and since when. 
 last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
+**The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
+lack room for a stop of each release on trial and one freeze, each with the longest reason. It says so ahead of any upload. The
+reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
+letter with an accent two. A head that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut
+shorter, those of the earlier stops first.
+
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
 kit-store lift CHANNEL.json KEY                           # and the end of it
@@ -348,9 +354,9 @@ campaign's, and no lay removes one.**
 |---|---|
 | a lay of this store brought it | the lay removes it. Where the campaign changed it, the lay waits as for any such file |
 | it stood there ahead of the kit | it is let go: it stays as it reads now, a change of the campaign's in it too |
-| it stood there, and a lay changed it since | it gets its former bytes back, and is let go. Where the campaign changed it behind that lay, it stays as it reads |
+| it stood there, and a lay changed it since | it gets its former bytes and permissions back, and is let go. Where the campaign changed it behind that lay, it stays as it reads. Permissions to read and write that the campaign changed stay too |
 
-`status` names the files that the last lay let go. The store then reads them no more, and a later release that has one again
+`status` names each file that the last lay let go. The store then reads them no more, and a later release that has one again
 finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so behind its lays each file counts as one that
 stood there: a stop leaves what that release brought, and `status` names it. `leave` and `remove` keep every file.
 
@@ -410,8 +416,8 @@ The campaign's programs get `GENERATION` as 1,000 times the release, plus the nu
 
 **A wait of more than an hour is the publisher's fault,** since the store finds the moment of each lay by program. `fleet` puts
 a line `FAULT of ours` behind the head's for each release that has waited so long in a campaign's directory, whatever it waits
-for, and for each one that has stayed so long at a stage with hosts behind it. The line has the start of the wait and the
-reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
+for, and for each one that has stayed so long at a stage with hosts behind it, also where it has passed there and no `advance`
+moved it on or a freeze holds it. The line has the start of the wait and the reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
 `ready` then have `hold-lay` and the hour, such as `hold-lay: a run of an hour until 23:00`. Where such a run ends and another
 reason holds the lay on, the line counts from the start of the whole wait.
 

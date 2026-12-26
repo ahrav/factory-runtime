@@ -3,7 +3,7 @@
 //! nothing without a valid one. The publisher moves a release on once every host of its stage has used
 //! it in ordinary work, and takes it back where one of them has not.
 
-use crate::channel::{turn, Channel, Parcel, Release, When};
+use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
@@ -155,16 +155,17 @@ impl Named {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Row {
     /// The last release that passed its last stage. A new kit has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands: Option<Named>,
     /// The newest release on trial.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<Staged>,
     /// The other releases on trial, the oldest first. Each goes on or ends by what its hosts say of it alone. A host of an
     /// earlier build reads `staged` alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<Staged>,
     /// The way back from the last release that was stopped.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<Back>,
     /// The stops ahead of that one since a release last stood.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -271,7 +272,11 @@ impl Row {
 
     /// Whether a stop names RELEASE itself. One that ended its trial ahead of a stopped release has no such word.
     pub fn halted(&self, release: u64) -> bool {
-        self.halts().any(|stop| stop.of == release)
+        let named = self.halts().any(|stop| stop.of == release);
+        // A full `stops` list may omit older stops. `halted` treats a release below every retained stop as stopped, unless it
+        // is on trial.
+        let dropped = self.stops.len() >= STOPS && self.stops.iter().all(|stop| stop.of > release);
+        named || dropped && self.trial(release).is_none()
     }
 
     /// The stops since a release last stood, the last one at the end.
@@ -656,6 +661,7 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     head.at = rfc3339(now);
     head.expires = rfc3339(now + LASTS);
     head.source.clone_from(&channel.source);
+    fit(head)?;
     let file = scratch.join("head.new");
     channel.seal(key, head, &file).at("head")?;
     files::save(&copies_at(channel, key)?[0], head)?;
@@ -663,6 +669,83 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
         return Err("another call changed the channel's head meanwhile. Run this one again".into());
     }
     Ok(())
+}
+
+/// `room` budgets `REASON` encoded bytes for each trial stop's reason and for the freeze's reason.
+const REASON: usize = 500;
+const SHORT: usize = 80;
+const SPARE: u64 = 2048;
+
+/// Returns the longest prefix of `why` that takes at most `most` encoded bytes. The signed head is JSON inside a JSON
+/// string, so each character is counted after both escapes.
+fn clip(why: &str, most: usize) -> String {
+    let mut left = most;
+    let fits = |letter: &char| {
+        let text = |text: &str| serde_json::json!(text).to_string();
+        // Two escaped inner quotation marks and two outer ones take six bytes.
+        let bytes = text(&text(&letter.to_string())).len() - 6;
+        let fits = bytes <= left;
+        left = left.saturating_sub(bytes);
+        fits
+    };
+    why.chars().take_while(fits).collect()
+}
+
+/// Shortens reasons in `head` while its sealed length exceeds `MAX_ENVELOPE`. Each limit applies to `stops` first, and then
+/// to `back` and `frozen` too.
+fn fit(head: &mut Head) -> Res<()> {
+    for (most, all) in [(SHORT, false), (SHORT, true), (0, false), (0, true)] {
+        if Channel::sealed_length(head)? <= MAX_ENVELOPE {
+            break;
+        }
+        for row in head.kits.values_mut() {
+            let last = row.back.iter_mut().filter(|_| all);
+            for stop in row.stops.iter_mut().chain(last) {
+                stop.why = clip(&stop.why, most);
+            }
+        }
+        if let Some(frozen) = head.frozen.as_mut().filter(|_| all) {
+            frozen.why = clip(&frozen.why, most);
+        }
+    }
+    Ok(())
+}
+
+/// Returns an error when `head` lacks room for a stop of each release on trial and one freeze that names every kit, each
+/// with a reason of `REASON` bytes.
+pub fn room(head: &Head) -> Res<()> {
+    let (longest, at) = ("a".repeat(REASON), rfc3339(SystemTime::now()));
+    let mut full = head.clone();
+    let mut trials = 0;
+    for row in full.kits.values_mut() {
+        // `full` keeps the trials beside their stops, so the bound holds for any order of stops.
+        let stops = row.trials().map(|_| Back {
+            generation: u64::MAX,
+            of: u64::MAX,
+            at: at.clone(),
+            why: longest.clone(),
+            beside: Some(u64::MAX),
+        });
+        let stops: Vec<_> = stops.collect();
+        trials += stops.len();
+        row.stops.extend(stops);
+    }
+    let kits = full.kits.keys().cloned().chain([ALL.to_owned()]);
+    full.frozen = Some(Frozen {
+        kits: kits.collect(),
+        at,
+        why: longest,
+    });
+    let now = Channel::sealed_length(head)?;
+    let then = Channel::sealed_length(&full)? + SPARE;
+    if then <= MAX_ENVELOPE {
+        return Ok(());
+    }
+    Err(format!(
+        "nothing is shipped. The channel's head would have {now} bytes, and a host reads {MAX_ENVELOPE}. A stop of each of \
+         the {trials} releases on trial and one freeze can take {} more. Ship this one once some of those trials have ended",
+        then - now
+    ))
 }
 
 /// Signs each channel's head, the first one among them. Each of KITS that it does not name yet stands at
@@ -1202,7 +1285,7 @@ fn freeze_one(
             let frozen = Frozen {
                 kits,
                 at: rfc3339(SystemTime::now()),
-                why: why.to_owned(),
+                why: clip(why, REASON),
             };
             let word = frozen.sentence();
             head.frozen = Some(frozen);
@@ -1401,7 +1484,7 @@ fn stop_row(
         generation,
         of,
         at,
-        why: why.chars().take(500).collect(),
+        why: clip(why, REASON),
         beside,
     });
     row.stops.extend(last);
@@ -1506,8 +1589,14 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 let rest =
                     Duration::from_secs(60).saturating_mul(u32::try_from(rest).unwrap_or(u32::MAX));
                 let long = !then.is_empty() && older(&staged.since, late::LONG.max(rest));
-                let Stage::Waits(waits) = judged else {
-                    continue;
+                let frozen = head.frozen.as_ref().filter(|frozen| frozen.covers(kit));
+                let waits = match (judged, frozen) {
+                    (Stage::Waits(waits), _) => waits,
+                    (Stage::Passed, Some(frozen)) => vec![format!("it is {}", frozen.sentence())],
+                    (Stage::Passed, None) => {
+                        vec!["it has passed there, and no `advance` has moved it on".into()]
+                    }
+                    (Stage::Failed(_), _) => continue,
                 };
                 if long && !waits.iter().all(|why| late::timed(why)) {
                     said.push(format!(

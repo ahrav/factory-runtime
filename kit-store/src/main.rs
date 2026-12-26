@@ -106,6 +106,21 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     for line in report["lines"].as_array().into_iter().flatten() {
         say(&shown(line.as_str().unwrap_or_default()));
     }
+    for row in report["directories"].as_array().into_iter().flatten() {
+        let let_go = row["let_go"].as_array().into_iter().flatten();
+        let let_go: Vec<_> = let_go.filter_map(serde_json::Value::as_str).collect();
+        if let_go.len() > lay::NAMED {
+            let (campaign, kit) = (row["campaign"].as_str(), row["kit"].as_str());
+            let name = format!(
+                "{} {}",
+                campaign.unwrap_or_default(),
+                kit.unwrap_or_default()
+            );
+            for path in let_go {
+                say(&shown(&format!("{name}: stays with the campaign: {path}")));
+            }
+        }
+    }
     for (release, why) in &state.kept {
         say(&format!(
             "{}: kept: {why}",
