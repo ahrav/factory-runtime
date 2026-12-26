@@ -1,10 +1,12 @@
 //! One host's store: its directory, its units, and what each campaign gives it.
 
-use crate::attach::{self, Laid};
+use crate::attach;
+pub use crate::attach::Laid;
 use crate::channel::Channel;
 use crate::deployment::{Keep, Subscription};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
+use crate::go::{self, Offer};
 use crate::head;
 use crate::text::rfc3339;
 use crate::units;
@@ -20,7 +22,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.4";
+pub const VERSION: &str = "0.3.5";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -112,6 +114,14 @@ pub struct Join {
     /// The paths in the file `open`, as the join read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<BTreeSet<String>>,
+    /// The campaign's go file, in which it names each release that may be laid now. Setting it requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<PathBuf>,
+    /// How old a go file may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Offer>,
     /// The digest of this file with its scripts, and the time since which it reads so. What an earlier form refused is
     /// no word on a release any more.
     #[serde(default)]
@@ -120,7 +130,10 @@ pub struct Join {
     pub since: String,
 }
 
-const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 19] = [
+    "go",
+    "go_minutes",
+    "offer",
     "open",
     "diff",
     "used",
@@ -138,6 +151,13 @@ const FIELDS: [&str; 16] = [
     "tree",
     "after",
 ];
+
+/// The `ready` of a join with a go. It refuses each lay of a build that does not look at the go file.
+const GO_ALONE: &str = "#!/bin/sh
+[ -n \"${KIT_STORE_READS_GO-}\" ] || { echo 'keeps waiting: this build of the store reads no go file'; exit 1; }
+";
+/// The end of that script where the campaign has a `ready` too.
+const THEN_OWN: &str = "exec \"$(dirname \"$0\")/ready-own\"\n";
 
 /// A join's file with the text of each test it names, read ahead of any change.
 struct Asked {
@@ -242,11 +262,19 @@ impl Asked {
             || join.renew.is_some()
             || join.diff.is_some()
             || join.open.is_some()
+            || join.go.is_some()
         {
             return Err(
-                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff` and `open` need a `tree`"
+                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff`, `open` and `go` need a `tree`"
                     .into(),
             );
+        }
+        match &join.go {
+            Some(path) => go::check(path)?,
+            None if join.go_minutes.is_some() || join.offer.is_some() => {
+                return Err("`go_minutes` and `offer` need a `go`".into());
+            }
+            None => {}
         }
         if join.renew.is_some() == join.renewed.is_empty() {
             return Err("`renew` and `renewed` stand together".into());
@@ -266,6 +294,10 @@ impl Asked {
         let used = join.used.as_ref().map(read).transpose()?;
         let open = join.open.as_ref().map(read).transpose()?;
         join.listed = open.map(|text| listed(&text)).transpose()?;
+        // A build ahead of 0.3.5 knows no go and asks `ready` alone.
+        if join.go.is_some() {
+            join.ready.get_or_insert("go".into());
+        }
         Ok(Asked {
             join,
             tests,
@@ -477,9 +509,19 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     }
     files::remove(&own)?;
     fs::rename(&new, &own).at(own.display())?;
+    let own = checks.join("ready-own");
+    let ready = match (&join.go, &asked.ready) {
+        (Some(_), Some(text)) => {
+            // It stands ahead of the script that starts it.
+            files::write(&own, text, 0o700)?;
+            Some([GO_ALONE, THEN_OWN].concat().into_bytes())
+        }
+        (Some(_), None) => Some(GO_ALONE.into()),
+        (None, text) => text.clone(),
+    };
     for (name, text) in [
         ("after", &asked.after),
-        ("ready", &asked.ready),
+        ("ready", &ready),
         ("renew", &asked.renew),
         ("used", &asked.used),
     ] {

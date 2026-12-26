@@ -8,6 +8,7 @@ mod diff;
 mod durable;
 mod earlier;
 mod files;
+mod go;
 mod head;
 mod host;
 mod lay;
@@ -39,6 +40,7 @@ On a campaign host:
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
+  kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store pass [TOP]                           one pass now
@@ -358,6 +360,12 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let json = rest.contains(&"--json");
             let path = rest.iter().find(|word| **word != "--json");
             return status(&given(path.map(PathBuf::from).or(top))?, json);
+        }
+        ["offers", campaign @ ..] if campaign.len() < 2 => {
+            let top = given(top)?;
+            for line in go::offers(&top, campaign.first().copied())? {
+                say(&shown(&line));
+            }
         }
         ["undo", at] => pass::undo(&given(Some(PathBuf::from(at)))?)?,
         ["own-units"] => {}

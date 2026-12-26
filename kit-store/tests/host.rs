@@ -12187,3 +12187,540 @@ fn a_new_join_keeps_the_hour_since_which_a_release_waits() {
         "{said}"
     );
 }
+
+impl Whole {
+    /// Gives the join a go file of this name in a directory of its own.
+    fn waits_for(&self, name: &str) -> PathBuf {
+        let dir = self.host.dir.join("intake");
+        fs::create_dir_all(&dir).unwrap();
+        let go = dir.join(name).to_str().unwrap().to_owned();
+        self.renew(&[("go", go.into())]);
+        dir
+    }
+
+    fn offers(&self) -> String {
+        self.host.top(&["offers", "whole"], 0)
+    }
+}
+
+/// The names of the files in the directory of the go file.
+fn names_in(dir: &Path) -> Vec<String> {
+    let all = fs::read_dir(dir).unwrap().flatten();
+    let mut all: Vec<_> = all
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    all.sort();
+    all
+}
+
+fn aged(file: &Path, minutes: u64) {
+    let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
+    fs::File::options()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+#[test]
+fn a_release_is_laid_behind_the_line_that_names_it_and_a_go_file_is_used_once() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.test("ready", "echo asked >> ../asked");
+    let asked = || {
+        fs::read_to_string(whole.host.dir.join("asked"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let intake = whole.waits_for("KIT-STORE-GO*");
+    // A lay that changes nothing asks nobody.
+    whole.ship(&[lead, tick]);
+    assert!(whole.host.pass().contains("camp holds release 1"));
+    whole.ship(&[lead, tick, ("a", "2"), ("d/e/x", "2"), ("d/e/y", "2")]);
+    let said = whole.host.pass();
+    let waits = format!(
+        "camp release 2 waits for the campaign's go in {}/KIT-STORE-GO since 20",
+        intake.display()
+    );
+    assert!(
+        said.contains("camp holds release 1. ") && said.contains(&waits),
+        "{said}"
+    );
+    assert_eq!((whole.read("a"), asked()), ("absent".into(), 0));
+    let go = intake.join("KIT-STORE-GO-release-2");
+    for (text, why) in [
+        (
+            "release 1\n",
+            "KIT-STORE-GO-release-2 has no line `camp release 2`",
+        ),
+        (
+            "not release 2\nrelease 22\ncap release 2\n",
+            "KIT-STORE-GO-release-2 has no line `camp release 2`",
+        ),
+        // The bound of a go file lies behind the first digit of the number.
+        (
+            &format!("{}\nrelease 22", "-".repeat((1 << 16) - 10)),
+            "KIT-STORE-GO-release-2 has no line `camp release 2`",
+        ),
+    ] {
+        fs::write(&go, text).unwrap();
+        let said = whole.host.pass();
+        assert!(said.contains(why), "{said}");
+        assert_eq!((whole.read("a"), asked()), ("absent".into(), 0), "{text}");
+    }
+    // The forms that campaigns write today have more lines behind the first.
+    fs::write(&go, "release 2\n2026-12-26T09:00Z\nD-12.md\n").unwrap();
+    fs::set_permissions(&go, Permissions::from_mode(0o600)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!((whole.read("a"), asked()), ("2".into(), 1), "{said}");
+    assert!(
+        said.contains("camp holds release 2") && !said.contains("waits"),
+        "{said}"
+    );
+    let used = names_in(&intake);
+    assert!(
+        used.len() == 1 && used[0].starts_with("KIT-STORE-USED-camp-release-2-20"),
+        "{used:?}"
+    );
+
+    // A stop brings the release before back and asks nobody. The next release asks again.
+    whole.publish(&["sign", "camp"]);
+    whole.ship(&[lead, tick, ("a", "3")]);
+    fs::write(&go, "camp release 3\n").unwrap();
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.publish(&["stop", "camp", "a doubt"]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    whole.ship(&[lead, tick, ("a", "5")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert!(
+        said.contains("camp release 5 waits for the campaign's go"),
+        "{said}"
+    );
+}
+
+/// A wait of three days is the campaign's own matter. Rejects one that becomes a fault, and an `all` that opens a release
+/// of a later time.
+#[test]
+fn a_go_for_all_opens_what_waited_when_it_was_written_and_an_old_one_opens_nothing() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let intake = whole.waits_for("KIT-STORE-GO");
+    let go = intake.join("KIT-STORE-GO");
+    fs::write(&go, "all\n").unwrap();
+    aged(&go, 1);
+    whole.ship(&[lead, tick, ("a", "1")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("KIT-STORE-GO is older than the wait of this release"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "absent");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    change(&record, |held| {
+        for field in ["/refusal/since", "/refusal/asks/since"] {
+            *held.pointer_mut(field).unwrap() = ago(3 * 24 * 60).into();
+        }
+    });
+    aged(&go, 4 * 24 * 60);
+    // The host's status is 0, so this wait is no fault.
+    whole.host.top(&["pass"], 0);
+    whole.host.ok(&["status", &whole.host.path("store")]);
+    assert_eq!(whole.read("a"), "absent");
+    whole.renew(&[("go_minutes", 10.into())]);
+    aged(&go, 11);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("KIT-STORE-GO is older than 10 minutes"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "absent");
+    aged(&go, 9);
+    // The word stays good while `ready` holds the lay up.
+    whole.test("ready", "echo busy; exit 1");
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(
+            said.contains("wait for a moment that cuts nothing") && said.contains("busy"),
+            "{said}"
+        );
+        assert!(whole
+            .offers()
+            .contains("No release waits for the go of whole"));
+    }
+    assert_eq!(names_in(&intake), ["KIT-STORE-GO"]);
+    whole.test("ready", "exit 0");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+}
+
+/// Another kit of the same campaign reads the same file. Rejects a go that opens a release of the other kit, and a file that
+/// gets its other name while the other kit still waits for a word in it.
+#[test]
+fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let intake = whole.waits_for("KIT-STORE-GO*");
+    let side = whole.host.dir.join("side");
+    fs::create_dir(&side).unwrap();
+    let join = json!({"campaign": "whole", "kit": "aide", "contract": "v1", "checks": {"reads": null},
+        "tree": side.to_str().unwrap(), "go": intake.join("KIT-STORE-GO").to_str().unwrap()});
+    fs::write(whole.host.dir.join("aide.json"), join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("aide.json")], 0);
+    let aide = |text: &str| {
+        let tree = whole.made(&[lead, ("a", text)]);
+        whole.publish(&["ship", "aide", "v1", tree.to_str().unwrap(), "reads"]);
+    };
+    let read = || {
+        [
+            whole.read("a"),
+            fs::read_to_string(side.join("a")).unwrap_or("absent".into()),
+        ]
+    };
+    whole.ship(&[lead, tick, ("a", "1")]);
+    aide("1");
+    whole.host.pass();
+    let said = whole.offers();
+    assert!(
+        said.starts_with("2 releases wait for the go of whole. Leaving them changes nothing\n"),
+        "{said}"
+    );
+    let go = intake.join("KIT-STORE-GO");
+    fs::write(&go, "release 1\n").unwrap();
+    let said = whole.host.pass();
+    assert_eq!(read(), ["absent", "absent"], "{said}");
+    // The second line stands ahead of its release.
+    fs::write(&go, "camp release 1\naide release 2\n").unwrap();
+    whole.host.pass();
+    whole.host.pass();
+    assert_eq!(read(), ["1", "absent"]);
+    assert_eq!(names_in(&intake), ["KIT-STORE-GO"]);
+    aide("2");
+    whole.host.pass();
+    assert_eq!(read(), ["1", "2"]);
+    assert!(names_in(&intake)[0].starts_with("KIT-STORE-USED-"));
+    // One word for both. The first kit cannot take it yet.
+    whole.ship(&[lead, tick, ("a", "2")]);
+    aide("3");
+    whole.test("ready", "exit 1");
+    whole.host.pass();
+    fs::write(&go, "all\n").unwrap();
+    whole.host.pass();
+    assert_eq!(read(), ["1", "3"]);
+    assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    whole.test("ready", "exit 0");
+    whole.host.pass();
+    assert_eq!(read(), ["2", "3"]);
+    assert_eq!(names_in(&intake).len(), 2);
+    // The record of the other join does not read, so nothing says that one kit alone reads the file.
+    whole.ship(&[lead, tick, ("a", "3")]);
+    aide("4");
+    let other = whole.host.dir.join("store/joins/whole.aide.json");
+    let kept = fs::read(&other).unwrap();
+    for (text, a) in [
+        ("release 3\n", "2"),
+        ("camp release 3\naide release 4\n", "3"),
+    ] {
+        fs::write(&go, text).unwrap();
+        fs::write(&other, "{").unwrap();
+        let said = whole.host.pass();
+        assert_eq!(read(), [a, "3"], "{said}");
+        assert!(go.exists());
+    }
+    fs::write(&other, kept).unwrap();
+    whole.host.pass();
+    assert_eq!(read(), ["3", "4"]);
+    assert!(!go.exists());
+}
+
+/// Rejects a second try by the same word, and a new wait that hides how the first try ended.
+#[test]
+fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
+    let whole = Whole::new();
+    let tick = ("ops/tick", TICK);
+    let intake = whole.waits_for("KIT-STORE-GO");
+    let go = intake.join("KIT-STORE-GO");
+    whole.ship(&[("LEAD.md", "read this\n"), tick]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "poison\n"), tick]);
+    whole.host.pass();
+    fs::write(&go, "release 2\n").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("the lead text is poisoned"), "{said}");
+    assert!(names_in(&intake)[0].starts_with("KIT-STORE-USED-camp-release-2-"));
+    let said = whole.host.pass();
+    let why = "Its last lay here did not end well: the campaign's test behind the lay ended with";
+    assert!(
+        said.contains("camp release 2 waits for the campaign's go") && said.contains(why),
+        "{said}"
+    );
+    assert!(whole.offers().contains(why));
+    // A new form of the join takes the reason away and not the wait.
+    whole.test("after", "exit 0");
+    let since = said.split(" since ").nth(1).unwrap().split(" UTC").next();
+    let said = whole.host.pass();
+    assert!(
+        said.contains(&format!("KIT-STORE-GO since {} UTC", since.unwrap())),
+        "{said}"
+    );
+    assert!(!said.contains("did not end well"), "{said}");
+    // Two used files stand, since each has a word for a kit that is yet to come. Neither opens the release again.
+    whole.test("after", "echo broken; exit 1");
+    whole.renew(&[("go", format!("{}*", go.display()).into())]);
+    let join = json!({"campaign": "whole", "kit": "aide", "contract": "v1", "checks": {"reads": null},
+        "tree": whole.host.path("side"), "go": format!("{}*", go.display())});
+    fs::write(whole.host.dir.join("aide.json"), join.to_string()).unwrap();
+    whole.host.top(&["join", &whole.host.path("aide.json")], 0);
+    for name in ["KIT-STORE-GO-1", "KIT-STORE-GO-2"] {
+        fs::write(intake.join(name), "camp release 2\naide release 1\n").unwrap();
+        let said = whole.host.pass();
+        assert!(
+            said.contains("were not laid") && said.contains("broken"),
+            "{said}"
+        );
+    }
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(
+            said.contains("camp release 2 waits for the campaign's go"),
+            "{said}"
+        );
+    }
+    whole.host.top(&["leave", "whole", "aide"], 0);
+    whole.host.pass();
+    assert_eq!(names_in(&intake).len(), 3);
+    assert!(!names_in(&intake)
+        .iter()
+        .any(|name| name.starts_with("KIT-STORE-GO")));
+    whole.renew(&[
+        ("go", go.to_str().unwrap().into()),
+        ("after", "after".into()),
+    ]);
+    whole.test("after", "exit 0");
+    // The way back fails too. The word is used all the same.
+    let back = whole.host.dir.join("store/lays/whole.camp.back");
+    whole.test("after", &format!("rm -r {}; exit 1", back.display()));
+    whole.host.pass();
+    fs::write(&go, "release 2\n").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for LEAD.md"), "{said}");
+    fs::create_dir(&back).unwrap();
+    fs::write(back.join("LEAD.md"), "read this\n").unwrap();
+    whole.test("after", "exit 0");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n", "{said}");
+    assert!(
+        said.contains("camp release 2 waits for the campaign's go"),
+        "{said}"
+    );
+    // A change of the campaign during the lay is no use of the go.
+    whole.test(
+        "ready",
+        "[ -e ../once ] || { touch ../once; echo at work >> LEAD.md; }",
+    );
+    whole.ship(&[("LEAD.md", "read two\n"), tick]);
+    whole.host.pass();
+    fs::write(&go, "release 3\n").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("LEAD.md changed during the lay"), "{said}");
+    assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n", "{said}");
+    assert_eq!(names_in(&intake).len(), 5);
+}
+
+#[test]
+fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    let intake = whole.waits_for("KIT-STORE-GO*");
+    assert_eq!(whole.offers(), "No release waits for the go of whole");
+    whole.renew(&[(
+        "offer",
+        json!({"minutes": 5, "then": "start the readers anew."}),
+    )]);
+    whole.ship(&[lead, tick]);
+    whole.host.pass();
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("d/x", "2"), ("d/y", "2")]);
+    whole.host.pass();
+    let line = format!(
+        "whole: camp release 2: made. It changes 3 files in d, the directory itself. It takes 5 minutes. Behind it: \
+         start the readers anew. Go: echo 'camp release 2' > {}/KIT-STORE-GO-camp-2. Way back: release 1",
+        intake.display()
+    );
+    let said = whole.offers();
+    let count = "1 release waits for the go of whole. Leaving it changes nothing\n";
+    assert_eq!(said, format!("{count}{line}"));
+    assert!(whole.host.top(&["offers"], 0).contains(&line));
+    // A kit of the whole host is in the list of the campaign that has the go file.
+    assert!(whole.host.top(&["offers", "intake"], 0).contains(&line));
+    assert_eq!(
+        whole.host.top(&["offers", "made"], 0),
+        "No release waits for the go of made"
+    );
+    whole.publish(&["sign", "camp"]);
+    whole.publish(&["freeze", "a look"]);
+    whole.host.pass();
+    let frozen = whole.offers();
+    assert!(
+        frozen.contains(&line) && frozen.contains("The channel is frozen since "),
+        "{frozen}"
+    );
+    whole.publish(&["lift"]);
+    // The line does what it says.
+    let act = said
+        .split("Go: ")
+        .nth(1)
+        .unwrap()
+        .split(". Way back")
+        .next()
+        .unwrap();
+    assert!(Command::new("sh")
+        .args(["-c", act])
+        .status()
+        .unwrap()
+        .success());
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n", "{said}");
+    // The campaign's own revision is its own word, from its directory or from a tree that it gives.
+    let given = whole.made(&[
+        ("LEAD.md", "read two\n"),
+        tick,
+        ("d/x", "given"),
+        ("d/y", "2"),
+    ]);
+    let words = ["revise", "whole", "camp", given.to_str().unwrap()];
+    whole.host.top(&words, 0);
+    assert_eq!(whole.read("d/x"), "given");
+    fs::write(whole.at("d/x"), "mine").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("own revision 2") && !said.contains("waits"),
+        "{said}"
+    );
+    // A release that is joined with this revision is still a release.
+    whole.ship(&[
+        ("LEAD.md", "read three\n"),
+        tick,
+        ("d/x", "2"),
+        ("d/y", "2"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp release 3 waits for the campaign's go"),
+        "{said}"
+    );
+    whole.renew(&[("go", intake.join("KIT-STORE-GO").to_str().unwrap().into())]);
+    whole.host.pass();
+    let word = format!("> {}/KIT-STORE-GO. Way back: release 2", intake.display());
+    assert!(whole.offers().contains(&word), "{}", whole.offers());
+    whole.waits_for("GO--*");
+    whole.host.pass();
+    assert!(
+        whole.offers().contains("/GO--camp-3. Way back"),
+        "{}",
+        whole.offers()
+    );
+    whole.waits_for("KIT-STORE-GO");
+    fs::write(intake.join("KIT-STORE-GO"), "camp release 3").unwrap();
+    whole.host.pass();
+    assert_eq!(
+        [whole.read("LEAD.md"), whole.read("d/x")],
+        ["read three\n", "mine"]
+    );
+}
+
+/// A build ahead of the go starts the `ready` that this one laid, and tells it nothing of a go.
+#[test]
+fn an_earlier_build_lays_no_release_of_a_join_with_a_go() {
+    let whole = Whole::new();
+    whole.waits_for("KIT-STORE-GO");
+    let join = whole.host.dir.join("store/joins/whole.camp.json");
+    let join: Value = serde_json::from_slice(&fs::read(join).unwrap()).unwrap();
+    assert_eq!(join["join"]["ready"], "go");
+    let ready = |reads: bool| {
+        let mut ready = Command::new(whole.host.dir.join("store/checks/whole/camp/ready"));
+        if reads {
+            ready.env("KIT_STORE_READS_GO", "1");
+        }
+        let out = ready.output().unwrap();
+        (out.status.code(), text(&out.stdout))
+    };
+    assert_eq!(ready(true), (Some(0), String::new()));
+    let (status, said) = ready(false);
+    assert!(
+        status == Some(1) && said.starts_with("keeps waiting: "),
+        "{said}"
+    );
+    whole.test("ready", "echo mine; exit 7");
+    assert_eq!(ready(true), (Some(7), "mine".into()));
+    assert_eq!(ready(false).0, Some(1));
+    // A renewal that was cut off can leave the campaign's own test out, and its word is then no yes.
+    fs::remove_file(whole.host.dir.join("store/checks/whole/camp/ready-own")).unwrap();
+    assert_ne!(ready(true).0, Some(0));
+}
+
+#[test]
+fn a_join_with_a_go_that_can_name_no_go_file_is_refused() {
+    let whole = Whole::new();
+    let good = fs::read(whole.host.dir.join("whole.json")).unwrap();
+    let intake = whole.host.path("");
+    std::os::unix::fs::symlink(whole.at(""), whole.host.dir.join("link")).unwrap();
+    for (fields, why) in [
+        (
+            json!({"go": "KIT-STORE-GO"}),
+            "expected the absolute path of a file",
+        ),
+        (
+            json!({"go": format!("{intake}/*/GO")}),
+            "expected the absolute path of a file",
+        ),
+        (
+            json!({"go": format!("{intake}/*")}),
+            "expected the absolute path of a file",
+        ),
+        (
+            json!({"go": format!("{intake}/KIT-STORE-*")}),
+            "expected the absolute path of a file",
+        ),
+        (
+            json!({"go": format!("{intake}/KIT-STORE-USED-1")}),
+            "expected the absolute path of a file",
+        ),
+        (
+            json!({"go": format!("{intake}/link/GO")}),
+            "expected a directory without links",
+        ),
+        (json!({"go": format!("{intake}/absent/GO")}), "No such file"),
+        (
+            json!({"go_minutes": 5}),
+            "`go_minutes` and `offer` need a `go`",
+        ),
+        (
+            json!({"offer": {"minutes": 5}}),
+            "`go_minutes` and `offer` need a `go`",
+        ),
+        (
+            json!({"go": format!("{intake}/GO"), "offer": {"minute": 5}}),
+            "unknown field `minute`",
+        ),
+        (
+            json!({"go": format!("{intake}/GO"), "tree": null, "after": null}),
+            "need a `tree`",
+        ),
+    ] {
+        let mut join: Value = serde_json::from_slice(&good).unwrap();
+        for (name, value) in fields.as_object().unwrap() {
+            join[name] = value.clone();
+        }
+        fs::write(whole.host.dir.join("whole.json"), join.to_string()).unwrap();
+        let said = whole.host.top(&["join", &whole.host.path("whole.json")], 1);
+        assert!(said.contains(why), "{fields}: {said}");
+    }
+}

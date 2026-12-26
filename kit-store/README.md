@@ -61,6 +61,9 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
+| `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
+| `go_minutes` | How old a go file may be. No limit by default. |
+| `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
@@ -356,6 +359,46 @@ fault since TIME in channel: editor: aws ended with exit status: 254: ...
 A failed release is tried again after 1, 2, 4 minutes and so on up to an hour. Its successor is tried
 at once. The logs of the last five tries stand in the join's store. `uses.jsonl` in the join's store holds one line for each start: the time,
 the process, the release and, where the campaign's own program started, the reason.
+
+### The campaign's go and the list of offers
+
+A campaign that decides itself when a release comes in has a `go` in its join. Each release then waits until the go file has
+one of these as a whole line:
+
+| Line | Opens |
+|---|---|
+| `KIT release N` | this release of this kit |
+| `release N` | the same, where one kit alone reads the file |
+| `all` | each release that waited when the file was last written |
+
+- **What waits.** `status` and `fleet` say `KIT release N waits for the campaign's go in FILE since TIME`, and what a file that stands
+  lacks. This wait is no fault, however long it lasts, and it changes nothing in the campaign.
+- **One go, one lay.** A second line for the same kit does not count. The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
+  in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
+  change of the campaign stopped goes on with the same go.
+- **A go file** has at most 64 KiB. The store reads none of a longer one.
+- **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
+  who holds his work for a while holds it no longer behind that.
+- **An urgent release** waits for the go too.
+- **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file.
+- **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
+  such a build.
+
+`kit-store offers CAMPAIGN` on the host prints one line for each release that waits: the text of its `ship`, how many files it
+changes and where, the two fields of `offer`, the command that writes the go, and the release that stands now. A kit of the whole
+host is in the list of the campaign whose name the directory of its go file has.
+
+To put an offer into that list:
+
+1. Build the kit's tree and prove it on a made campaign. Its files are those that the lay may write, and no others.
+2. The first time, write a join with `tree`, `go`, `offer`, a check, and `after` where the campaign has a test for it.
+3. The first time, make release 1 of the files as they stand, so that its lay changes nothing and asks nobody.
+4. The first time, enroll the join with `kit-store join JOIN.json` on the host.
+5. Run `kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECKS 'WHAT IT CURES'`. That last text is what the driver reads, so
+   write the fault and the cure, and no name of a build.
+6. Look with `kit-store offers CAMPAIGN` on the host a few minutes later, and write no letter of your own.
+7. A later release of the same kit takes the place of one that still waits.
+8. `kit-store stop CHANNEL.json KEY KIT WHY` takes an offer on trial out of the list, or the release back where it was laid.
 
 ### What a release changes
 

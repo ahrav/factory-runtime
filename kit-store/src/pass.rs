@@ -8,6 +8,7 @@ use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscrip
 use crate::diff::{self, Side};
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
+use crate::go;
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay, Own};
@@ -270,6 +271,8 @@ fn furnish(
     let waits = held.refusal.as_ref().is_some_and(|refusal| {
         refusal.generation == generation
             && !refusal.waits
+            // A lay that failed used the go up, so the next look asks for a new one.
+            && refusal.asks.is_none()
             && refusal.at >= join.since
             && !older(&refusal.at, retry_after(refusal.attempts))
     });
@@ -292,10 +295,37 @@ fn furnish(
     let diff = diff.as_deref();
     let mut earlier = Earlier::of(&config.channel, top, join, generation / STEP);
     let to = (generation, &**digest, tree);
-    let laid = lay::lay(top, join, to, own, diff, &mut earlier);
+    // A release that the campaign has moved past, as one that a stop brings back, needs no new word of it.
+    let bases = bases(top, &key)?;
+    let (release, has) = (
+        base_in(&bases, generation),
+        base_in(&bases, held.generation),
+    );
+    let asks = join.go.is_some() && matches!(own, Own::No) && release > has;
+    let laid = lay::lay(
+        top,
+        join,
+        to,
+        own,
+        diff,
+        &mut earlier,
+        asks.then_some(release),
+    );
     let laid = laid.unwrap_or_else(Lay::Fails);
     lay::refuse(top, join, generation, &laid, diff)?;
     match laid {
+        Lay::Asks(_) => {
+            let asks = lay::record(top, join)?.and_then(|held| held.refusal?.asks);
+            if asks.is_some_and(|asks| asks.text.is_none()) {
+                // Without the channel the next pass asks for it again.
+                let object = format!("releases/{release}");
+                let parcel = config.channel.parcel(&join.kit, &object, &top.scratch());
+                if let Ok(Some((parcel, _))) = parcel {
+                    lay::note_text(top, join, parcel.from)?;
+                }
+            }
+            shown
+        }
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
             match waiting.filter(|refusal| overdue(&refusal.since, &why)) {
@@ -1226,6 +1256,10 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&part, advance(top, &config, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
+    }
+    // A join that does not read can still wait for a word in one of these files.
+    if unread.is_empty() {
+        state.note("go", go::clear(top, &joins));
     }
     let held = force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}"));
     let own = renew(top, &config, &mut state, held);

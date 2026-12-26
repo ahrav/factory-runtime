@@ -15,6 +15,7 @@ use crate::deployment::PinnedRelease;
 use crate::durable::sha256;
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
+use crate::go::{self, Asks};
 use crate::host::{Join, Top};
 use crate::pass::{named, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
@@ -83,9 +84,16 @@ pub struct Refusal {
     /// The patch of this release, where the join names a place for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// Where the join names a go file: what this release asks for, until it is laid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
 }
 
 impl Refusal {
+    pub fn asks_for_go(&self) -> Option<&Asks> {
+        self.asks.as_ref().filter(|asks| !asks.given)
+    }
+
     /// The fault of a lay that has waited too long for the campaign's moment.
     pub fn overdue(&self) -> String {
         let (release, since) = (named(self.generation), &self.since);
@@ -99,6 +107,8 @@ pub enum Lay {
     Done,
     /// The campaign has something in hand, in its own words.
     Waits(String),
+    /// The campaign has not given its go.
+    Asks(Asks),
     /// The campaign changed a file that the release changes as well.
     Both(String),
     Fails(String),
@@ -154,6 +164,11 @@ pub struct Record {
     /// Each file that a lay brought although the join's list of open files lacks it. The campaign had none of that name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     brought: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub went: go::Used,
+    /// The generation of the last lay that failed behind a go, its time and its reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(u64, String, String)>,
 }
 
 /// The paths that the store may open in the campaign's directory: those of the join's list and those that a lay brought.
@@ -307,7 +322,7 @@ pub fn waits_by_choice(top: &Top, part: &str, why: &str) -> bool {
 }
 
 /// A regular file to read. A link and any other entry is an error, and no open waits for a writer.
-fn regular(at: impl AsFd, name: impl rustix::path::Arg) -> std::io::Result<File> {
+pub fn regular(at: impl AsFd, name: impl rustix::path::Arg) -> std::io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     let file = File::from(openat(at, name, flags, Mode::empty())?);
     match file.metadata()?.is_file() {
@@ -858,6 +873,7 @@ fn ask(
         .env("GENERATION", generation.to_string())
         .env("TREE", tree)
         .env("SINCE", since)
+        .env("KIT_STORE_READS_GO", "1")
         .env_remove("DIFF")
         .envs(diff.map(|file| ("DIFF", file)))
         .env("TMPDIR", &own)
@@ -976,6 +992,7 @@ pub fn lay(
     own: Own,
     diff: Option<&str>,
     earlier: &mut Earlier,
+    asks: Option<u64>,
 ) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
@@ -1143,6 +1160,28 @@ pub fn lay(
             ));
         }
     }
+    let mut went = None;
+    if let Some(release) = asks.filter(|_| !steps.is_empty()) {
+        let before = held.refusal.as_ref().filter(|r| r.generation == generation);
+        let since = before.and_then(|refusal| Some(&*refusal.asks.as_ref()?.since));
+        match go::given(top, join, release, since, &held.went)? {
+            Ok(go) => went = Some((go.mark, release)),
+            Err(lacks) => {
+                let places = steps.iter().map(|step| match step.path.rsplit_once('/') {
+                    Some((place, _)) => place.to_owned(),
+                    None => "the directory itself".to_owned(),
+                });
+                let places: BTreeSet<_> = places.collect();
+                return Ok(Lay::Asks(Asks {
+                    release,
+                    lacks,
+                    files: steps.len(),
+                    places: places.into_iter().collect(),
+                    ..Asks::default()
+                }));
+            }
+        }
+    }
     let checks = top.checks(&join.campaign, &join.kit);
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
@@ -1249,6 +1288,13 @@ pub fn lay(
         Ok(None)
     })();
     if !matches!(laid, Ok(None)) {
+        // A go is for one lay. One that the campaign's own change stopped has not been laid. The way back can fail, so this
+        // word stands ahead of it.
+        if let (Err(why), Some(went)) = (&laid, went) {
+            held.went.extend([went]);
+            held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
+            files::save(&places.record, &held)?;
+        }
         undo(dir, &places)?;
         return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
     }
@@ -1290,6 +1336,8 @@ pub fn lay(
     let before = before.filter(|path| new.contains_key(*path) || beyond.contains(path));
     let laid = steps.iter().filter(|step| step.to.is_some());
     let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
+    let mut used = held.went;
+    used.extend(went);
     let record = Record {
         brought: brought.cloned().collect(),
         beyond: beyond.into_iter().cloned().collect(),
@@ -1304,6 +1352,8 @@ pub fn lay(
         own,
         next: None,
         used: None,
+        went: used,
+        failed: None,
     };
     files::save(&places.record, &record)?;
     finish(dir, &places, &journal)?;
@@ -1567,8 +1617,13 @@ pub fn waive(top: &Top, join: &Join) -> Res<()> {
 
 /// Notes a lay that did not happen, with its first time and its count.
 pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&str>) -> Res<()> {
+    let asked;
     let (why, waits, both) = match lay {
         Lay::Done => return Ok(()),
+        Lay::Asks(asks) => {
+            asked = format!("release {} waits for the campaign's go", asks.release);
+            (&asked, true, false)
+        }
         Lay::Waits(why) => (why, true, false),
         Lay::Both(why) => (why, false, true),
         Lay::Fails(why) => (why, false, false),
@@ -1576,8 +1631,30 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let now = rfc3339(SystemTime::now());
-    let earlier = held.refusal.take();
-    let earlier = earlier.filter(|r| r.generation == generation && r.waits == waits);
+    let earlier = held.refusal.take().filter(|r| r.generation == generation);
+    let before = earlier.as_ref().and_then(|refusal| refusal.asks.clone());
+    // What failed under an earlier form of the join is no word on this one.
+    let failed = held.failed.as_ref();
+    let failed = failed.filter(|(of, at, _)| *of == generation && *at >= join.since);
+    let failed = failed.map(|(_, _, why)| why.chars().take(2000).collect());
+    let asks = match lay {
+        Lay::Asks(asks) => {
+            let before = before.unwrap_or_default();
+            let since = Some(before.since).filter(|since| !since.is_empty());
+            Some(Asks {
+                since: since.unwrap_or_else(|| now.clone()),
+                text: before.text,
+                failed,
+                ..asks.clone()
+            })
+        }
+        _ => before.map(|asks| Asks {
+            given: true,
+            ..asks
+        }),
+    };
+    let given = |asks: &Option<Asks>| asks.as_ref().is_some_and(|asks| asks.given);
+    let earlier = earlier.filter(|r| r.waits == waits && given(&r.asks) == given(&asks));
     // A new join is tried anew, and the first hour of the wait stays.
     let (since, attempts) = earlier.map_or((now.clone(), 0), |r| {
         let tried = if r.at >= join.since { r.attempts } else { 0 };
@@ -1592,7 +1669,29 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         waits,
         both,
         diff: diff.map(str::to_owned),
+        asks,
     });
+    files::save(&places.record, &held)
+}
+
+pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
+    let places = places(top, join);
+    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
+    held.went = went;
+    files::save(&places.record, &held)
+}
+
+/// Notes TEXT, the publisher's words on the release that asks for the campaign's go.
+pub fn note_text(top: &Top, join: &Join, text: String) -> Res<()> {
+    let places = places(top, join);
+    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
+    if let Some(asks) = held
+        .refusal
+        .as_mut()
+        .and_then(|refusal| refusal.asks.as_mut())
+    {
+        asks.text = Some(text);
+    }
     files::save(&places.record, &held)
 }
 
@@ -1694,7 +1793,32 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             list(&changed)
         );
     }
-    if let Some(refusal) = held.refusal {
+    if let Some((asks, go)) = held
+        .refusal
+        .as_ref()
+        .and_then(Refusal::asks_for_go)
+        .zip(join.go.as_ref())
+    {
+        let since: String = asks.since.replace('T', " ").chars().take(16).collect();
+        said += &format!(
+            ". {} release {} waits for the campaign's go in {} since {since} UTC",
+            join.kit,
+            asks.release,
+            go::written(go).display()
+        );
+        if let Some(lacks) = &asks.lacks {
+            said += &format!(": {lacks}");
+        }
+        if let Some(why) = &asks.failed {
+            said += &format!(
+                ". Its last lay here did not end well: {}",
+                why.replace('\n', " | ")
+            );
+        }
+        if let Some(file) = held.refusal.and_then(|refusal| refusal.diff) {
+            said += &format!(". What it changes stands in {file}");
+        }
+    } else if let Some(refusal) = held.refusal {
         said += &format!(
             ". The files of {} {} since {}: {}",
             named(refusal.generation),
