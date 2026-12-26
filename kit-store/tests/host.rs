@@ -6687,6 +6687,35 @@ fn the_patch_of_a_release_that_waits_brings_the_laid_text_to_it() {
     assert_eq!(whole.patch("release-2"), "read by the driver");
 }
 
+/// A patch that was removed while its release waited is written again at the next pass, so each pass names a file that
+/// stands. The wrong form hands the kept path on with no look at the file, and the patch reads absent.
+#[test]
+fn a_patch_that_was_removed_while_its_release_waited_is_written_again() {
+    let whole = driven();
+    let made = |name: &str, lead: &str| {
+        let tree = whole.host.dir.join(name);
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("LEAD.md"), lead).unwrap();
+        script(&tree.join("ops/tick"), TICK);
+        whole.ship_made(name)
+    };
+    let first = made("one", "read this\n");
+    let said = whole.go();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    let second = made("two", "read two\n");
+    let at = whole.host.path("notes/whole.camp.release-2.patch");
+    let words = format!("the driver has given no word. What it changes stands in {at}");
+    let (from, to) = (&first[..12], &second[..12]);
+    let head = format!("# camp of whole: from release 1 ({from}) to release 2 ({to}), written ");
+    for pass in ["the first", "behind the removal"] {
+        let said = whole.host.pass();
+        assert!(said.contains(&words), "{pass}: {said}");
+        let patch = whole.patch("release-2");
+        assert!(patch.starts_with(&head), "{pass}: {patch}");
+        fs::remove_file(&at).unwrap();
+    }
+}
+
 /// The campaign's test behind a lay writes the notice: the number of the release and the patch, whole.
 #[test]
 fn a_notice_behind_a_lay_can_show_the_changed_words() {

@@ -356,7 +356,8 @@ pub fn named(generation: u64) -> String {
 }
 
 /// Writes the patch from what the directory holds to the release in TREE and gives its path. A release that was held back
-/// ahead of this pass keeps the patch of that time. None: the join names no `diff`, or the directory holds no release or
+/// ahead of this pass keeps the patch of that time while its file stands, and takes a new one where the file is gone.
+/// None: the join names no `diff`, or the directory holds no release or
 /// this very tree.
 fn show(
     top: &Top,
@@ -370,7 +371,8 @@ fn show(
     }
     let refusal = held.refusal.as_ref();
     let refusal = refusal.filter(|r| r.generation == generation && r.at >= join.since);
-    if let Some(file) = refusal.and_then(|r| r.diff.clone()) {
+    let kept = refusal.and_then(|r| r.diff.clone());
+    if let Some(file) = kept.filter(|file| Path::new(file).exists()) {
         return Ok(Some(file));
     }
     let store = top.store(&join.campaign, &join.kit);
