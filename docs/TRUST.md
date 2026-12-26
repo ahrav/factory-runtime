@@ -10,6 +10,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 | The publisher's key is due for a change | The old key and the new one sign the change, and each host then refuses the old one | A host that has not followed yet |
 | The publisher's key is stolen, or lost ahead of a change | `setup` brings a new key to each host by another road | A thief runs code at each host until then |
 | Releases have to stop now | One command freezes the channel, and one lifts the freeze | A host that a writer of the channel holds on an earlier head |
+| A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
 | A repair cannot wait for the stages | `ship --urgent` reaches every host at once and is logged first | A bad urgent release reaches every host as well |
 
 The rest of this part says each of these in full.
@@ -46,6 +47,11 @@ the present key signed.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host
   takes what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs
   from its own copy of the last head, and never on top of what the channel shows where that is older.
+- **The gate prevents accidents. It does not stop an agent that reads the key.** A helper hands a tree in without the key,
+  and `gate` checks it ahead of the signature. Where the helpers and the gate run under one login, each helper can read the key
+  file and sign what he likes, or write in the inbox and in the file of expected campaigns. A login of its own for the gate and
+  the key would close the first of these. The gate names its candidate in each release, so a release without that name was
+  shipped by hand. That is a record, and a holder of the key can write it too.
 - **A freeze is a part of the signed head.** Each host keeps the last one that it saw on its own disk, with
   the serial of its head, so a writer of the channel lifts none. He can still keep a new freeze from a host by
   holding that host on the head ahead of it, for the 72 hours of that head. A host that runs an earlier build

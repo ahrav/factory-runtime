@@ -7,7 +7,7 @@ const DAY: &str = "2026-12-25T00:00Z";
 
 impl Fleet {
     /// The tree of a page with TEXT, which is not shipped yet.
-    fn draft(&self, name: &str, text: &str) -> String {
+    pub fn draft(&self, name: &str, text: &str) -> String {
         let tree = self.host.dir.join(name);
         fs::create_dir(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
@@ -15,14 +15,14 @@ impl Fleet {
         tree.to_str().unwrap().to_owned()
     }
 
-    fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
+    pub fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
         self.publish(
             "ship",
             &[&["page", "v1", tree, "reads"][..], stages].concat(),
         )
     }
 
-    fn expect(&self, rows: &[[&str; 6]]) {
+    pub fn expect(&self, rows: &[[&str; 6]]) {
         let rows: Vec<_> = rows.iter().map(|row| row.join("\t")).collect();
         fs::write(self.host.dir.join("expected"), rows.join("\n") + "\n").unwrap();
     }
@@ -65,7 +65,7 @@ fn is(row: &Value, word: &str, why: &str) {
 }
 
 /// Hosts 1 to 5 with a page each, where release 1 stands.
-fn five_pages() -> (Fleet, String) {
+pub fn five_pages() -> (Fleet, String) {
     let fleet = pages(&[&["one"], &["two"], &["three"], &["four"], &["five"]]);
     let first = fleet.draft("first", "first");
     fleet.ship_draft(&first, &["--urgent", "the first", "--rest", "1"]);

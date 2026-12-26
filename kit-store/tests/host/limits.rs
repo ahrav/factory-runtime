@@ -127,7 +127,7 @@ fn a_status_names_every_file_that_a_way_back_left() {
 
 /// The present head with ROWS more kits, as an earlier build left them: each stands, or has a stop with the reason WHY behind
 /// it, or has one on trial at forty hosts as well.
-fn crowded(fleet: &Fleet, rows: usize, why: &str, trials: bool) -> Value {
+pub fn crowded(fleet: &Fleet, rows: usize, why: &str, trials: bool) -> Value {
     let mut own = body(&fleet.host.dir.join("channel/head.json"));
     let digest = "d".repeat(64);
     let hosts: Vec<_> = (0..40).map(|n| format!("host-{n:03}")).collect();
@@ -148,7 +148,7 @@ fn crowded(fleet: &Fleet, rows: usize, why: &str, trials: bool) -> Value {
 }
 
 /// Lays OWN as the head and gives its length in the channel.
-fn sealed(fleet: &Fleet, own: &Value) -> usize {
+pub fn sealed(fleet: &Fleet, own: &Value) -> usize {
     sign_head(&fleet.host, own);
     length(fleet) as usize
 }
@@ -261,7 +261,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
 }
 
 /// A channel in a made bucket whose pages hold PAGE objects.
-fn bucket(page: u32) -> (Fleet, PathBuf) {
+pub fn bucket(page: u32) -> (Fleet, PathBuf) {
     let fleet = Fleet { host: Host::bare() };
     let root = fleet.host.dir.join("s3");
     fs::create_dir_all(root.join("made/channel/hosts")).unwrap();

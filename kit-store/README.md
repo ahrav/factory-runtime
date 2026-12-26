@@ -216,6 +216,62 @@ back either. Its `status` says "the channel's head: unknown field `frozen`". It 
 would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it. The 60
 minutes stay out of the head until then, and while a report does not read.
 
+## Ship with no hand
+
+`gate` ships what others hand in. It runs on a timer beside `advance`, with the key, and asks nobody.
+
+```sh
+kit-store hand-in INBOX editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"   # a helper, with no key
+kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED                                                   # the timer
+```
+
+`hand-in` lays a copy of the tree in `INBOX`, so a later change of `TREE` changes no candidate. It prints the candidate's
+directory. Behind each pass `outcome.json` in it says what the gate did, since when and why:
+
+| `outcome` | What it says | What comes next |
+|---|---|---|
+| `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
+| `waits` | the kit is frozen, the head has no room, a report does not read, the channel does not answer, or an earlier candidate of the kit waits | each later pass tries again |
+| `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
+
+The gate refuses a candidate for one of these reasons:
+
+- its tree has another digest than at the `hand-in`;
+- it leaves out a check of the last release, or names a new one without a program for it in `.kit/checks/`;
+- `--stages` names a host that has not reported, or begins at more than one;
+- a release of the kit was stopped behind the `hand-in`, or one was shipped by hand behind it;
+- it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as short
+  sums of the paths. A host whose build reports none, or whose list has more than 4,000 paths, is named.
+
+The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before.
+
+The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
+holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up, and
+the gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name
+and ships it once.
+
+With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
+last release. It goes to the host in the first line of its kit in `EXPECTED`, and then to all. Where the lines of a kit approve
+two trees, or have a digest and no path, the gate names the kit and hands none in. An owed tree that was refused is tried again
+behind an hour.
+
+An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
+each finished candidate behind 30 days. A timer such as this one runs it:
+
+```ini
+# kit-gate.service
+[Service]
+Type=oneshot
+ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv
+
+# kit-gate.timer
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+[Install]
+WantedBy=timers.target
+```
+
 ## An urgent fix
 
 ```sh
@@ -630,6 +686,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
+`kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.
 `kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
 under each.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

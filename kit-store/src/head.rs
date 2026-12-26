@@ -283,7 +283,7 @@ impl Row {
     }
 
     /// The stops since a release last stood, the last one at the end.
-    fn halts(&self) -> impl DoubleEndedIterator<Item = &Back> + Clone {
+    pub fn halts(&self) -> impl DoubleEndedIterator<Item = &Back> + Clone {
         self.stops.iter().chain(&self.back)
     }
 
@@ -872,7 +872,7 @@ pub fn host_of(report: &Value) -> &str {
     report["host"].as_str().unwrap_or_default()
 }
 
-fn has_kit(report: &Value, kit: &str) -> bool {
+pub fn has_kit(report: &Value, kit: &str) -> bool {
     let rows = |name: &str| report[name].as_array().into_iter().flatten();
     // An earlier build reports the kits by their releases alone.
     rows("kits").any(|name| name == kit)
@@ -890,28 +890,39 @@ fn default_rest(reports: &[Res<Value>]) -> Option<u64> {
     reports.iter().all(knows).then_some(REST)
 }
 
+/// What a call asks for.
+pub struct Wanted<'a> {
+    pub stages: Option<&'a str>,
+    pub urgent: Option<&'a str>,
+    pub uses: Option<u64>,
+    pub rest: Option<u64>,
+}
+
 pub fn plan(
-    channels: &[Channel],
+    channels: &[&Channel],
+    all: &[&Seen],
     kit: &str,
-    stages: Option<&str>,
-    urgent: Option<&str>,
-    uses: Option<u64>,
-    rest: Option<u64>,
+    wanted: &Wanted,
     scratch: &Path,
 ) -> Res<Plan> {
+    let Wanted {
+        stages,
+        urgent,
+        uses,
+        rest,
+    } = *wanted;
     let (mut reports, mut unread) = (Vec::new(), "");
     let mut without = Vec::new();
     let mut default = Some(REST);
-    for channel in channels {
-        let seen = look(channel, scratch)?;
+    for (channel, seen) in channels.iter().zip(all) {
         default = default.and(default_rest(&seen.reports));
         if seen.head.is_none() {
             without.push(channel.source.as_str());
         }
-        for report in seen.reports {
+        for report in &seen.reports {
             match report {
                 Ok(report) => {
-                    if report["faults"]["joins"].is_array() && !has_kit(&report, kit) {
+                    if report["faults"]["joins"].is_array() && !has_kit(report, kit) {
                         unread = " and one where the record of a join does not read";
                     }
                     reports.push(report);
@@ -920,9 +931,12 @@ pub fn plan(
             }
         }
     }
-    let known: BTreeSet<_> = reports.iter().map(host_of).collect();
+    let known: BTreeSet<_> = reports.iter().map(|r| host_of(r)).collect();
     // One name in two channels belongs to two hosts, so `with` keeps duplicates.
-    let with = reports.iter().filter(|r| has_kit(r, kit)).map(host_of);
+    let with = reports
+        .iter()
+        .filter(|r| has_kit(r, kit))
+        .map(|r| host_of(r));
     let mut with: Vec<_> = with.collect();
     with.sort_unstable();
     let several = with.len() > 1 || !unread.is_empty();
@@ -979,7 +993,7 @@ pub fn plan(
         }
     }
     // A store that does not know a rest refuses the whole head, and with it every kit.
-    let old = |report: &&Value| knows_no_rest(report);
+    let old = |report: &&&Value| knows_no_rest(report);
     if let (Some(_), Some(old)) = (rest, reports.iter().find(old)) {
         let host = host_of(old);
         return Err(format!(

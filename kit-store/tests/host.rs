@@ -14,6 +14,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/gate.rs"]
+mod gate;
 #[path = "host/limits.rs"]
 mod limits;
 #[path = "host/owed.rs"]

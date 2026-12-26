@@ -74,6 +74,7 @@ pub struct Line {
     pub why: String,
     pub release: Option<u64>,
     pub approved: Option<String>,
+    pub approved_at: Option<String>,
     pub tree: Option<String>,
 }
 
@@ -604,6 +605,7 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
     };
     let line = |row: Expected, (word, release): (Word, Option<u64>)| {
         let (state, since, why) = word;
+        let approved_at = row.approved_at.map(rfc3339);
         let (approved, tree) = match row.approved {
             Approved::Tree { digest, at } => (Some(digest), at),
             _ => (None, None),
@@ -617,6 +619,7 @@ pub fn owed(channels: &[Channel], file: &Path, before: Option<&Path>, scratch: &
             why,
             release,
             approved,
+            approved_at,
             tree,
         }
     };

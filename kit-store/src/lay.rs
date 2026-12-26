@@ -587,7 +587,7 @@ fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()
 }
 
 /// The path of each file of the tree ROOT in BELOW. It opens none of them.
-fn paths(root: &Path, below: &str, found: &mut Vec<String>) -> Res<()> {
+pub fn paths(root: &Path, below: &str, found: &mut Vec<String>) -> Res<()> {
     let dir = root.join(below);
     for entry in fs::read_dir(&dir).at(dir.display())? {
         let entry = entry.at(dir.display())?;
@@ -1949,6 +1949,50 @@ pub fn forget(top: &Top, join: &Join) -> Res<Vec<String>> {
     Ok(left)
 }
 
+/// A list with more names than this is not reported.
+pub const MARKED: usize = 4000;
+
+/// Eight digits of the sum of PATH stand for it in a report, which every reader of the channel reads.
+fn mark(path: &str) -> String {
+    let sum = sha256(path.as_bytes()).map(|(_, sum)| sum);
+    sum.unwrap_or_default().chars().take(8).collect()
+}
+
+/// The paths that the store may open, for the publisher: `all` for a join without a list, the marks in one text otherwise.
+fn opens(join: &Join, held: &Record) -> serde_json::Value {
+    let marks = |paths: &BTreeSet<&String>| paths.iter().map(|path| mark(path)).collect::<String>();
+    let but = held.forgotten.iter().collect::<BTreeSet<_>>();
+    let Some(listed) = &join.listed else {
+        return match but.len() {
+            0 => "all".into(),
+            1..=MARKED => serde_json::json!({ "but": marks(&but) }),
+            _ => serde_json::Value::Null,
+        };
+    };
+    let open: BTreeSet<_> = listed
+        .union(&held.brought)
+        .filter(|path| !but.contains(path))
+        .collect();
+    match open.len() {
+        ..=MARKED => serde_json::json!({ "only": marks(&open) }),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// Whether OPENS, as a report has it, holds PATH.
+pub fn opens_to(opens: &serde_json::Value, path: &str) -> bool {
+    let mark = mark(path);
+    let holds = |marks: &serde_json::Value| {
+        let marks = marks.as_str().unwrap_or_default().as_bytes();
+        marks.chunks(8).any(|of| of == mark.as_bytes())
+    };
+    match (opens["only"].is_string(), opens["but"].is_string()) {
+        (true, _) => holds(&opens["only"]),
+        (_, true) => !holds(&opens["but"]),
+        _ => opens == "all",
+    }
+}
+
 /// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.
 pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     join.tree.as_ref()?;
@@ -1958,10 +2002,12 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     // Null says that the list does not read.
     let left = left(&places(top, join)).ok();
     let open = join.listed.as_ref().map(|list| list.len());
+    let opens = opens(join, &held);
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
-        "refusal": held.refusal, "left": left, "open": open, "let_go": held.let_go}),
+        "refusal": held.refusal, "left": left, "open": open,
+        "opens": opens, "let_go": held.let_go}),
     )
 }
 

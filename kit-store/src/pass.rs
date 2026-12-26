@@ -1113,7 +1113,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
 }
 
 // The copy is the caller's to change, so its files and directories are writable again.
-fn copy(from: &Path, to: &Path) -> Res<()> {
+pub fn copy(from: &Path, to: &Path) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
     files::directory(to)?;
     for entry in fs::read_dir(from).at(from.display())? {
