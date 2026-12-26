@@ -634,11 +634,18 @@ fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     })
 }
 
+/// `look_at_all` reads the parcels of each kit that a channel shows on trial. `judge` compares the shipments of two channels by them.
 fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
-    let one = |channel: &Channel| {
-        let mut seen = look(channel, scratch)?;
+    let look = |channel| look(channel, scratch);
+    let mut all: Vec<_> = channels.iter().map(look).collect();
+    let heads = all.iter().flatten().filter_map(|seen| seen.head.as_ref());
+    let staged = heads.flat_map(|head| &head.kits);
+    let staged = staged.filter(|(_, row)| channels.len() > 1 && row.staged.is_some());
+    let staged: BTreeSet<_> = staged.map(|(kit, _)| kit.clone()).collect();
+    for (channel, seen) in channels.iter().zip(&mut all) {
+        let Ok(seen) = seen else { continue };
         let kits = seen.head.iter().flat_map(|head| &head.kits);
-        for (kit, row) in kits.filter(|_| channels.len() > 1) {
+        for (kit, row) in kits.filter(|(kit, _)| staged.contains(*kit)) {
             let staged = row.staged.as_ref().map(|staged| staged.release.generation);
             let stands = row.stands.as_ref().map(|named| named.generation);
             let stopped = row.back.as_ref().map(|back| back.of);
@@ -649,9 +656,8 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
                 }
             }
         }
-        Ok(seen)
-    };
-    channels.iter().map(one).collect()
+    }
+    all
 }
 
 fn host_of(report: &Value) -> &str {
