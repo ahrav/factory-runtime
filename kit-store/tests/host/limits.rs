@@ -234,10 +234,12 @@ fn crowded(fleet: &Fleet, rows: usize, why: &str) -> Value {
     let mut own = body(&fleet.host.dir.join("channel/head.json"));
     let digest = "d".repeat(64);
     for n in 0..rows {
-        let mut row =
-            json!({"stands": {"generation": 1, "digest": digest}, "staged": null, "back": null});
+        let mut row = json!({"stands": {"generation": 1, "digest": digest}});
         if !why.is_empty() {
             row["back"] = json!({"generation": 3, "of": 2, "at": ago(5), "why": why});
+        } else {
+            // A build ahead of 0.3.10 writes these two.
+            (row["staged"], row["back"]) = (Value::Null, Value::Null);
         }
         own["kits"][format!("kit-{n:04}")] = row;
     }
@@ -287,7 +289,7 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     };
     assert!(shipped > 1, "{said}");
     assert!(
-        said.contains("nothing is shipped. The channel's head would have"),
+        said.contains("nothing is signed. The channel's head would have"),
         "{said}"
     );
     // Each quotation mark takes four bytes in the head, so 125 of them are the longest reason.
@@ -493,4 +495,41 @@ fn a_release_moves_on_with_more_than_200_reports_and_stays_behind_a_broken_listi
     }
     fs::remove_file(root.join("breaks")).unwrap();
     assert!(run(&["advance", &channel, &key]).contains("tool release 2 stands"));
+}
+
+/// Rejects a `sign` that names so many kits that no stop fits behind it.
+#[test]
+fn a_new_kit_enters_no_head_that_has_no_room_for_it() {
+    let fleet = Fleet::new();
+    let mut full = crowded(&fleet, 480, "");
+    for row in full["kits"].as_object_mut().unwrap().values_mut() {
+        row.as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
+    }
+    sign_head(&fleet.host, &full);
+    let from = fleet.host.dir.join("channel/tool");
+    let words = [
+        "-r",
+        from.to_str().unwrap(),
+        &fleet.host.path("channel/late"),
+    ];
+    assert!(Command::new("cp").args(words).status().unwrap().success());
+    for file in ["channel/late/latest.json", "channel/late/releases/1.json"] {
+        let mut own = body(&fleet.host.dir.join(file));
+        own["release"]["kit"] = "late".into();
+        sign_at(&fleet.host, file, &own);
+    }
+    let out = fleet.call("sign", &["late"]);
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("late: nothing is signed. The channel's head would have"),
+        "{said}"
+    );
+    let (some, kits) = (full.clone(), full["kits"].as_object_mut().unwrap());
+    kits.retain(|kit, _| kit.as_str() < "kit-0300");
+    assert!(some["kits"].as_object().unwrap().len() > kits.len());
+    kits.insert("tool".into(), some["kits"]["tool"].clone());
+    sign_head(&fleet.host, &full);
+    fleet.publish("sign", &["late"]);
 }

@@ -742,8 +742,8 @@ pub fn room(head: &Head) -> Res<()> {
         return Ok(());
     }
     Err(format!(
-        "nothing is shipped. The channel's head would have {now} bytes, and a host reads {MAX_ENVELOPE}. A stop of each of \
-         the {trials} releases on trial and one freeze can take {} more. Ship this one once some of those trials have ended",
+        "nothing is signed. The channel's head would have {now} bytes, and a host reads {MAX_ENVELOPE}. A stop of each of \
+         the {trials} releases on trial and one freeze can take {} more. Try again once some of those trials have ended",
         then - now
     ))
 }
@@ -771,6 +771,7 @@ pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) ->
                 ..Row::default()
             };
             head.kits.insert((*kit).to_owned(), row);
+            room(&head).at(kit)?;
         }
         sign(channel, key, &mut head, over, scratch)?;
         said.push(format!(
