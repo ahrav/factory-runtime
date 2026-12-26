@@ -2,7 +2,7 @@
 
 **Decision:** a reason takes at most 500 bytes of the signed head, counted as they stand in the file. `ship` works out
 how long the head would be with a stop of each release on trial and one freeze that names every kit, each with such a reason. Where
-that is more than the 65,536 bytes that a host reads, it refuses ahead of any upload. `sign` does the same for a new kit. It counts on no place that an ended trial
+that is more than the 65,536 bytes that a host reads, it refuses ahead of its upload to that channel. `sign` does the same for a new kit. It counts on no place that an ended trial
 leaves, and it keeps 2,048 bytes for longer numbers.
 
 Each signing cuts the reasons in a head that is too long: first the earlier stops to 80 bytes, then the last stops and the

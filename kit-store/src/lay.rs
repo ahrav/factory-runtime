@@ -31,7 +31,7 @@ use std::ffi::CString;
 use std::fs::{self, File, Permissions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -313,6 +313,17 @@ impl Places {
     fn was_before_0_3_10(&self, path: &str) -> Res<PathBuf> {
         let (_, name) = sha256(path.as_bytes()).at(path)?;
         Ok(self.was.join(name))
+    }
+
+    /// Gives the copy of PATH the name under which 0.3.9 looks for it too, for a store that goes back to that build.
+    fn link_for_0_3_9(&self, path: &str, was: &Entry) -> Res<()> {
+        let (copy, name) = (self.was_of(path, &was.0)?, self.was_before_0_3_10(path)?);
+        let inode = |path: &Path| path.symlink_metadata().ok().map(|seen| seen.ino());
+        if inode(&copy).is_some_and(|of| inode(&name) != Some(of)) {
+            files::remove(&name)?;
+            fs::hard_link(&copy, &name).at(name.display())?;
+        }
+        Ok(())
     }
 
     fn former(&self, path: &str, was: &Entry) -> Res<Option<(PathBuf, Option<u32>)>> {
@@ -826,8 +837,10 @@ fn take_back(
         (None, Err(Errno::NOENT)) => false,
         (None, kind) => kind.at(path)? != FileType::RegularFile,
     };
+    // A step can change the permissions alone.
+    let moded = step.from == step.to && other(step.mode, spot.mode(spot.name).ok());
     // Someone changed the file behind the lay, or put another entry there. That stays.
-    if now == step.from || theirs {
+    if theirs || (now == step.from && !moded) {
         return Ok(());
     }
     let kept = places.back.join(path);
@@ -1187,7 +1200,7 @@ pub fn lay(
             steps.push(Step {
                 vacant,
                 path: path.clone(),
-                mode: now.as_ref().and(mode).map(|mode| mode & 0o777),
+                mode: now.as_ref().and(mode).map(|mode| mode & 0o7777),
                 known: Some(known),
                 from: now,
                 to: to.cloned(),
@@ -1442,10 +1455,10 @@ pub fn lay(
     let stepped: BTreeSet<_> = steps.iter().map(|step| &step.path).collect();
     let taken_in =
         |path: &String| edited.contains(path) && !own.contains_key(path) && !stepped.contains(path);
-    was.retain(|path, _| new.contains_key(path) && !taken_in(path));
+    was.retain(|path, _| (new.contains_key(path) && !taken_in(path)) || beyond.contains(path));
     let gone = gone
         .into_iter()
-        .filter(|(path, last)| was.get(path) != Some(last));
+        .filter(|(path, last)| was.get(path).is_none_or(|was| was.0 != last.0));
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
     used.extend(went);
@@ -1474,6 +1487,9 @@ pub fn lay(
     for (path, last) in gone {
         files::remove(&places.was_of(&path, &last.0)?)?;
         files::remove(&places.was_before_0_3_10(&path)?)?;
+    }
+    for (path, was) in &record.was {
+        places.link_for_0_3_9(path, was)?;
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
