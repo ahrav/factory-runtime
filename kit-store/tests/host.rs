@@ -12416,6 +12416,25 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
     whole.host.pass();
     assert_eq!(read(), ["2", "3"]);
     assert_eq!(names_in(&intake).len(), 2);
+    // The record of the other join does not read, so nothing says that one kit alone reads the file.
+    whole.ship(&[lead, tick, ("a", "3")]);
+    aide("4");
+    let other = whole.host.dir.join("store/joins/whole.aide.json");
+    let kept = fs::read(&other).unwrap();
+    for (text, a) in [
+        ("release 3\n", "2"),
+        ("camp release 3\naide release 4\n", "3"),
+    ] {
+        fs::write(&go, text).unwrap();
+        fs::write(&other, "{").unwrap();
+        let said = whole.host.pass();
+        assert_eq!(read(), [a, "3"], "{said}");
+        assert!(go.exists());
+    }
+    fs::write(&other, kept).unwrap();
+    whole.host.pass();
+    assert_eq!(read(), ["3", "4"]);
+    assert!(!go.exists());
 }
 
 /// Rejects a second try by the same word, and a new wait that hides how the first try ended.
@@ -12482,6 +12501,22 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
         ("after", "after".into()),
     ]);
     whole.test("after", "exit 0");
+    // The way back fails too. The word is used all the same.
+    let back = whole.host.dir.join("store/lays/whole.camp.back");
+    whole.test("after", &format!("rm -r {}; exit 1", back.display()));
+    whole.host.pass();
+    fs::write(&go, "release 2\n").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for LEAD.md"), "{said}");
+    fs::create_dir(&back).unwrap();
+    fs::write(back.join("LEAD.md"), "read this\n").unwrap();
+    whole.test("after", "exit 0");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n", "{said}");
+    assert!(
+        said.contains("camp release 2 waits for the campaign's go"),
+        "{said}"
+    );
     // A change of the campaign during the lay is no use of the go.
     whole.test(
         "ready",
@@ -12496,7 +12531,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("LEAD.md"), "read two\n", "{said}");
-    assert_eq!(names_in(&intake).len(), 4);
+    assert_eq!(names_in(&intake).len(), 5);
 }
 
 #[test]
@@ -12585,6 +12620,14 @@ fn an_offer_says_what_a_release_cures_what_it_touches_and_the_ways_in_and_back()
     whole.host.pass();
     let word = format!("> {}/KIT-STORE-GO. Way back: release 2", intake.display());
     assert!(whole.offers().contains(&word), "{}", whole.offers());
+    whole.waits_for("GO--*");
+    whole.host.pass();
+    assert!(
+        whole.offers().contains("/GO--camp-3. Way back"),
+        "{}",
+        whole.offers()
+    );
+    whole.waits_for("KIT-STORE-GO");
     fs::write(intake.join("KIT-STORE-GO"), "camp release 3").unwrap();
     whole.host.pass();
     assert_eq!(

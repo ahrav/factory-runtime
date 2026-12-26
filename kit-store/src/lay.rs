@@ -1288,13 +1288,14 @@ pub fn lay(
         Ok(None)
     })();
     if !matches!(laid, Ok(None)) {
-        undo(dir, &places)?;
-        // A go is for one lay. One that the campaign's own change stopped has not been laid.
+        // A go is for one lay. One that the campaign's own change stopped has not been laid. The way back can fail, so this
+        // word stands ahead of it.
         if let (Err(why), Some(went)) = (&laid, went) {
             held.went.extend([went]);
             held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
             files::save(&places.record, &held)?;
         }
+        undo(dir, &places)?;
         return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
     }
     // A change that this release leaves as it was goes on resting.

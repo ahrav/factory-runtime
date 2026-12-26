@@ -1257,7 +1257,10 @@ pub fn pass(top: &Top) -> Res<()> {
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
-    state.note("go", go::clear(top, &joins));
+    // A join that does not read can still wait for a word in one of these files.
+    if unread.is_empty() {
+        state.note("go", go::clear(top, &joins));
+    }
     let held = force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}"));
     let own = renew(top, &config, &mut state, held);
     state.note("own program", own);

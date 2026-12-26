@@ -172,7 +172,7 @@ pub fn given(
     let Some(go) = &join.go else {
         return Ok(Err(None));
     };
-    let (joins, _) = top.joins()?;
+    let (joins, unread) = top.joins()?;
     let since = since.and_then(parse_rfc3339);
     let mut lacks = None;
     for seen in standing(go) {
@@ -185,7 +185,8 @@ pub fn given(
             let old = seen.at.elapsed().unwrap_or_default();
             old > Duration::from_secs(minutes.saturating_mul(60))
         });
-        let alone = others(&joins, join, &seen.path).next().is_none();
+        // A join that does not read can be one of the others.
+        let alone = unread.is_empty() && others(&joins, join, &seen.path).next().is_none();
         let line = names(&seen.text, &join.kit, release, alone);
         let named = line == Some(true) || line.is_some() && since.is_some_and(|at| at <= seen.at);
         match (named, old) {
@@ -411,12 +412,13 @@ fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
     // the whole file.
     let mut file = written(go);
     if file != *go {
-        let start = file
-            .as_os_str()
-            .to_string_lossy()
-            .trim_end_matches('-')
-            .to_owned();
-        file = format!("{start}-{kit}-{release}").into();
+        let start = file.display();
+        let dash = if start.to_string().ends_with('-') {
+            ""
+        } else {
+            "-"
+        };
+        file = format!("{start}{dash}{kit}-{release}").into();
     }
     said + &format!(
         ". Go: echo '{kit} release {release}' > {}. Way back: {stands}",
