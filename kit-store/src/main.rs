@@ -353,7 +353,6 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             for line in host::remove(&top)? {
                 say(&line);
             }
-            say(&format!("{} is removed", top.path().display()));
         }
         ["pass", rest @ ..] if rest.len() < 2 => {
             pass::pass(&given(rest.first().map(PathBuf::from).or(top))?)?;

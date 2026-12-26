@@ -8,6 +8,7 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::go::{self, Offer};
 use crate::head;
+use crate::lay;
 use crate::text::rfc3339;
 use crate::units;
 use rustix::fs::CWD;
@@ -22,7 +23,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.6";
+pub const VERSION: &str = "0.3.7";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -406,7 +407,16 @@ impl Top {
         for entry in fs::read_dir(self.at("tmp")).at("tmp")?.flatten() {
             let _ = files::remove(&entry.path());
         }
+        self.clear();
+        for (place, depth) in [("joins", 0), ("lays", 0), ("checks", 3)] {
+            files::clear(&self.at(place), depth, &|_| true);
+        }
         files::directory(&self.scratch())
+    }
+
+    /// The store's directory can hold a file of another hand, and that one stays whatever its name is.
+    fn clear(&self) {
+        files::clear(self.path(), 0, &|name| OWN.contains(&name));
     }
     pub fn checks(&self, campaign: &str, kit: &str) -> PathBuf {
         self.at("checks").join(campaign).join(kit)
@@ -949,11 +959,22 @@ pub fn remove(top: &Top) -> Res<Vec<String>> {
     for name in OWN {
         files::remove(&top.at(name))?;
     }
-    if fs::remove_dir(top.path()).is_err() {
-        said.push(format!(
-            "{} holds other files, which stay",
-            top.path().display()
-        ));
-    }
+    top.clear();
+    let place = top.path().display();
+    let Err(why) = fs::remove_dir(top.path()) else {
+        said.push(format!("{place} is removed"));
+        return Ok(said);
+    };
+    let left = fs::read_dir(top.path()).into_iter().flatten().flatten();
+    let left = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let mut left: Vec<_> = left.collect();
+    left.sort();
+    said.push(match left.is_empty() {
+        true => format!("the store is removed, and its directory {place} stays: {why}"),
+        false => format!(
+            "the store is removed, and {place} holds other files, which stay: {}",
+            lay::list(&left)
+        ),
+    });
     Ok(said)
 }
