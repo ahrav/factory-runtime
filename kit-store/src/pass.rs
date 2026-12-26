@@ -8,7 +8,7 @@ use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscrip
 use crate::files::{self, At, Res};
 use crate::head::{self, Force, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
-use crate::lay::{self, Lay};
+use crate::lay::{self, Lay, Own};
 use crate::rotate;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Look, Trial, Verdict};
@@ -256,7 +256,8 @@ fn furnish(
     // A release can wait for days, and its tree can change on disk in that time.
     let store = top.store(&join.campaign, &join.kit);
     deployment::repair(&store, &key).at("the release in use")?;
-    let laid = lay::lay(top, join, tree, generation, digest).unwrap_or_else(Lay::Fails);
+    let own = own(top, join, held.generation, generation);
+    let laid = lay::lay(top, join, tree, generation, digest, own).unwrap_or_else(Lay::Fails);
     lay::refuse(top, join, generation, &laid)?;
     match laid {
         Lay::Waits(why) => {
@@ -272,6 +273,40 @@ fn furnish(
         }
         _ => Ok(()),
     }
+}
+
+/// Tells whether `revise` made `generation` of the release that the directory holds as generation `laid`. A record that does
+/// not read gives `Own::No`.
+fn own(top: &Top, join: &Join, laid: u64, generation: u64) -> Own {
+    let same = bases(top, &key_of(join))
+        .is_ok_and(|bases| base_in(&bases, laid) == base_in(&bases, generation));
+    match revisions(top, join).get(&generation).filter(|_| same) {
+        Some(true) => Own::Copied,
+        Some(false) if join.revise_after_minutes.is_some() => Own::Made,
+        _ => Own::No,
+    }
+}
+
+fn revisions_file(top: &Top, join: &Join) -> PathBuf {
+    top.checks(&join.campaign, &join.kit).join("revisions")
+}
+
+/// Each number that `revise` gave a revision that is not laid yet, with true for a copy of the directory. An earlier build
+/// noted the last number alone. A file that does not read counts as empty.
+fn revisions(top: &Top, join: &Join) -> BTreeMap<u64, bool> {
+    let noted = files::optional(&revisions_file(top, join));
+    let mut all: BTreeMap<u64, bool> = noted.ok().flatten().unwrap_or_default();
+    if let Ok(Some(last)) = last_revised(top, join) {
+        all.entry(last).or_insert(false);
+    }
+    all
+}
+
+/// `revise` writes the number of each revision to `spared` ahead of its entry.
+fn last_revised(top: &Top, join: &Join) -> Res<Option<u64>> {
+    let spared = top.checks(&join.campaign, &join.kit).join("spared");
+    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
+    Ok(revised.map(|(last, _)| last))
 }
 
 /// A release of the channel takes the thousands of a store's generations, and a campaign's own
@@ -590,9 +625,7 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
     let object = format!("releases/{}", held.generation / STEP);
     let sent = config.channel.parcel(&join.kit, &object, &top.scratch())?;
     let (sent, _) = sent.ok_or_else(|| format!("{}: the channel lacks {object}", join.kit))?;
-    let spared = top.checks(&join.campaign, &join.kit).join("spared");
-    let revised: Option<(u64, BTreeSet<String>)> = files::optional(&spared)?;
-    let joined = revised.is_some_and(|(last, _)| last < held.generation)
+    let joined = last_revised(top, join)?.is_some_and(|last| last < held.generation)
         || sent.holds.contains(&sent.release.digest);
     let release = config.channel.unpack(&sent, &top.scratch())?;
     let tree = whole(&store, &join.kit, &held.digest)?;
@@ -678,6 +711,9 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
             digest,
         };
     }
+    let held = lay::record(top, join)?.unwrap_or_default();
+    // A tree in use whose files are not laid has files that the directory lacks.
+    let copied = tree.is_none() && held.digest == base.digest;
     let made = top.scratch().join("revision");
     files::remove(&made)?;
     let tree = match tree {
@@ -720,7 +756,12 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
     let tested = |name: &String| join.checks.contains_key(name) || tests.join(name).is_file();
     let spared: BTreeSet<_> = checks.iter().filter(|name| !tested(name)).collect();
     let place = top.checks(&join.campaign, &join.kit).join("spared");
+    let mut revisions = revisions(top, join);
     files::save(&place, &(generation, spared))?;
+    revisions.retain(|revision, _| *revision > held.generation);
+    // A call that ended ahead of its entry can have noted this number for another tree.
+    revisions.insert(generation, copied);
+    files::save(&revisions_file(top, join), &revisions)?;
     let release = base_of(top, &key, base.generation)?;
     note_base(top, &key, generation, release)?;
     let description = Release {

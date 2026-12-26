@@ -91,6 +91,17 @@ pub enum Lay {
     Fails(String),
 }
 
+/// What the tree of a lay is to the campaign.
+#[derive(Clone, Copy)]
+pub enum Own {
+    /// A release, or a revision of another release than the directory holds.
+    No,
+    /// A revision of the release that the directory holds, given by hand or made by an earlier build.
+    Made,
+    /// A revision that was copied from the directory.
+    Copied,
+}
+
 /// The release that a directory holds, and what the campaign changed in it.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Record {
@@ -103,6 +114,9 @@ pub struct Record {
     /// Each file of the release that reads otherwise now. None: the file is gone.
     #[serde(default)]
     pub changed: BTreeMap<String, Option<Entry>>,
+    /// Each file that the campaign has and its revision lacks, because the campaign brought it back behind the copy.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    beyond: BTreeSet<String>,
     /// Each file that others could not read when the release took it. The store goes on reading these.
     #[serde(default)]
     closed: BTreeSet<String>,
@@ -791,7 +805,12 @@ fn changes(dir: &Path, held: &Record) -> BTreeMap<String, Option<Entry>> {
         let now = theirs(CWD, &dir.join(path), held.closed.contains(path));
         (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
     };
-    held.files.iter().filter_map(differs).collect()
+    let mut changed: BTreeMap<_, _> = held.files.iter().filter_map(differs).collect();
+    changed.extend(held.beyond.iter().filter_map(|path| {
+        let now = theirs(CWD, &dir.join(path), held.closed.contains(path))?;
+        Some((path.clone(), Some(now)))
+    }));
+    changed
 }
 
 // Whether TO is the file as it was BEFORE the campaign's change that NOW holds.
@@ -802,8 +821,16 @@ fn back(before: Option<&Entry>, to: Option<&Entry>, now: Option<&Entry>) -> bool
 
 /// Brings the campaign's directory to the release in TREE. It lays every file of the release or
 /// none. The campaign's own test, where the join names one, runs behind the lay, and its failure
-/// takes the lay back.
-pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -> Res<Lay> {
+/// takes the lay back. The lay of `Own::Copied` writes no file, and that of `Own::Made` writes none when the campaign has
+/// changed one of its files. Each file that differs from TREE then counts as changed by the campaign.
+pub fn lay(
+    top: &Top,
+    join: &Join,
+    tree: &Path,
+    generation: u64,
+    digest: &str,
+    own: Own,
+) -> Res<Lay> {
     let Some(dir) = &join.tree else {
         return Ok(Lay::Done);
     };
@@ -832,15 +859,23 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     let mut steps = Vec::new();
     let mut taken = BTreeSet::new();
     let mut kept = BTreeMap::new();
-    let (mut both, mut dropped) = (Vec::new(), Vec::new());
+    let (mut both, mut dropped) = (BTreeMap::new(), Vec::new());
     let as_stands = held.digest.is_empty()
         && fs::read_to_string(tree.join(AS_STANDS)).is_ok_and(|name| name.trim() == join.campaign);
-    let paths: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
-    for path in paths {
+    let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
+    for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
-        real_parent(dir, path)?;
+        let strict = matches!(own, Own::No) && (old.is_some() || to.is_some());
+        if strict {
+            real_parent(dir, path)?;
+        }
+        let mut blocked = false;
         let spot = match Spot::of(dir, path, false) {
             Err(Errno::NOENT) => None,
+            Err(Errno::NOTDIR) if !strict => {
+                blocked = true;
+                None
+            }
             spot => Some(spot.at(path)?),
         };
         let spot = spot.as_ref();
@@ -860,7 +895,7 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
         }
         if as_stands {
             kept.insert(path.clone(), now);
-        } else if now.as_ref() == old && (old.is_some() || !stands) {
+        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked {
             if held
                 .own
                 .get(path)
@@ -881,11 +916,22 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
             // The campaign changed it and this release does not.
             kept.insert(path.clone(), now);
         } else {
-            both.push(named_as(path, now.as_ref()));
+            both.insert(path.clone(), now);
         }
     }
+    let record_alone = match own {
+        Own::No => false,
+        Own::Made => !both.is_empty(),
+        Own::Copied => true,
+    };
+    if record_alone {
+        kept.append(&mut both);
+        kept.extend(steps.drain(..).map(|step| (step.path, step.from)));
+        dropped.clear();
+    }
     if !both.is_empty() {
-        let both = list(&both);
+        let both = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
+        let both = list(&both.collect::<Vec<_>>());
         let why = format!("the campaign and this release both changed {both}");
         return Ok(Lay::Both(why));
     }
@@ -1023,7 +1069,11 @@ pub fn lay(top: &Top, join: &Join, tree: &Path, generation: u64, digest: &str) -
     if let Some((_, noted)) = noted {
         own = noted;
     }
+    let beyond = kept.iter().filter(|(_, now)| now.is_some());
+    let beyond = beyond.map(|(path, _)| path);
+    let beyond = beyond.filter(|path| !new.contains_key(*path));
     let record = Record {
+        beyond: beyond.cloned().collect(),
         generation,
         digest: digest.to_owned(),
         files: new,
