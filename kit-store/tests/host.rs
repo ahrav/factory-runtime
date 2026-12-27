@@ -15144,9 +15144,13 @@ fn what_a_move_left_out_goes_into_no_revision_and_comes_with_the_same_tree_again
         assert_eq!(whole.of(to), ["1", "1", "1", "absent"]);
     };
     moves("kit.2");
-    // The host sees nothing of the release between the two.
+    // The host sees nothing of the release between the two. A lay of it that fails goes back like any other.
+    whole.test("after", "exit 1");
     whole.with(&[("a", "9")]);
     whole.ship_tree(&tree, &[]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["1", "1", "1", "absent"], "{said}");
+    whole.test("after", "exit 0");
     let said = whole.host.pass();
     assert_eq!(whole.of("kit.2"), ["2", "1", "1", "2"], "{said}");
     assert!(

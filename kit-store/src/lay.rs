@@ -379,6 +379,10 @@ fn left_out(off: usize) -> String {
 #[derive(Deserialize, Serialize)]
 struct Journal {
     digest: String,
+    /// The number that the record has once this lay is done. A release can have the tree of the one before it. An earlier build
+    /// names none.
+    #[serde(default)]
+    generation: Option<u64>,
     /// The copies are being made beside their places, and no place has changed yet. An earlier build never says so.
     #[serde(default)]
     staging: bool,
@@ -901,7 +905,8 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         return Ok(());
     };
     let held: Record = files::optional(&places.record)?.unwrap_or_default();
-    if held.digest == journal.digest {
+    let done = journal.generation.is_none_or(|n| n == held.generation);
+    if done && held.digest == journal.digest {
         return finish(dir, places, &journal);
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
@@ -1493,6 +1498,7 @@ pub fn lay(
     }
     let mut journal = Journal {
         digest: digest.to_owned(),
+        generation: Some(generation),
         staging: true,
         steps: steps.clone(),
     };
