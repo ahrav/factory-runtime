@@ -644,7 +644,8 @@ pub fn handed(
         heads.max_by_key(|head| head.serial).cloned()
     };
     let head = match stolen {
-        false => newest(&all),
+        // The hosts have seen a head that the channel lost with the key, so the next one counts on from theirs.
+        false => newest(&all).or((key.is_none() && least > 0).then(Head::default)),
         true => {
             if !changed && shown.is_some() && by_new.is_none() && by_old.is_none() {
                 return Err(format!(

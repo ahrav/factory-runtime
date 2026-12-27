@@ -369,23 +369,32 @@ release whose number is above yours. `remove` the store there, clean the host, a
 The key, the publisher's own copy of the head and `channel.json` are gone, and nobody else is known to have them. The channel
 still shows the last head that the key signed. It names each release that stands or is on trial, each stop and the freeze.
 
-1. Go to another machine with the right to write in the channel. `jq .channel ~/.local/share/systemd/kit-store/config.json` on
-   any host prints the channel's file, which holds no secret. Save it as `CHANNEL.json`, and a second time as `OLD.json`: `fleet
-   OLD.json` still reads the log of urgent releases that the old key signed.
-2. `kit-store key NEW-KEY`.
-3. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
+1. Go to another machine with the right to write in the channel and to log in to each host. Take a checkout of this repository
+   there. Build the program with `cargo build --release --locked -p kit-store` on one host of each processor. Lay the results in
+   one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`.
+2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on any host prints the channel's file, which holds no secret. Save it
+   as `CHANNEL.json`, and a second time as `OLD.json`: `fleet OLD.json` still reads the log of urgent releases that the old key signed.
+3. `kit-store key NEW-KEY`.
+4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
    shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
-   the bucket's earlier versions, or name the host in `--gone`.
-4. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
-5. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timers of `advance` and `gate`, and ship.
+   the bucket's earlier versions, or name the host in `--gone`. A report that does not read holds the call in the same way.
+   Where the call ends with a fault, copy `OLD.json` over `CHANNEL.json` and run the same call again, since it has not signed each
+   release.
+5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
+6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
+7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.
+8. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
+   have the helpers hand their candidates in again, and start the timer of `gate`.
 
-`kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. From the loss to the new key on each host it took
-7 s, and to a first new release that stands on all five 20 s. Each `setup` took under 2 s there. A real fleet adds
-the time of its ssh and of its stages.
+[The decision](../docs/decisions/462-a-lost-publishing-machine.md) lists what the channel cannot bring back.
 
-If the machine can be in other hands, its holder can still sign for each host that step 4 has not reached. Take its rights to the
-channel away first, and read what step 3 prints: a head or a release that you did not sign counts as yours here.
+`kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. In four runs it took 7 to 16 s
+from the loss to the new key on each host, and 20 to 30 s to a first new release that stands on all five. A `setup` took up to
+3 s. A real fleet adds the time of its ssh, of its stages and of a build of the program.
+
+If the machine can be in other hands, its holder can still sign for each host that step 6 has not reached. Take its rights to the
+channel away first, and read what step 4 prints: a head or a release that you did not sign counts as yours here.
 
 ## A kit whose programs work inside the campaign's directory
 

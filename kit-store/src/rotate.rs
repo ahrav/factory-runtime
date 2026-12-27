@@ -257,7 +257,7 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             Ok(report) => report,
             Err(why) => {
                 let gone = |host: &String| why.starts_with(&format!("hosts/{host}.json:"));
-                if !wanted.outside() && !wanted.gone.iter().any(gone) {
+                if !wanted.stolen && !wanted.gone.iter().any(gone) {
                     holds.push(format!("a report does not read: {why}"));
                 }
                 continue;
@@ -412,29 +412,51 @@ fn change(
     if let Some(head) = &mut head {
         head::sign(&way.new, wanted.new, head, over, scratch)?;
         said.push(format!("head {} is signed with the new key", head.serial));
+        if wanted.key.is_none() && head.kits.is_empty() {
+            said.push(
+                "it showed no head, so this one names no kit. Name each one with `sign`. Its newest release is in force then, also \
+                 one that was stopped"
+                    .into(),
+            );
+        }
         if let Some(frozen) = &head.frozen {
             said.push(format!("it stays {}", frozen.sentence()));
         }
     }
+    // A stolen key can have signed an earlier release too, so there each stays as it is.
+    if !wanted.stolen {
+        for (kit, newest) in past {
+            let (line, left) = history(way, wanted.new, kit, newest, scratch);
+            said.extend(line);
+            faults.extend(left.filter(|_| wanted.key.is_none()));
+        }
+    }
+    // The file goes last. Without the old key it alone tells the same call where to go on.
     if way.named.key != way.new.key {
         let mode = way.file.metadata().at(way.file.display())?.permissions();
         let text = serde_json::to_vec_pretty(&way.new).at("channel")?;
         files::write(&way.file, &text, mode.mode() & 0o777)?;
     }
     said.push(format!("{} names the new key", way.file.display()));
-    // The hosts go on by now. A stolen key can have signed an earlier release too, so there each stays as it is.
-    if !wanted.stolen {
-        let past = past.into_iter();
-        said.extend(
-            past.filter_map(|(kit, newest)| history(way, wanted.new, kit, newest, scratch)),
-        );
+    if wanted.key.is_none() && !faults.is_empty() {
+        faults.push(format!(
+            "the change is not whole. Put the old public key {} back into {}, and run the same call again",
+            way.old.key,
+            way.file.display()
+        ));
     }
     Ok((said, faults))
 }
 
 // Signs each release of KIT ahead of NEWEST anew, with which a host that joins late compares its files. One that neither
-// key signed stays as it is and is named.
-fn history(way: &Way, key: &Path, kit: &str, newest: u64, scratch: &Path) -> Option<String> {
+// key signed stays as it is and is named. The second value is the first of those.
+fn history(
+    way: &Way,
+    key: &Path,
+    kit: &str,
+    newest: u64,
+    scratch: &Path,
+) -> (Option<String>, Option<String>) {
     let (mut signed, mut left) = (0, Vec::new());
     for n in 1..newest {
         match sign(way, key, kit, &format!("releases/{n}"), None, scratch) {
@@ -443,11 +465,13 @@ fn history(way: &Way, key: &Path, kit: &str, newest: u64, scratch: &Path) -> Opt
         }
     }
     let said = format!("{kit}: {signed} earlier releases are under the new key");
-    match left.first() {
+    let first = left.first().cloned();
+    let line = match &first {
         None if signed == 0 => None,
         None => Some(said),
         Some(why) => Some(format!("{said}, and {} not: {why}", left.len())),
-    }
+    };
+    (line, first)
 }
 
 fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {

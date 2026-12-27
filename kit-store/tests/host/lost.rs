@@ -128,6 +128,17 @@ fn a_head_older_than_one_that_a_host_has_seen_holds_the_recovery() {
             named
         );
     }
+    // The report of that host does not read, so nobody knows what it has seen.
+    let report = fleet.host.dir.join("channel/hosts/h3.json");
+    let whole = fs::read(&report).unwrap();
+    fs::write(&head, &old).unwrap();
+    fs::write(&report, "{").unwrap();
+    let out = lost(&fleet, "next", &[]);
+    assert!(
+        text(&out.stderr).contains("a report does not read: hosts/h3.json"),
+        "{out:?}"
+    );
+    fs::write(&report, whole).unwrap();
     fs::write(&head, kept).unwrap();
     let out = lost(&fleet, "next", &[]);
     assert!(
@@ -152,4 +163,94 @@ fn a_recovery_that_was_cut_off_is_finished_by_the_same_call() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(fleet.old_key(), next);
     assert!(body(&fleet.host.dir.join("channel/head.json"))["frozen"].is_object());
+}
+
+/// A person goes on without the host that has seen a later head, and once the channel has none at all. Rejects a head that this
+/// host refuses, and a `--gone` that changes nothing.
+#[test]
+fn a_recovery_without_the_last_head_counts_on_from_what_the_hosts_have_seen() {
+    for shows in [true, false] {
+        let fleet = Fleet::new();
+        let head = fleet.host.dir.join("channel/head.json");
+        let old = fs::read(&head).unwrap();
+        for _ in 0..4 {
+            fleet.publish("freeze", &["a bad week"]);
+            fleet.publish("lift", &[]);
+        }
+        let state = fleet.host.dir.join("store-3/state.json");
+        change(&state, |state| state["reported"][0] = ago(11).into());
+        fleet.pass(3);
+        let seen = json_at(&fleet.host.dir.join("channel/hosts/h3.json"))["head"]
+            .as_u64()
+            .unwrap();
+        assert!(seen > 8);
+        match shows {
+            true => fs::write(&head, old).unwrap(),
+            false => fs::remove_file(&head).unwrap(),
+        }
+        lose(&fleet);
+        make(&fleet, "next");
+        let out = lost(&fleet, "next", &["--gone", "h3"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(body(&head)["serial"].as_u64().unwrap() > seen);
+        if !shows {
+            assert!(text(&out.stdout).contains("it showed no head"), "{out:?}");
+            fleet.by("next", "sign", &["tool"]);
+        }
+        let out = fleet.on(3, &["setup", &fleet.host.path("channel.json")]);
+        assert!(out.status.success(), "{out:?}");
+        fleet.ship_by("next", 9, "h3 / *");
+        fleet.pass(3);
+        assert_eq!(fleet.runs()[2], 2);
+    }
+}
+
+/// One release cannot be read for a moment. Rejects a recovery that says it is whole then, one that the same call does not finish,
+/// and one that writes the key into the file ahead of the last release.
+#[test]
+fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    let channel = fleet.host.dir.join("channel.json");
+    let named = fs::read(&channel).unwrap();
+    lose(&fleet);
+    let next = make(&fleet, "next");
+    let first = fleet.host.dir.join("channel/tool/releases/1.json");
+    // The channel takes no head for now.
+    let place = fleet.host.dir.join("channel");
+    fs::set_permissions(&place, Permissions::from_mode(0o500)).unwrap();
+    assert!(!lost(&fleet, "next", &[]).status.success());
+    fs::set_permissions(&place, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fs::read(&channel).unwrap(), named);
+    let ways = [Permissions::from_mode(0o000), Permissions::from_mode(0o600)];
+    for (way, whole) in ways.into_iter().zip([false, true]) {
+        fs::write(&channel, &named).unwrap();
+        fs::set_permissions(&first, way).unwrap();
+        let out = lost(&fleet, "next", &[]);
+        assert_eq!(out.status.success(), whole, "{out:?}");
+        assert_eq!(
+            text(&out.stderr).contains("the change is not whole"),
+            !whole,
+            "{out:?}"
+        );
+    }
+    let signed = |object: &str| {
+        let words: Value = json_at(&fleet.host.dir.join("channel").join(object));
+        let body = words["body"].as_str().unwrap().to_owned();
+        let hex = words["signature"].as_str().unwrap().to_owned();
+        (body, hex)
+    };
+    let pair = Ed25519KeyPair::from_pkcs8(&fs::read(fleet.host.dir.join("next")).unwrap()).unwrap();
+    for object in ["tool/releases/1.json", "tool/releases/2.json", "head.json"] {
+        let (body, hex) = signed(object);
+        let own: String = pair
+            .sign(body.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(own, hex, "{object}");
+    }
+    assert_eq!(fleet.old_key(), next);
+    fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
 }

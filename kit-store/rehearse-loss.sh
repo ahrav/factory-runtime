@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The publisher's machine is lost with its key: rehearse-loss.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made
 # hosts is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds.
-# At the loss one release stands, a later one was stopped, and another kit is frozen. The script removes the directory with the
+# At the loss one release stands, a later one was stopped, and another kit is frozen with a release on trial that no host has yet. The script removes the directory with the
 # key, the publisher's copy of the head and `channel.json`. It takes the channel from a host's own store, brings a new key to each
 # host by on-host.sh, and ends with a first new release on all five. It prints the time between. It copies no key, and it touches
 # no store and no unit but its own.
@@ -36,6 +36,7 @@ for n in $hosts; do
         "$n" "$name-tick-$n" > "$dir/join-$n.json"
 done
 s daemon-reload
+printf '{"campaign":"camp-1","kit":"side","contract":"v1","checks":{"says":"says"}}' > "$dir/join-side.json"
 for n in $hosts; do
     "$program" --top "$base-$n" --host "host-$n" setup "$channel" "$dir/join-$n.json" > /dev/null
     s start "$name-tick-$n.timer"
@@ -54,7 +55,7 @@ runs() { # WHAT and a word for each host: prints what each host runs, and ends t
     for n in $hosts; do
         shift
         # A busy host starts a job of the timer late.
-        for _ in $(seq 40); do now=$(tail -n 1 "$dir/ticks-$n"); [ "$now" != "$1" ] || break; sleep 0.5; done
+        for _ in $(seq 40); do now=$(tail -n 1 "$dir/ticks-$n" 2> /dev/null || true); [ "$now" != "$1" ] || break; sleep 0.5; done
         printf ' host-%s: %s' "$n" "$now"
         [ "$now" = "$1" ] || { printf '\nhost-%s has to run %s\n' "$n" "$1"; return 1; }
     done; echo
@@ -69,12 +70,15 @@ quote() { sed "s|$dir/||g; s/^/         /" | cut -c 1-150; }
 force() { jq -S '.body | fromjson | {frozen, kits}' "$dir/channel/head.json"; }
 
 ship machine/first one; kit=side ship machine/first side; "$program" sign "$channel" "$dir/machine/first" made side > /dev/null
+"$base-1/program" --top "$base-1" join "$dir/join-side.json" > /dev/null
 round $hosts; runs "a release runs on each host" one one one one one
+why "camp-1 side: runs release 1" 1
 ship machine/first two --urgent "the first one was slow" --uses 1; round $hosts
 for _ in $(seq 20); do sleep 2; round $hosts; "$program" advance "$channel" "$dir/machine/first" > "$dir/said"; ! grep -qF stands "$dir/said" || break; done
 round $hosts; runs "an urgent release stands" two two two two two
 ship machine/first bad --stages 'host-1 / *' --uses 1; round 1
 "$program" stop "$channel" "$dir/machine/first" made 3 "it loses rows" > /dev/null
+kit=side ship machine/first late --stages host-1
 "$program" freeze "$channel" "$dir/machine/first" "a bad week" side > /dev/null
 round $hosts; runs "release 3 is stopped, and the kit side is frozen" two two two two two
 force > "$dir/before"
@@ -96,6 +100,7 @@ done
 rest; round $hosts; say "setup has brought the new key to each host, $(($(date +%s) - start)) s behind the loss"
 runs "the stopped release stays away" two two two two two
 why "the channel is frozen since" $hosts
+why "camp-1 side: runs release 1" 1; ! grep -F "camp-1 side: runs release 2" "$dir/said"
 if "$program" ship "$channel" "$dir/new/key" side v1 "$dir/tree-one" says > "$dir/said" 2>&1; then say "the frozen kit took a release"; exit 1; fi
 grep -o 'frozen since.*' "$dir/said" | head -n 1 | quote
 if "$program" stop "$channel" "$dir/new/key" made 3 again > "$dir/said" 2>&1; then say "release 3 was on trial again"; exit 1; fi
