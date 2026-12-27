@@ -269,11 +269,13 @@ fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
     fleet.by("next", "stop", &["tool", "3", "it loses rows"]);
 }
 
-/// A person goes on from an older head, then finds the later one and brings it back. Rejects a recovery that goes by its own copy of
-/// the older head and ends the freeze.
+/// A person goes on from an older head and stops a release with the new key, then finds the later head and brings it back. Each of the
+/// two heads has a word that the other lacks. Rejects a recovery that chooses one without a word, and one that says all is well while
+/// the channel shows a head by the old key.
 #[test]
-fn a_later_head_that_comes_back_counts_ahead_of_the_copy_of_an_earlier_call() {
+fn a_later_head_that_comes_back_ends_no_stop_and_no_freeze_without_a_word() {
     let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
     let [head, channel] =
         ["channel/head.json", "channel.json"].map(|name| fleet.host.dir.join(name));
     let (old, named) = (fs::read(&head).unwrap(), fs::read(&channel).unwrap());
@@ -287,14 +289,48 @@ fn a_later_head_that_comes_back_counts_ahead_of_the_copy_of_an_earlier_call() {
     fs::write(&head, old).unwrap();
     let out = lost(&fleet, "next", &["--gone", "h3"]);
     assert!(out.status.success(), "{out:?}");
-    fs::write(&head, later).unwrap();
-    fs::write(&channel, named).unwrap();
+    fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
+    fs::write(&head, &later).unwrap();
+    let out = lost(&fleet, "next", &[]);
+    let said = text(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("put the old public key into"),
+        "{said}"
+    );
+    fs::write(&channel, &named).unwrap();
+    let out = lost(&fleet, "next", &[]);
+    let said = text(&out.stderr);
+    assert!(
+        !out.status.success() && said.contains("alone says: tool release 2 is stopped"),
+        "{said}"
+    );
+    assert_eq!(
+        (fs::read(&head).unwrap(), fs::read(&channel).unwrap()),
+        (later, named)
+    );
+    // As the text says.
+    let files = fs::read_dir(&fleet.host.dir).unwrap().flatten();
+    let copy = files.map(|file| file.path()).find(|path| {
+        path.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("next.head.")
+    });
+    let copy = copy.unwrap();
+    assert!(said.contains(copy.to_str().unwrap()), "{said}");
+    fs::remove_file(copy).unwrap();
     let out = lost(&fleet, "next", &[]);
     assert!(
         out.status.success() && text(&out.stdout).contains("it stays frozen"),
         "{out:?}"
     );
-    assert!(body(&head)["frozen"].is_object());
+    fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
+    let seen = body(&head);
+    assert!(
+        seen["frozen"].is_object() && seen["kits"]["tool"]["back"]["of"] == 2,
+        "{seen}"
+    );
 }
 
 /// Release 1 has the signature of neither key, as after an earlier `--stolen`. Rejects a recovery that never ends well then, and one

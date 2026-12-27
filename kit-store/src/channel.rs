@@ -221,9 +221,10 @@ fn broken(file: &Path, scratch: &Path) -> bool {
     made.is_ok() && lists(&archive) && !lists(file)
 }
 
-/// Why the tree of a release did not arrive.
+/// Why a release or its tree did not arrive.
 pub enum Miss {
-    /// Its archive has the signed sum and gives no tree, or another one than the release names. Every host gets the same.
+    /// The channel gave the object, and it is not what it has to be: a release that this key did not sign, or an archive with another
+    /// tree than the release names. Every later read gives the same.
     Release(String),
     /// The channel, the way to it or this host. The next pass tries again.
     Road(String),
@@ -490,31 +491,46 @@ impl Channel {
     }
 
     pub fn parcel(&self, kit: &str, object: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
+        Ok(self.told(kit, object, scratch)?)
+    }
+
+    /// OBJECT of KIT, as `parcel` gives it. The error tells a wrong object from a channel that did not answer.
+    pub fn told(
+        &self,
+        kit: &str,
+        object: &str,
+        scratch: &Path,
+    ) -> Result<Option<(Parcel, String)>, Miss> {
         let what = match object {
             "latest" => format!("{kit}: the newest release"),
             _ => format!("{kit}: {object}"),
         };
-        let seen = self.signed::<Parcel>(&format!("{kit}/{object}.json"), &what, scratch)?;
-        if let Some((parcel, _)) = &seen {
-            if parcel.release.kit != kit {
-                return Err(format!(
-                    "{kit}: the channel holds a release of another kit there"
-                ));
-            }
-            if parcel.source != self.source {
-                return Err(format!("{what} was signed for {}", parcel.source));
-            }
-            // A writer of the channel can lay another signed release under this number.
-            let holds = parcel.release.generation.to_string();
-            let named = object.strip_prefix("releases/");
-            if let Some(named) = named.filter(|named| *named != holds) {
-                return Err(format!(
-                    "{kit}: the channel lacks release {named} as its head names it: \
-                     releases/{named} holds release {holds}"
-                ));
-            }
+        let seen = self.seen::<Parcel>(&format!("{kit}/{object}.json"), &what, scratch)?;
+        let Some((parcel, version)) = seen else {
+            return Ok(None);
+        };
+        let parcel = parcel.map_err(Miss::Release)?;
+        if parcel.release.kit != kit {
+            return Err(Miss::Release(format!(
+                "{kit}: the channel holds a release of another kit there"
+            )));
         }
-        Ok(seen)
+        if parcel.source != self.source {
+            return Err(Miss::Release(format!(
+                "{what} was signed for {}",
+                parcel.source
+            )));
+        }
+        // A writer of the channel can lay another signed release under this number.
+        let holds = parcel.release.generation.to_string();
+        let named = object.strip_prefix("releases/");
+        if let Some(named) = named.filter(|named| *named != holds) {
+            return Err(Miss::Release(format!(
+                "{kit}: the channel lacks release {named} as its head names it: \
+                 releases/{named} holds release {holds}"
+            )));
+        }
+        Ok(Some((parcel, version)))
     }
 
     /// Signs PARCEL and lays it under the next free number. The answer is the signed file.

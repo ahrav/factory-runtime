@@ -392,6 +392,9 @@ still shows the last head that the key signed. It names each release that stands
    shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
    the bucket's earlier versions, or name the host in `--gone`. A report that does not read holds the call in the same way.
    Where the call ends with a fault, `CHANNEL.json` still names the old key. Run the same call again, and it signs what is left.
+   Where you find a later `head.json` behind a call with `--gone`, bring it back, copy `OLD.json` over `CHANNEL.json`, and run the
+   call without `--gone`. Where you have stopped or frozen something with `NEW-KEY` meanwhile, it changes nothing, names that, and
+   says how to go on.
 5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
 6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
 7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.

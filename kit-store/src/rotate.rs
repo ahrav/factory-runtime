@@ -3,7 +3,7 @@
 //! the new one and takes nothing by the old one from then on. The holder of a stolen key can sign such an
 //! object too, so there the hosts get the new key by `setup`, outside the channel.
 
-use crate::channel::{self, Channel, Parcel, When, MAX_ENVELOPE, PLACES};
+use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
 use crate::head::{self, Named};
 use crate::host::{Config, Top};
@@ -145,7 +145,7 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     if old.as_ref() == Some(&new) {
         return Err("both files hold the same key".into());
     }
-    let (mut said, mut ways) = (Vec::new(), Vec::new());
+    let (mut said, mut ways, mut faults) = (Vec::new(), Vec::new(), Vec::new());
     for file in &wanted.files {
         // The new key goes into the file itself, where the name is a link to it.
         let file = fs::canonicalize(file).at(file)?;
@@ -154,6 +154,15 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let old = old.clone().unwrap_or_else(|| named.key.clone());
         if wanted.key.is_none() && old == new {
             said.push(format!("{} names the new key already", file.display()));
+            // `advance` would lay its own head over one that came back since.
+            if let Err(why) = head::read(&named, scratch) {
+                faults.push(format!(
+                    "{}: {why}. Where a later head by the old key came back, put the old public key into {} again and run the same \
+                     call",
+                    named.source,
+                    file.display()
+                ));
+            }
             continue;
         }
         if named.key != old && named.key != new {
@@ -178,7 +187,6 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         wanted.key.map(channel::turn).transpose()?,
         channel::turn(wanted.new)?,
     );
-    let mut faults = Vec::new();
     let (mut open, mut held) = (Vec::new(), Vec::new());
     // Every channel that answers is asked ahead of the first write to any.
     for way in &ways {
@@ -293,6 +301,7 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         head::handed(old, new, wanted.stolen, least, scratch).map_err(|why| why + &leads)?;
     if wanted.key.is_none() {
         holds.extend(behind(way, wanted, &seen_by, scratch)?);
+        holds.extend(head::apart(&way.old, &way.new, wanted.new, scratch)?);
     }
     for place in PLACES {
         let named = head.as_ref().map(|head| head.kits.contains_key(place));
@@ -413,16 +422,12 @@ fn change(
         }
         match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
             Ok(newest) => past.push((kit, newest)),
-            Err(why)
-                if wanted.key.is_none()
-                    && row.is_none()
-                    && foreign(way, kit, "latest", scratch) =>
-            {
+            Err(Miss::Release(why)) if wanted.key.is_none() && row.is_none() => {
                 said.push(format!(
                     "{why}. The head does not name the kit, so it stays as it is"
                 ));
             }
-            Err(why) => faults.push(why),
+            Err(why) => faults.push(why.into()),
         }
     }
     if let Some(head) = &mut head {
@@ -486,10 +491,9 @@ fn history(
         let object = format!("releases/{n}");
         match sign(way, key, kit, &object, None, scratch) {
             Ok(parcel) => signed += u64::from(parcel.is_some()),
-            Err(why) => {
-                if open.is_none() && !foreign(way, kit, &object, scratch) {
-                    open = Some(why.clone());
-                }
+            Err(Miss::Release(why)) => left.push(why),
+            Err(Miss::Road(why)) => {
+                open.get_or_insert_with(|| why.clone());
                 left.push(why);
             }
         }
@@ -501,14 +505,6 @@ fn history(
         Some(why) => Some(format!("{said}, and {} not: {why}", left.len())),
     };
     (line, open)
-}
-
-// Whether the channel gives OBJECT of KIT and neither key signed it as that. No later call can sign it either.
-fn foreign(way: &Way, kit: &str, object: &str, scratch: &Path) -> bool {
-    let name = format!("{kit}/{object}.json");
-    let answers = way.old.seen::<Parcel>(&name, &name, scratch).is_ok();
-    let by = |channel: &Channel| channel.parcel(kit, object, scratch).is_ok();
-    answers && !by(&way.old) && !by(&way.new)
 }
 
 fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {
@@ -529,14 +525,14 @@ fn again(
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
     scratch: &Path,
-) -> Res<u64> {
+) -> Result<u64, Miss> {
     let mut one = |object: &str, digest: Option<&str>| {
         let parcel = sign(way, key, kit, object, digest, scratch)?;
         if let Some(Parcel { release, from, .. }) = &parcel {
             let (n, digest) = (release.generation, &release.digest);
             said.push(format!("{kit} {object}: release {n}, {digest}, {from:?}"));
         }
-        Ok::<_, String>(parcel)
+        Ok::<_, Miss>(parcel)
     };
     let named = match row {
         Some(row) => row.names(),
@@ -548,7 +544,8 @@ fn again(
     };
     let most = named.iter().map(|(n, _)| *n).max().unwrap_or(0);
     for (n, digest) in named {
-        faults.extend(one(&format!("releases/{n}"), digest.as_deref()).err());
+        let missed = one(&format!("releases/{n}"), digest.as_deref()).err();
+        faults.extend(missed.map(String::from));
     }
     if let Some(stands) = row.and_then(|row| row.stands.as_ref()) {
         newest(way, kit, stands, scratch)?;
@@ -571,7 +568,7 @@ fn newest(way: &Way, kit: &str, stands: &Named, scratch: &Path) -> Res<()> {
 }
 
 /// Signs OBJECT of KIT with the new key where the old one signed it, its text byte for byte. DIGEST is the tree that it
-/// has to hold.
+/// has to hold. The error says whether a later call can do it.
 fn sign(
     way: &Way,
     key: &Path,
@@ -579,19 +576,19 @@ fn sign(
     object: &str,
     digest: Option<&str>,
     scratch: &Path,
-) -> Res<Option<Parcel>> {
+) -> Result<Option<Parcel>, Miss> {
     let done = way.new.parcel(kit, object, scratch);
     let (seen, by_old) = match done {
         Ok(seen) => (seen, false),
-        Err(_) => (way.old.parcel(kit, object, scratch)?, true),
+        Err(_) => (way.old.told(kit, object, scratch)?, true),
     };
     let Some((parcel, version)) = seen else {
         return Ok(None);
     };
     if digest.is_some_and(|digest| digest != parcel.release.digest) {
-        return Err(format!(
+        return Err(Miss::Road(format!(
             "{kit}: {object} holds another tree than the publisher's head names, so it is not signed"
-        ));
+        )));
     }
     if by_old {
         let file = scratch.join(format!("{kit}.{}.json", object.replace('/', ".")));
