@@ -486,6 +486,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let top = given(top)?;
             let number = |n: &&str| n.parse().map_err(|_| format!("{n}: expected a number"));
             let release = release.first().map(number).transpose()?;
+            if why.parse::<u64>().is_ok() {
+                return Err(format!("{why}: give the reason behind the release"));
+            }
             {
                 let _turn = top.turn()?;
                 top.sweep()?;

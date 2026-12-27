@@ -482,7 +482,7 @@ no form and no open mode.
 |---|---|
 | `KIT-STORE-HOLD`, `KIT-STORE-AT-ONCE-hold` | No check of a release and no lay of any kit of this campaign, no way back either. Capitals make no difference. |
 | `KIT-STORE-HARM` | The same, and a way back goes on: that of a stop and the one that this file asks for. |
-| the line `back: KIT N` in it | **This campaign goes back to release N in the same pass**, with no word of its publisher. `back: KIT` means the release that it ran before. Each file asks once. |
+| the line `back: KIT N` in it | **This campaign goes back to release N in the same pass**, with no word of its publisher. `back: KIT` means the release that it ran before and that nobody stopped. A line is done once for as long as its file stands, also where the file changes. A new harm needs a new name or another line, or the end of the former file in between. |
 | `KIT-STORE-FREE` | It ends each hold and each harm that is older than this file. So does taking the file away. |
 | `KIT-STORE-REST` | A line `rest: KIT N` lets this one release be laid, past a hold that is older than the file and past the pins. `ready` is still asked. |
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
@@ -494,7 +494,12 @@ is read where others may read it.
 and no head, and a freeze lets it pass. No check of a new release stands in its way in a `tree`: one that compares a release with what the
 campaign holds would refuse it for each file that the later release brought. `after` judges it, and `ready` still names the moment. Behind it
 the campaign takes only a release that was shipped later than its word. The same tree ships again under its next number. A release that was
-on trial has failed its trial by this. By hand the same is `kit-store go-back CAMPAIGN KIT [RELEASE] WHY` at the host.
+on trial has failed its trial by this. A `stop` of the publisher counts there too, also one of the release that the campaign went back to.
+By hand the same is `kit-store go-back CAMPAIGN KIT [RELEASE] WHY` at the host.
+
+It needs a head that reads. A release that ran ahead of the one before it comes as the publisher shipped it, and only what the campaign changed
+since is carried into it. A `leave` ends the way back, so a new join takes the newest release. A line that cannot be done, such as one with a
+wrong number, is a fault in `status`, and the campaign keeps what it has.
 
 **The pins.** A program of a campaign can hold the sum of a kit file and refuse at another one. A row names the path, the program and what
 it does, with a tab between them; a path with a slash at its end stands for the directory. A release that changes such a file waits for the
@@ -503,7 +508,8 @@ line `rest: KIT N`. A pinned file of `renewed` changes with every other one, so 
 `status` names the file that holds, the report has it in `words`, and this wait is no fault however long it lasts. Where the place or a file
 of rows does not read, nothing is laid either. A campaign without a directory in that place stands in the report under `mute`. A lay that a
 kill cut is taken back under a hold too, since half a lay is worse. A join without `tree` reads the word ahead of its checks alone, so a hold
-that comes while they run stops the next release. A build ahead of 0.3.18 knows no such word: a host that goes back to one takes the release
+that comes while they run stops the next release. While a hold keeps a release waiting, the store looks for no change of the campaign and makes no
+revision. A build ahead of 0.3.18 knows no such word: a host that goes back to one takes the release
 that the campaign left again.
 
 ### Whose file it is

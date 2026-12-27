@@ -277,14 +277,27 @@ fn waits(
     )))
 }
 
-/// The release that the campaign wants back, by the last harm that stands and has a line `back: KIT N` or `back: KIT` for this kit. The
-/// first value is the name and the time of the file.
-pub fn asks(top: &Top, join: &Join) -> Res<Option<(String, Option<u64>)>> {
+/// The release that a campaign wants back.
+pub struct Ask {
+    /// The name of the file with the kit and the number, so another edit of it asks for nothing new.
+    pub word: String,
+    /// The name of the file and its time.
+    pub said: String,
+    pub release: Option<u64>,
+}
+
+/// What the last harm that stands asks with a line `back: KIT N` or `back: KIT` for this kit.
+pub fn asks(top: &Top, join: &Join) -> Res<Option<Ask>> {
     let words = words(top, &join.campaign)?.unwrap_or_default();
     let ask = |word: &Word| {
         let mut all = word.names("back:").into_iter();
         let (_, release) = all.find(|(kit, _)| *kit == join.kit)?;
-        Some((said(word), release))
+        let number = release.map_or(String::new(), |n| format!(" {n}"));
+        Some(Ask {
+            word: format!("{} back: {}{number}", word.name, join.kit),
+            said: said(word),
+            release,
+        })
     };
     let mut harms = standing(&words).rev().filter(|word| word.harms());
     Ok(harms.find_map(ask))

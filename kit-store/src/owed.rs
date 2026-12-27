@@ -709,6 +709,14 @@ impl Look<'_> {
         if join.says(&format!("release {n} does not fit")) {
             return word(State::Failed, shipped, line);
         }
+        // The campaign went back behind this release by a word of its own.
+        let left = &join.report["recalls"][format!("{}/{kit}", row.campaign)];
+        let between = |of: u64, to: u64| to < n && n <= of;
+        let numbers = left["of"].as_u64().zip(left["to"]["generation"].as_u64());
+        if numbers.is_some_and(|(of, to)| between(of, to)) {
+            let why = left["why"].as_str().unwrap_or_default();
+            return word(State::Waiting, left["at"].as_str(), why.to_owned());
+        }
         // A join without `tree` has no row that waits.
         let mut words = rows(join.report, "words");
         let holds = |word: &&Value| word["campaign"] == row.campaign && word["ended"] != true;

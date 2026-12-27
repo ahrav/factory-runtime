@@ -160,8 +160,6 @@ impl Named {
 /// The way back of one campaign by its own word or by the hand of its publisher. The channel's head says nothing of it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Recall {
-    /// The word that asked: the name of the file and its time.
-    pub by: String,
     pub at: String,
     pub why: String,
     /// The release that ran.
@@ -422,12 +420,19 @@ impl Row {
             .filter(|staged| staged.release.generation > of);
         let mut later: Vec<_> = later.cloned().collect();
         let named = (last.to.generation < from && from < of).then(|| stop(from));
+        // What the publisher stops behind that word counts here too, the release that the campaign went back to among them.
+        let stops = self.halts().filter(|stop| stop.of > of).cloned();
+        let gone = self.stops_at(last.to.generation);
         Row {
-            stands: Some(last.to.clone()),
+            stands: if gone {
+                self.stands.clone()
+            } else {
+                Some(last.to.clone())
+            },
             staged: later.pop(),
             earlier: later,
             back: Some(stop(of)),
-            stops: named.into_iter().collect(),
+            stops: named.into_iter().chain(stops).collect(),
         }
     }
 

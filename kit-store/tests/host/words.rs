@@ -566,3 +566,176 @@ fn a_row_of_pins_without_a_tab_holds_and_is_refused_at_the_join() {
         "{said}"
     );
 }
+
+/// Rejects a host where a stop of the publisher behind a way back counts for nothing: one of a later release, and one of the release that the
+/// campaign went back to.
+#[test]
+fn a_stop_behind_a_way_back_still_counts() {
+    let whole = spoken();
+    whole.publish(&["sign", "camp"]);
+    whole.renew(&[("checks", json!({"reads": null}))]);
+    for a in ["2", "3"] {
+        whole.whole_of(a, &[]);
+        whole.host.pass();
+    }
+    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.publish(&["advance"]);
+    fs::remove_file(harm).unwrap();
+    whole.whole_of("4", &[]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    let shipped = body(&whole.host.dir.join("channel/head.json"))["kits"]["camp"]["staged"]
+        ["release"]["generation"]
+        .to_string();
+    whole.publish(&["stop", "camp", &shipped, "it loses rows"]);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    whole.publish(&["stop", "camp", "2", "it loses rows too"]);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+}
+
+/// The campaign runs its own revision of release 3 and release 4 waits. Rejects a way back that compares that revision with release 4, so
+/// that the text of release 3 counts as the campaign's own.
+#[test]
+fn a_way_back_from_a_revision_takes_no_text_of_the_release_that_did_harm() {
+    let whole = three();
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    whole.host.pass();
+    let hold = whole.say("KIT-STORE-HOLD", "", 9);
+    // Release 4 has `a` as release 2 had it.
+    let files = [
+        LEAD,
+        TICK_1,
+        ("a", "2"),
+        ("b", "1"),
+        ("sub/c", "1"),
+        ("d", "4"),
+    ];
+    whole.ship_on(&files, &URGENT);
+    whole.host.pass();
+    fs::remove_file(hold).unwrap();
+    whole.test("ready", "echo a landing is at work; exit 1");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.test("ready", "exit 0");
+    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    let mut said = String::new();
+    for _ in 0..3 {
+        said = whole.host.pass();
+    }
+    let all = ["a", "b", "d"].map(|path| whole.read(path));
+    assert_eq!(all, ["2", "mine", "absent"], "{said}");
+    fs::remove_file(harm).unwrap();
+}
+
+/// Rejects a file that asks again with each edit, a hand's way back that the standing file turns round, and a store where the next harm under
+/// the same name says nothing.
+#[test]
+fn a_word_is_done_once_for_as_long_as_it_stands() {
+    let whole = spoken();
+    whole.publish(&["sign", "camp"]);
+    keeps(&whole);
+    for a in ["2", "3"] {
+        whole.whole_of(a, &[]);
+        whole.host.pass();
+    }
+    let harm = whole.say("KIT-STORE-HARM", "back: camp\n", 5);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.say(
+        "KIT-STORE-HARM",
+        "It is worse than I wrote.\nback: camp\n",
+        1,
+    );
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    let said = whole
+        .host
+        .top(&["go-back", "whole", "camp", "1", "a hand"], 0);
+    assert_eq!(whole.read("a"), "1", "{said}");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    fs::remove_file(harm).unwrap();
+    whole.host.pass();
+    whole.whole_of("4", &[]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    whole.say("KIT-STORE-HARM", "back: camp\n", 1);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+}
+
+/// Rejects a way back by default to a release that was stopped, a named one that was, a number in the place of the reason, and a wrong word
+/// that an earlier way back hides.
+#[test]
+fn no_way_back_leads_to_a_stopped_release_and_a_wrong_word_is_always_a_fault() {
+    let whole = spoken();
+    whole.publish(&["sign", "camp"]);
+    keeps(&whole);
+    for a in ["2", "3"] {
+        whole.whole_of(a, &[]);
+        whole.host.pass();
+    }
+    whole.publish(&["stop", "camp", "2", "it loses rows"]);
+    whole.host.pass();
+    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    assert!(
+        said.contains("release 2 was stopped at ") && said.contains("it loses rows"),
+        "{said}"
+    );
+    fs::write(&harm, "back: camp\n").unwrap();
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    fs::write(&harm, "back: camp 7\n").unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    assert!(said.contains("release 7 is later than release 1"), "{said}");
+    let said = whole.host.top(&["go-back", "whole", "camp", "1"], 1);
+    assert!(
+        said.contains("give the reason behind the release"),
+        "{said}"
+    );
+}
+
+/// A campaign whose programs start from the store and that has no `tree`. Rejects a harm that brings nothing back there, and a hold that lets
+/// the publisher's stop change what it starts.
+#[test]
+fn a_campaign_with_programs_alone_goes_back_and_holds_too() {
+    let host = Host::new();
+    fs::create_dir_all(host.dir.join("said/made")).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    host.ship("echo release one");
+    host.pass();
+    publish(&["sign", "tool"]);
+    host.ship("echo release two");
+    host.pass();
+    assert!(host.start().contains("release two"));
+    let hold = host.dir.join("said/made/KIT-STORE-HOLD");
+    fs::write(&hold, "").unwrap();
+    publish(&["stop", "tool", "a doubt"]);
+    host.pass();
+    assert!(host.start().contains("release two"));
+    fs::remove_file(hold).unwrap();
+    host.pass();
+    assert!(host.start().contains("release one"));
+    host.ship("echo release three");
+    host.pass();
+    assert!(host.start().contains("release three"));
+    let harm = host.dir.join("said/made/KIT-STORE-HARM");
+    fs::write(&harm, "back: tool 1\n").unwrap();
+    fs::set_permissions(&harm, Permissions::from_mode(0o644)).unwrap();
+    let said = host.pass();
+    assert!(host.start().contains("release one"), "{said}");
+}
