@@ -1232,6 +1232,7 @@ fn a_harm_that_is_written_again_behind_a_free_asks_anew() {
     for _ in 0..2 {
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "2", "{said}");
+        assert!(!said.contains("way back of whole/camp"), "{said}");
     }
     assert_eq!(whole.report()["recalls"]["whole/camp"]["from"], 4);
 }
@@ -1252,7 +1253,7 @@ fn a_way_back_brings_the_former_list_back_byte_for_byte() {
             ("a", a),
             ("b", "1"),
             ("sub/c", "1"),
-            ("SUMS", a),
+            ("SUMS", "raw\n"),
         ];
         whole.ship_on(&files, &URGENT);
         host.pass();
