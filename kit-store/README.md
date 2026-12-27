@@ -227,8 +227,9 @@ kit-store hand-in INBOX editor v1 TREE reads,starts "commit 1a2b3c" --stages "ho
 kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED                                                   # the timer
 ```
 
-`hand-in` lays a copy of the tree in `INBOX`, so a later change of `TREE` changes no candidate. It prints the candidate's
-directory. Behind each pass `outcome.json` in it says what the gate did, since when and why:
+Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
+`TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
+since when and why:
 
 | `outcome` | What it says | What comes next |
 |---|---|---|

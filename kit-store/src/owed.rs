@@ -19,6 +19,9 @@ use std::time::{Duration, SystemTime};
 /// How far the clock of another machine can be ahead.
 const AHEAD: Duration = Duration::from_secs(300);
 
+/// What a row says where the file does not tell which of two trees comes next.
+pub const RIVAL: &str = "approves another tree of this kit, and not at an earlier time";
+
 const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
 
 #[derive(Clone, Debug)]
@@ -504,7 +507,7 @@ impl Look<'_> {
             other.kit.as_deref() == Some(kit) && !same && !none && !earlier
         })?;
         Some(format!(
-            "the row of {} at {} approves another tree of this kit, and not at an earlier time",
+            "the row of {} at {} {RIVAL}",
             other.campaign, other.host
         ))
     }

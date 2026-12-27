@@ -1380,6 +1380,40 @@ pub fn overtaken(
     }
 }
 
+/// Refuses a release whose record would be longer than a signed one can be, with a withdrawal in it.
+pub fn fits(
+    kit: &str,
+    contract: &str,
+    checks: &BTreeSet<String>,
+    (from, holds): (&str, &BTreeSet<String>),
+) -> Res<()> {
+    let at = rfc3339(SystemTime::now());
+    let widest = Parcel {
+        release: widest(kit, contract, checks),
+        archive: "0".repeat(64),
+        bytes: u64::MAX,
+        source: "0".repeat(1024),
+        from: from.to_owned(),
+        urgent: None,
+        holds: holds.clone(),
+        withdrawn: Some(Withdrawn {
+            at: at.clone(),
+            why: "\u{1}".repeat(500),
+        }),
+        candidate: Some(Handed {
+            name: "0".repeat(256),
+            at,
+        }),
+        more: BTreeMap::new(),
+    };
+    match Channel::sealed_length(&widest)? > MAX_ENVELOPE {
+        true => Err(format!(
+            "{kit}: FROM, the DIRs and the checks are too long for the record of a release"
+        )),
+        false => Ok(()),
+    }
+}
+
 /// Refuses a name or a description that no host takes.
 pub fn admits(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Res<()> {
     for (value, what) in [(kit, "kit"), (contract, "contract")]
@@ -1396,8 +1430,12 @@ pub fn admits(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Res<()> {
             "ship: the channel keeps its own objects under {kit}/, so the kit needs another name"
         ));
     }
-    // A host counts in larger numbers than the channel.
-    admitted(&Release {
+    admitted(&widest(kit, contract, checks))
+}
+
+/// A host counts in larger numbers than the channel.
+fn widest(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Release {
+    Release {
         kit: kit.to_owned(),
         contract: contract.to_owned(),
         generation: u64::MAX,
@@ -1405,5 +1443,5 @@ pub fn admits(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Res<()> {
         ready_at: rfc3339(SystemTime::now()),
         checks: checks.clone(),
         more: BTreeMap::new(),
-    })
+    }
 }

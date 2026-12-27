@@ -1245,10 +1245,13 @@ fn a_kit_that_the_head_does_not_name_yet_keeps_its_checks() {
     fleet.gate();
     ended(&place, "shipped", "");
     let tree = fleet.tool("three");
-    let long = "a".repeat(9000);
+    let long = "\u{1}".repeat(9000);
     let words = ["hand-in", &inbox, "tool", "v1", &tree, "says", &long];
     let out = fleet.host.command().args(words).output().unwrap();
-    assert!(text(&out.stderr).contains("have 9000 bytes"), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("too long for the record of a release"),
+        "{out:?}"
+    );
 }
 
 fn count(fleet: &Fleet, name: &str) -> usize {
@@ -1450,6 +1453,12 @@ fn an_owed_tree_that_waits_yields_to_a_second_approval() {
         .map(|entry| entry.path())
         .find(|path| path.is_dir())
         .unwrap();
+    assert!(fleet.gate_with(|_| {}, &[]).status.success());
+    ended(
+        &place,
+        "waits",
+        "this pass has no file of expected campaigns",
+    );
     fleet.publish("lift", &[]);
     let rows = |second: &str| {
         fleet.expect(&[
@@ -1616,6 +1625,12 @@ fn a_candidate_keeps_its_tree_until_its_outcome_is_written() {
     fs::remove_dir(place.join("outcome.json")).unwrap();
     fleet.gate();
     ended(&place, "shipped", "");
+    // The outcome does not read for a moment. It is still the last word.
+    let outcome = place.join("outcome.json");
+    fs::set_permissions(&outcome, Permissions::from_mode(0o000)).unwrap();
+    assert!(!fleet.gate_with(|_| {}, &[]).status.success());
+    fs::set_permissions(&outcome, Permissions::from_mode(0o600)).unwrap();
+    ended(&place, "shipped", "");
     assert_eq!(count(&fleet, "releases"), 2);
 }
 
@@ -1716,4 +1731,35 @@ fn a_doubled_line_counts_by_its_later_word() {
         "{out:?}"
     );
     assert_eq!(count(&fleet, "releases"), 1);
+}
+
+/// The record of one kit of a campaign does not read. Rejects a gate that holds back another kit of that campaign, whose own files
+/// are known.
+#[test]
+fn a_record_that_does_not_read_holds_its_own_kit_alone() {
+    let (fleet, _) = owed::five_pages();
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        let line = "two: the record of its files does not read: EOF";
+        report["lines"].as_array_mut().unwrap().push(line.into());
+    });
+    let place = fleet.hand_page(&fleet.draft("a", "a"));
+    fleet.gate();
+    ended(&place, "shipped", "");
+}
+
+/// Two trees of one kit are approved with one time, and the later release has long shipped. Rejects a gate that fails each pass for
+/// such old lines.
+#[test]
+fn two_old_approvals_of_one_time_are_no_fault() {
+    let (fleet, first) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let old = just_now();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--urgent", "a cure"]);
+    fleet.expect(&[
+        ["h1", "one", day, "page", &first, &old],
+        ["h2", "two", day, "page", &second, &old],
+    ]);
+    let out = fleet.gate_with(|_| {}, &["--expected", &fleet.host.path("expected")]);
+    assert!(out.status.success(), "{out:?}");
 }
