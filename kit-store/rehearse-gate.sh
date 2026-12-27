@@ -2,7 +2,8 @@
 # Two releases with no hand: rehearse-gate.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made hosts is a store with
 # its own timer under this login's systemd. Two more timers are the publisher: one runs `gate` and one runs `advance`. The script
 # hands a tree in, kills the first pass of the gate, and then only reads until the release stands. It then approves a second tree
-# in the file of expected campaigns and reads until that one stands too. It turns the gate off and on again at the end. All of it
+# in the file of expected campaigns and reads until that one stands too. The publisher's own check looks at each tree and refuses
+# one more, which has a forbidden file. The script turns the gate off and on again at the end. All of it
 # takes about half an hour, since a host counts one use in each minute. It touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-gate-rehearsal-$$ hosts="1 2 3 4 5"
@@ -45,7 +46,10 @@ timer() { # NAME COMMAND ...: a timer of the publisher, every ten seconds
     printf '[Service]\nType=oneshot\nEnvironment=PATH=%s:%s TMPDIR=%s\nExecStart=%s\n' "$dir/bin" "$PATH" "$dir" "${*:2}" > "$units/$name-$1.service"
     printf '[Timer]\nOnActiveSec=1\nOnUnitInactiveSec=10\nAccuracySec=1s\n' > "$units/$name-$1.timer"
 }
-timer gate "$program" gate "$inbox" "$channel" "$key" --expected "$expected"
+# The check notes each tree that it saw, and refuses one with the file `forbidden`.
+printf '#!/bin/sh\njq -r '"'"'"\(.owed) \(.digest)"'"'"' "$1/candidate.json" >> %s\n[ ! -e "$1/tree/forbidden" ] || { echo a forbidden file; exit 1; }\n' \
+    "$dir/looked" > "$dir/may-ship"; chmod 755 "$dir/may-ship"
+timer gate "$program" gate "$inbox" "$channel" "$key" --expected "$expected" --check "$dir/may-ship"
 timer advance "$program" advance "$channel" "$key"
 s daemon-reload; "$program" sign "$channel" "$key" > /dev/null
 for n in $hosts; do
@@ -78,6 +82,13 @@ awk -F'\t' -v OFS='\t' -v tree="$second" -v at="$approved" '{ $5 = tree; $6 = at
 say "the file of expected campaigns approves a second tree"
 "$program" owed "$expected" "$channel" | tail -n 1; stands 2 second; "$program" owed "$expected" "$channel" | tail -n 1
 [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ]; say "the channel has two releases, one for each tree"
+grep -q '^false ' "$dir/looked"; grep -q '^true ' "$dir/looked"; say "the check has seen the tree that was handed in and the approved one"
+
+bad=$(tree bad); : > "$bad/forbidden"; place=$("$program" hand-in "$inbox" made v1 "$bad" says rehearsal --stages 'host-1 / *' --uses 1)
+for _ in $(seq 300); do [ ! -e "$place/outcome.json" ] || break; sleep 0.2; done
+jq -e '.outcome == "refused" and (.why | contains("a forbidden file"))' "$place/outcome.json" > /dev/null
+[ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ] && [ "$(ls "$dir/channel/made/archives" | wc -l)" = 2 ]
+say "the check refuses a tree with a forbidden file, and nothing of it is in the channel"
 
 s stop "$name-gate.timer" "$name-gate.service"
 place=$("$program" hand-in "$inbox" made v1 "$(tree third)" says rehearsal --stages 'host-1 / *' --uses 1)
