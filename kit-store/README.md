@@ -231,7 +231,7 @@ directory. Behind each pass `outcome.json` in it says what the gate did, since w
 | `outcome` | What it says | What comes next |
 |---|---|---|
 | `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
-| `waits` | the kit is frozen, the head has no room, a report does not read, the channel does not answer, or an earlier candidate of the kit waits | each later pass tries again |
+| `waits` | the kit is frozen, the head has no room, a report or a channel does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
 | `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
 
 The gate refuses a candidate for one of these reasons:
@@ -239,21 +239,22 @@ The gate refuses a candidate for one of these reasons:
 - its tree has another digest than at the `hand-in`;
 - it leaves out a check of the last release, or names a new one without a program for it in `.kit/checks/`;
 - `--stages` names a host that has not reported, or begins at more than one;
-- a release of the kit was stopped behind the `hand-in`, or one was shipped by hand behind it;
-- it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as short
-  sums of the paths. A host whose build reports none, or whose list has more than 4,000 paths, is named.
+- a release of the kit was stopped behind the `hand-in`, or the last one was shipped by hand or handed in behind it;
+- one of its files is the private key;
+- it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
+  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
 
 The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before.
 
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
-holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up, and
-the gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name
-and ships it once.
+holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
+gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
+ships it once.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
-last release. It goes to the host in the first line of its kit in `EXPECTED`, and then to all. Where the lines have a digest and
-no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree that was refused is tried again
-behind an hour.
+last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
+no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree
+that was refused is tried again behind an hour, and one that the file approves no more is refused.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
 each finished candidate behind 30 days. A timer such as this one runs it:

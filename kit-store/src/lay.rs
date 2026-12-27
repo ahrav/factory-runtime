@@ -1986,6 +1986,21 @@ fn opens(join: &Join, held: &Record) -> serde_json::Value {
     }
 }
 
+/// A report has a limit of its own, so the marks of all joins together take at most this many bytes.
+const MARKS: usize = 100_000;
+
+/// Leaves the marks out of the ROWS that go over `MARKS`.
+pub fn bound(rows: &mut [serde_json::Value]) {
+    let mut left = MARKS;
+    for row in rows {
+        let length = row["opens"].to_string().len();
+        match left.checked_sub(length) {
+            Some(rest) => left = rest,
+            None => row["opens"] = serde_json::Value::Null,
+        }
+    }
+}
+
 /// Whether OPENS, as a report has it, holds PATH.
 pub fn opens_to(opens: &serde_json::Value, path: &str) -> bool {
     let mark = mark(path);

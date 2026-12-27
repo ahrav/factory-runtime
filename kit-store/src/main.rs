@@ -261,7 +261,8 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
         uses,
         rest,
         digest: String::new(),
-        at: text::rfc3339(std::time::SystemTime::now()),
+        at: String::new(),
+        owed: false,
     };
     let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
     say(&place.display().to_string());

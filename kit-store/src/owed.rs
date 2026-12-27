@@ -126,13 +126,29 @@ impl Line {
     }
 }
 
-pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
+/// The file of expected campaigns as it reads.
+#[derive(Debug, Default)]
+pub struct Listed {
+    pub rows: Vec<Expected>,
+    pub faults: Vec<String>,
+    /// A line gave no row, so the file can say more of any kit than ROWS.
+    pub lost: bool,
+}
+
+pub fn expected(file: &Path) -> Listed {
     let name = file.display();
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(why) => return (Vec::new(), vec![format!("{name}: {why}")]),
+        Err(why) => {
+            return Listed {
+                faults: vec![format!("{name}: {why}")],
+                lost: true,
+                ..Listed::default()
+            }
+        }
     };
     let (mut rows, mut faults) = (Vec::<Expected>::new(), Vec::new());
+    let mut lost = false;
     let mut trees = BTreeMap::new();
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
@@ -146,10 +162,12 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
             fault(format!(
                 "expected the fields {FIELDS}, with a tab between them"
             ));
+            lost = true;
             continue;
         };
         if [host, campaign, kit].iter().any(|word| word.is_empty()) {
             fault("a host, a campaign or a kit has no name".into());
+            lost = true;
             continue;
         }
         let kit = (kit != "-").then(|| kit.to_owned());
@@ -157,6 +175,7 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
             row.host == host && row.campaign == campaign && row.kit == kit
         });
         if twice.is_some() {
+            lost = true;
             fault(format!("{campaign} has this kit twice at {host}"));
         }
         let mut time = |text: &str| {
@@ -221,8 +240,9 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
     }
     if rows.is_empty() && faults.is_empty() {
         faults.push(format!("{name}: it names no campaign"));
+        lost = true;
     }
-    (rows, faults)
+    Listed { rows, faults, lost }
 }
 
 type Word = (State, Option<String>, String);
@@ -711,11 +731,19 @@ pub fn owed(
     before: Option<&Path>,
     scratch: &Path,
 ) -> Owed {
-    let (mut all, mut faults) = expected(file);
+    let Listed {
+        rows: mut all,
+        mut faults,
+        ..
+    } = expected(file);
     faults.extend_from_slice(unread);
     let mut lost = Vec::new();
     if let Some(before) = before {
-        let (earlier, unread) = expected(before);
+        let Listed {
+            rows: earlier,
+            faults: unread,
+            ..
+        } = expected(before);
         faults.extend(unread);
         // A campaign can move, so a row at a host that the earlier file lacks takes the place of the lost one.
         let old: BTreeSet<_> = (earlier.iter())
