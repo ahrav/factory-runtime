@@ -165,10 +165,41 @@ struct Gate<'a> {
 
 /// What the file of expected campaigns approves.
 struct Approvals {
-    /// The kit, the digest and the time of each tree.
+    /// The kit, the digest and the time of each tree. An empty digest is one that does not read, and an empty time an approval
+    /// without a date.
     trees: BTreeSet<(String, String, String)>,
     /// The first line that does not read. It can approve one tree more.
     unread: Option<String>,
+}
+
+impl Approvals {
+    /// Why the owed tree CANDIDATE is not to ship by this file. The rule is that of `owed`, which picks none of two approved trees.
+    fn against(&self, candidate: &Candidate) -> Option<(Word, String)> {
+        let Candidate {
+            kit, digest, at, ..
+        } = candidate;
+        if !self
+            .trees
+            .contains(&(kit.clone(), digest.clone(), at.clone()))
+        {
+            return Some(match &self.unread {
+                Some(why) => waits(format!("no line approves it, and one does not read: {why}")),
+                None => {
+                    refused("the file of expected campaigns does not approve this tree any more")
+                }
+            });
+        }
+        let mut others = self.trees.iter().filter(|(of, tree, when)| {
+            of == kit && tree != digest && (when.is_empty() || when >= at)
+        });
+        let (_, tree, _) = others.next()?;
+        Some(match tree.as_str() {
+            "" => waits("another line approves a tree of this kit that does not read"),
+            _ => refused(
+                "another line approves another tree of this kit, and not at an earlier time",
+            ),
+        })
+    }
 }
 
 /// One pass over INBOX. The first value has a line for each candidate that is not finished, and the second each input that did
@@ -297,11 +328,17 @@ impl Gate<'_> {
     fn owed(&self, inbox: &Path, file: &Path, faults: &mut Vec<String>) -> Approvals {
         let listed = owed::expected(file);
         let rows = listed.rows.iter().filter(|row| !row.ended);
-        let trees = rows.clone().filter_map(|row| match &row.approved {
-            Approved::Tree { digest, .. } => {
-                Some((row.kit.clone()?, digest.clone(), rfc3339(row.approved_at?)))
-            }
-            _ => None,
+        let trees = rows.clone().filter_map(|row| {
+            let digest = match &row.approved {
+                Approved::Tree { digest, .. } => digest.clone(),
+                Approved::Unread => String::new(),
+                Approved::Newest => return None,
+            };
+            Some((
+                row.kit.clone()?,
+                digest,
+                row.approved_at.map(rfc3339).unwrap_or_default(),
+            ))
         });
         let approvals = Approvals {
             trees: trees.collect(),
@@ -409,12 +446,11 @@ impl Gate<'_> {
 
     /// Whether CANDIDATE is an owed tree that the file of expected campaigns still approves.
     fn approves(&self, candidate: &Candidate) -> bool {
-        let Candidate {
-            kit, digest, at, ..
-        } = candidate;
-        let own = (kit.clone(), digest.clone(), at.clone());
-        let mut all = self.approved.iter();
-        candidate.owed && all.any(|all| all.trees.contains(&own))
+        candidate.owed
+            && self
+                .approved
+                .as_ref()
+                .is_some_and(|all| all.against(candidate).is_none())
     }
 
     /// Whether the tree of CANDIDATE stands or is on trial in each channel that has its kit.
@@ -436,12 +472,23 @@ impl Gate<'_> {
         for (channel, seen) in self.channels.iter().zip(&self.seen) {
             all.push((channel, seen.as_ref().map_err(|why| waits(why.as_str()))?));
         }
-        let alone = all.len() == 1;
-        all.retain(|(_, seen)| {
-            let named = seen.head.as_ref().is_some_and(|h| h.kits.contains_key(kit));
-            let mut reports = seen.reports.iter().flatten();
-            alone || named || reports.any(|report| head::has_kit(report, kit))
-        });
+        if all.len() > 1 {
+            let mut mine = Vec::new();
+            for (channel, seen) in all {
+                let named = seen.head.as_ref().is_some_and(|h| h.kits.contains_key(kit));
+                let mut reports = seen.reports.iter().flatten();
+                if named || reports.any(|report| head::has_kit(report, kit)) {
+                    mine.push((channel, seen));
+                } else if let Some(Err(why)) = seen.reports.iter().find(|report| report.is_err()) {
+                    // The host of that report can have the kit.
+                    return Err(waits(format!(
+                        "whether {} has this kit is not known: {why}",
+                        channel.source
+                    )));
+                }
+            }
+            all = mine;
+        }
         if all.is_empty() {
             let why = "no head names this kit and no host has it, so the channel is not known. `sign` it in one";
             return Err(refused(why));
@@ -484,15 +531,9 @@ impl Gate<'_> {
         if let Some(why) = stopped {
             return Err(refused(format!("it was shipped in one channel, and {why}")));
         }
-        let own = (kit.clone(), candidate.digest.clone(), candidate.at.clone());
         let approvals = self.approved.as_ref().filter(|_| candidate.owed);
-        if let Some(all) = approvals.filter(|all| !all.trees.contains(&own)) {
-            return Err(match &all.unread {
-                Some(why) => waits(format!("no line approves it, and one does not read: {why}")),
-                None => {
-                    refused("the file of expected campaigns does not approve this tree any more")
-                }
-            });
+        if let Some(why) = approvals.and_then(|all| all.against(candidate)) {
+            return Err(why);
         }
         if let Some(ahead) = ahead {
             return Err(waits(format!("{ahead} of the same kit is ahead of it")));
