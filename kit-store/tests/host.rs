@@ -4476,8 +4476,10 @@ fn a_release_needs_its_stages_named_where_more_than_one_host_would_take_it() {
     // release, though no call had named it to the head.
     host.ship("echo release one");
     host.ok(&["sign", &host.path("channel.json"), &host.path("key")]);
-    // A host that was never read holds no kit of the others.
+    // Nothing is kept here yet, so a host whose report does not read can have the kit.
     fs::write(host.dir.join("channel/hosts/other.json"), "{").unwrap();
+    assert!(ship(&[]).contains("tool runs on made-host and one whose report does not read"));
+    fs::remove_file(host.dir.join("channel/hosts/other.json")).unwrap();
     assert!(ship(&[]).contains("release 2 on trial at made-host"));
     let head = body(&host.dir.join("channel/head.json"));
     assert_eq!(head["kits"]["tool"]["stands"]["generation"], 1);

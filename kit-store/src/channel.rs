@@ -1332,18 +1332,51 @@ impl Channel {
         plain.then(|| file.with_file_name(format!("{name}.reports/{host}.json")))
     }
 
-    /// The last whole report of HOST that `keep` laid. One that does not read says no more than none.
+    /// The last whole report of HOST that `keep` laid. One that does not read, or that is of another host, says no more than none.
     pub fn last(&self, host: &str) -> Option<Value> {
-        files::optional(&self.kept(host)?).ok().flatten()
+        let last: Option<Value> = files::optional(&self.kept(host)?).ok().flatten();
+        last.filter(|last| head::host_of(last) == host)
     }
 
-    /// Keeps REPORT as the last whole one of HOST.
+    /// Whether HOST has a copy here, one that does not read too.
+    pub fn copied(&self, host: &str) -> bool {
+        self.kept(host)
+            .is_some_and(|file| file.symlink_metadata().is_ok())
+    }
+
+    /// Keeps REPORT as the last whole one of HOST. The caller has the turn of `keeping`.
     pub fn keep(&self, host: &str, report: &Value) -> Res<()> {
-        let Some(file) = self.kept(host) else {
-            return Ok(());
+        self.kept(host)
+            .map_or(Ok(()), |file| files::save(&file, report))
+    }
+
+    /// The turn of the kept reports. None: this channel has no file of its own.
+    pub fn keeping(&self) -> Res<Option<File>> {
+        let Some(all) = self.kept("all") else {
+            return Ok(None);
         };
-        files::directory(files::directory_of(&file))?;
-        files::save(&file, report)
+        let dir = files::directory_of(&all);
+        files::directory(dir)?;
+        let turn = File::options()
+            .append(true)
+            .create(true)
+            .open(dir.join(".turn"))
+            .at(dir.display())?;
+        turn.lock().at(dir.display())?;
+        Ok(Some(turn))
+    }
+
+    /// Whether each host of an earlier look has its copy, so that one without a copy is new.
+    pub fn has_all(&self) -> bool {
+        self.kept("all")
+            .is_some_and(|file| file.with_file_name(".began").exists())
+    }
+
+    pub fn keeps_all(&self) -> Res<()> {
+        match self.kept("all") {
+            Some(file) if !self.has_all() => files::save(&file.with_file_name(".began"), &true),
+            _ => Ok(()),
+        }
     }
 
     /// Every host's last report behind its name. Each host can write there, so their number and the length of each are bounded.

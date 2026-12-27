@@ -359,14 +359,22 @@ fn a_file_that_the_campaign_has_not_opened_holds_the_release_back() {
         "refused",
         "does not report which files whole opened. It runs 0.3.9",
     );
-    // The last whole report says it where the present one does not read.
-    fs::write(&report, whole).unwrap();
+    fs::write(&report, &whole).unwrap();
     fleet.gate();
     fs::write(&report, "{").unwrap();
-    let place = hand("unread", &[("a", "6"), ("b", "6")]);
+    let place = hand("unread", &[("a", "6")]);
     fleet.gate();
-    ended(&place, "refused", "whole at made-host has not opened b");
-    let place = hand("unread-open", &[("a", "6")]);
+    ended(
+        &place,
+        "waits",
+        "which files its campaigns opened is not known: hosts/made-host.json",
+    );
+    ended(
+        &place,
+        "waits",
+        "and what whole opened at made-host stands in the report of 20",
+    );
+    fs::write(&report, whole).unwrap();
     fleet.gate();
     ended(&place, "shipped", "");
 }
@@ -2045,48 +2053,109 @@ fn a_tree_of_an_earlier_approval_holds_the_later_one_back_by_no_change() {
     assert_eq!(count(&fleet, "releases"), 2);
 }
 
-/// The reports of a host in the way and of one that is not. Rejects a gate where one such report holds back every candidate.
+/// `page` runs at h1 to h3, h2 has a list of open files, and `tool` runs at h1. Rejects a gate where a report that does not read holds
+/// back a candidate of another kit, and one that ships a tree by a list which can have changed since.
 #[test]
-fn a_report_that_does_not_read_holds_back_no_candidate() {
+fn a_report_that_does_not_read_holds_back_the_kits_with_a_list_there() {
     let fleet = pages(&[&["one"], &["two"], &["three"]]);
     let file = fleet.host.path("two.json");
     fs::write(fleet.host.dir.join("list"), "PAGE.md\n").unwrap();
     change(Path::new(&file), |join| join["open"] = "list".into());
     assert!(fleet.on(2, &["join", &file]).status.success());
+    fleet.add(1, "channel.json");
     fleet.ship_page("one", &["--urgent", "the first one"]);
-    for n in 1..=3 {
-        fleet.pass(n);
-    }
+    fleet.ship(1, "*");
+    let report = |n: u32| fleet.host.dir.join(format!("channel/hosts/h{n}.json"));
+    let pass = || (1..=3).for_each(|n| drop(fleet.pass(n)));
+    pass();
     // The first pass keeps the whole reports.
     let first = fleet.hand_page(&fleet.draft("a", "a"));
     fleet.gate();
     ended(&first, "shipped", "");
-    let whole = fs::read(fleet.host.dir.join("channel/hosts/h2.json")).unwrap();
-    for n in [2, 3] {
-        fs::write(fleet.host.dir.join(format!("channel/hosts/h{n}.json")), "{").unwrap();
-    }
+    let whole = [2, 3].map(|n| fs::read(report(n)).unwrap());
+    // `three` has no list.
+    fs::write(report(3), "{").unwrap();
     let place = fleet.hand_page(&fleet.draft("b", "b"));
     let said = fleet.gate();
     ended(&place, "shipped", "");
     assert!(
-        said.contains("h2: its report does not read: hosts/h2.json"),
+        said.contains("h3: its report does not read: hosts/h3.json"),
         "{said}"
     );
-    // What a campaign opened is known by the last whole report.
-    let more = fleet.draft("c", "c");
+    fs::write(report(3), &whole[1]).unwrap();
+    fs::write(report(2), "{").unwrap();
+    let page = fleet.hand_page(&fleet.draft("c", "c"));
+    let tool = fleet.hand_in("tool", &fleet.tool("two"), "says", &[]);
+    fleet.gate();
+    ended(
+        &page,
+        "waits",
+        "what two opened at h2 stands in the report of 20",
+    );
+    ended(&tool, "shipped", "");
+    fs::write(report(2), &whole[0]).unwrap();
+    fleet.gate();
+    ended(&page, "shipped", "");
+    // The record of a join does not read at h2, and the report has the row of `two` with its present list, which is shorter than the kept
+    // one. The present one counts.
+    let fault = |rows: Option<Value>| {
+        fs::write(report(2), &whole[0]).unwrap();
+        change(&report(2), |report| {
+            report["faults"]["joins"] = json!([ago(1), "other.json: EOF"]);
+            if let Some(rows) = &rows {
+                report["directories"] = rows.clone();
+            }
+        });
+    };
+    let kept = fleet.host.dir.join("channel.json.reports/h2.json");
+    change(&kept, |last| last["directories"][0]["opens"] = "all".into());
+    fault(None);
+    let more = fleet.draft("d", "d");
     fs::write(Path::new(&more).join("MORE.md"), "more").unwrap();
     let place = fleet.hand_page(&more);
     fleet.gate();
     ended(&place, "refused", "two at h2 has not opened MORE.md");
-    // So it does where the record of one join does not read.
-    fs::write(fleet.host.dir.join("channel/hosts/h2.json"), whole).unwrap();
-    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
-        report["faults"]["joins"] = json!([ago(1), "two.json: EOF"]);
-        report["directories"] = json!([]);
-    });
-    let place = fleet.hand_page(&more);
+    let place = fleet.hand_page(&fleet.draft("e", "e"));
     fleet.gate();
-    ended(&place, "refused", "two at h2 has not opened MORE.md");
+    ended(&place, "shipped", "");
+    // Without a row there the kept one says whether the campaign has a list.
+    fault(Some(json!([])));
+    let place = fleet.hand_page(&fleet.draft("f", "f"));
+    fleet.gate();
+    ended(&place, "shipped", "");
+    fs::write(report(2), &whole[0]).unwrap();
+    change(&kept, |last| last["at"] = ago(62).into());
+    fleet.gate();
+    fault(None);
+    let place = fleet.hand_page(&fleet.draft("h", "h"));
+    fleet.gate();
+    ended(&place, "shipped", "");
+    fault(Some(json!([])));
+    let place = fleet.hand_page(&fleet.draft("g", "g"));
+    fleet.gate();
+    ended(
+        &place,
+        "waits",
+        "the record of a join at h2 does not read: other.json",
+    );
+    // Nothing kept: the host can have every kit, and any list.
+    fs::write(report(2), &whole[0]).unwrap();
+    fleet.gate();
+    fs::remove_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(report(2), "{").unwrap();
+    let tool = fleet.hand_in(
+        "tool",
+        &fleet.tool("three"),
+        "says",
+        &["--stages", "h1 / *"],
+    );
+    for _ in 0..2 {
+        fleet.gate();
+        ended(&tool, "waits", "opened is not known: hosts/h2.json");
+    }
+    fs::write(report(2), &whole[0]).unwrap();
+    fleet.gate();
+    ended(&tool, "shipped", "");
 }
 
 /// The head of the second channel does not name the kit, and the report of its host does not read. Rejects a gate that leaves that channel

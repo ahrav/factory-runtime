@@ -154,10 +154,11 @@ A stage is a host with every campaign on it, and each of them has to pass.
 A host that reports a fault in `joins` holds the stage until the record of that join reads again.
 **A report that does not read holds up the kits of its host alone.** `advance` and `gate` keep the last whole report of each host
 beside the channel's file, in `CHANNEL.json.reports/`, and such a host counts by that one: a stage waits for it where it is named
-there, and at `*` where it has the kit. The same report says which kits a host has while the record of a join does not read there.
-No stage waits for a host that was never read, unless the stage names it. `fleet`, `advance` and `gate` name each such host with
-the reason. A new kit or a new list of open files renews the copy at once, and each hour renews it otherwise. Behind a loss of
-that directory a join that does not read holds up every kit again, until the next whole report of its host.
+there, and at `*` where it has the kit. The wait has no end by itself: it ends with a report that reads, or with `forget`. The same
+copy says which kits a host has while the record of a join does not read there. `fleet`, `advance` and `gate` name each such host
+with the reason. A new kit, a new list of open files or a new build renews the copy at once, and each hour renews it otherwise.
+Where the directory is new or was lost, a host that does not read then holds up every kit until its next whole report. A host that
+came later and was never read holds up no stage that does not name it, so a kit that it joined can stand without its word.
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
 
@@ -249,7 +250,7 @@ since when and why:
 | `outcome` | What it says | What comes next |
 |---|---|---|
 | `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
-| `waits` | the kit is frozen, the head has no room, a channel does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
+| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
 | `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
 
 The gate refuses a candidate for one of these reasons:
@@ -263,9 +264,10 @@ The gate refuses a candidate for one of these reasons:
 - it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
   short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
 
-The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where a report
-does not read, the last whole one of that host counts here too. With several channels a kit that a channel's head does not name
-waits while a host was never read there, since that host can have it.
+The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where the report
+of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
+goes on, and so does one whose campaigns there had no list by the last whole report. With several channels a kit that a channel's head does not name waits while a host was never read there, since that host
+can have it.
 
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The

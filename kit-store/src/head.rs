@@ -862,34 +862,53 @@ pub struct Seen {
     pub reports: Vec<Res<Value>>,
     /// Each host whose report does not read, with the reason.
     pub lost: BTreeMap<String, String>,
-    /// The last whole report of each host whose present one does not read, or has a join whose record does not.
+    /// The last whole report of each host whose present one does not read, or has a join whose record does not. `unknown` stands for it
+    /// where nothing says which kits the host has.
     pub last: BTreeMap<String, Value>,
+    /// The whole reports of this look, each under the name of its object. `keep` lays them.
+    whole: BTreeMap<String, Value>,
     /// `judge` uses these parcels to match releases across channels.
     parcels: BTreeMap<(String, u64), Parcel>,
     pub removed: BTreeMap<String, Value>,
 }
 
+/// The word on a host that was not read whole since its reports are kept: it can have every kit.
+fn unknown(host: &str) -> Value {
+    serde_json::json!({"host": host, "unknown": true})
+}
+
+pub fn is_unknown(last: &Value) -> bool {
+    last["unknown"] == true
+}
+
 impl Seen {
     /// Whether the host of REPORT has KIT. A join whose record does not read can be of any kit, so the last whole report says which
-    /// ones the host has. None: no whole report of it was read.
+    /// ones the host has. None: nothing says it.
     pub fn has(&self, report: &Value, kit: &str) -> Option<bool> {
-        if has_kit(report, kit) || !report["faults"]["joins"].is_array() {
-            return Some(has_kit(report, kit));
+        if has_kit(report, kit) {
+            return Some(true);
         }
-        self.last
-            .get(host_of(report))
-            .map(|last| has_kit(last, kit))
+        let last = match report["faults"]["joins"].is_array() {
+            true => self.last.get(host_of(report))?,
+            false => report,
+        };
+        (!is_unknown(last)).then(|| has_kit(last, kit))
     }
 
-    /// The last whole report of each host whose present one does not read.
+    /// The last whole report of each host whose present one does not read. A store that was removed has none.
     pub fn before(&self) -> impl Iterator<Item = &Value> {
-        self.lost.keys().filter_map(|host| self.last.get(host))
+        let last = self.lost.keys().filter_map(|host| self.last.get(host));
+        last.filter(|last| !last["removed"].is_string())
     }
 
     /// Names each host whose report does not read, for the caller of a command.
     pub fn unread(&self) -> Vec<String> {
         let line = |(host, why): (&String, &String)| {
-            let held = match self.last.get(host) {
+            let last = self.before().find(|last| host_of(last) == host);
+            let held = match last {
+                Some(last) if is_unknown(last) => {
+                    "No earlier report of it is kept here, so a release of any kit waits for it at `*`".into()
+                }
                 Some(last) => format!(
                     "Its last whole report is of {}, and a release of its own kits waits for it where it is of the stage",
                     last["at"].as_str().unwrap_or("no known time")
@@ -902,48 +921,83 @@ impl Seen {
     }
 }
 
-/// What the publisher needs of a report once a later one does not read: the kits, and the files that each campaign opened.
-fn known_by(report: &Value) -> (BTreeSet<&str>, Vec<[&Value; 3]>) {
+/// What the publisher needs of a report once a later one does not read: the kits, the files that each campaign opened, and what the
+/// build of the host knows.
+fn known_by(report: &Value) -> (BTreeSet<&str>, Vec<[&Value; 3]>, [bool; 2], &Value) {
     let rows = report["directories"].as_array().into_iter().flatten();
     let rows = rows.map(|row| ["campaign", "kit", "opens"].map(|name| &row[name]));
-    (kits_of(report), rows.collect())
+    let knows = ["head", "frozen"].map(|name| report.get(name).is_some());
+    (kits_of(report), rows.collect(), knows, &report["version"])
 }
 
 /// How long a kept report stays where that has not changed.
 const KEPT: Duration = Duration::from_secs(3600);
 
-/// Keeps the whole reports of SEEN beside the file of CHANNEL. Where a later one does not read, the kits of that host are known by it,
-/// and no other kit waits.
-pub fn keep(channel: &Channel, seen: &Seen) -> Res<()> {
-    let whole = seen.reports.iter().flatten().chain(seen.removed.values());
-    for report in whole.filter(|report| !report["faults"]["joins"].is_array()) {
-        let host = host_of(report);
-        let same = |last: &Value| {
-            let younger = age(last)
-                .zip(age(report))
-                .is_some_and(|(last, now)| last < now + KEPT);
-            younger && known_by(last) == known_by(report)
-        };
-        // A report under the name of another host is the word of neither.
-        if !seen.lost.contains_key(host) && !channel.last(host).is_some_and(|last| same(&last)) {
-            channel.keep(host, report)?;
-        }
+/// How much later a copy can be than the report of a look that goes on beside another one. A copy that is later still comes from a clock
+/// that ran back at the host.
+const BESIDE: Duration = Duration::from_secs(600);
+
+/// Whether the copy LAST stays where REPORT is read now. `gate` and `advance` can look at the same time, and the later report stays. A
+/// time that is still to come says nothing.
+fn stays(last: &Value, report: &Value) -> bool {
+    if is_unknown(report) {
+        return true;
     }
-    Ok(())
+    let at = |report: &Value| parse_rfc3339(report["at"].as_str()?);
+    let Some((was, now)) = at(last).zip(at(report)) else {
+        return false;
+    };
+    let past = was.elapsed().is_ok();
+    let younger = now.duration_since(was).is_ok_and(|since| since < KEPT);
+    let later = was > now && was.duration_since(now).is_ok_and(|by| by < BESIDE);
+    past && (later || younger && known_by(last) == known_by(report))
+}
+
+/// Keeps the whole reports of SEEN beside the file of CHANNEL. Where a later one does not read, the kits of that host are known by it,
+/// and no other kit waits. A copy that cannot be laid is a fault and stops no other one.
+pub fn keep(channel: &Channel, seen: &Seen) -> Vec<String> {
+    let _turn = match channel.keeping() {
+        Ok(Some(turn)) => turn,
+        Ok(None) => return Vec::new(),
+        Err(why) => return vec![why],
+    };
+    let open = seen.last.iter().filter(|(_, last)| is_unknown(last));
+    let lay = |(host, report): (&String, &Value)| {
+        let last = channel.last(host);
+        match last.is_some_and(|last| stays(&last, report)) {
+            true => None,
+            false => channel.keep(host, report).err(),
+        }
+    };
+    let mut faults: Vec<_> = seen.whole.iter().chain(open).filter_map(lay).collect();
+    // From here on a host without a copy is a new one.
+    if faults.is_empty() {
+        faults.extend(channel.keeps_all().err());
+    }
+    faults
 }
 
 pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
-    let (mut lost, mut last) = (BTreeMap::new(), BTreeMap::new());
+    let (mut lost, mut last, mut whole) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
     let mut reports = Vec::new();
+    let new = !channel.has_all();
     for (host, report) in channel.reports(scratch)? {
-        let joins = report
-            .as_ref()
-            .map(|report| report["faults"]["joins"].is_array());
-        if joins.unwrap_or(true) {
-            last.extend(channel.last(&host).map(|last| (host.clone(), last)));
-        }
-        if let Err(why) = &report {
-            lost.insert(host, why.clone());
+        match &report {
+            // A report under the name of another host is the word of neither.
+            Ok(report) if !report["faults"]["joins"].is_array() => {
+                if host_of(report) == host {
+                    whole.insert(host, report.clone());
+                }
+            }
+            _ => {
+                // The mark of a removal is no word on a store that reports again.
+                let kept = channel.last(&host);
+                let kept = kept.filter(|last| report.is_err() || !last["removed"].is_string());
+                let none =
+                    || (new || report.is_ok() || channel.copied(&host)).then(|| unknown(&host));
+                last.extend(kept.or_else(none).map(|last| (host.clone(), last)));
+                lost.extend(report.as_ref().err().map(|why| (host, why.clone())));
+            }
         }
         reports.push(report);
     }
@@ -961,6 +1015,7 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
         reports,
         lost,
         last,
+        whole,
         parcels: BTreeMap::new(),
         removed,
     })
@@ -1012,11 +1067,11 @@ fn knows_no_rest(report: &Value) -> bool {
     report.get("frozen").is_none() && age(report).is_some_and(|age| age < LASTS)
 }
 
-/// `default_rest` returns `REST` once no host blocks a rest. One whose report does not read counts by its last whole one, and one that
-/// was never read has the program of this publisher.
+/// `default_rest` returns `REST` once no host blocks a rest. One whose report does not read counts by its last whole one, and a new one
+/// has the program of this publisher.
 fn default_rest(seen: &Seen) -> Option<u64> {
     let mut reports = seen.reports.iter().flatten().chain(seen.before());
-    (!reports.any(knows_no_rest)).then_some(REST)
+    (!reports.any(|report| knows_no_rest(report) || is_unknown(report))).then_some(REST)
 }
 
 /// What a call asks for.
@@ -1053,6 +1108,7 @@ pub fn plan(
                 // One name in two channels belongs to two hosts, so `with` keeps duplicates.
                 Some(true) => with.push(host_of(report)),
                 Some(false) => {}
+                None if is_unknown(report) => unread = " and one whose report does not read",
                 None => unread = " and one where the record of a join does not read",
             }
             reports.push(report);
@@ -1201,8 +1257,11 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             everyone && reads && has && age(report).is_some_and(|age| age < LASTS)
         };
         for (host, why) in &seen.lost {
-            let last = seen.last.get(host);
-            if absent.remove(host.as_str()) || last.is_some_and(one_of_all) {
+            // The host can be at work however old its last whole report is, so `forget` alone ends the wait.
+            let has =
+                |last: &Value| is_unknown(last) || last.get("head").is_some() && has_kit(last, kit);
+            let one = everyone && seen.last.get(host).is_some_and(has);
+            if absent.remove(host.as_str()) || one {
                 found = true;
                 waits.push(format!("{host}: its report does not read: {why}"));
             }
@@ -1277,7 +1336,7 @@ pub fn advance(
     for (channel, seen) in channels.iter().zip(&all) {
         let Ok(seen) = seen else { continue };
         said.extend(seen.unread());
-        faults.extend(keep(channel, seen).err());
+        faults.extend(keep(channel, seen));
     }
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
