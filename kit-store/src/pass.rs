@@ -10,7 +10,7 @@ use crate::durable::sha256;
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go;
-use crate::head::{self, Force, Named, Row, Stopped};
+use crate::head::{self, Force, Named, Recall, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay, Own};
 use crate::rotate;
@@ -91,6 +91,9 @@ pub struct State {
     /// The last release of each join whose archive gives no tree, with the time and the sentence on it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub broken: BTreeMap<String, (u64, String, String)>,
+    /// The last way back of each join by a word of the campaign or a hand at the host.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recalls: BTreeMap<String, Recall>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -130,6 +133,13 @@ impl State {
         let last = self.broken.get(&part_of(join));
         let last = last.filter(|(of, at, _)| *of == release && *at >= join.since);
         last.map(|(_, _, why)| why)
+    }
+
+    /// Whether the join PART ran the tree DIGEST ahead of a later release.
+    pub fn ran_here(&self, part: &str, digest: &str) -> bool {
+        let tried = self.tried.get(part).into_iter().flat_map(BTreeMap::values);
+        let mut trees = tried.map(|(tree, _)| tree).chain(self.before.get(part));
+        trees.any(|tree| tree == digest)
     }
 
     /// The trial of RELEASE in the join PART.
@@ -655,14 +665,16 @@ fn wanted(
         return Ok(None);
     };
     // The way back leads to what this host ran, so a freeze lets it pass.
-    let known = stood(release.generation) || state.before.contains_key(&part);
+    let asked = state.recalls.get(&part);
+    let asked = asked.is_some_and(|last| last.to.generation == release.generation);
+    let known = stood(release.generation) || state.before.contains_key(&part) || asked;
     if !(stopped.is_some() && known) && force.holds(&join.kit) {
         return Ok(None);
     }
     // This host can have run an earlier release than the one that stands. It goes back to that one, and takes the next like
     // any other.
     let ran = state.before_of.get(&part).filter(|_| stopped.is_some());
-    let ran = ran.filter(|ran| **ran < release.generation && !stood(release.generation));
+    let ran = ran.filter(|ran| **ran < release.generation && !stood(release.generation) && !asked);
     let object = ran.map(|ran| format!("releases/{ran}"));
     let object = object.and_then(|object| {
         config
@@ -703,6 +715,106 @@ fn what_runs(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
         None => observed(top, &key_of(join))?
             .and_then(|seen| Some((seen.exercised?, seen.exercised_digest?))),
     })
+}
+
+/// The way back of JOIN from what it runs to RELEASE, or to the one that it ran ahead of that, as the campaign's word BY asks. ROW is the
+/// channel's own.
+fn recall(
+    (top, config, join): (&Top, &Config, &Join),
+    row: &Row,
+    state: &State,
+    (by, release): (String, Option<u64>),
+) -> Res<Recall> {
+    let (part, key) = (part_of(join), key_of(join));
+    let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
+    let from = base_of(top, &key, runs)?;
+    let tried = state.tried.get(&part).into_iter().flat_map(BTreeMap::keys);
+    let before = tried.filter(|n| **n < from).max();
+    let before = before.or(state.before_of.get(&part).filter(|n| **n < from));
+    let to = release.or(before.copied()).ok_or_else(|| {
+        format!("nothing ran here ahead of release {from}, so name the release to go back to")
+    })?;
+    if to > from {
+        return Err(format!(
+            "release {to} is later than release {from}, which runs here"
+        ));
+    }
+    let parcel = (config.channel).parcel(&join.kit, &format!("releases/{to}"), &top.scratch())?;
+    let (parcel, _) = parcel.ok_or_else(|| format!("the channel has no release {to}"))?;
+    let store = top.store(&join.campaign, &join.kit);
+    if let Some(gone) = &parcel.withdrawn {
+        if kept(&store, &join.kit, &parcel.release.digest).is_none() {
+            return Err(format!(
+                "release {to} was withdrawn at {}, and this host has no copy: {}",
+                gone.at, gone.why
+            ));
+        }
+    }
+    let given = row.names().into_iter().map(|(n, _)| n).max();
+    // A word that was written anew asks for the way back that is done.
+    let last = state.recalls.get(&part);
+    let last = last.filter(|last| last.to.generation == to && from == to);
+    Ok(Recall {
+        why: format!("this campaign alone goes back to release {to}, by {by}"),
+        by,
+        at: rfc3339(SystemTime::now()),
+        from: last.map_or(from, |last| last.from),
+        of: given.unwrap_or_default().max(from),
+        to: Named::of(&parcel.release),
+    })
+}
+
+/// The row of a join that went back by a word of its own, while no later release than those of that time stands.
+fn recalled(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    row: Option<&Row>,
+    state: &mut State,
+) -> Res<Option<Row>> {
+    let part = part_of(join);
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let asked = words::asks(top, join).and_then(|ask| {
+        let last = state.recalls.get(&part);
+        let Some(ask) = ask.filter(|(by, _)| last.is_none_or(|last| last.by != *by)) else {
+            return Ok(());
+        };
+        let last = recall((top, config, join), row, state, ask)?;
+        state.recalls.insert(part.clone(), last);
+        files::save(&top.at("state.json"), state)
+    });
+    let last = state.recalls.get(&part);
+    let last = last.filter(|last| last.to.generation < last.of && row.stands_at() <= last.of);
+    let own = last.map(|last| row.recalled(last));
+    // The way back that stands goes on where a new word does not read.
+    match (asked, own) {
+        (Err(why), None) => Err(why),
+        (_, own) => Ok(own),
+    }
+}
+
+/// Takes the campaign of JOIN back to RELEASE by a hand at the host. The next pass does it.
+pub fn go_back(top: &Top, join: &Join, release: Option<u64>, why: &str) -> Res<String> {
+    let config = top.config()?;
+    let force = Force::of(top, &config);
+    let head = force.head?;
+    let row = head.as_ref().and_then(|head| head.kits.get(&join.kit));
+    let row = row.ok_or("the channel's head names no release of this kit")?;
+    let mut state = State::of(top);
+    let why: String = why.chars().take(300).collect();
+    let by = format!("a hand at {}: {why}", rfc3339(SystemTime::now()));
+    let last = recall((top, &config, join), row, &state, (by, release))?;
+    let said = format!(
+        "{} goes back from release {} to release {}",
+        part_of(join),
+        last.from,
+        last.to.generation
+    );
+    state.recalls.insert(part_of(join), last);
+    files::save(&top.at("state.json"), &state)?;
+    Ok(said)
 }
 
 /// What a join leaves because it was stopped.
@@ -1351,6 +1463,16 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     let cut =
         (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
     let due = !current && (seen.misfit.is_none() || cut.is_some());
+    // The word of the campaign comes ahead of the checks too, which can take their time and its host's.
+    let base = base_of(top, key, seen.desired)?;
+    let back = files::optional(&back_file(top, key)) == Ok(Some(seen.desired));
+    if let Some(why) = words::holds(top, join, base, back).filter(|_| due) {
+        lay::take_back_cut(top, join)?;
+        return match join.tree {
+            Some(_) => lay::refuse(top, join, seen.desired, &Lay::Waits(why), None),
+            None => Ok(()),
+        };
+    }
     if due {
         let verifier = top.verifier(&key.campaign, &key.kit);
         let from = in_use(top, join)?.map(|(generation, _)| generation);
@@ -1509,6 +1631,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.stops.retain(|part, _| stands(part));
     state.moves.retain(|part, _| stands(part));
     state.broken.retain(|part, _| stands(part));
+    state.recalls.retain(|part, _| stands(part));
     state.urgent.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
@@ -1522,8 +1645,13 @@ pub fn pass(top: &Top) -> Res<()> {
     let head = force.head.as_ref().ok().and_then(Option::as_ref);
     // A stop that is not kept reads as none in this pass, so its join gets nothing new laid.
     let mut unkept = BTreeSet::new();
+    let mut own_rows = BTreeMap::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let row = head.and_then(|head| head.kits.get(&join.kit));
+        let own = recalled(top, &config, join, row, &mut state);
+        let own = own.map(|own| own.map(|own| own_rows.insert(part_of(join), own)));
+        state.note(&format!("way back of {}", part_of(join)), own.map(|_| ()));
+        let row = own_rows.get(&part_of(join)).or(row);
         let kept = note_stop(top, join, row).map_err(|why| {
             unkept.insert(part_of(join));
             format!("{why}. This host lays nothing new of the kit until the stop is kept")
@@ -1547,13 +1675,12 @@ pub fn pass(top: &Top) -> Res<()> {
             }
         }
         let Some(join) = &laid.join else { continue };
+        let own = own_rows.remove(&part).map(|row| force.with(&join.kit, row));
+        let force = own.as_ref().unwrap_or(&force);
         let took = complete(top, &config, join)
-            .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
+            .and_then(|()| take(top, &config, join, force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
-        // A join without `tree` lays no file, so its word counts ahead of the release itself.
-        let word = Some(join).filter(|join| join.tree.is_none());
-        let word = word.and_then(|join| words::stops(top, &join.campaign));
-        let held = force.holds(&join.kit) || unkept.contains(&part) || word.is_some();
+        let held = force.holds(&join.kit) || unkept.contains(&part);
         state.note(&part, advance(top, &config, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
@@ -1856,16 +1983,16 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let campaigns: BTreeSet<_> = (joins.iter().flat_map(|laid| &laid.join))
         .map(|join| &join.campaign)
         .collect();
-    let said: Vec<_> = (campaigns.iter())
-        .flat_map(|campaign| words::rows(top, campaign))
-        .collect();
-    for row in &said {
-        let [campaign, file, at] =
-            ["campaign", "file", "at"].map(|name| row[name].as_str().unwrap_or_default());
-        lines.push(match row["unread"].as_str() {
-            Some(why) => format!("{campaign}: its words do not read, so nothing is laid: {why}"),
-            None => format!("{campaign}: its file {file} of {at} holds each lay of this campaign"),
-        });
+    let (mut said, mut mute) = (Vec::new(), Vec::new());
+    for campaign in campaigns.into_iter().filter(|campaign| *campaign != HOST) {
+        let Some(rows) = words::rows(top, campaign) else {
+            mute.push(campaign.clone());
+            continue;
+        };
+        for (row, line) in rows {
+            said.push(row);
+            lines.push(line);
+        }
     }
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
@@ -1907,6 +2034,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "directories": directories,
         "faults": state.faults,
         "words": said,
+        // The campaigns that have no place for a word here.
+        "mute": mute,
+        "recalls": state.recalls,
         "removed": state.removed,
         "kept": state.kept,
     }))

@@ -1480,17 +1480,11 @@ pub fn lay(
     }
     let checks = top.checks(&join.campaign, &join.kit);
     // The campaign's own word comes ahead of every test, and once more behind the test that can take its time.
-    let marked = fs::read_to_string(tree.join(words::BACK)).unwrap_or_default();
-    let stop = matches!(own, Own::Back);
-    let word = words::Goes {
-        release: number / STEP,
-        back: stop || marked.split_whitespace().next() == Some(&*join.campaign),
-        stop,
-        paths: steps.iter().map(|step| &*step.path).collect(),
-    };
+    let word = (number / STEP, matches!(own, Own::Back));
+    let paths: Vec<_> = steps.iter().map(|step| &*step.path).collect();
     let said = || match steps.is_empty() {
         true => None,
-        false => words::keeps(top, join, &word),
+        false => words::keeps(top, join, word, &paths),
     };
     if let Some(why) = said() {
         return Ok(Lay::Waits(why));

@@ -52,7 +52,8 @@ pub fn lays(report: &Value) -> Vec<(String, String)> {
         let refusal = &row["refusal"];
         let since = since(row)?;
         let why = refusal["why"].as_str()?;
-        if timed(why) || !older(since, LONG) {
+        // The campaign's own word and its pins hold a lay for as long as the campaign wants.
+        if timed(why) || why.starts_with("keeps the campaign's ") || !older(since, LONG) {
             return None;
         }
         let number = release(report, row)?;

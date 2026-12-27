@@ -709,6 +709,14 @@ impl Look<'_> {
         if join.says(&format!("release {n} does not fit")) {
             return word(State::Failed, shipped, line);
         }
+        // A join without `tree` has no row that waits.
+        let mut words = rows(join.report, "words");
+        let holds = |word: &&Value| word["campaign"] == row.campaign && word["ended"] != true;
+        if let Some(own) = words.find(holds).filter(|_| join.directory.is_none()) {
+            let file = own["file"].as_str().unwrap_or("a file that does not read");
+            let why = format!("the campaign's own word holds it: {file}");
+            return word(State::Waiting, own["at"].as_str(), why);
+        }
         let refusal = join.directory.map(|row| (row, &row["refusal"]));
         let refusal = refusal.filter(|(row, _)| late::release(join.report, row) == Some(n));
         if let Some((row, refusal)) = refusal {

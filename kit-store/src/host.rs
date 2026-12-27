@@ -337,7 +337,8 @@ impl Asked {
         let open = join.open.as_ref().map(read).transpose()?;
         join.listed = open.map(|text| listed(&text)).transpose()?;
         let pins = join.pins.as_ref().map(read).transpose()?;
-        join.pinned = pins.map(|text| words::pins(&String::from_utf8_lossy(&text)));
+        let pins = pins.map(|text| words::pins(&String::from_utf8_lossy(&text)));
+        join.pinned = pins.transpose()?;
         // A build ahead of 0.3.5 knows no go and asks `ready` alone.
         if join.go.is_some() {
             join.ready.get_or_insert("go".into());
@@ -1107,6 +1108,10 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     }
     for name in OWN {
         files::remove(&top.at(name))?;
+    }
+    // The host's link to the campaigns' own words. A directory of that name is no part of the store.
+    if top.at("words").is_symlink() {
+        files::remove(&top.at("words"))?;
     }
     top.clear();
     let place = top.path().display();
