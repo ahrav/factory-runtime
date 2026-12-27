@@ -276,6 +276,11 @@ pub fn pass(
         .map(|channel| head::look(channel, scratch).at(&channel.source))
         .collect();
     faults.extend(seen.iter().filter_map(|seen| seen.as_ref().err().cloned()));
+    for (channel, seen) in channels.iter().zip(&seen) {
+        let Ok(seen) = seen else { continue };
+        said.extend(seen.unread());
+        faults.extend(head::keep(channel, seen));
+    }
     let mut gate = Gate {
         expected,
         channels,
@@ -546,15 +551,18 @@ impl Gate<'_> {
         for (channel, seen) in self.channels.iter().zip(&self.seen) {
             all.push((channel, seen.as_ref().map_err(|why| waits(why.as_str()))?));
         }
-        let unknown = |report: &Res<Value>| match report {
-            Err(why) => Some(why.clone()),
-            Ok(report) => {
-                let why = report["faults"]["joins"][1].as_str()?;
-                Some(format!(
-                    "a join at {} does not read: {why}",
-                    head::host_of(report)
-                ))
-            }
+        // The host can have the kit, and no whole report of it says so or denies it.
+        let unknown = |seen: &Seen| {
+            let mut lost = seen.lost.iter();
+            let never = lost.find(|(host, _)| seen.last.get(*host).is_none_or(head::is_unknown));
+            let mut reports = seen.reports.iter().flatten();
+            let open = || {
+                let report = reports.find(|report| seen.has(report, kit).is_none())?;
+                let why = report["faults"]["joins"][1].as_str().unwrap_or_default();
+                let host = head::host_of(report);
+                Some(format!("a join at {host} does not read: {why}"))
+            };
+            never.map(|(_, why)| why.clone()).or_else(open)
         };
         if all.len() > 1 {
             let mut mine = Vec::new();
@@ -564,11 +572,10 @@ impl Gate<'_> {
                     // The channel can have lost its head.
                     None => self.had(channel, kit).map_err(waits)?,
                 };
-                let mut reports = seen.reports.iter().flatten();
-                if named || reports.any(|report| head::has_kit(report, kit)) {
+                let mut reports = seen.reports.iter().flatten().chain(seen.before());
+                if named || reports.any(|report| seen.has(report, kit) == Some(true)) {
                     mine.push((channel, seen));
-                } else if let Some(why) = seen.reports.iter().find_map(unknown) {
-                    // The host of that report can have the kit.
+                } else if let Some(why) = unknown(seen) {
                     return Err(waits(format!(
                         "whether {} has this kit is not known: {why}",
                         channel.source
@@ -902,23 +909,44 @@ fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> 
     Ok(())
 }
 
-/// Refuses a tree with a file that a campaign has not opened to the store, by the last report of each host.
+/// Refuses a tree with a file that a campaign has not opened to the store, by the last report of each host. Where that one does not read,
+/// the last whole one says which campaigns the host has. A list can have changed since then, so a campaign that has one there waits.
 fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> {
     let mut paths = Vec::new();
     lay::paths(tree, "", &mut paths).map_err(waits)?;
-    for report in seen.iter().flat_map(|seen| &seen.reports) {
-        let unknown = |why: &str| {
-            waits(format!(
-                "which files its campaigns opened is not known: {why}. Repair that report, or `forget` its host"
-            ))
-        };
-        let report = report.as_ref().map_err(|why| unknown(why))?;
-        let host = head::host_of(report);
-        if let Some(why) = report["faults"]["joins"][1].as_str() {
-            return Err(unknown(&format!(
-                "the record of a join at {host} does not read: {why}"
-            )));
+    let unknown = |why: &str| {
+        waits(format!(
+            "which files its campaigns opened is not known: {why}. Repair that report, or `forget` its host"
+        ))
+    };
+    // Each report, and behind the last whole one of a host what does not read there now, with the report that has the rest.
+    let mut reports = Vec::new();
+    for seen in seen {
+        for report in seen.reports.iter().flatten() {
+            reports.push((report, None));
+            if let Some(why) = report["faults"]["joins"][1].as_str() {
+                let host = head::host_of(report);
+                let why = format!("the record of a join at {host} does not read: {why}");
+                let last = seen.last.get(host).ok_or_else(|| unknown(&why))?;
+                reports.push((last, Some((why, report))));
+            }
         }
+        for last in seen.before() {
+            let why = &seen.lost[head::host_of(last)];
+            reports.push((last, Some((why.clone(), &Value::Null))));
+        }
+    }
+    for (report, gone) in reports {
+        let host = head::host_of(report);
+        if let Some((why, _)) = gone.as_ref().filter(|_| head::is_unknown(report)) {
+            return Err(unknown(why));
+        }
+        let has_row = |report: &Value, campaign: &str| {
+            let mut rows = report["directories"].as_array().into_iter().flatten();
+            rows.any(|row| row["kit"] == kit && row["campaign"] == campaign)
+        };
+        // A row of the present report counts ahead of the kept one.
+        let present = |campaign: &str| gone.as_ref().is_some_and(|(_, now)| has_row(now, campaign));
         // The line of a directory names its campaign alone.
         let told = |campaign: &str, words: &str| {
             let start = format!("{campaign}: ");
@@ -932,9 +960,8 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         let joins = joins.map(|row| &row["subscription"]);
         for join in joins.filter(|join| join["kit"] == kit) {
             let campaign = join["campaign"].as_str().unwrap_or_default();
-            let mut rows = report["directories"].as_array().into_iter().flatten();
-            let row = rows.any(|row| row["kit"] == kit && row["campaign"] == campaign);
             // The word can be on another kit of the campaign, and this one has its row then.
+            let row = has_row(report, campaign) || present(campaign);
             if !row && told(campaign, "the record of its files does not read") {
                 return Err(unknown(&format!(
                     "the record of the files of {campaign} at {host} does not read"
@@ -944,10 +971,22 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         let rows = report["directories"].as_array().into_iter().flatten();
         for row in rows.filter(|row| row["kit"] == kit) {
             let campaign = row["campaign"].as_str().unwrap_or_default();
+            if present(campaign) {
+                continue;
+            }
             let forgot = told(campaign, "`forget-paths` took out");
             // A build from 0.3.13 on says `all` for a join without a list. Where it says nothing, its marks had no room.
             let shut: Vec<_> = match row.get("opens") {
                 None if row["open"].is_null() && !forgot => continue,
+                Some(opens) if gone.is_some() && opens == "all" => continue,
+                _ if gone.is_some() => {
+                    let (why, at) = (gone.map(|(why, _)| why), report["at"].as_str());
+                    return Err(unknown(&format!(
+                        "{}, and what {campaign} opened at {host} stands in the report of {} alone",
+                        why.unwrap_or_default(),
+                        at.unwrap_or("no known time")
+                    )));
+                }
                 None | Some(Value::Null) => {
                     let version = report["version"].as_str().unwrap_or("an earlier build");
                     return Err(refused(format!(
