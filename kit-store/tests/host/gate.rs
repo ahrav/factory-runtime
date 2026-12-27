@@ -748,13 +748,14 @@ fn a_host_that_does_not_tell_what_is_open_holds_the_release_back() {
     );
 }
 
-/// Four joins of one host have long lists. Rejects a report that grows past what a publisher reads.
+/// Nine joins of one host have long lists. Rejects a report that grows past what a publisher reads.
 #[test]
 fn long_lists_of_open_files_leave_the_report_readable() {
-    let fleet = pages(&[&["a", "b", "c", "d"], &[], &[], &[], &[]]);
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let fleet = pages(&[&names, &[], &[], &[], &[]]);
     let list: String = (0..3900).map(|n| format!("notes/{n}\n")).collect();
     fs::write(fleet.host.dir.join("list"), list + "PAGE.md\nmark\n").unwrap();
-    for name in ["a", "b", "c", "d"] {
+    for name in names {
         let file = fleet.host.path(&format!("{name}.json"));
         change(Path::new(&file), |join| join["open"] = "list".into());
         assert!(fleet.on(1, &["join", &file]).status.success());
@@ -763,11 +764,11 @@ fn long_lists_of_open_files_leave_the_report_readable() {
     change(&state, |state| state["reported"][0] = ago(11).into());
     fleet.pass(1);
     let report = fleet.host.dir.join("channel/hosts/h1.json");
-    assert!(report.metadata().unwrap().len() < 160_000);
+    assert!(report.metadata().unwrap().len() < 256 * 1024);
     let report = json_at(&report);
     let rows = report["directories"].as_array().unwrap().iter();
     let told: Vec<_> = rows.map(|row| row["opens"].is_object()).collect();
-    assert_eq!(told, [true, true, true, false]);
+    assert!(told[..5].iter().all(|told| *told) && !told[8], "{told:?}");
     let place = fleet.hand_page(&fleet.draft("first", "first"));
     script(&place.join("tree/.kit/checks/reads"), "exit 0");
     let digest = fleet.gate();
@@ -1291,10 +1292,18 @@ fn no_archive_of_a_withdrawn_tree_stays_behind_an_upload() {
         fs::set_permissions(&archives, Permissions::from_mode(0o500)).unwrap();
         fleet.gate();
         fs::set_permissions(&archives, Permissions::from_mode(0o755)).unwrap();
-        ended(&place, "waits", "Its archive can still lie in");
+        ended(&place, "waits", "its archive can still lie in");
+        // A freeze is no reason to be silent about that.
+        change(&place.join("outcome.json"), |outcome| {
+            outcome["since"] = ago(61).into()
+        });
+        fs::set_permissions(&archives, Permissions::from_mode(0o500)).unwrap();
+        let out = fleet.gate_with(|_| {}, &[]);
+        fs::set_permissions(&archives, Permissions::from_mode(0o755)).unwrap();
+        assert!(!out.status.success(), "{out:?}");
         fs::remove_file(place.join("sent")).unwrap();
         fs::create_dir(place.join("sent")).unwrap();
-        fleet.gate();
+        assert!(!fleet.gate_with(|_| {}, &[]).status.success());
         ended(&place, "waits", "/sent: ");
         fs::remove_dir(place.join("sent")).unwrap();
         fs::write(place.join("sent"), "0".repeat(64)).unwrap();
@@ -1502,6 +1511,15 @@ fn a_report_that_does_not_read_can_name_one_more_channel() {
     let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
     fleet.host.ok(&["gate", &inbox, &files, &key]);
     ended(&place, "waits", "has this kit is not known: hosts/h2.json");
+    fs::write(&report, &whole).unwrap();
+    change(&report, |report| {
+        report["faults"]["joins"] = json!([ago(1), "c2.json: EOF"]);
+        report["kits"] = json!([]);
+        report["campaigns"] = json!([]);
+        report["directories"] = json!([]);
+    });
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "waits", "a join at h2 does not read");
     fs::write(&report, whole).unwrap();
     fleet.host.ok(&["gate", &inbox, &files, &key]);
     ended(&place, "shipped", "");
@@ -1524,4 +1542,65 @@ fn a_list_of_open_files_with_the_same_length_is_reported_at_once() {
     let first = opens("one");
     assert!(first.is_object());
     assert_ne!(opens("two"), first);
+}
+
+/// A pass ended between a release and the head, and that release was withdrawn. Rejects a gate that ships the tree again.
+#[test]
+fn a_withdrawn_release_that_no_head_named_refuses_its_candidate() {
+    let (fleet, _) = owed::five_pages();
+    let place = fleet.hand_page(&fleet.draft("a", "a"));
+    let kept = fleet.host.dir.join("kept");
+    let copy = |from: &Path, to: &Path| {
+        let done = Command::new("cp")
+            .arg("-a")
+            .arg(from)
+            .arg(to)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    copy(&place, &kept);
+    let dir = fleet.host.dir.clone();
+    let files = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|file| file.path());
+    let own = files.filter(|file| file.to_string_lossy().contains("/key.head"));
+    let all = own.chain([dir.join("channel/head.json")]);
+    let before: Vec<_> = all.map(|file| (fs::read(&file).unwrap(), file)).collect();
+    fleet.gate();
+    ended(&place, "shipped", "");
+    for (bytes, file) in before {
+        fs::write(file, bytes).unwrap();
+    }
+    fs::remove_dir_all(&place).unwrap();
+    copy(&kept, &place);
+    fleet.publish("withdraw", &["page", "2", "it held a secret"]);
+    fleet.gate();
+    ended(
+        &place,
+        "refused",
+        "release 2 has this tree and was withdrawn at",
+    );
+    assert_eq!(
+        (count(&fleet, "archives"), count(&fleet, "releases")),
+        (1, 2)
+    );
+}
+
+/// A person shipped the tree already, so that release has no candidate's name. Rejects a gate that removes the tree while it cannot
+/// write the outcome.
+#[test]
+fn a_candidate_keeps_its_tree_until_its_outcome_is_written() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
+    let place = fleet.hand_page(&tree);
+    fs::create_dir(place.join("outcome.json")).unwrap();
+    assert!(!fleet.gate_with(|_| {}, &[]).status.success());
+    assert!(place.join("tree").exists());
+    fs::remove_dir(place.join("outcome.json")).unwrap();
+    fleet.gate();
+    ended(&place, "shipped", "");
+    assert_eq!(count(&fleet, "releases"), 2);
 }
