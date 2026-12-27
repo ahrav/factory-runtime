@@ -283,7 +283,7 @@ impl Row {
     }
 
     /// The stops since a release last stood, the last one at the end.
-    fn halts(&self) -> impl DoubleEndedIterator<Item = &Back> + Clone {
+    pub fn halts(&self) -> impl DoubleEndedIterator<Item = &Back> + Clone {
         self.stops.iter().chain(&self.back)
     }
 
