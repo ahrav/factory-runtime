@@ -3,7 +3,7 @@
 //! others to run, and each fault stays in the state with the time it began.
 
 use crate::attach::{obstacles, Laid};
-use crate::channel::{Parcel, Release};
+use crate::channel::{Parcel, Release, MAX_REPORT};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
 use crate::durable::sha256;
@@ -1610,15 +1610,16 @@ fn running(top: &Top) -> bool {
 // A host reports each change at once, and every ten minutes that it lives.
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
+    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
+    for row in report["directories"].as_array_mut().into_iter().flatten() {
+        row.as_object_mut().map(|row| row.remove("let_go"));
+    }
+    lay::bound(&mut report, MAX_REPORT)?;
     // A line has the length of a list of open files alone, and the gate reads which ones they are.
     let rows = report["directories"].as_array().into_iter().flatten();
     let opens: String = rows.map(|row| row["opens"].to_string()).collect();
     let (_, opens) = sha256(opens.as_bytes()).at("report")?;
     let shape = format!("{} {} {opens}", report["lines"], report["key"]);
-    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
-    for row in report["directories"].as_array_mut().into_iter().flatten() {
-        row.as_object_mut().map(|row| row.remove("let_go"));
-    }
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
@@ -1787,7 +1788,6 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
-    lay::bound(&mut directories);
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));

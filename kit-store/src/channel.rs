@@ -24,7 +24,7 @@ use std::time::SystemTime;
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
 pub const MAX_ENVELOPE: u64 = 64 * 1024;
 /// The length of a host's report.
-const MAX_REPORT: u64 = 256 * 1024;
+pub const MAX_REPORT: u64 = 256 * 1024;
 /// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
 const MOST: usize = 2000;
 /// The channel uses these names for entries alongside its kits.
@@ -612,7 +612,8 @@ impl Channel {
         let bytes = file.metadata().at("archive")?.len();
         // A `withdraw` can take the archive away ahead of the signature, so it goes up again then.
         for _ in 0..3 {
-            let twins = self.twins(kit, digest, 1..=last, scratch)?;
+            let past = self.beyond(kit, last, scratch)?;
+            let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
             if let Some(word) = withdrawn(&twins, since) {
                 return Err(format!("{kit}: {word}"));
             }
@@ -658,6 +659,19 @@ impl Channel {
         Ok(twins)
     }
 
+    /// The numbers behind LAST that have a release. A call that was cut off ahead of the head leaves one.
+    fn beyond(&self, kit: &str, last: u64, scratch: &Path) -> Res<Vec<u64>> {
+        let mut past = Vec::new();
+        for n in last + 1.. {
+            let name = format!("{kit}/releases/{n}.json");
+            if matches!(self.version(&name, scratch)?, When::Absent) {
+                break;
+            }
+            past.push(n);
+        }
+        Ok(past)
+    }
+
     /// The word of a `withdraw` from SINCE on, on a release up to LAST that has the tree DIGEST.
     pub fn withdrawal(
         &self,
@@ -666,10 +680,9 @@ impl Channel {
         last: u64,
         scratch: &Path,
     ) -> Res<Option<String>> {
-        Ok(withdrawn(
-            &self.twins(kit, digest, 1..=last, scratch)?,
-            since,
-        ))
+        let past = self.beyond(kit, last, scratch)?;
+        let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
+        Ok(withdrawn(&twins, since))
     }
 
     /// Takes ARCHIVE of the tree DIGEST out of the channel, which a call that failed can have laid there, where no release has it
@@ -696,13 +709,7 @@ impl Channel {
         // A change of the key signs each release anew, and this key then finds none in use.
         crate::rotate::stands(self, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
-        for n in last + 1.. {
-            let name = format!("{kit}/releases/{n}.json");
-            if matches!(self.version(&name, scratch)?, When::Absent) {
-                break;
-            }
-            again.push(n);
-        }
+        again.extend(self.beyond(kit, last, scratch)?);
         own = self.twins(kit, digest, again, scratch)?;
         let word = withdrawn(&own, since);
         let used: BTreeSet<_> = (own.iter())
@@ -863,7 +870,14 @@ impl Channel {
         let Some(sent) = sent else {
             return Ok(Entered::Send(last));
         };
-        let twins = self.twins(kit, digest, sent.twins.iter().copied(), scratch)?;
+        let past = self.beyond(kit, last, scratch)?;
+        let past = sent
+            .twins
+            .iter()
+            .copied()
+            .chain(past)
+            .collect::<BTreeSet<_>>();
+        let twins = self.twins(kit, digest, past, scratch)?;
         if let Some(word) = withdrawn(&twins, &sent.since) {
             return Err(format!("{kit}: {word}"));
         }

@@ -313,8 +313,11 @@ pub fn pass(
                 since,
                 releases,
             };
-            // The next pass finds a release by its name, so this fault loses nothing and holds up no other candidate.
-            faults.extend(files::save(&dir.join(OUTCOME), &outcome).err());
+            if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
+                // The next pass ships the tree again where the release that has it does not carry this name.
+                faults.push(why);
+                continue;
+            }
         }
         if outcome == Word::Shipped {
             faults.extend(files::remove(&dir.join(TREE)).err());
@@ -480,6 +483,16 @@ impl Gate<'_> {
         for (channel, seen) in self.channels.iter().zip(&self.seen) {
             all.push((channel, seen.as_ref().map_err(|why| waits(why.as_str()))?));
         }
+        let unknown = |report: &Res<Value>| match report {
+            Err(why) => Some(why.clone()),
+            Ok(report) => {
+                let why = report["faults"]["joins"][1].as_str()?;
+                Some(format!(
+                    "a join at {} does not read: {why}",
+                    head::host_of(report)
+                ))
+            }
+        };
         if all.len() > 1 {
             let mut mine = Vec::new();
             for (channel, seen) in all {
@@ -487,7 +500,7 @@ impl Gate<'_> {
                 let mut reports = seen.reports.iter().flatten();
                 if named || reports.any(|report| head::has_kit(report, kit)) {
                     mine.push((channel, seen));
-                } else if let Some(Err(why)) = seen.reports.iter().find(|report| report.is_err()) {
+                } else if let Some(why) = seen.reports.iter().find_map(unknown) {
                     // The host of that report can have the kit.
                     return Err(waits(format!(
                         "whether {} has this kit is not known: {why}",
@@ -616,7 +629,7 @@ impl Gate<'_> {
         let archive = match fs::read_to_string(&note) {
             Ok(archive) => archive,
             Err(e) if e.kind() == ErrorKind::NotFound => return Err((word, why)),
-            Err(e) => return Err(waits(format!("{why}. {}: {e}", note.display()))),
+            Err(e) => return Err(waits(format!("{}: {e}. Besides, {why}", note.display()))),
         };
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let mut gone = None;
@@ -624,7 +637,7 @@ impl Gate<'_> {
             let seen = channel.cleanse(self.key, &candidate.kit, of, &archive, self.scratch);
             let seen = seen.map_err(|other| {
                 waits(format!(
-                    "{why}. Its archive can still lie in {}: {other}",
+                    "its archive can still lie in {}: {other}. Besides, {why}",
                     channel.source
                 ))
             })?;

@@ -2224,19 +2224,33 @@ fn opens(join: &Join, held: &Record) -> serde_json::Value {
     }
 }
 
-/// A report has a limit of its own, so the marks of all joins together take at most this many bytes.
-const MARKS: usize = 100_000;
-
-/// Leaves the marks out of the ROWS that go over `MARKS`.
-pub fn bound(rows: &mut [serde_json::Value]) {
-    let mut left = MARKS;
-    for row in rows {
+/// Leaves the marks out of REPORT that would take it over LIMIT bytes.
+pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
+    let rows = |report: &mut serde_json::Value| {
+        report["directories"]
+            .as_array_mut()
+            .cloned()
+            .unwrap_or_default()
+    };
+    let whole = rows(report);
+    let bare = whole.iter().cloned().map(|mut row| {
+        row["opens"] = serde_json::Value::Null;
+        row
+    });
+    report["directories"] = bare.collect();
+    // The time of the report comes later, and each row has a few bytes of form.
+    let length = serde_json::to_vec_pretty(report).at("report")?.len() + 4096 + 256 * whole.len();
+    let mut left = (limit as usize).saturating_sub(length);
+    let mut whole = whole;
+    for row in &mut whole {
         let length = row["opens"].to_string().len();
         match left.checked_sub(length) {
             Some(rest) => left = rest,
             None => row["opens"] = serde_json::Value::Null,
         }
     }
+    report["directories"] = whole.into();
+    Ok(())
 }
 
 /// Whether OPENS, as a report has it, holds PATH.
