@@ -10,7 +10,8 @@ the tag `temporal-part`.
 - A merge queue lands such a head every five minutes by `.github/merge.sh`. A pull request that should wait is a
   draft. [A hold on a merge](463-a-hold-on-a-merge.md) says how another session holds one, and what ends it. A
   change of `.github/` is landed by its author with the same command, since it can change what a green check means.
-- `merge.sh` reads every check of the exact head right ahead of the merge and hands the code host that commit.
+- `merge.sh` reads every check of the exact head and the review threads right ahead of the merge, and hands the code
+  host that commit. An open thread holds the pull request.
   A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
 - No merge waits for the owner's word or act, a change of `AGENTS.md`, of a decision or of a workflow
   among them.

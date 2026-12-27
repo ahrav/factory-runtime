@@ -138,6 +138,7 @@ fn merge_with(
     pull: &str,
     runs: &str,
     statuses: &str,
+    threads: &str,
     behind: Option<&str>,
 ) -> (bool, String, Option<String>, Option<String>) {
     let dir = TempDir::new();
@@ -147,6 +148,7 @@ fn merge_with(
     write("pull", pull);
     write("runs", runs);
     write("statuses", statuses);
+    write("threads", threads);
     if let Some(runs) = behind {
         write("behind", runs);
     }
@@ -156,6 +158,10 @@ fn merge_with(
 */statuses*)
     cat "$ANSWERS/statuses"
     ! grep -q unread "$ANSWERS/statuses" || exit 1
+    ;;
+"api graphql"*)
+    cat "$ANSWERS/threads"
+    ! grep -q unread "$ANSWERS/threads" || exit 1
     ;;
 "pr view"*) cat "$ANSWERS/pull" ;;
 "pr merge"*)
@@ -193,7 +199,7 @@ esac
 }
 
 fn merge(pull: &str, runs: &str, statuses: &str) -> (bool, String, Option<String>) {
-    let (passed, said, merged, _) = merge_with(pull, runs, statuses, None);
+    let (passed, said, merged, _) = merge_with(pull, runs, statuses, &threads(&[true]), None);
     (passed, said, merged)
 }
 
@@ -237,6 +243,24 @@ fn statuses(states: &[&str]) -> String {
     format!("[[{}]]", each.join(","))
 }
 
+/// The host's answer on the review threads, one page for each, by whether each is resolved.
+fn threads(resolved: &[bool]) -> String {
+    let page = |nodes: String| {
+        format!(
+            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"totalCount":{},"nodes":[{nodes}]}}}}}}}}}}"#,
+            resolved.len()
+        )
+    };
+    let pages: Vec<_> = match resolved {
+        [] => vec![page(String::new())],
+        each => each
+            .iter()
+            .map(|done| page(format!(r#"{{"isResolved":{done}}}"#)))
+            .collect(),
+    };
+    format!("[{}]", pages.join(","))
+}
+
 #[test]
 fn a_head_with_every_check_green_is_merged_at_that_head() {
     let open = pull("OPEN", false, "main");
@@ -262,12 +286,13 @@ fn a_head_with_every_check_green_is_merged_at_that_head() {
 #[test]
 fn the_read_behind_the_merge_is_told_on_the_pull_request() {
     let (open, green) = (pull("OPEN", false, "main"), runs(&[("checks", "success")]));
-    let (passed, said, _, told) = merge_with(&open, &green, &statuses(&[]), None);
+    let (passed, said, _, told) = merge_with(&open, &green, &statuses(&[]), &threads(&[]), None);
     let told = told.expect("a comment");
     assert!(passed && told.contains("and is green"), "{said}: {told}");
 
     let late = runs(&[("checks", "success"), ("late", "failure")]);
-    let (passed, said, merged, told) = merge_with(&open, &green, &statuses(&[]), Some(&late));
+    let (passed, said, merged, told) =
+        merge_with(&open, &green, &statuses(&[]), &threads(&[]), Some(&late));
     let told = told.expect("a comment");
     assert!(!passed && merged.is_some(), "{said}");
     assert!(told.contains("late ended with failure"), "{told}");
@@ -380,6 +405,28 @@ fn no_other_head_is_merged() {
             "{why}: {said}"
         );
     }
+}
+
+/// A reviewer holds a green head by an open thread, wherever it stands in the list.
+#[test]
+fn a_head_with_an_open_thread_is_not_merged() {
+    let open = pull("OPEN", false, "main");
+    let green = runs(&[("checks", "success")]);
+    let two = threads(&[true, true]);
+    for (threads, why) in [
+        (threads(&[false]), "7 has 1 open review threads"),
+        (threads(&[true, false]), "7 has 1 open review threads"),
+        (two.replace("Count\":2", "Count\":3"), "not read whole"),
+        ("[]".into(), "not read whole"),
+        (String::new(), "not read whole"),
+        (format!("{two} unread"), "not read whole"),
+    ] {
+        let (passed, said, merged, _) = merge_with(&open, &green, &statuses(&[]), &threads, None);
+        assert!(!passed && merged.is_none(), "{why}: {said}");
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    let (passed, said, ..) = merge_with(&open, &green, &statuses(&[]), &two, None);
+    assert!(passed, "{said}");
 }
 
 /// Each job of the checks with its text.
