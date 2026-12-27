@@ -1897,3 +1897,23 @@ fn a_candidate_whose_outcome_does_not_read_keeps_its_place() {
     ended(&first, "shipped", "");
     ended(&second, "shipped", "");
 }
+
+/// A person ships the tree while the gate sends its own copy, whose archive differs by the mode of a directory. Rejects a gate that
+/// leaves an archive in the channel which no release has.
+#[test]
+fn an_upload_that_another_release_overtook_leaves_no_archive() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let place = fleet.hand_page(&tree);
+    fs::set_permissions(place.join("tree"), Permissions::from_mode(0o711)).unwrap();
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+    let out = fleet.slowly(&["gate", &inbox, &channel, &key], || {
+        fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
+    });
+    assert!(out.status.success(), "{out:?}");
+    ended(&place, "shipped", "");
+    assert_eq!(
+        (count(&fleet, "archives"), count(&fleet, "releases")),
+        (2, 2)
+    );
+}

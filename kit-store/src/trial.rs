@@ -131,6 +131,9 @@ impl Look<'_> {
     /// The generation and the digest of RELEASE as the campaign runs it with no fault. None: a later one is in use here.
     fn in_use(&self, join: &Join, release: u64) -> Result<Option<(u64, String)>, Short> {
         let (part, key) = (part_of(join), key_of(join));
+        if let Some(why) = self.state.broken(join, release) {
+            return Err(failed(why));
+        }
         let bases = bases(self.top, &key).map_err(waits)?;
         let mine = |generation: u64| base_in(&bases, generation) == release;
         let seen = observed(self.top, &key).map_err(waits)?;

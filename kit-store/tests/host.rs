@@ -20,6 +20,8 @@ mod gate;
 mod limits;
 #[path = "host/owed.rs"]
 mod owed;
+#[path = "host/proof.rs"]
+mod proof;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -635,11 +637,15 @@ fn a_removal_waits_for_the_jobs_that_run_and_the_campaign_starts_its_own_from_th
     }
     let said = host.top(&["remove"], 1);
     assert!(said.contains("a job that started from it runs"), "{said}");
+    let why = "A job reads its programs from there until it ends, and `remove` ends no job. Run remove again";
+    assert!(said.contains(why), "{said}");
+    assert!(host.dir.join("state/store").exists());
     assert_eq!(host.start(), "own x");
     assert!(job.try_wait().unwrap().is_none(), "the job goes on");
     job.kill().unwrap();
     job.wait().unwrap();
     host.top(&["remove"], 0);
+    assert!(!host.dir.join("state/store").exists());
     assert!(!host.dir.join("store").exists());
 }
 
