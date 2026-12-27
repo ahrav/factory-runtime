@@ -281,14 +281,22 @@ impl Look<'_> {
 
     fn read(&mut self, path: &Path) {
         let mut bytes = Vec::new();
-        let file = regular(CWD, path).ok();
         // The name can lead to another file by now, so the open file is asked again.
-        let file = file.filter(|file| {
+        let shut = |file: &std::fs::File| {
             let mode = file.metadata().map(|meta| meta.permissions().mode());
-            mode.is_ok_and(|mode| mode & 0o004 != 0)
-        });
-        let read = file.and_then(|file| file.take(LONGEST).read_to_end(&mut bytes).ok());
-        if read.is_none() || bytes.contains(&0) {
+            mode.is_ok_and(|mode| mode & 0o004 == 0)
+        };
+        let read = match regular(CWD, path) {
+            Ok(file) if shut(&file) => return,
+            Ok(file) => file.take(LONGEST).read_to_end(&mut bytes).map(|_| ()),
+            Err(error) => Err(error),
+        };
+        // One that is gone by now is no program. Any other that does not read can hold a sum.
+        if let Err(error) = read {
+            self.found.cut |= error.kind() != ErrorKind::NotFound;
+            return;
+        }
+        if bytes.contains(&0) {
             return;
         }
         for (n, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
@@ -436,6 +444,14 @@ mod tests {
             let found = look(&place, sums.clone(), &kit, String::new());
             assert!(found.cut && found.hits.is_empty(), "{place:?}");
         }
+        // A program that its mode opens and that does not read.
+        lay("odd/tool.sh", sum, 0o004);
+        fs::set_permissions(root.join("odd"), fs::Permissions::from_mode(0o755)).unwrap();
+        let odd = Search {
+            places: vec![root.join("odd")],
+            closed: Vec::new(),
+        };
+        assert!(look(&odd, sums.clone(), &kit, String::new()).cut);
         // The place itself can be the first part of a closed name, by the name that the join gives it or by the one behind a link.
         let link = root.join("var");
         std::os::unix::fs::symlink(root.join("run"), &link).unwrap();

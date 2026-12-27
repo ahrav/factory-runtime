@@ -199,6 +199,16 @@ fn a_failure_whose_words_also_fit_a_slow_campaign_stops_the_release() {
     });
     let said = fleet.advance();
     assert!(said.contains("release 2 is stopped: h2: "), "{said}");
+    // A short reason of one that leaves no row is whole, and the output of the slow one can have the same words.
+    let (fleet, _) = two_times_slow();
+    failure_of(&fleet, "0.3.19", "exit status: 1: ");
+    let quotes = format!("{slow}exit status: 1: \n");
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        report["campaigns"][0]["failure"]["why"] = quotes.as_str().into();
+        report["campaigns"].as_array_mut().unwrap().truncate(1);
+    });
+    let said = fleet.advance();
+    assert!(said.contains("release 2 is stopped: h2: "), "{said}");
 }
 
 /// Rejects a publisher that passes over a host with a slow campaign while another campaign there is unknown or has yet to say its word, and

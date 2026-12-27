@@ -1403,7 +1403,8 @@ fn too_slow(report: &Value, trial: &Trial) -> bool {
     // The trial names no campaign. Where the rows of two of them end in its words, a true failure of one counts.
     let late =
         |why: &str| why.starts_with("kit exercise failed: the verifier ran past its limit of ");
-    match whole.is_empty() {
+    // A shorter reason stands in the trial whole.
+    match whole.is_empty() || trial.why.chars().count() < 400 {
         true => late(&trial.why),
         false => whole.into_iter().all(late),
     }
