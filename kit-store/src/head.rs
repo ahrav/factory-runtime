@@ -941,7 +941,8 @@ const BESIDE: Duration = Duration::from_secs(600);
 /// time that is still to come says nothing.
 fn stays(last: &Value, report: &Value) -> bool {
     if is_unknown(report) {
-        return true;
+        // A store that reports again is no longer the one of the removal.
+        return !last["removed"].is_string();
     }
     let at = |report: &Value| parse_rfc3339(report["at"].as_str()?);
     let Some((was, now)) = at(last).zip(at(report)) else {

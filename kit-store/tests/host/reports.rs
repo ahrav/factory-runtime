@@ -287,6 +287,13 @@ fn a_damaged_copy_and_an_old_removal_hold_up_every_kit() {
             format!("{kit} release 2 waits at * h1: h3: the record of a join does not read");
         assert!(said.contains(&waits), "{said}");
     }
+    // The mark is gone then, so a report that does not read at the next look holds them up too.
+    fs::write(&path, "{").unwrap();
+    let said = fleet.advance();
+    for kit in ["page", "tool"] {
+        let waits = format!("{kit} release 2 waits at * h1: h3: its report does not read");
+        assert!(said.contains(&waits), "{said}");
+    }
 }
 
 /// Rejects a publisher that forgets such a host once its last whole report is older than the life of a head, and one where the mark of a
