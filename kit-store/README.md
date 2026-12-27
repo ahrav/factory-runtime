@@ -488,16 +488,18 @@ no form and no open mode.
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
 
 Of a hold and a harm that both stand, the later one counts, so a way back passes an older hold and waits for a newer one. No later release
-takes its place while it waits, but for one that the campaign names in a `rest:` line.
+takes its place while it waits, also none that a `rest:` line names.
 
-**A person writes these, so each is read in any case and with other spaces or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
+**A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE` or `-RESTORE`, holds each lay, and so do a `FREE`
 and a `REST` with a date to come. Each other name with `KIT-STORE-` holds nothing and is reported for a day, so that a person reads it:
 `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. The text of a file is read where others may read it.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
-A line that reads otherwise, that names no kit of the campaign, or that has a denial in it does nothing, and `status` names it.
+A line that reads otherwise, that names no kit of the campaign, or that has a denial in it does nothing, and `status` names it. A `REST` with
+one line that does not read lets nothing by. A `FREE` or `REST` whose name puts it off, such as `KIT-STORE-FREE-not-yet` or
+`-FREE-after-14-00`, holds each lay.
 
 A file `hold-lay` or `hold-lay.md` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC
 behind its last write, so a write behind that hour holds until the next day. `status` says until when. The last such line counts, and one that

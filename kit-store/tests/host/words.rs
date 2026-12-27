@@ -761,14 +761,17 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         " Kit Store Hold",
         "KIT_STORE_HOLD_now",
         "KIT-STORE-HOLDS",
-        "KIT-STORE - HOLD",
+        "KIT - STORE - HOLD",
+        "KIT-STORE.HOLD",
+        "KIT-STORE: HOLD",
+        "KitStore-Hold",
         "KIT-STORE--HOLD.md",
         "kit-store-at-once-hold",
         "Kit-Store-Harm",
     ] {
         held(name, "", holds);
     }
-    for name in ["hold-lay", "Hold_Lay.md"] {
+    for name in ["hold-lay", "Hold_Lay.md", "hold-lay-for-the-grade.md"] {
         let body = format!("Hold-Lay : a grade  until {} utc\n", hours(30));
         held(name, &body, "holds each lay of this campaign until 20");
     }
@@ -781,6 +784,9 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-RESTORE-1",
         "KIT-STORE-PAUSE",
         "KIT-STORE-AT-ONCE-stop",
+        "KIT-STORE-FREE-not-yet",
+        "KIT-STORE-FREE-after-14-00.md",
+        "KIT-STORE-REST-before-the-grade",
     ] {
         held(name, "", unread);
     }
@@ -800,10 +806,17 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "rest: camp 2, isn't free yet\n",
         "rest: camp 2, as it is\n",
         "rest: cmp 2\n",
+        "rest: camp 2\nrest: camp 2 not before the grade\n",
         "Rest: camp 2 is not free\n",
         "REST : camp two\n",
         "rest: camp 1 or 2\n",
+        "# rest: camp 2\n",
+        "rest camp 2\n",
     ] {
+        let lost = match body.contains(':') && !body.starts_with('#') {
+            true => lost,
+            false => "names no release, so it lets nothing by",
+        };
         whole.say("KIT-STORE-HOLD", "", 300);
         held("KIT-STORE-REST", body, lost);
     }
@@ -812,6 +825,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-AT-ONCE-free-disk-is-low.md",
         "KIT-STORE-AT-ONCE",
         "KIT-STORE-NO-LAY",
+        "KIT-STORE-GO-BACK-camp-1",
     ] {
         // The hold of 300 seconds ago stands, so a word that frees would let release 2 in.
         let call = whole.say(name, "", 0);
@@ -888,6 +902,9 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
         "back: camp 1 2",
         "back: camp 2 days ago",
         "back: camp 2, but not today",
+        "back: camp 2, if the grade fails",
+        "back: camp, release 1",
+        "back: camp (release 1)",
         "back: camp 2, it doesn't help",
         "back: cmp 2",
     ] {
@@ -938,22 +955,6 @@ fn a_way_back_that_a_later_hold_keeps_comes_behind_it() {
     }
 }
 
-/// Rejects a store in which the way back that waits keeps out the very release that the campaign lets by.
-#[test]
-fn a_rest_for_a_later_release_comes_ahead_of_the_way_back_that_waits() {
-    let whole = three();
-    whole.say("KIT-STORE-HARM", "back: camp 2\n", 9);
-    whole.say("KIT-STORE-HOLD", "", 5);
-    whole.host.pass();
-    whole.whole_of("4", &URGENT);
-    whole.host.pass();
-    assert_eq!(whole.read("a"), "3");
-    whole.say("KIT-STORE-REST", "rest: camp 4\n", 1);
-    whole.host.pass();
-    let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "4", "{said}");
-}
-
 /// Release 2 passed its checks and waits for `ready`, and release 3 comes under a hold. Rejects a store that looks at release 3 alone then.
 #[test]
 fn a_release_that_was_let_by_is_laid_while_a_later_one_is_held() {
@@ -992,6 +993,7 @@ fn long_pins_stay_below_the_bound_of_a_report() {
     whole.host.pass();
     assert_eq!(whole.read("a"), "1");
     let report = fs::read(whole.host.dir.join("channel/hosts/made-host.json")).unwrap();
+    assert!(text(&report).contains("keeps the campaign's pins"));
     assert!(report.len() < 64 * 1024, "{}", report.len());
 }
 

@@ -628,30 +628,26 @@ fn wanted(
     };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
-    // A release that the campaign lets by does not wait behind the number of a way back or of a revision.
-    let rests = row.wants(&config.host, base, 0);
-    let rests = rests.filter(|next| words::rests(top, join, next.generation));
-    let next = || (rests.clone()).or_else(|| row.wants(&config.host, base, least));
+    let next = || row.wants(&config.host, base, least);
     let running = what_runs(top, join)?;
     let runs = running.as_ref().map(|(generation, _)| *generation);
     let runs = base_of(top, &key, runs.unwrap_or_default())?;
-    let (stopped, release) =
-        match leaves(top, join, row, left, (base, target), runs, rests.is_some())? {
-            // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
-            // never came into use.
-            Leaves::One(from) => match row
-                .leads(from, stood)
-                .map_or_else(|| last(from), |to| Ok(Some(to)))?
-            {
-                None => (None, next()),
-                back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
-                    None => (Some(from), back),
-                    next => (None, next),
-                },
+    let (stopped, release) = match leaves(top, join, row, left, (base, target), runs)? {
+        // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
+        // never came into use.
+        Leaves::One(from) => match row
+            .leads(from, stood)
+            .map_or_else(|| last(from), |to| Ok(Some(to)))?
+        {
+            None => (None, next()),
+            back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
+                None => (Some(from), back),
+                next => (None, next),
             },
-            Leaves::Soon => (None, None),
-            Leaves::None => (None, next()),
-        };
+        },
+        Leaves::Soon => (None, None),
+        Leaves::None => (None, next()),
+    };
     state.stops.remove(&part);
     if stopped.is_some() || release.is_none() {
         let left = left.filter(|left| *left > runs.min(base));
@@ -873,7 +869,7 @@ enum Leaves {
 }
 
 /// The stopped release that JOIN has to leave. BASE is the one that it took last, as the generation TARGET. The campaign can
-/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last. RESTS: the campaign lets a later one by.
+/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last.
 fn leaves(
     top: &Top,
     join: &Join,
@@ -881,13 +877,9 @@ fn leaves(
     left: Option<u64>,
     (base, target): (u64, u64),
     runs: u64,
-    rests: bool,
 ) -> Res<Leaves> {
     if row.stops_at(base) {
         return Ok(Leaves::One(base));
-    }
-    if rests {
-        return Ok(Leaves::None);
     }
     // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
     let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));

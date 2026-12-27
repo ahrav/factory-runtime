@@ -29,14 +29,14 @@ const STOPS: [&str; 4] = ["STOP", "WAIT", "PAUSE", "HALT"];
 const FREES: [&str; 3] = ["FREE", "REST", "PIN"];
 
 /// The names of files that the store's own programs and answers have beside a campaign's words.
-const OWN: [&str; 9] = [
-    "CHANGES", "CUSTODY", "FILES", "GO", "LAID", "LAYS", "NOTICE", "OPEN", "ROWS",
+const OWN: [&str; 10] = [
+    "CHANGES", "CUSTODY", "FILES", "GO", "LAID", "LAYS", "NOTICE", "OPEN", "ROWS", "USED",
 ];
 
 /// Words behind a kit and a release that can deny them or put them off.
-const DENIES: [&str; 12] = [
-    "not", "no", "never", "none", "cannot", "without", "unless", "until", "before", "after",
-    "except", "but",
+const DENIES: [&str; 15] = [
+    "if", "when", "once", "not", "no", "never", "none", "cannot", "without", "unless", "until",
+    "before", "after", "except", "but",
 ];
 
 /// A file of this name holds each lay for some hours, by a line `hold-lay: WHY until HH:MM`.
@@ -114,25 +114,32 @@ impl Kind {
         if hours(name) {
             return Some(Kind::Hold);
         }
-        let name = folded(name, "-");
-        let all = name.strip_prefix(START)?;
+        let name = plain(name);
+        let all = name
+            .strip_prefix(START)
+            .or_else(|| name.strip_prefix("KITSTORE-"))?;
         // A call for a person can speak of a free disk, so behind it a hold alone is a word.
         let call = all.strip_prefix(AT_ONCE);
         let rest = call.unwrap_or(all).trim_start_matches('-');
         let end = rest.find(|c: char| !c.is_ascii_alphabetic());
         // The name of a hold counts for itself, so `HOLDS` holds too. What lets a lay go on is the whole word alone.
         let word = &rest[..end.unwrap_or(rest.len())];
+        let put_off = rest.split(|c: char| !c.is_ascii_alphabetic());
+        let put_off = put_off.map(str::to_ascii_lowercase);
+        let put_off = put_off.into_iter().any(|word| DENIES.contains(&&*word));
         let starts = |all: &[&str]| all.iter().any(|start| word.starts_with(start));
         Some(match word {
             _ if starts(&["HARM"]) => Kind::Harm,
             _ if starts(&["HOLD"]) => Kind::Hold,
             _ if starts(&STOPS) => Kind::Unread,
             _ if call.is_some() => Kind::Call,
+            // `FREE-not-yet` and `REST-after-the-grade` put off what they say.
+            "FREE" | "REST" if put_off => Kind::Unread,
             "FREE" => Kind::Free,
             "REST" => Kind::Rest,
             "PINS" => Kind::Pins,
             _ if starts(&FREES) => Kind::Unread,
-            _ if OWN.contains(&word) => return None,
+            _ if OWN.contains(&word) && !rest.starts_with("GO-BACK") => return None,
             _ => Kind::Call,
         })
     }
@@ -142,9 +149,16 @@ impl Kind {
     }
 }
 
+/// NAME of a file in capitals, with one dash between its parts.
+fn plain(name: &str) -> String {
+    folded(&name.replace(['.', ':'], "-"), "-")
+}
+
 /// Whether NAME is a file that holds each lay for some hours.
 fn hours(name: &str) -> bool {
-    [HOLD_LAY, "HOLD-LAY.MD", "HOLD-LAY.TXT"].contains(&&*folded(name, "-"))
+    let name = plain(name);
+    let more = name.strip_prefix(HOLD_LAY);
+    more.is_some_and(|more| more.is_empty() || more.starts_with('-'))
 }
 
 /// TEXT in capitals, with BETWEEN in the place of each run of spaces, dashes and low lines.
@@ -156,7 +170,8 @@ fn folded(text: &str, between: &str) -> String {
 
 /// What stands behind `START:` in LINE, where START can stand in a list, in quotes, in bold or as code.
 fn behind<'a>(line: &'a str, start: &str) -> Option<&'a str> {
-    let mark = |c: char| " \t-*>#`\"'.)".contains(c);
+    // A line that lets a lay by can stand behind `#` as one that does not count.
+    let mark = |c: char| " \t-*>`\"'.)".contains(c) || c == '#' && start != "rest";
     let line = line.trim_start_matches(|c: char| mark(c) || c.is_ascii_digit());
     let word = line.get(..start.len())?;
     let rest = &line[word.len()..];
@@ -186,7 +201,10 @@ fn named(text: &str, goes: bool) -> Option<(String, Option<u64>)> {
         DENIES.contains(&&**word) || word.contains("n't") || word.contains("n\u{2019}t")
     };
     let more = words(&text[end..]);
-    if more.iter().any(denies) || !goes && !more.is_empty() {
+    // A number there can be the one that is meant.
+    let number = |word: &String| word.parse::<u64>().is_ok();
+    let unclear = more.iter().any(|word| denies(word) || number(word));
+    if unclear || !goes && !more.is_empty() {
         return None;
     }
     let words = words(&text[..end]);
@@ -379,10 +397,13 @@ pub fn holds(top: &Top, join: &Join, release: u64, back: bool) -> Option<String>
     }
 }
 
-/// The latest word that names RELEASE with a line `rest: KIT N`.
+/// The latest word that names RELEASE with a line `rest: KIT N`. One with a line that does not read lets nothing by.
 fn rest<'a>(words: &'a [Word], join: &Join, release: u64) -> Option<&'a Word> {
     let names = |(kit, n): &(String, _)| kit.eq_ignore_ascii_case(&join.kit) && *n == Some(release);
-    let rests = |word: &&Word| word.kind == Kind::Rest && word.names("rest").0.iter().any(names);
+    let rests = |word: &&Word| {
+        let (read, lost) = word.names("rest");
+        word.kind == Kind::Rest && lost.is_empty() && read.iter().any(names)
+    };
     words.iter().rev().find(rests)
 }
 
@@ -398,14 +419,6 @@ fn held(words: &[Word], join: &Join, release: u64, back: bool) -> Option<String>
         said(last),
         join.kit
     ))
-}
-
-/// Whether the campaign lets RELEASE by with a word that is later than each one that holds.
-pub fn rests(top: &Top, join: &Join, release: u64) -> bool {
-    let words = words(top, &join.campaign).ok().flatten();
-    words.is_some_and(|words| {
-        rest(&words, join, release).is_some() && held(&words, join, release, false).is_none()
-    })
 }
 
 /// Why JOIN gets no lay that changes PATHS now: the campaign's word, or a program of the campaign that holds the sum of one of them.
@@ -529,6 +542,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
                 "is no word of the store. It holds no lay, and a person has to read it".into()
             }
             Kind::Past => "holds nothing, since its hour has passed".into(),
+            Kind::Rest if named.is_empty() => "names no release, so it lets nothing by".into(),
             Kind::Rest => "lets a release by".into(),
             Kind::Harm if named.is_empty() => format!("{holds}, and asks for no release"),
             Kind::Harm => {
@@ -563,7 +577,10 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
         let came = u64::try_from(word.meta.ctime()).unwrap_or_default();
         let came = SystemTime::UNIX_EPOCH + Duration::from_secs(came);
         let calls = match word.kind {
-            Kind::Rest => !word.asked(kits).1.is_empty(),
+            Kind::Rest => {
+                let (named, lost) = word.asked(kits);
+                named.is_empty() || !lost.is_empty()
+            }
             kind => matches!(kind, Kind::Call | Kind::Past),
         };
         calls && came.elapsed().is_ok_and(|age| age.as_secs() < DAY)
