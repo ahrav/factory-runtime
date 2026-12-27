@@ -170,11 +170,18 @@ struct Approvals {
     trees: BTreeSet<(String, String, String)>,
     /// The first line that does not read. It can approve one tree more.
     unread: Option<String>,
+    /// That line names no kit for certain, so it can approve a tree of any kit.
+    lost: bool,
 }
 
 impl Approvals {
     /// Why the owed tree CANDIDATE is not to ship by this file. The rule is that of `owed`, which picks none of two approved trees.
     fn against(&self, candidate: &Candidate) -> Option<(Word, String)> {
+        if let Some(why) = self.unread.as_ref().filter(|_| self.lost) {
+            return Some(waits(format!(
+                "a line that can approve another tree does not read: {why}"
+            )));
+        }
         let Candidate {
             kit, digest, at, ..
         } = candidate;
@@ -343,6 +350,7 @@ impl Gate<'_> {
         let approvals = Approvals {
             trees: trees.collect(),
             unread: listed.faults.first().cloned(),
+            lost: listed.lost,
         };
         if listed.lost {
             // The lost line can approve another tree of any kit.
