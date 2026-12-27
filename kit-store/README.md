@@ -183,6 +183,12 @@ a valid one: it runs on with what it has, and `status` says why and since when. 
 last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
+**The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
+lack room for a stop of each release on trial and one freeze, each with the longest reason. It says so ahead of its upload to that
+channel. The reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
+letter with an accent two. A head that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut
+shorter, those of the earlier stops first.
+
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
 kit-store lift CHANNEL.json KEY                           # and the end of it
@@ -350,11 +356,15 @@ campaign's, and no lay removes one.**
 |---|---|
 | a lay of this store brought it | the lay removes it. Where the campaign changed it, the lay waits as for any such file |
 | it stood there ahead of the kit | it is let go: it stays as it reads now, a change of the campaign's in it too |
-| it stood there, and a lay changed it since | it gets its former bytes back, and is let go. Where the campaign changed it behind that lay, it stays as it reads |
+| it stood there, and a lay changed it since | it gets its former bytes and permissions back, and is let go. Where the campaign changed it behind that lay, it stays as it reads. Permissions to read and write that the campaign changed stay too |
 
-`status` names the files that the last lay let go. The store then reads them no more, and a later release that has one again
+`status` names each file that the last lay let go. The store then reads them no more, and a later release that has one again
 finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so behind its lays each file counts as one that
-stood there: a stop leaves what that release brought, and `status` names it. `leave` and `remove` keep every file.
+stood there: a stop leaves what that release brought, and `status` names it. A store that ran such a build in
+between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
+stays. `leave` and `remove` keep every file. Where one of the campaign's reads otherwise than ahead of the kit, its former text goes to the directory
+`former` of the archive that `leave` makes, and the call names it. No text of a file goes there that is off the campaign's list,
+that `forget-paths` took out, or that is closed to others, itself or by a directory above it.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
 below the join's `tree` on each line:
@@ -392,7 +402,7 @@ until the program names another.
 Several kits can lay files in one directory, and each file has one kit. A release that would lay a file which another kit of the
 host has is refused whole, and `status` names both. The first release of a new join is refused in the same way. Take the paths out
 of one of the two: the kit that no longer has them lets them go, and the other one keeps them. Where two kits share a file since a
-build ahead of 0.3.10, each goes on until one of them changes it.
+build ahead of 0.3.11, each goes on until one of them changes it.
 
 ## A campaign's own changes
 
@@ -439,8 +449,8 @@ The campaign's programs get `GENERATION` as 1,000 times the release, plus the nu
 
 **A wait of more than an hour is the publisher's fault,** since the store finds the moment of each lay by program. `fleet` puts
 a line `FAULT of ours` behind the head's for each release that has waited so long in a campaign's directory, whatever it waits
-for, and for each one that has stayed so long at a stage with hosts behind it. The line has the start of the wait and the
-reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
+for, and for each one that has stayed so long at a stage with hosts behind it, also where it has passed there and no `advance`
+moved it on or a freeze holds it. The line has the start of the wait and the reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
 `ready` then have `hold-lay` and the hour, such as `hold-lay: a run of an hour until 23:00`. Where such a run ends and another
 reason holds the lay on, the line counts from the start of the whole wait.
 

@@ -1055,7 +1055,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         }
         None => {
             copy(&base.tree, &made)?;
-            let changed = lay::changed(top, join, &made)?;
+            let changed = lay::changed(top, join, &made, false)?;
             if changed.is_empty() {
                 return Err("the campaign has changed no file of the release".into());
             }
@@ -1560,14 +1560,14 @@ fn follow(top: &Top, laid: &mut Laid, state: &mut State) -> Res<bool> {
     };
     let part = part_of(join);
     let last = state.moves.remove(&part);
-    if join.tree_from.is_none() {
-        return Ok(true);
-    }
     // A kill between the two writes of a move leaves the join at the former directory, whose files are let go already.
     if let Some(at) = lay::stands_at(top, join)?.filter(|at| join.tree.as_ref() != Some(at)) {
         join.tree = Some(at);
         files::save(&top.laid(&join.campaign, &join.kit), laid)?;
         return follow(top, laid, state);
+    }
+    if join.tree_from.is_none() {
+        return Ok(true);
     }
     let to = lay::live(
         &top.checks(&join.campaign, &join.kit).join("live"),
@@ -1607,6 +1607,10 @@ fn running(top: &Top) -> bool {
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
     let shape = format!("{} {}", report["lines"], report["key"]);
+    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
+    for row in report["directories"].as_array_mut().into_iter().flatten() {
+        row.as_object_mut().map(|row| row.remove("let_go"));
+    }
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());

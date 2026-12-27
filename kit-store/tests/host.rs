@@ -14,6 +14,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/limits.rs"]
+mod limits;
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -2945,10 +2948,20 @@ if [ "$2" = list-object-versions ]; then
   printf '{"Versions": %s, "DeleteMarkers": %s}' "$(list "$6" v)" "$(list "$6" marker)" | sed 's/: ,/: [],/; s/: }/: []}/'; exit
 fi
 if [ "$2" = list-objects-v2 ]; then
-  if [ "$7" = --delimiter ]; then
-    cd "$root/$4/$6"; ls -d */ | sed "s|.*|{\"Prefix\": \"$6&\"}|" | paste -sd, | sed 's/.*/{"CommonPrefixes": [&]}/'; exit
+  b=$4; p=$6; shift 6; after=; by=
+  while [ $# -gt 0 ]; do case $1 in --delimiter) by=/; shift 2 ;; --start-after|--continuation-token) after=$2; shift 2 ;; --output) shift 2 ;; *) shift ;; esac; done
+  if [ -n "$by" ]; then
+    cd "$root/$b/$p"; ls -d */ | sed "s|.*|{\"Prefix\": \"$p&\"}|" > "$root/rows"; kind=CommonPrefixes
+  else
+    [ ! -d "$root/$b/$p" ] || (cd "$root/$b"; LC_ALL=C ls -d "$p" "$p"* | LC_ALL=C awk -v after="$after" '$0 > after' | sed 's/.*/{"Key": "&"}/') > "$root/rows"; kind=Contents
   fi
-  printf '{"Prefix": ""'; [ ! -d "$root/$4/$6" ] || (cd "$root/$4"; LC_ALL=C ls -d "$6" "$6"* | LC_ALL=C awk -v after="${12}" '$0 > after' | head -n "$8" | sed 's/.*/{"Key": "&"}/' | paste -sd, | sed 's/.*/, "Contents": [&]/')
+  size=$(cat "$root/page" 2>/dev/null || echo 1000); all=$(wc -l < "$root/rows"); n=$((all < size ? all : size)); more=false next=
+  if [ "$all" -gt "$size" ]; then more=true; next=$(sed -n "${size}s/.*: \"\(.*\)\"}/\1/p" "$root/rows"); fi
+  case $(cat "$root/breaks" 2>/dev/null) in
+    token) next= ;; count) n=$((n + 1)) ;; word) [ $more = true ] || more=null ;; page) [ -z "$after" ] || { echo Timeout >&2; exit 255; } ;;
+  esac
+  printf '{"IsTruncated": %s, "KeyCount": %s, "%s": [%s]' $more $n $kind "$(head -n "$size" "$root/rows" | paste -sd,)"
+  [ -z "$next" ] || printf ', "NextContinuationToken": "%s"' "$next"
   echo '}'; exit
 fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
@@ -5693,22 +5706,22 @@ fn the_reports_that_a_publisher_reads_are_bounded_and_none_of_them_stops_the_hou
         .advance()
         .contains("a report does not read: hosts/long.json"));
     fs::remove_file(hosts.join("long.json")).unwrap();
-    for n in 0..200 {
+    for n in 0..2000 {
         fs::write(hosts.join(format!("many-{n}.json")), "{}").unwrap();
     }
     let serial = body(&head)["serial"].as_u64().unwrap();
     fs::remove_file(&head).unwrap();
     let said = fleet.advance();
     assert!(
-        said.contains("waits at") && said.contains("more than 200 objects under hosts/"),
+        said.contains("waits at") && said.contains("more than 2000 objects under hosts/"),
         "{said}"
     );
     assert_eq!(body(&head)["serial"], serial + 1);
     assert!(fleet
         .says_with(1)
-        .contains("more than 200 objects under hosts/"));
+        .contains("more than 2000 objects under hosts/"));
     // A head near its end, and one behind it.
-    for n in 0..200 {
+    for n in 0..2000 {
         fs::remove_file(hosts.join(format!("many-{n}.json"))).unwrap();
     }
     let mut now = body(&head);
@@ -12457,7 +12470,7 @@ fn a_host_that_joins_late_behind_a_change_of_the_key_still_finds_the_earlier_rel
         let odd = whole.host.dir.join("channel/camp/releases/2.json");
         change(&odd, |sealed| sealed["signature"] = "00".into());
         // More objects than a list of the hosts' reports may hold.
-        for n in 0..201 {
+        for n in 0..2001 {
             let name = format!("channel/camp/releases/other-{n}.json");
             fs::write(whole.host.dir.join(name), "{}").unwrap();
         }
@@ -14719,6 +14732,29 @@ impl Whole {
         ["a", "b", "c", "new"].map(|path| self.read(&format!("{dir}/{path}")))
     }
 
+    /// The campaign joins KIT too, with its files in DIR.
+    fn join_beside(&self, kit: &str, dir: &Path) {
+        let file = self.host.dir.join(format!("{kit}.json"));
+        let mut join = json_at(&self.host.dir.join("whole.json"));
+        join["kit"] = kit.into();
+        join["checks"] = json!({"any": "any"});
+        join["tree"] = dir.to_str().unwrap().trim_end_matches('/').into();
+        join["tree_from"] = Value::Null;
+        script(&self.host.dir.join("any"), "exit 0");
+        fs::write(&file, join.to_string()).unwrap();
+        self.host.top(&["join", file.to_str().unwrap()], 0);
+    }
+
+    fn ship_beside(&self, kit: &str, files: &[(&str, &str)]) {
+        let name = format!("o-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let tree = self.host.dir.join(name);
+        fs::create_dir_all(&tree).unwrap();
+        for (path, body) in files {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        self.publish(&["ship", kit, "v1", tree.to_str().unwrap(), "any"]);
+    }
+
     /// The run copies its kit from another place to DIR, as it was ahead of release 2, and goes on there.
     fn fold(&self, dir: &str, more: &[(&str, &str)]) {
         let at = self.at(dir);
@@ -14917,10 +14953,28 @@ fn a_kill_between_the_two_writes_of_a_move_loses_no_name() {
         json_at(&joined)["join"]["tree"],
         whole.at("kit.2").to_str().unwrap()
     );
+    // A kit whose turn comes ahead of this one finds the files where the record has them.
+    whole.ship_beside("ahead", &[("c", "1")]);
+    let after = json_at(&joined)["join"]["tree"].clone();
+    change(&joined, |laid| {
+        laid["join"]["tree"] = whole.at("kit.1").to_str().unwrap().into()
+    });
+    whole.join_beside("ahead", &whole.at("kit.2"));
+    let said = whole.host.pass();
+    assert!(
+        said.contains("whole/ahead and whole/camp would both lay c in "),
+        "{said}"
+    );
+    assert_eq!(json_at(&joined)["join"]["tree"], after);
     // The campaign is ahead of the store when somebody renews the join.
     whole.fold("kit.3", &[("b", "1")]);
     whole.renew(&[("ready", Value::Null)]);
-    assert!(whole.host.pass().contains("kit.3 holds release 2"));
+    let said = whole.host.pass();
+    assert!(said.contains("kit.3 holds release 2"), "{said}");
+    assert!(
+        said.contains("Left out, as they read otherwise there: a, new"),
+        "{said}"
+    );
 }
 
 /// Kit `other` of the same campaign takes in a file that `camp` has, changes one, and drops one. Rejects a second kit on one
@@ -14931,25 +14985,9 @@ fn a_file_has_one_kit_of_the_host() {
     whole.publish(&["sign"]);
     whole.with(&[("a", "1"), ("b", "1")]);
     whole.host.pass();
-    let file = whole.host.dir.join("other.json");
-    let mut join = json_at(&whole.host.dir.join("whole.json"));
-    join["kit"] = "other".into();
-    join["checks"] = json!({"any": "any"});
-    script(&whole.host.dir.join("any"), "exit 0");
-    fs::write(&file, join.to_string()).unwrap();
-    let ship = |files: &[(&str, &str)]| {
-        let tree = whole
-            .host
-            .dir
-            .join(format!("o-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        for (path, body) in files {
-            fs::create_dir_all(&tree).unwrap();
-            fs::write(tree.join(path), body).unwrap();
-        }
-        whole.publish(&["ship", "other", "v1", tree.to_str().unwrap(), "any"]);
-    };
+    let ship = |files: &[(&str, &str)]| whole.ship_beside("other", files);
     ship(&[("a", "1"), ("mine", "1")]);
-    whole.host.top(&["join", file.to_str().unwrap()], 0);
+    whole.join_beside("other", &whole.at(""));
     let said = whole.host.pass();
     let both = "whole/other and whole/camp would both lay a in ";
     assert!(said.contains(both), "{said}");
@@ -15043,4 +15081,58 @@ fn what_the_campaigns_revision_took_out_stays_out_behind_a_move() {
     whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
     let said = whole.host.pass();
     assert_eq!(whole.of("kit.2"), ["3", "mine", "absent", "2"], "{said}");
+}
+
+/// The new directory has `a` in its earlier form and lacks `new`. Rejects a revision that takes the earlier form for the campaign's
+/// change, and a release with the same tree that leaves the directory without its files.
+#[test]
+fn what_a_move_left_out_goes_into_no_revision_and_comes_with_the_same_tree_again() {
+    let whole = moving();
+    let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+    let more = [("a", "2"), ("b", "1"), ("c", "1"), ("new", "2")];
+    let tree = whole.made(&[&both[..], &more].concat());
+    let moves = |to: &str| {
+        whole.fold(to, &[]);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert!(
+            said.contains("Left out, as they read otherwise there: a, new"),
+            "{said}"
+        );
+        whole.host.pass();
+        assert_eq!(whole.of(to), ["1", "1", "1", "absent"]);
+    };
+    moves("kit.2");
+    // The host sees nothing of the release between the two.
+    whole.with(&[("a", "9")]);
+    whole.ship_tree(&tree, &[]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["2", "1", "1", "2"], "{said}");
+    assert!(
+        !said.contains("Left out") && said.contains("holds release 4"),
+        "{said}"
+    );
+    moves("kit.3");
+    let words = ["revise", "whole", "camp"];
+    let said = whole.host.top(&words, 1);
+    assert!(said.contains("the campaign has changed no file"), "{said}");
+    fs::write(whole.at("kit.3/b"), "mine").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("own revision 1")
+            && said.contains("Left out, as they read otherwise there: a, new"),
+        "{said}"
+    );
+    assert_eq!(whole.of("kit.3"), ["1", "mine", "1", "absent"], "{said}");
+    // The way back from a release that was not laid writes nothing.
+    whole.with(&[("a", "3"), ("b", "4"), ("c", "1"), ("new", "2")]);
+    assert!(whole.host.pass().contains("both changed b"));
+    whole.publish(&["stop", "camp", "5", "a doubt"]);
+    let said = whole.host.pass();
+    assert!(!said.contains("both changed b"), "{said}");
+    assert_eq!(whole.of("kit.3"), ["1", "mine", "1", "absent"], "{said}");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.3"), ["3", "mine", "1", "2"], "{said}");
 }

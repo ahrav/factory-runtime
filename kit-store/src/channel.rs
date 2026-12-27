@@ -23,9 +23,10 @@ use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
 pub const MAX_ENVELOPE: u64 = 64 * 1024;
-/// The length of a host's report and the number of them that a publisher reads.
+/// The length of a host's report.
 const MAX_REPORT: u64 = 256 * 1024;
-const MOST: usize = 200;
+/// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
+const MOST: usize = 2000;
 /// The channel uses these names for entries alongside its kits.
 pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
 
@@ -375,6 +376,14 @@ impl Channel {
         files::write(to, &sealed, 0o600)
     }
 
+    /// The bytes that VALUE takes in the channel once it is signed.
+    pub fn sealed_length(value: &impl Serialize) -> Res<u64> {
+        let body = serde_json::to_string(value).at("description")?;
+        let signature = "0".repeat(128);
+        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        Ok(sealed.len() as u64)
+    }
+
     /// The signed text in the object NAME with the version that was read. WHAT names it in an error.
     pub fn signed<T: DeserializeOwned>(
         &self,
@@ -623,6 +632,9 @@ impl Channel {
                 // A host takes a kit only where the signed head names it.
                 let shown = |head: &Head| named && head::shows(self, head, scratch);
                 if let Some(head) = head.as_mut().filter(|head| !shown(head)) {
+                    if !named {
+                        head::room(head).at(kit)?;
+                    }
                     head::sign(self, key, head, over, scratch)?;
                 }
                 return Ok((last.clone(), word));
@@ -653,6 +665,21 @@ impl Channel {
         deployment::admits(&serde_json::to_vec(&widest).at(kit)?).map_err(|_| {
             format!("{kit}: no store takes this description; name fewer or shorter checks")
         })?;
+        let staged = |release: &Release| {
+            let (hosts, then) = plan.stages.split_first()?;
+            Some(Staged {
+                release: Named::of(release),
+                hosts: hosts.clone(),
+                then: then.to_vec(),
+                since: release.ready_at.clone(),
+                uses: plan.uses,
+                rest: plan.rest,
+            })
+        };
+        if let (Some(mut full), Some(staged)) = (head.clone(), staged(&widest)) {
+            full.kits.entry(kit.to_owned()).or_default().enter(staged);
+            head::room(&full).at(kit)?;
+        }
         let archive = scratch.join(format!("{kit}.archive"));
         pack(tree, &archive)?;
         let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
@@ -679,18 +706,10 @@ impl Channel {
         if let Some(why) = &plan.urgent {
             urgent::log(self, key, &release, why, scratch)?;
         }
-        if let (Some(row), Some((hosts, then))) = (row, plan.stages.split_first()) {
-            row.enter(Staged {
-                release: Named::of(&release),
-                hosts: hosts.clone(),
-                then: then.to_vec(),
-                since: release.ready_at.clone(),
-                uses: plan.uses,
-                rest: plan.rest,
-            });
-            let mut head = head.unwrap_or_default();
-            head::sign(self, key, &mut head, over, scratch)?;
-            let word = format!("on trial at {}{trap}", head::names(hosts));
+        if let (Some(head), Some(staged)) = (&mut head, staged(&release)) {
+            let word = format!("on trial at {}{trap}", head::names(&staged.hosts));
+            head.kits.entry(kit.to_owned()).or_default().enter(staged);
+            head::sign(self, key, head, over, scratch)?;
             return Ok((release, word));
         }
         let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
@@ -904,31 +923,57 @@ impl Channel {
     fn listed(&self, place: &str, after: &str) -> Res<Vec<String>> {
         let Some((bucket, prefix)) = self.bucket() else {
             let dir = Path::new(&self.source).join(place);
-            if !dir.is_dir() {
-                return Ok(Vec::new());
+            let mut names = Vec::new();
+            for name in entries(&dir, Path::new(&self.source))? {
+                let name = name?.file_name().to_string_lossy().into_owned();
+                // A writer that was killed leaves its unfinished copy here under another ending.
+                if name.ends_with(".json") && name.as_str() > after {
+                    names.push(name);
+                }
             }
-            let all = fs::read_dir(&dir).at(dir.display())?.flatten();
-            let name = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().into_owned();
-            // A writer that was killed leaves its unfinished copy here under another ending.
-            let whole = |name: &String| name.ends_with(".json") && name.as_str() > after;
-            let behind = all.map(name).filter(whole);
-            return Ok(behind.take(MOST + 1).collect());
+            return Ok(names);
         };
-        let (below, most) = (format!("{prefix}/{place}/"), (MOST + 1).to_string());
+        let below = format!("{prefix}/{place}/");
         let start = format!("{below}{after}");
-        let mut words = vec!["s3api", "list-objects-v2", "--bucket", bucket];
-        words.extend(["--prefix", &below, "--max-items", &most, "--output", "json"]);
+        let mut words = vec!["--prefix", &below];
         if !after.is_empty() {
             words.extend(["--start-after", &start]);
         }
-        let said: serde_json::Value = serde_json::from_slice(&self.aws(&words)?).at(place)?;
-        let all = said["Contents"].as_array().into_iter().flatten();
-        let name = |object: &serde_json::Value| {
+        let all = self.listing(bucket, &words, "Contents")?;
+        let name = |object: &Value| {
             let name = object["Key"].as_str()?.strip_prefix(&below)?;
             // A place can have an object of its own name, which is no report.
             (!name.is_empty()).then(|| name.to_owned())
         };
-        Ok(all.filter_map(name).collect())
+        Ok(all.iter().filter_map(name).collect())
+    }
+
+    fn listing(&self, bucket: &str, words: &[&str], kind: &str) -> Res<Vec<Value>> {
+        let (mut rows, mut token) = (Vec::new(), None::<String>);
+        loop {
+            let mut call = vec!["s3api", "list-objects-v2", "--bucket", bucket];
+            call.extend(words);
+            call.extend(["--no-paginate", "--output", "json"]);
+            if let Some(token) = &token {
+                call.extend(["--continuation-token", token]);
+            }
+            let what = || format!("the listing of {}", words.join(" "));
+            let said: Value = serde_json::from_slice(&self.aws(&call)?).at(what())?;
+            let count = |kind: &str| said[kind].as_array().map_or(0, Vec::len) as u64;
+            let whole = said["KeyCount"] == count("Contents") + count("CommonPrefixes");
+            let next = said["NextContinuationToken"].as_str().map(str::to_owned);
+            rows.extend(said[kind].as_array().into_iter().flatten().cloned());
+            if rows.len() > MOST {
+                return Err(format!("{} has more than {MOST} rows", what()));
+            }
+            match (said["IsTruncated"].as_bool(), next) {
+                (Some(false), _) if whole => return Ok(rows),
+                (Some(true), Some(next)) if whole && token.as_ref() != Some(&next) => {
+                    token = Some(next);
+                }
+                _ => return Err(format!("{} broke off", what())),
+            }
+        }
     }
 
     /// The places below the channel that can hold a kit.
@@ -936,23 +981,21 @@ impl Channel {
         let named = |name: &String| check_id("kit", name).is_ok();
         let kits: BTreeSet<_> = match self.bucket() {
             None => {
-                let all = fs::read_dir(&self.source).at(&self.source)?.flatten();
-                let all = all.filter(|entry| entry.path().is_dir());
+                let source = Path::new(&self.source);
+                let all = entries(source, source)?.collect::<Res<Vec<_>>>()?;
+                let all = all.iter().filter(|entry| entry.path().is_dir());
                 let all = all.map(|entry| entry.file_name().to_string_lossy().into_owned());
                 all.filter(named).collect()
             }
             Some((bucket, prefix)) => {
                 let below = format!("{prefix}/");
-                let mut words = vec!["s3api", "list-objects-v2", "--bucket", bucket];
-                words.extend(["--prefix", &below, "--delimiter", "/", "--output", "json"]);
-                let said: serde_json::Value =
-                    serde_json::from_slice(&self.aws(&words)?).at("kits")?;
-                let all = said["CommonPrefixes"].as_array().into_iter().flatten();
-                let name = |place: &serde_json::Value| {
+                let words = ["--prefix", &below, "--delimiter", "/"];
+                let all = self.listing(bucket, &words, "CommonPrefixes")?;
+                let name = |place: &Value| {
                     let name = place["Prefix"].as_str()?.strip_prefix(&below)?;
                     Some(name.trim_end_matches('/').to_owned())
                 };
-                all.filter_map(name).filter(named).collect()
+                all.iter().filter_map(name).filter(named).collect()
             }
         };
         if kits.len() > MOST {
@@ -994,6 +1037,15 @@ impl Channel {
         // One report that does not read hides no other.
         Ok(all)
     }
+}
+
+fn entries(dir: &Path, channel: &Path) -> Res<impl Iterator<Item = Res<fs::DirEntry>>> {
+    let all = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound && channel.is_dir() => None,
+        all => Some(all.at(dir.display())?),
+    };
+    let place = dir.display().to_string();
+    Ok(all.into_iter().flatten().map(move |entry| entry.at(&place)))
 }
 
 pub struct Shipment<'a> {
