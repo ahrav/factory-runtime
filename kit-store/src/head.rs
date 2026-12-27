@@ -1267,6 +1267,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         .filter_map(|seen| seen.as_ref().err().cloned())
         .collect();
     let (mut found, mut passed, mut slow) = (false, 0, Vec::new());
+    let mut stood = false;
     let own = staged.release.generation;
     let parcel = |n: usize, release: u64| {
         let seen = all[n].as_ref().ok()?;
@@ -1299,7 +1300,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 ));
             }
             if row.stands.as_ref().is_some_and(|s| same(s.generation)) {
-                found = true;
+                (found, stood) = (true, true);
                 for report in seen.reports.iter().flatten() {
                     absent.remove(host_of(report));
                 }
@@ -1374,10 +1375,11 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     if !found && !settled && absent.is_empty() {
         waits.push(format!("no host with {kit} has reported"));
     }
-    // A release that is slow for good is so at most hosts. It stops, and one that others run well goes on without the slow ones.
+    // A release that is slow for good is so at most hosts. It stops, and one that others run well goes on without the slow ones. Where it
+    // stands in another channel, the hosts of all of them have decided that, and those of the other one say no word on it any more.
     match slow.first() {
         _ if !waits.is_empty() => Stage::Waits(waits),
-        Some(why) if slow.len() > passed => Stage::Failed(why.clone()),
+        Some(why) if slow.len() > passed && !stood => Stage::Failed(why.clone()),
         _ => Stage::Passed(slow),
     }
 }

@@ -35,8 +35,8 @@ fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
     file
 }
 
-fn trial(fleet: &Fleet, n: u32) -> Value {
-    let report = json_at(&fleet.host.dir.join(format!("channel/hosts/h{n}.json")));
+fn trial(fleet: &Fleet, n: u32, channel: &str) -> Value {
+    let report = json_at(&fleet.host.dir.join(format!("{channel}/hosts/h{n}.json")));
     let trials = report["trials"].as_array().unwrap();
     let last = trials.iter().max_by_key(|trial| trial["release"].as_u64());
     last.unwrap().clone()
@@ -64,7 +64,7 @@ fn checks_that_run_out_of_time_once_are_tried_again_in_the_next_pass() {
         said.contains("its checks ran out of time and are tried once more"),
         "{said}"
     );
-    assert_eq!(trial(&fleet, 2)["verdict"], "waits");
+    assert_eq!(trial(&fleet, 2, "channel")["verdict"], "waits");
     let said = fleet.advance();
     assert!(!said.contains("is stopped"), "{said}");
     fs::remove_file(file).unwrap();
@@ -95,7 +95,7 @@ fn two_times_slow() -> (Fleet, PathBuf) {
 #[test]
 fn a_host_whose_checks_run_out_of_time_twice_holds_up_only_itself() {
     let (fleet, file) = two_times_slow();
-    assert_eq!(trial(&fleet, 2)["verdict"], "slow");
+    assert_eq!(trial(&fleet, 2, "channel")["verdict"], "slow");
     // One that says nothing yet can still have a true failure.
     let last = fleet.host.dir.join("channel/hosts/h5.json");
     let whole = fs::read(&last).unwrap();
@@ -305,7 +305,7 @@ fn a_host_whose_passes_are_cut_in_the_checks_holds_up_only_itself() {
     }
     fs::remove_file(file).unwrap();
     fleet.pass(2);
-    let last = trial(&fleet, 2);
+    let last = trial(&fleet, 2, "channel");
     assert_eq!(last["verdict"], "slow", "{last}");
     for n in [1, 3, 4, 5] {
         fleet.pass(n);
@@ -318,6 +318,86 @@ fn a_host_whose_passes_are_cut_in_the_checks_holds_up_only_itself() {
         "{said}"
     );
     assert!(!said.contains("is stopped"), "{said}");
+}
+
+/// Two channels have the release on trial, and an advance ends it in one of them alone. Rejects a publisher that then counts the hosts of the
+/// other channel by themselves and stops there what the hosts of both had passed.
+#[test]
+fn a_release_that_stands_in_one_channel_is_not_stopped_in_the_other_by_its_slow_hosts() {
+    let fleet = Fleet { host: Host::bare() };
+    let host = &fleet.host;
+    let mut other = json_at(&host.dir.join("channel.json"));
+    fs::create_dir(host.dir.join("other")).unwrap();
+    other["source"] = host.path("other").into();
+    fs::write(host.dir.join("other.json"), other.to_string()).unwrap();
+    let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
+    let publish = |word: &str, more: &[&str]| {
+        host.ok(&[&[word, &both, &host.path("key")][..], more].concat())
+    };
+    let tree = |n: u32| {
+        script(
+            &host.dir.join(format!("both-{n}/bin/tool")),
+            &format!("echo release {n}"),
+        );
+        host.path(&format!("both-{n}"))
+    };
+    for n in 1..=5 {
+        fleet.add(n, if n < 3 { "channel.json" } else { "other.json" });
+    }
+    let dir = host.dir.display();
+    for n in [4, 5] {
+        script(
+            &host.dir.join(format!("says-{n}")),
+            &format!("[ ! -e {dir}/stuck-{n} ] || sleep 30\nexec {dir}/says"),
+        );
+        renewed(&fleet, n);
+    }
+    publish(
+        "ship",
+        &["tool", "v1", &tree(1), "says", "--urgent", "a rush"],
+    );
+    fleet.round();
+    publish("sign", &["tool"]);
+    publish(
+        "ship",
+        &[
+            "tool",
+            "v1",
+            &tree(2),
+            "says",
+            "--urgent",
+            "a rush",
+            "--uses",
+            "1",
+        ],
+    );
+    for n in [4, 5] {
+        stuck(&fleet, n);
+        fleet.pass(n);
+        fleet.pass(n);
+        assert_eq!(trial(&fleet, n, "other")["verdict"], "slow");
+    }
+    for n in 1..=3 {
+        fleet.pass(n);
+        fleet.work(n, 1);
+        fleet.pass(n);
+    }
+    let one = |word: &str, more: &[&str]| {
+        host.ok(&[
+            &[word, &host.path("other.json"), &host.path("key")][..],
+            more,
+        ]
+        .concat())
+    };
+    one("freeze", &["a bad hour"]);
+    let said = publish("advance", &[]);
+    assert_eq!(said.matches("release 2 stands").count(), 1, "{said}");
+    fleet.pass(1);
+    fleet.pass(2);
+    one("lift", &[]);
+    let said = publish("advance", &[]);
+    assert!(!said.contains("is stopped"), "{said}");
+    assert!(said.contains("release 2 stands"), "{said}");
 }
 
 /// Rejects a publisher that sends a release on which no host could check in time.
