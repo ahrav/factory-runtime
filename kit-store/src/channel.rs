@@ -192,7 +192,8 @@ fn pack(tree: &Path, archive: &Path) -> Res<()> {
 }
 
 /// Whether FILE itself is at fault where `tar` does not unpack it. A full disk or a host without `zstd` gives the same status, so
-/// `tar` has to fail at its list too, and to list an archive that was made here.
+/// `tar` has to fail at its list too, and to list an archive that was made here. One that lists counts as sound: `pack` reads a
+/// directory, which has no two entries that exclude each other, and a doubt stops no release.
 fn broken(file: &Path, scratch: &Path) -> bool {
     let lists = |file: &Path| run(Command::new("tar").args(["--zstd", "-tf"]).arg(file)).is_ok();
     if lists(file) {

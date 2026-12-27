@@ -129,7 +129,8 @@ One failure at one host stops the release: a refused check or contract, files th
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
 store that failed its first pass. An archive with the signed sum that does not unpack, or that holds another tree than the release
 names, fails too, at the first host and at once. No other host would get better bytes. What is no fault of the release stops nothing: the channel does not answer or refuses the
-host, the archive is absent or has another sum, the host's disk is full or it has no `zstd`. `status` then says that the release did not arrive and why, and each pass
+host, the archive is absent or has another sum, the host's disk is full or it has no `zstd`. An archive that `tar` lists and cannot write counts for
+the host's fault too, since a full disk looks the same and `ship` makes no other kind. `status` then says that the release did not arrive and why, and each pass
 tries again. The head then names the way back, and `fleet` the host and its reason. The hosts
 that took the release go back to the tree that they ran ahead of it, with what the campaign changed since, and `status`
 calls it by its own number again. The
