@@ -57,6 +57,16 @@ impl Approved {
             Approved::Unread => Some(""),
         }
     }
+
+    /// Whether two lines of one campaign approve one tree. Two paths can part later, so they do not agree.
+    fn agrees(&self, other: &Approved) -> bool {
+        let place = |approved: &Approved| match approved {
+            Approved::Tree { at, .. } => at.clone(),
+            _ => None,
+        };
+        let places = place(self).zip(place(other));
+        self.digest() == other.digest() && places.is_none_or(|(one, two)| one == two)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -275,14 +285,14 @@ pub fn expected(file: &Path) -> Listed {
             Some(_) if row.ended => {}
             // Which of the two words counts is not known.
             Some(at)
-                if rows[at].approved.digest() != row.approved.digest()
+                if !rows[at].approved.agrees(&row.approved)
                     || rows[at].approved_at != row.approved_at =>
             {
                 rows[at].approved = Approved::Unread;
                 let both = rows[at].approved_at.zip(row.approved_at);
                 rows[at].approved_at = both.map(|(one, other)| one.max(other));
             }
-            // Both approve one tree, so a path of either row stays.
+            // Both approve one tree, so the path of the one that has a path stays.
             Some(at) if matches!(rows[at].approved, Approved::Tree { at: None, .. }) => {
                 rows[at] = row;
             }

@@ -677,8 +677,8 @@ impl Channel {
                 return why;
             }
             match self.cleanse(key, kit, (&digest, &since), (&archive, false), scratch) {
-                Ok((Some(word), _)) => format!("{kit}: {word}"),
-                Ok((None, _)) => why,
+                Ok(Some(word)) => format!("{kit}: {word}"),
+                Ok(None) => why,
                 Err(other) => format!("{why}. Its archive can still lie in the channel: {other}"),
             }
         })
@@ -804,9 +804,6 @@ impl Channel {
     /// Takes ARCHIVE of the tree DIGEST out of the channel, which a call that failed can have laid there, where no release has it
     /// in use. The answer is the word of a `withdraw` from SINCE on, and then each archive of that tree is gone. CERTAIN says
     /// that a delete which fails is an error, also without such a word here.
-    ///
-    /// The second value is the highest generation among non-withdrawn releases with `archive` when the head's names for `kit` are
-    /// disjoint from those generations; otherwise it is `None`.
     pub fn cleanse(
         &self,
         key: &Path,
@@ -814,7 +811,7 @@ impl Channel {
         (digest, since): (&str, &str),
         (archive, certain): (&str, bool),
         scratch: &Path,
-    ) -> Res<(Option<String>, Option<u64>)> {
+    ) -> Res<Option<String>> {
         let (head, _) = head::current(self, key, scratch)?;
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         let latest = self.seen::<Parcel>(&format!("{kit}/latest.json"), kit, scratch)?;
@@ -845,21 +842,7 @@ impl Channel {
                 gone?;
             }
         }
-        let same = own.iter().filter(|twin| twin.withdrawn.is_none());
-        let same = same.filter(|twin| twin.archive == archive);
-        let same: BTreeSet<_> = same.map(|twin| twin.release.generation).collect();
-        let unnamed = |head: Option<Head>| {
-            let row = head.as_ref().and_then(|head| head.kits.get(kit));
-            let names = row.map(|row| row.names()).unwrap_or_default();
-            let named = names.iter().any(|(n, _)| same.contains(n));
-            same.last().copied().filter(|_| !named)
-        };
-        let mut left = unnamed(head);
-        if left.is_some() {
-            // `cleanse` rechecks a candidate against the current head because the earlier `head` may be stale.
-            left = unnamed(head::current(self, key, scratch)?.0);
-        }
-        Ok((word, left))
+        Ok(word)
     }
 
     /// Ships the tree of WANTED with its archive SENT. Without an archive the answer asks for it. A stop, a freeze and an `advance`

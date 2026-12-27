@@ -274,13 +274,14 @@ can have it.
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
-ships it once. Where the candidate is refused instead and no head names a release with its archive, `why` names that release. The
-archive stays in the channel until `withdraw` takes it out. That word refuses the tree for this `hand-in` or approval. To ship it
-after all, hand it in by a call.
+ships it once. Where the candidate is refused instead and no head names that release any more, `why` says its number. Its archive stays in the channel
+until `withdraw` takes it out. The withdrawal refuses the tree for this `hand-in` or approval. To ship it after all, hand it in by a
+call.
 
 The gate packs each release from a copy of the candidate that it made for itself, so a change in the inbox does not ship. It holds
-one such copy at a time. At its peak `TMPDIR` has the copy and its archive together, so about twice the size of a tree that does not
-compress. A pass that was killed leaves that behind, and a pass removes it once its process is gone and it was idle for an hour.
+one such copy at a time, below `.pass` in the inbox. So the disk of the inbox needs room for the copy and its archive together, which
+is about twice the size of a tree that does not compress. Each pass removes `.pass` at its end, and what a killed one left at its
+start.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and

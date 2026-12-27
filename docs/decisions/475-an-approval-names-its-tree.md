@@ -8,11 +8,13 @@ finds the tree. A digest alone and a path alone keep their meaning.
   or the path does not read, the inbox stays as it is and the pass fails. The fault has the kit, the approved digest, the path, and
   the digest or the error found there.
 - **An ended candidate stays until the path has shown the tree.** An owed tree that was refused is tried again behind an hour. Its
-  record says why it was refused, so it goes only as the new candidate takes its place.
+  record says why it was refused, so it goes only as the new candidate takes its place. The two directories change places in one
+  step, so a kill leaves a whole candidate.
 - **Behind the hand-in the path has no say.** The candidate is a copy with the approved digest. The gate reads the path of a
   path-only row again ahead of the signature, since that row approves what stands there now. A change of the file counts for each form.
-- **Two forms of one digest approve one tree.** They are no rivals, also where one campaign has two lines. That stays a fault of the
-  file, and the path of either line is used. The gate tries each path that the file has for the digest, in the order of
+- **Two forms of one digest approve one tree.** They are no rivals, also where one campaign has two lines, one with the digest alone and
+  one with its path. A doubled line stays a fault of the file. Two paths for one campaign are a doubt, since they can part later, and
+  the row is `unknown`. The gate tries each path that the file has for the digest, in the order of
   their names, and also that of a row whose own state is unknown.
 - **The first colon ends the digest,** so a path can have colons and spaces. A digest in upper case is the same digest, as in a row
   with the digest alone. A short digest and a relative path each get a fault that names the wrong half, and the row is `unknown`.

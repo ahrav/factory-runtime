@@ -899,3 +899,33 @@ fn one_tree_in_three_forms_has_no_rival() {
         assert_eq!(row["tree"], tree);
     }
 }
+
+/// One campaign has two lines that approve two trees at one time, or one tree at two paths. Rejects a list that takes the first line
+/// for the word.
+#[test]
+fn a_doubled_line_that_approves_two_things_approves_none() {
+    let (fleet, _) = five_pages();
+    let [one, two] = ["one", "two"].map(|name| fleet.draft(name, name));
+    let twin = fleet.draft("twin", "one");
+    let with = |tree: &str| format!("{}:{tree}", fleet.digest(tree));
+    let (now, gone) = (ago(-1), format!("{}:/gone", fleet.digest(&one)));
+    assert_eq!(fleet.digest(&one), fleet.digest(&twin));
+    for (first, second) in [
+        (with(&one), with(&two)),
+        (fleet.digest(&one), fleet.digest(&two)),
+        (fleet.digest(&one), with(&two)),
+        (gone, with(&one)),
+        (with(&one), twin.clone()),
+    ] {
+        fleet.expect(&[
+            ["h1", "one", DAY, "page", &first, &now],
+            ["h1", "one", DAY, "page", &second, &now],
+        ]);
+        let row = &fleet.owed(false)["one"];
+        assert_eq!(
+            (&row["state"], &row["tree"]),
+            (&json!("unknown"), &Value::Null),
+            "{first} {second}"
+        );
+    }
+}
