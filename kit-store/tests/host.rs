@@ -52,10 +52,17 @@ fn write_program(path: &Path, how: &str, bytes: &[u8]) {
     assert!(child.wait().unwrap().success());
 }
 
-/// The same for a copy, which has the mode of FROM.
+/// The same for a copy, which every login may start. A build at umask 077 closes its own program.
 fn copy_program(from: &str, to: &Path) {
-    let mut copy = Command::new("cp");
-    let done = copy.args(["--preserve=mode", from]).arg(to).status();
+    let mut copy = Command::new("install");
+    let done = copy.args(["-m", "755", from]).arg(to).status();
+    assert!(done.unwrap().success());
+}
+
+/// Opens TREE to every login, as its publisher has to where his umask closed it.
+fn open_all(tree: &Path) {
+    let mut open = Command::new("chmod");
+    let done = open.args(["-R", "o+rX"]).arg(tree).status();
     assert!(done.unwrap().success());
 }
 
@@ -79,6 +86,13 @@ impl Host {
         let dir = base.join(format!("kit-store-test-{}-{n}", std::process::id()));
         fs::create_dir_all(dir.join("channel")).unwrap();
         let host = Host { dir };
+        // At umask 077 each made tree is closed. Its publisher opens it, as the refusal of a closed one says.
+        let opens =
+            "case $1 in ship) chmod -R o+rX \"$6\" ;; hand-in) chmod -R o+rX \"$5\" ;; esac";
+        script(
+            &host.dir.join("opens"),
+            &format!("{opens}\nexec {PROGRAM} \"$@\""),
+        );
         let key = host.ok(&["key", &host.path("key")]);
         let channel = json!({"source": host.path("channel"), "key": key});
         fs::write(host.dir.join("channel.json"), channel.to_string()).unwrap();
@@ -116,7 +130,11 @@ impl Host {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(PROGRAM);
+        let closed = self.dir.metadata().unwrap().permissions().mode() & 0o005 == 0;
+        let mut command = match closed {
+            true => Command::new(self.dir.join("opens")),
+            false => Command::new(PROGRAM),
+        };
         command
             .env("XDG_STATE_HOME", self.dir.join("state"))
             .env("TMPDIR", &self.dir)

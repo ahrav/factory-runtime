@@ -97,6 +97,12 @@ to the channel can put bytes there, and a host refuses what the key has not sign
 ships nothing. A later release keeps every check of the earlier ones. The names `hosts`, `keys`, `revisions` and
 `urgent` are places of the channel, and `ship` refuses a kit of such a name.
 
+**A tree with a closed entry does not ship.** Each host lays a release open to every login, so a closed mode is how a publisher says that a
+file stays here. `ship` and `hand-in` refuse a tree with a file that other logins may not read, or a directory below `TREE` that they
+may not read or enter. They name the first five and say how many there are. The mode of `TREE` itself does not count. Take out what must
+stay. `chmod -R o+rX TREE` opens the rest and keeps the digest. A tree that was made at umask 077 needs that. `--open-closed-files` takes
+the tree as it is.
+
 To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
 it to every host at once. `stop` takes back one that is still on trial.
 
@@ -245,8 +251,8 @@ kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM       
 ```
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
-`TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
-since when and why:
+`TREE` changes no candidate. The copy keeps no closed mode, so `hand-in` refuses a tree with a closed entry, as `ship` does. It prints
+the candidate's directory. Behind each pass `outcome.json` in it says what the gate did, since when and why:
 
 | `outcome` | What it says | What comes next |
 |---|---|---|
@@ -288,6 +294,9 @@ no path, the gate names the kit and hands none in. Two lines that approve two tr
 that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
+
+An approved tree with a closed entry stays out of the inbox, and each pass fails and names the entry. Behind the `chmod` the next pass
+hands the tree in. The approval holds, since the digest is the same.
 
 A publisher can have rules of his own, such as names of files that may never ship. With `--check PROGRAM` the gate asks the program
 at that path about each candidate that would ship, an owed one too. PROGRAM gets one word, a directory with `candidate.json` and

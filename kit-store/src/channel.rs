@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -642,6 +643,9 @@ impl Channel {
             ));
         }
         let digest = bundle::digest(tree).at(tree.display())?;
+        if !wanted.open {
+            all_open(tree)?;
+        }
         if wanted.candidate.is_some_and(|of| of.digest != digest) {
             return Err(format!("{kit}: its tree changed while it was checked"));
         }
@@ -1467,6 +1471,8 @@ pub struct Shipment<'a> {
     pub contract: &'a str,
     pub checks: BTreeSet<String>,
     pub tree: &'a Path,
+    /// Whether an entry that is closed to other logins ships too.
+    pub open: bool,
     pub from: &'a str,
     pub holds: BTreeSet<String>,
     pub candidate: Option<Candidate<'a>>,
@@ -1574,6 +1580,43 @@ enum Entered {
     Stood(Release, String),
     /// The archive has to go up. The number is that of the last release.
     Send(u64),
+}
+
+/// Refuses a TREE with an entry that is closed to other logins. Each host lays a release open to every login, so a closed mode is the
+/// publisher's word that the entry stays here. The mode of TREE itself is no such word: the call names it, and `mktemp -d` closes it.
+pub fn all_open(tree: &Path) -> Res<()> {
+    let mut shut = Vec::new();
+    closed(tree, "", &mut shut).at(tree.display())?;
+    if shut.is_empty() {
+        return Ok(());
+    }
+    shut.sort();
+    Err(format!(
+        "{0}: {1} of its entries are closed to other logins: {2}. Each host lays a release open to every login, so take out what must \
+         stay here. `chmod -R o+rX {0}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
+         it is with --open-closed-files",
+        tree.display(),
+        shut.len(),
+        crate::lay::list(&shut)
+    ))
+}
+
+/// Each file below DIR that others may not read, and each directory that they may not read or enter.
+fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (seen, name) = (entry.metadata()?, entry.file_name());
+        let mut name = format!("{below}{}", name.to_string_lossy());
+        let mut needs = 0o004;
+        if seen.is_dir() {
+            (name, needs) = (name + "/", 0o005);
+            closed(&entry.path(), &name, shut)?;
+        }
+        if seen.permissions().mode() & needs != needs {
+            shut.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Whether a file of TREE is the private KEY.

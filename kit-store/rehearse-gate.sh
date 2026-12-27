@@ -37,7 +37,7 @@ done
 tree() { # WORD: a tree whose job writes WORD into its campaign's log
     t=$dir/tree-$1; mkdir -p "$t/bin" "$t/.kit/checks"; echo "$name" > "$t/mark"; cp "$dir/says" "$t/.kit/checks/says"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n' "$1" "$1" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool" "$t/.kit/checks/says"; echo "$t"
+    chmod 755 "$t/bin/tool" "$t/.kit/checks/says"; chmod -R o+rX "$t"; echo "$t"
 }
 # The gate's archives go up slowly once, so that the kill meets a pass in the middle.
 printf '#!/bin/sh\n[ "$1" != --zstd ] || [ -e %s ] || { : > %s; sleep 30; }\nPATH=${PATH#*:} exec tar "$@"\n' "$dir/cut" "$dir/cut" > "$dir/bin/tar"
@@ -84,7 +84,7 @@ say "the file of expected campaigns approves a second tree"
 [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ]; say "the channel has two releases, one for each tree"
 grep -q '^false ' "$dir/looked"; grep -q '^true ' "$dir/looked"; say "the check has seen the tree that was handed in and the approved one"
 
-bad=$(tree bad); : > "$bad/forbidden"; place=$("$program" hand-in "$inbox" made v1 "$bad" says rehearsal --stages 'host-1 / *' --uses 1)
+bad=$(tree bad); : > "$bad/forbidden"; chmod o+r "$bad/forbidden"; place=$("$program" hand-in "$inbox" made v1 "$bad" says rehearsal --stages 'host-1 / *' --uses 1)
 for _ in $(seq 300); do [ ! -e "$place/outcome.json" ] || break; sleep 0.2; done
 jq -e '.outcome == "refused" and (.why | contains("a forbidden file"))' "$place/outcome.json" > /dev/null
 [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ] && [ "$(ls "$dir/channel/made/archives" | wc -l)" = 2 ]
