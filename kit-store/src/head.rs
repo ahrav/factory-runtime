@@ -6,7 +6,7 @@
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
-use crate::host::{numbers, Config, Top, SELF};
+use crate::host::{Config, Top, SELF};
 use crate::late;
 use crate::pass::{older, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
@@ -1384,10 +1384,9 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
 
 /// Whether the checks of a release ran out of time at the host of REPORT. A store ahead of 0.3.20 calls that a failure at once. Its trial has
 /// the last 400 signs of the reason, and its row of the campaign has the reason whole. The reason begins with what the store itself says;
-/// what the checks said comes behind it, and says nothing here.
+/// what the checks said comes behind it, and says nothing here. A later store at that host keeps such a trial as the earlier one wrote it.
 fn too_slow(report: &Value, trial: &Trial) -> bool {
-    let knows = |version: &str| numbers(version) >= [0, 3, 20];
-    if trial.verdict != Verdict::Failed || report["version"].as_str().is_some_and(knows) {
+    if trial.verdict != Verdict::Failed {
         return trial.verdict == Verdict::Slow;
     }
     let of = |row: &&Value| {

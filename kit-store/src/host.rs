@@ -916,7 +916,7 @@ pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
     Ok(kept)
 }
 
-pub fn numbers(version: &str) -> [u64; 3] {
+fn numbers(version: &str) -> [u64; 3] {
     let mut parts = version.trim().split('.');
     [(); 3].map(|()| parts.next().and_then(|n| n.parse().ok()).unwrap_or(0))
 }

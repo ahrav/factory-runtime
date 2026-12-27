@@ -144,10 +144,18 @@ fn the_word_of_an_earlier_store_on_a_check_out_of_time_holds_up_only_its_host() 
         assert!(said.contains("release 2 goes on without h2: "), "{said}");
         assert!(!said.contains("is stopped"), "{said}");
     }
+    // The host went on to a later store, which passed the checks since and keeps the trial.
+    let (fleet, _) = two_times_slow();
+    failure_of(&fleet, "0.3.20", past);
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        report["campaigns"][0]["failure"] = Value::Null;
+    });
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on without h2: "), "{said}");
+    assert!(!said.contains("is stopped"), "{said}");
 }
 
-/// Rejects a publisher that takes a failed check for a slow one since its output speaks of a limit, and one that reads the word of a store
-/// which tells the two apart as an earlier one's.
+/// Rejects a publisher that takes a failed check for a slow one since its output speaks of a limit.
 #[test]
 fn a_failed_check_that_prints_the_words_of_a_limit_stops_the_release() {
     let past = "the verifier ran past its limit of 45.0 seconds and was stopped";
@@ -155,12 +163,11 @@ fn a_failed_check_that_prints_the_words_of_a_limit_stops_the_release() {
         "kit exercise failed: the verifier ended with exit status: 1; its last output:\n{past}"
     );
     let long = format!("{quoted}\n{}", "one more case\n".repeat(60));
-    let own = format!("kit exercise failed: {past}");
     for (version, why) in [
         ("0.3.19", &quoted),
         ("0.3.19", &long),
         ("0.3.20", &quoted),
-        ("0.3.20", &own),
+        ("0.3.20", &long),
     ] {
         let (fleet, _) = two_times_slow();
         failure_of(&fleet, version, why);
