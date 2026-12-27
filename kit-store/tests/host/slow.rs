@@ -179,6 +179,28 @@ fn a_failed_check_that_prints_the_words_of_a_limit_stops_the_release() {
     }
 }
 
+/// Two campaigns of one host check the release, and both outputs end alike. Rejects a publisher that finds the slow one first and takes the
+/// true failure of the other for its word.
+#[test]
+fn a_failure_whose_words_also_fit_a_slow_campaign_stops_the_release() {
+    let end = "one more case\n".repeat(60);
+    let slow = format!("kit exercise failed: the verifier ran past its limit of 45.0 seconds and was stopped; its last output:\n{end}");
+    let failed = format!(
+        "kit exercise failed: the verifier ended with exit status: 1; its last output:\n{end}"
+    );
+    let (fleet, _) = two_times_slow();
+    failure_of(&fleet, "0.3.19", &slow);
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        let rows = report["campaigns"].as_array_mut().unwrap();
+        let mut other = rows[0].clone();
+        other["subscription"]["campaign"] = "other".into();
+        other["failure"]["why"] = failed.as_str().into();
+        rows.push(other);
+    });
+    let said = fleet.advance();
+    assert!(said.contains("release 2 is stopped: h2: "), "{said}");
+}
+
 /// Rejects a publisher that passes over a host with a slow campaign while another campaign there is unknown or has yet to say its word, and
 /// one that takes the word of a slow host from an old report.
 #[test]

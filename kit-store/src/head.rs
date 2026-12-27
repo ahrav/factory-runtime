@@ -1398,9 +1398,15 @@ fn too_slow(report: &Value, trial: &Trial) -> bool {
     let whole = rows
         .filter(of)
         .filter_map(|row| row["failure"]["why"].as_str());
-    let mut whole = whole.filter(|why| why.replace('\n', " | ").contains(&trial.why));
-    let why = whole.next().unwrap_or(&trial.why);
-    why.starts_with("kit exercise failed: the verifier ran past its limit of ")
+    let whole = whole.filter(|why| why.replace('\n', " | ").contains(&trial.why));
+    let whole: Vec<_> = whole.collect();
+    // The trial names no campaign. Where the rows of two of them end in its words, a true failure of one counts.
+    let late =
+        |why: &str| why.starts_with("kit exercise failed: the verifier ran past its limit of ");
+    match whole.is_empty() {
+        true => late(&trial.why),
+        false => whole.into_iter().all(late),
+    }
 }
 
 pub fn names(hosts: &BTreeSet<String>) -> String {
