@@ -4,7 +4,7 @@
 use crate::channel::{self, overtaken, Channel, Parcel, Shipment};
 use crate::deployment::bundle;
 use crate::files::{self, At, Res};
-use crate::head::{self, Head, Seen};
+use crate::head::{self, Seen};
 use crate::lay;
 use crate::owed::{self, Approved, State};
 use crate::pass::{copy, moment};
@@ -80,8 +80,6 @@ struct Outcome {
     /// When the gate last asked the check about this candidate, which still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    left: BTreeMap<String, u64>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -351,14 +349,13 @@ fn locked(
             continue;
         }
         let name = name.into_owned();
-        let mut last = files::optional::<Outcome>(&dir.join(OUTCOME));
+        let last = files::optional::<Outcome>(&dir.join(OUTCOME));
         if let Some(last) = last
-            .as_mut()
+            .as_ref()
             .ok()
-            .and_then(Option::as_mut)
+            .and_then(Option::as_ref)
             .filter(|last| last.outcome != Word::Waits)
         {
-            faults.extend(gate.look_again(&dir, last).err());
             let done = match older(&last.since, STAYS) {
                 true => files::remove(&dir),
                 false if last.outcome == Word::Shipped => files::remove(&dir.join(TREE)),
@@ -410,7 +407,7 @@ fn locked(
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
         faults.extend(files::remove(&scratch.join(COPY)).err());
         let verdict = gate.cleanse(&dir, &candidate, verdict);
-        let (verdict, left) = gate.leaves(&name, &candidate, verdict);
+        let verdict = verdict.map_err(|told| gate.advised(&name, &candidate, told));
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
@@ -440,7 +437,6 @@ fn locked(
                 since,
                 releases,
                 asked: asked.then(|| rfc3339(SystemTime::now())),
-                left,
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -767,7 +763,7 @@ impl Gate<'_> {
         // `calls` divides the `check.within` timeout budget into equal per-check limits.
         let calls = left.len() as u32 + 1;
         let asks = || match self.check {
-            Some(check) => self.asks(check, &own, check.within / calls),
+            Some(check) => self.asks(check, &own, &candidate.digest, check.within / calls),
             None => Ok(()),
         };
         asks().map_err(|(word, why)| (word, partly(&releases, why)))?;
@@ -843,7 +839,13 @@ impl Gate<'_> {
         Ok(own)
     }
 
-    fn asks(&self, check: &Check, own: &Path, limit: Duration) -> Result<(), (Word, String)> {
+    fn asks(
+        &self,
+        check: &Check,
+        own: &Path,
+        digest: &str,
+        limit: Duration,
+    ) -> Result<(), (Word, String)> {
         let place = self.scratch.join("asked");
         self.asked.set(true);
         files::remove(&place).map_err(waits)?;
@@ -866,7 +868,13 @@ impl Gate<'_> {
         };
         let program = check.program.display();
         Err(match ended {
-            Ok(status) if status.success() => return Ok(()),
+            Ok(status) if status.success() => {
+                let now = bundle::digest(&own.join(TREE)).at("its tree");
+                if now.map_err(waits)? == digest {
+                    return Ok(());
+                }
+                waits("its tree changed while it was checked")
+            }
             Ok(status) if status.code() == Some(1) => {
                 refused(format!("{program} refuses it{said}"))
             }
@@ -912,93 +920,41 @@ impl Gate<'_> {
         verdict.map_err(|told| gone.map_or(told, refused))
     }
 
-    fn leaves(
+    fn advised(
         &self,
         name: &str,
-        candidate: &Candidate,
-        verdict: Verdict,
-    ) -> (Verdict, BTreeMap<String, u64>) {
-        let why = match verdict {
-            Err((Word::Refused, why)) => why,
-            other => return (other, BTreeMap::new()),
+        own: &Candidate,
+        (word, mut why): (Word, String),
+    ) -> (Word, String) {
+        for channel in self.channels.iter().filter(|_| word == Word::Refused) {
+            let source = &channel.source;
+            why += &match self.left(channel, name, own) {
+                Ok(None) => continue,
+                Ok(Some(n)) => format!(
+                    ". A killed pass left it as release {n} in {source}, which no head named. `withdraw` takes its archive out"
+                ),
+                Err(other) => format!(
+                    ". Whether a killed pass left a release of it in {source} is not known: {other}"
+                ),
+            };
+        }
+        (word, why)
+    }
+
+    fn left(&self, channel: &Channel, name: &str, own: &Candidate) -> Res<Option<u64>> {
+        let (head, _) = head::current(channel, self.key, self.scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(&own.kit));
+        let given = row.and_then(|row| row.last().0).unwrap_or_default();
+        let past = channel.beyond(&own.kit, given, self.scratch)?;
+        let last = past.last().copied().unwrap_or(given);
+        let Some(n) = self.own(channel, name, own, last)?.0 else {
+            return Ok(None);
         };
-        match self.left(name, candidate) {
-            Ok(left) => (Err(refused(why + &stays(&left))), left),
-            Err(other) => {
-                let doubt = "whether a killed pass left a release of it is not known";
-                let why = format!("{doubt}: {other}. Besides, {why}");
-                (Err(waits(why)), BTreeMap::new())
-            }
-        }
-    }
-
-    fn left(&self, name: &str, candidate: &Candidate) -> Res<BTreeMap<String, u64>> {
-        let Candidate { kit, digest, .. } = candidate;
-        let mut left = BTreeMap::new();
-        if channel::admits(kit, &candidate.contract, &candidate.checks).is_err() {
-            return Ok(left);
-        }
-        for channel in self.channels {
-            let (head, _) = head::current(channel, self.key, self.scratch)?;
-            let row = head.as_ref().and_then(|head| head.kits.get(kit));
-            let given = row.and_then(|row| row.last().0).unwrap_or_default();
-            let past = channel.beyond(kit, given, self.scratch)?;
-            let twins = channel.twins(kit, digest, past, self.scratch)?;
-            let own = twins.iter().find(|twin| {
-                let of = twin.candidate.as_ref();
-                of.is_some_and(|of| of.name == name)
-            });
-            let own = match own {
-                Some(own) => Some(own.release.generation),
-                None => self.own(channel, name, candidate, given)?.0,
-            };
-            let Some(own) = own else { continue };
-            if self.keeps(channel, head.as_ref(), candidate, own)? {
-                left.insert(channel.source.clone(), own);
-            }
-        }
-        Ok(left)
-    }
-
-    fn keeps(
-        &self,
-        channel: &Channel,
-        head: Option<&Head>,
-        candidate: &Candidate,
-        release: u64,
-    ) -> Res<bool> {
-        let Candidate { kit, digest, .. } = candidate;
-        let names = head.and_then(|head| Some(head.kits.get(kit)?.names()));
-        let mut names = names.unwrap_or_default().into_iter();
-        if names.any(|(n, tree)| n == release || tree.as_ref() == Some(digest)) {
-            return Ok(false);
-        }
-        let parcel = channel.parcel(kit, &format!("releases/{release}"), self.scratch)?;
-        Ok(parcel.is_some_and(|(parcel, _)| parcel.withdrawn.is_none()))
-    }
-
-    fn look_again(&self, dir: &Path, last: &mut Outcome) -> Res<()> {
-        if last.left.is_empty() {
-            return Ok(());
-        }
-        let candidate = files::read(&dir.join(CANDIDATE))?;
-        let mut left = last.left.clone();
-        left.retain(|source, release| {
-            let mut all = self.channels.iter().zip(&self.seen);
-            let seen = all.find(|(channel, _)| channel.source == *source);
-            let Some((channel, Ok(seen))) = seen else {
-                return true;
-            };
-            let keeps = self.keeps(channel, seen.head.as_ref(), &candidate, *release);
-            keeps.unwrap_or(true)
-        });
-        if left == last.left {
-            return Ok(());
-        }
-        let told = last.why.strip_suffix(&stays(&last.left));
-        last.why = told.unwrap_or(&last.why).to_owned() + &stays(&left);
-        last.left = left;
-        files::save(&dir.join(OUTCOME), last)
+        let parcel = channel.parcel(&own.kit, &format!("releases/{n}"), self.scratch)?;
+        let there = parcel.is_some_and(|(parcel, _)| parcel.withdrawn.is_none());
+        let mut names = row.map(head::Row::names).unwrap_or_default().into_iter();
+        let named = names.any(|(of, tree)| of == n || tree.as_ref() == Some(&own.digest));
+        Ok((there && !named).then_some(n))
     }
 
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at
@@ -1100,18 +1056,6 @@ enum Place<'a> {
     /// The number of its release there, that of the last one, and a later word there that keeps it out of the other channels.
     Shipped(u64, u64, Option<String>),
     Left(Left<'a>),
-}
-
-fn stays(left: &BTreeMap<String, u64>) -> String {
-    let all = left
-        .iter()
-        .map(|(source, n)| format!("release {n} in {source}"));
-    match all.collect::<Vec<_>>().join(" and ").as_str() {
-        "" => String::new(),
-        all => {
-            format!(". Its archive stays as {all}, which no head names. `withdraw` takes it out")
-        }
-    }
 }
 
 fn partly(releases: &BTreeMap<String, u64>, why: String) -> String {

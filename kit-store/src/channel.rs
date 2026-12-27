@@ -734,7 +734,7 @@ impl Channel {
     }
 
     /// Each of the releases OF that has the tree DIGEST.
-    pub fn twins(
+    fn twins(
         &self,
         kit: &str,
         digest: &str,
