@@ -12,9 +12,15 @@ killed pass had shipped it.
   once the report reads again.
 - **A stop behind the `hand-in` refuses the candidate.** Its tree can hold the same fault, and nobody has looked at it since. The
   time of an owed tree is that of its approval.
-- **An owed tree starts at the host in the first line of its kit.** The head does not keep the stages of a release that stands.
+- **An owed tree starts at the first host in the file where it is owed.** The head does not keep the stages of a release that
+  stands, and a stage waits for the word of its hosts, so the first one has to have the kit.
+- **The later candidate wins.** Each release holds the time of its candidate, so an earlier one that lands late is refused.
+- **The gate looks for a stop at each pass,** also for a candidate that waits. The head forgets a stop once a later release stands,
+  so a gate that was off for that whole time does not see it.
 - **`ship --urgent` has no way through the gate.** It passes over the stages, and its log names a person's reason.
-- **The turn of the key is held for the signature alone.** `ship` held it for the whole upload, so a stop waited for that.
+- **The turn of the key is held for the signature alone.** `ship` held it for the whole upload, so a stop
+  waited for that. Behind the upload it reads the head again. It signs nothing where another release came meanwhile, and sends the
+  archive again where a `withdraw` took it.
 
 **Reason:** one session found the owed trees and shipped them by hand, and the fleet grows.
 

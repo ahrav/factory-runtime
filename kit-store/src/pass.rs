@@ -1721,6 +1721,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
+    lay::bound(&mut directories);
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));

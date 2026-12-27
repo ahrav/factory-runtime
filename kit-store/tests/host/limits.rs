@@ -274,7 +274,7 @@ pub fn bucket(page: u32) -> (Fleet, PathBuf) {
 }
 
 impl Fleet {
-    fn cloud(&self, words: &[&str]) -> Output {
+    pub fn cloud(&self, words: &[&str]) -> Output {
         let path = format!(
             "{}:{}",
             self.host.path("bin"),

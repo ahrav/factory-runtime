@@ -1504,7 +1504,8 @@ pub fn lay(
 /// The permissions that a file gets back with its former bytes: those that it HAD, unless the campaign has changed who may
 /// read or write it since. A lay changes the bits of a program alone.
 fn first_mode(had: Option<u32>, now: Option<u32>) -> Option<u32> {
-    let others = |mode: u32| mode & 0o666;
+    // The copy always has the read permission of its owner.
+    let others = |mode: u32| (mode | 0o400) & 0o666;
     had.filter(|had| now.is_some_and(|now| others(now) == others(*had)))
 }
 
@@ -1982,6 +1983,21 @@ fn opens(join: &Join, held: &Record) -> serde_json::Value {
     match open.len() {
         ..=MARKED => serde_json::json!({ "only": marks(&open) }),
         _ => serde_json::Value::Null,
+    }
+}
+
+/// A report has a limit of its own, so the marks of all joins together take at most this many bytes.
+const MARKS: usize = 100_000;
+
+/// Leaves the marks out of the ROWS that go over `MARKS`.
+pub fn bound(rows: &mut [serde_json::Value]) {
+    let mut left = MARKS;
+    for row in rows {
+        let length = row["opens"].to_string().len();
+        match left.checked_sub(length) {
+            Some(rest) => left = rest,
+            None => row["opens"] = serde_json::Value::Null,
+        }
     }
 }
 

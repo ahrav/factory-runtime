@@ -163,6 +163,8 @@ fn each_expected_campaign_has_one_state_with_its_reason_and_its_time() {
     assert_eq!(stamps(), before);
     // The campaign's own revision of the release that it runs did not pass.
     change(&hosts.join("h1.json"), |report| {
+        let line = "one page: release 2 has passed its checks. release 2 in this campaign's own revision 1 failed once";
+        report["lines"] = json!([line]);
         let row = &mut report["campaigns"][0];
         row["desired"] = 2001.into();
         row["failure"] =
@@ -271,7 +273,7 @@ fn an_input_that_does_not_read_makes_the_list_incomplete_and_keeps_each_row() {
     is(
         &fleet.owed(false)["two"],
         "unknown",
-        "the file's approved tree does not read",
+        "what the file approves does not read",
     );
     fleet.expect(&[good, ["h2", "two", "yesterday", "page", &first, DAY]]);
     says("\"yesterday\" is no time such as");
@@ -371,4 +373,309 @@ fn the_fleet_as_data_has_the_head_the_trials_and_the_reports() {
     let one = &said["channels"][0];
     assert!(one["unread"][0].as_str().unwrap().contains("hosts/h2.json"));
     assert_eq!(one["reports"].as_array().unwrap().len(), 4);
+}
+
+/// A program ships what this list calls owed. Rejects each way in which a tree that is not the next one reads as owed.
+#[test]
+fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
+    let (fleet, first) = five_pages();
+    let [second, third] = ["second", "third"].map(|name| fleet.draft(name, name));
+    let channel = fleet.host.dir.join("channel");
+    let head = channel.join("head.json");
+    let (now, older) = (ago(-1), ago(0));
+    std::thread::sleep(Duration::from_millis(1100));
+    let row = |tree: &str, at: &str| {
+        fleet.expect(&[["h1", "one", DAY, "page", tree, at]]);
+        fleet.ask_owed(&["--json"])
+    };
+    let one = |out: &Output| {
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (said["rows"][0].clone(), out.status.success())
+    };
+    let unknown = |tree: &str, at: &str, why: &str, good: bool| {
+        let (row, complete) = one(&row(tree, at));
+        is(&row, "unknown", why);
+        assert_eq!(complete, good, "{row}");
+    };
+    is(
+        &one(&row(&second, &now)).0,
+        "owed",
+        "the approved tree is not shipped",
+    );
+    // Two rows approve two trees. The later one alone is owed, and none where both have one time.
+    for (at, states) in [
+        (&older, ["owed", "unknown"]),
+        (&now, ["unknown", "unknown"]),
+    ] {
+        fleet.ship_draft(
+            &fleet.draft(&format!("by-{at}"), at),
+            &["--stages", "h1 / *"],
+        );
+        let later = ago(-2);
+        let first_at = if at == &older { &later } else { &now };
+        fleet.expect(&[
+            ["h1", "one", DAY, "page", &second, first_at],
+            ["h2", "two", DAY, "page", &third, &now],
+        ]);
+        let rows = fleet.owed(true);
+        assert_eq!(
+            [&rows["one"]["state"], &rows["two"]["state"]],
+            states,
+            "{rows:?}"
+        );
+    }
+    let now = ago(-2);
+    unknown(
+        &second,
+        "2099-12-25T00:00Z",
+        "what the file approves does not read",
+        false,
+    );
+    // The record of an earlier release is gone, and it can have this very tree.
+    let mut own = body(&head);
+    let page = &mut own["kits"]["page"];
+    page["stands"] = page["earlier"][0]["release"].clone();
+    let good = body(&head);
+    sign_head(&fleet.host, &own);
+    let record = channel.join("page/releases/1.json");
+    let kept = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    unknown(&first, &now, "the channel does not show release 1", true);
+    fs::write(&record, "{").unwrap();
+    unknown(&first, &now, "the channel does not show release 1", false);
+    fs::write(&record, kept).unwrap();
+    let next = channel.join("page/releases/4.json");
+    fs::write(&next, "{").unwrap();
+    unknown(&second, &now, "page.releases.4", false);
+    fs::remove_file(next).unwrap();
+    // A release was laid under a number that the head does not name yet.
+    let mut own = good.clone();
+    let page = own["kits"]["page"].as_object_mut().unwrap();
+    page.remove("staged");
+    page.remove("earlier");
+    sign_head(&fleet.host, &own);
+    unknown(
+        &second,
+        &now,
+        "release 2 lies in the channel, and the head does not name it",
+        true,
+    );
+    let mut own = good.clone();
+    own["expires"] = ago(5).into();
+    sign_head(&fleet.host, &own);
+    unknown(&second, &now, "ended at", false);
+    let report = channel.join("hosts/h2.json");
+    let kept = fs::read(&report).unwrap();
+    sign_head(&fleet.host, &good);
+    change(&report, |report| report["head"] = 900.into());
+    unknown(&second, &now, "h2 has seen 900", false);
+    fs::write(&report, kept).unwrap();
+    let mut own = good.clone();
+    own["needs"] = 2.into();
+    sign_head(&fleet.host, &own);
+    unknown(
+        &second,
+        &now,
+        "a later build of this program signed the channel's head",
+        false,
+    );
+    let mut own = good.clone();
+    own["kits"].as_object_mut().unwrap().remove("page");
+    sign_head(&fleet.host, &own);
+    fs::copy(&record, channel.join("page/latest.json")).unwrap();
+    unknown(
+        &second,
+        &now,
+        "the head does not name this kit, and release 1 of it lies in the channel",
+        true,
+    );
+    fs::remove_file(channel.join("page/latest.json")).unwrap();
+    // A first ship was cut off between its release and the head.
+    unknown(
+        &second,
+        &now,
+        "release 1 lies in the channel, and the head does not name it",
+        true,
+    );
+    fs::remove_dir_all(channel.join("page/releases")).unwrap();
+    is(
+        &one(&row(&second, &now)).0,
+        "owed",
+        "no release of this kit was shipped",
+    );
+    unknown("-", "-", "the file approves no tree", true);
+}
+
+/// Two campaigns of one host have the same kit. Rejects a list that gives the failure of one to the other, or hides it.
+#[test]
+fn a_failed_trial_belongs_to_its_own_campaign() {
+    let fleet = pages(&[&["one", "six"], &["two"], &[], &[], &[]]);
+    fleet.ship_draft(
+        &fleet.draft("first", "first"),
+        &["--urgent", "the first", "--rest", "1"],
+    );
+    fleet.pass(1);
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    change(&report, |report| {
+        report["lines"] =
+            json!(["one/page: release 1 failed its trial here: its unit ended badly"]);
+        report["trials"] = json!([{"kit": "page", "release": 1, "verdict": "failed", "at": ago(3), "why": "its unit ended badly"}]);
+    });
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", "-", "-"],
+        ["h1", "six", DAY, "page", "-", "-"],
+    ]);
+    let rows = fleet.owed(true);
+    is(
+        &rows["one"],
+        "failed",
+        "release 1 failed its trial there: its unit ended badly",
+    );
+    assert_eq!(rows["six"]["state"], "current", "{rows:?}");
+}
+
+/// Rejects `current` for a campaign that starts its own program, or whose files nobody can tell, and `failed` for one that runs
+/// the approved release while a later one fails.
+#[test]
+fn a_campaign_is_current_only_where_it_runs_the_approved_files() {
+    let fleet = Fleet::new();
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    let kept = fs::read(&report).unwrap();
+    let seen = |edit: &dyn Fn(&mut Value)| {
+        fs::write(&report, &kept).unwrap();
+        change(&report, edit);
+        fleet.expect(&[["h1", "c1", DAY, "tool", "-", "-"]]);
+        fleet.owed(true)["c1"].clone()
+    };
+    let line = |line: &str| json!([format!("c1 tool: {line}")]);
+    is(&seen(&|_| {}), "current", "release 1 stands");
+    let row = seen(&|report| {
+        report["campaigns"][0]["paused"] = true.into();
+        report["lines"] =
+            line("starts its own programs: release 1 does not fit its policy. It lacks a check");
+    });
+    is(&row, "failed", "starts its own programs");
+    let fell = "runs release 1, the newest. But the last start took the campaign's own program: no such file";
+    is(
+        &seen(&|report| report["lines"] = line(fell)),
+        "failed",
+        "no such file",
+    );
+    let row = seen(&|report| report["lines"] = line("release 1 has passed its checks, the newest"));
+    is(
+        &row,
+        "unknown",
+        "the record of its files does not read there",
+    );
+    let own = |release: u64, text: &str| {
+        let text = text.to_owned();
+        move |report: &mut Value| {
+            let row = &mut report["campaigns"][0];
+            row["desired"] = (release * 1000 + 1).into();
+            row["failure"] =
+                json!({"generation": release * 1000 + 1, "since": ago(30), "why": "it is red"});
+            report["lines"] = json!([format!("c1 tool: runs release 1. {text}")]);
+        }
+    };
+    let later = "release 2 failed once since then: it is red";
+    is(&seen(&own(2, later)), "current", "release 1 stands");
+    let mine = "release 1 in this campaign's own revision 1 failed once since then: it is red";
+    is(
+        &seen(&own(1, mine)),
+        "failed",
+        "the campaign's own revision of it failed",
+    );
+}
+
+/// Rejects a list that takes `-` for an end, one where a single new row stands for two lost ones, and one that lets a word of an
+/// end win over a word that the campaign runs.
+#[test]
+fn a_row_ends_by_a_plain_word_and_a_moved_row_stands_for_one() {
+    let (fleet, _) = five_pages();
+    let file = fleet.host.dir.join("expected");
+    let line = |host: &str, end: &str| format!("{host}\tone\t{DAY}\tpage\t-\t-{end}\n");
+    fs::write(&file, line("h1", "\t-")).unwrap();
+    assert_eq!(fleet.owed(true)["one"]["state"], "current");
+    fs::write(&file, line("h1", "\tended") + &line("h1", "")).unwrap();
+    assert_eq!(fleet.owed(false)["one"]["state"], "current");
+    let earlier = fleet.host.path("earlier");
+    fs::write(&earlier, line("h1", "") + &line("h2", "")).unwrap();
+    fs::write(&file, line("h3", "")).unwrap();
+    let (status, said) = fleet.owed_says(&["--before", &earlier]);
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains("2 rows: ") && said.contains("one page at h2"),
+        "{said}"
+    );
+}
+
+/// Release 2 is stopped, and release 3 is the way back from it. Rejects a list that calls a tree owed which was approved between
+/// the two.
+#[test]
+fn an_approval_from_before_the_way_back_owes_nothing() {
+    let (fleet, _) = five_pages();
+    let [second, third] = ["second", "third"].map(|name| fleet.draft(name, name));
+    fleet.ship_draft(&second, &["--stages", "h1 / *"]);
+    let wait = || std::thread::sleep(Duration::from_millis(1100));
+    wait();
+    let between = ago(0);
+    wait();
+    fleet.publish("stop", &["page", "2", "it loses a word"]);
+    let owed = |at: &str| {
+        fleet.expect(&[["h2", "two", DAY, "page", &third, at]]);
+        fleet.owed(true)["two"].clone()
+    };
+    is(&owed(&between), "unknown", "release 3 was shipped later");
+    is(&owed(&ago(-1)), "owed", "Release 3 of");
+}
+
+/// One of two channel files does not read. Rejects a call that lists nothing then, and one that takes a host of the unread channel
+/// for one with no store.
+#[test]
+fn a_channel_file_that_does_not_read_costs_no_row() {
+    let (fleet, first) = five_pages();
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &first, DAY],
+        ["far", "nine", DAY, "page", &first, DAY],
+    ]);
+    let files = format!(
+        "{},{}",
+        fleet.host.path("absent.json"),
+        fleet.host.path("channel.json")
+    );
+    let mut command = fleet.host.command();
+    let out = command
+        .args(["owed", &fleet.host.path("expected"), &files, "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["complete"], false);
+    let rows = said["rows"].as_array().unwrap();
+    is(&rows[0], "unknown", "absent.json");
+    assert_eq!(rows[0]["campaign"], "nine");
+    is(&rows[1], "current", "release 1 stands");
+}
+
+/// Rejects `current` for a host whose store runs a later program than the approved release.
+#[test]
+fn a_store_that_runs_the_program_of_its_setup_runs_no_release() {
+    let fleet = Fleet::new();
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    let mut row = json_at(&report)["campaigns"][0].clone();
+    row["subscription"] = json!({"campaign": "this-host", "kit": "kit-store"});
+    let line = "this-host kit-store: runs the program that setup laid, version 0.3.11. release 1 is an earlier build, so a later one takes its place";
+    change(&report, |report| {
+        report["campaigns"] = json!([row]);
+        report["lines"] = json!([line]);
+    });
+    let mut head = body(&fleet.host.dir.join("channel/head.json"));
+    head["kits"]["kit-store"] = head["kits"]["tool"].clone();
+    sign_head(&fleet.host, &head);
+    fleet.expect(&[["h1", "this-host", DAY, "kit-store", "-", "-"]]);
+    is(
+        &fleet.owed(true)["this-host"],
+        "unknown",
+        "runs the program that setup laid",
+    );
 }

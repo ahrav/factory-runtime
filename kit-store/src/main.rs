@@ -264,7 +264,8 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
         uses,
         rest,
         digest: String::new(),
-        at: text::rfc3339(std::time::SystemTime::now()),
+        at: String::new(),
+        owed: false,
     };
     let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
     say(&place.display().to_string());
@@ -367,8 +368,15 @@ fn owed(words: &[&str]) -> Res<ExitCode> {
     let [file, files] = words[..] else {
         return usage();
     };
-    let channels = channels(files)?;
-    let owed = within(|scratch| Ok(owed::owed(&channels, Path::new(file), before, scratch)))?;
+    let (mut read, mut unread) = (Vec::new(), Vec::new());
+    for file in files.split(',') {
+        match channels(file) {
+            Ok(channel) => read.extend(channel),
+            Err(why) => unread.push(why),
+        }
+    }
+    let file = Path::new(file);
+    let owed = within(|scratch| Ok(owed::owed(&read, &unread, file, before, scratch)))?;
     if json {
         say(&serde_json::to_string(&owed).at("owed")?);
     } else {
