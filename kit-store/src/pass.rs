@@ -6,6 +6,7 @@ use crate::attach::{obstacles, Laid};
 use crate::channel::{Parcel, Release};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
+use crate::durable::sha256;
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go;
@@ -1127,7 +1128,8 @@ pub fn copy(from: &Path, to: &Path) -> Res<()> {
         } else {
             fs::copy(entry.path(), &target).at(target.display())?;
             let mode = entry.metadata().at("tree")?.permissions().mode();
-            let mode = if mode & 0o100 != 0 { 0o755 } else { 0o644 };
+            // The digest of a tree counts each of the three bits.
+            let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
             fs::set_permissions(&target, fs::Permissions::from_mode(mode)).at(target.display())?;
         }
     }
@@ -1608,7 +1610,11 @@ fn running(top: &Top) -> bool {
 // A host reports each change at once, and every ten minutes that it lives.
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
-    let shape = format!("{} {}", report["lines"], report["key"]);
+    // A line has the length of a list of open files alone, and the gate reads which ones they are.
+    let rows = report["directories"].as_array().into_iter().flatten();
+    let opens: String = rows.map(|row| row["opens"].to_string()).collect();
+    let (_, opens) = sha256(opens.as_bytes()).at("report")?;
+    let shape = format!("{} {} {opens}", report["lines"], report["key"]);
     // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
     for row in report["directories"].as_array_mut().into_iter().flatten() {
         row.as_object_mut().map(|row| row.remove("let_go"));

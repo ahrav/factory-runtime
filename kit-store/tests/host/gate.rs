@@ -1416,3 +1416,101 @@ fn a_failed_ship_deletes_nothing_behind_a_change_of_the_key() {
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(count(&fleet, "archives"), 1);
 }
+
+/// Behind the hand-in of an owed tree another line approves another tree at the same time. Rejects a gate that ships the one that
+/// waits, since `owed` picks none of the two.
+#[test]
+fn an_owed_tree_that_waits_yields_to_a_second_approval() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let [tree, other] = ["a", "b"].map(|name| fleet.draft(name, name));
+    let now = just_now();
+    fleet.publish("freeze", &["a bad week"]);
+    fleet.expect(&[["h1", "one", day, "page", &tree, &now]]);
+    assert!(gate().status.success());
+    let places = fs::read_dir(fleet.host.dir.join("inbox"))
+        .unwrap()
+        .flatten();
+    let place = places
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    fleet.publish("lift", &[]);
+    let rows = |second: &str| {
+        fleet.expect(&[
+            ["h1", "one", day, "page", &tree, &now],
+            ["h2", "two", day, "page", second, &now],
+        ]);
+    };
+    rows("/absent");
+    gate();
+    ended(
+        &place,
+        "waits",
+        "another line approves a tree of this kit that does not read",
+    );
+    rows(&other);
+    gate();
+    ended(
+        &place,
+        "refused",
+        "another line approves another tree of this kit",
+    );
+    assert_eq!(count(&fleet, "releases"), 1);
+}
+
+/// Rejects a `hand-in` that takes a program which its group alone may run for a changed file.
+#[test]
+fn a_program_for_the_group_alone_is_handed_in_as_a_program() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let tool = Path::new(&tree).join("tool");
+    fs::write(&tool, "echo").unwrap();
+    fs::set_permissions(&tool, Permissions::from_mode(0o650)).unwrap();
+    let place = fleet.hand_page(&tree);
+    fleet.gate();
+    ended(&place, "shipped", "");
+}
+
+/// The head of the second channel does not name the kit, and the report of its host does not read. Rejects a gate that calls the
+/// candidate shipped with the first channel alone.
+#[test]
+fn a_report_that_does_not_read_can_name_one_more_channel() {
+    let (fleet, files) = two_channels();
+    let other = fleet.host.dir.join("other");
+    let mut head = body(&other.join("head.json"));
+    head["kits"] = json!({});
+    head["serial"] = 9.into();
+    sign_at(&fleet.host, "other/head.json", &head);
+    let report = other.join("hosts/h2.json");
+    let whole = fs::read(&report).unwrap();
+    fs::write(&report, "{").unwrap();
+    let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+    let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "waits", "has this kit is not known: hosts/h2.json");
+    fs::write(&report, whole).unwrap();
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "shipped", "");
+    assert_eq!(outcome(&place)["releases"].as_object().unwrap().len(), 2);
+}
+
+/// The campaign takes one path off its list and puts another one on. Rejects a host whose next report still has the former list.
+#[test]
+fn a_list_of_open_files_with_the_same_length_is_reported_at_once() {
+    let fleet = pages(&[&["a"], &[], &[], &[], &[]]);
+    let list = fleet.host.dir.join("list");
+    let file = fleet.host.path("a.json");
+    change(Path::new(&file), |join| join["open"] = "list".into());
+    let opens = |second: &str| {
+        fs::write(&list, format!("PAGE.md\n{second}\n")).unwrap();
+        assert!(fleet.on(1, &["join", &file]).status.success());
+        fleet.pass(1);
+        json_at(&fleet.host.dir.join("channel/hosts/h1.json"))["directories"][0]["opens"].clone()
+    };
+    let first = opens("one");
+    assert!(first.is_object());
+    assert_ne!(opens("two"), first);
+}
