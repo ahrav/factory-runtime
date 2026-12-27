@@ -388,8 +388,7 @@ fn a_release_that_the_head_names_and_the_channel_lacks_holds_the_recovery_open()
     let out = lost(&fleet, "next", &[]);
     let said = text(&out.stderr);
     assert!(
-        !out.status.success()
-            && said.contains("the head names releases/2, and the channel lacks it"),
+        !out.status.success() && said.contains("the channel lacks releases/2.json"),
         "{said}"
     );
     assert_ne!(fleet.old_key(), next);

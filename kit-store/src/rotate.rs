@@ -550,7 +550,7 @@ fn again(
         match one(&format!("releases/{n}"), digest.as_deref()) {
             // A later call can find it back, and with the lost key this is the call that signs it.
             Ok(None) if way.lost => faults.push(format!(
-                "{kit}: the head names releases/{n}, and the channel lacks it"
+                "{kit}: the channel lacks releases/{n}.json. Bring it back, or copy the kit's latest.json there where that holds release {n}"
             )),
             Ok(_) => {}
             Err(why) => faults.push(why.into()),
