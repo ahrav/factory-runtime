@@ -1444,6 +1444,17 @@ fn an_owed_tree_that_waits_yields_to_a_second_approval() {
             ["h2", "two", day, "page", second, &now],
         ]);
     };
+    fs::write(
+        &expected,
+        fs::read_to_string(&expected).unwrap() + "h2 two page\n",
+    )
+    .unwrap();
+    gate();
+    ended(
+        &place,
+        "waits",
+        "a line that can approve another tree does not read",
+    );
     rows("/absent");
     gate();
     ended(
