@@ -704,8 +704,11 @@ impl Channel {
             match self.enter(key, wanted, digest, Some(sent), plan, scratch)? {
                 Entered::Done(release, word) => return Ok((release, word)),
                 Entered::Stood(release, word) => {
-                    // Another call shipped the tree meanwhile. Its archive can differ in a mode, and then nothing reads this one.
-                    let _ = self.cleanse(key, kit, (digest, since), (archive, false), scratch);
+                    // Another call shipped the tree meanwhile. Its archive can differ in a mode, and then nothing reads this one. The
+                    // gate has a note of it and removes it itself.
+                    if wanted.note.is_none() {
+                        let _ = self.cleanse(key, kit, (digest, since), (archive, false), scratch);
+                    }
                     return Ok((release, word));
                 }
                 Entered::Send(now) => last = now,
