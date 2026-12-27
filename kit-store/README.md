@@ -21,8 +21,13 @@ use stays, and where it lacks a program that the join now names, the campaign's 
 file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
 under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
-campaign: the files that `tree` laid, with their release, and the go files that were used. A job that
-still runs from a release keeps the directory; the same call behind that job's end deletes it. The host's report in
+campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
+`~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
+`remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
+file that a release changed, under `former`, and a program of its own that somebody changed by hand, under `programs`. `remove`
+names each such place, and nobody reads it from then on. **A job that still runs from a release keeps the store's directory,** since
+it reads its programs from there until it ends, and `remove` ends no job. The first call then gives the campaigns their programs back, stops
+the timer and says which job it is. The same call behind that job's end takes the rest. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 
@@ -34,7 +39,7 @@ host counts again.
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
 days from the last need of it, however many there are, also behind a `leave`. End those jobs ahead of
-`remove`, which keeps nothing.
+`remove`, which keeps no release.
 
 `CHANNEL.json` names where releases come from and whose signature a host accepts:
 
@@ -122,7 +127,11 @@ holds the stage. Behind the last stage the release stands: every other host take
 
 One failure at one host stops the release: a refused check or contract, files that were not laid, a unit that
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
-store that failed its first pass. The head then names the way back, and `fleet` the host and its reason. The hosts
+store that failed its first pass. An archive with the signed sum that does not unpack, or that holds another tree than the release
+names, fails too, at the first host and at once. No other host would get better bytes. What is no fault of the release stops nothing: the channel does not answer or refuses the
+host, the archive is absent or has another sum, the host's disk is full or it has no `zstd`. An archive that `tar` lists and cannot write counts for
+the host's fault too, since a full disk looks the same and `ship` makes no other kind. `status` then says that the release did not arrive and why, and each pass
+tries again. The head then names the way back, and `fleet` the host and its reason. The hosts
 that took the release go back to the tree that they ran ahead of it, with what the campaign changed since, and `status`
 calls it by its own number again. The
 other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
@@ -593,9 +602,14 @@ Each pass removes the releases that nothing needs. A release stays while one of 
   campaign's directory holds;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment;
+- it ran here on trial, and a stop of a later one can lead back to it;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
-The last eight bound the disk: each revision of a campaign is a whole tree. They do not count for a join with
+`status` names each tree that stays, with its reason.
+
+The last eight bound the disk: each revision of a campaign is a whole tree. They do not count a release that ran here on
+trial, since each stop leads back by one of them, and none of those may be missing. All of these go into the count once the release in use
+stands and no later one waits here. They do not count for a join with
 `links`, whose trees all stay for the seven days, nor for one that was left with `links` and stands again
 without them, for seven days behind that leave.
 

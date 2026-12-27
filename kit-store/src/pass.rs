@@ -3,7 +3,7 @@
 //! others to run, and each fault stays in the state with the time it began.
 
 use crate::attach::{obstacles, Laid};
-use crate::channel::{Parcel, Release};
+use crate::channel::{Miss, Parcel, Release};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
 use crate::earlier::Earlier;
@@ -86,6 +86,9 @@ pub struct State {
     /// The stopped release that each join left last, and the number of the way back from it.
     #[serde(default)]
     pub left: BTreeMap<String, (u64, u64)>,
+    /// The last release of each join whose archive gives no tree, with the time and the sentence on it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub broken: BTreeMap<String, (u64, String, String)>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -118,6 +121,13 @@ impl State {
                 }
                 state
             })
+    }
+
+    /// Why RELEASE gave no tree here. A renewed join looks at it once more.
+    pub fn broken(&self, join: &Join, release: u64) -> Option<&String> {
+        let last = self.broken.get(&part_of(join));
+        let last = last.filter(|(of, at, _)| *of == release && *at >= join.since);
+        last.map(|(_, _, why)| why)
     }
 
     /// The trial of RELEASE in the join PART.
@@ -632,6 +642,12 @@ fn wanted(
         state.stops.extend(why);
     }
     let Some(release) = release else {
+        // No stop leads behind a release that stands, so the trees of the trials ahead of it have no use from here on. Where a later
+        // one is here and waits for the campaign, its stop leads back by these.
+        let ends = stopped.is_none() && running.is_some() && base == runs && !row.halted(runs);
+        if ends && approved(top, join, row, runs)? {
+            state.tried.remove(&part);
+        }
         return Ok(None);
     };
     // The way back leads to what this host ran, so a freeze lets it pass.
@@ -783,12 +799,9 @@ fn take(
             own = Some((generation, digest, look));
         }
     }
-    let arrived = |parcel: &Parcel| {
-        let tree = arrived(top, config, join, parcel);
-        tree.at(format!(
-            "release {} did not arrive",
-            parcel.release.generation
-        ))
+    let arrived = |parcel: &Parcel| arrived(top, config, join, parcel);
+    let late = |miss: Miss, release: u64| {
+        format!("release {release} did not arrive: {}", String::from(miss))
     };
     if let Some(gone) = &parcel.withdrawn {
         if kept(&store, &join.kit, &parcel.release.digest).is_none() {
@@ -800,7 +813,23 @@ fn take(
             return Ok(());
         }
     }
-    let sent = arrived(&parcel)?;
+    if let Some(why) = state.broken(join, release).cloned() {
+        state.held.insert(part, why);
+        return Ok(());
+    }
+    let sent = match arrived(&parcel) {
+        Err(Miss::Release(why)) => {
+            let why = format!(
+                "Release {release} is broken: {why}. Every host gets the same bytes, so this one keeps what it has"
+            );
+            let last = (release, rfc3339(SystemTime::now()), why.clone());
+            state.broken.insert(part.clone(), last);
+            state.held.insert(part, why);
+            return Ok(());
+        }
+        sent => sent.map_err(|miss| late(miss, release))?,
+    };
+    state.broken.remove(&part);
     // The join changes this tree in its place.
     let brought = lay::whole(&sent)?;
     let before = before.filter(|digest| *digest != parcel.release.digest);
@@ -829,7 +858,8 @@ fn take(
                     None => {
                         let object = format!("releases/{of}");
                         let of = config.channel.parcel(&join.kit, &object, &top.scratch())?;
-                        arrived(&of.ok_or("the channel lacks the stopped release")?.0)?
+                        let (of, _) = of.ok_or("the channel lacks the stopped release")?;
+                        arrived(&of).map_err(|miss| late(miss, of.release.generation))?
                     }
                 };
                 let now = whole(&store, &join.kit, &digest)?;
@@ -953,7 +983,7 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
 
 /// The tree of PARCEL below the scratch place. A copy of it that this host has comes ahead of the channel, which can have
 /// that release no more.
-fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Res<PathBuf> {
+fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Result<PathBuf, Miss> {
     let store = top.store(&join.campaign, &join.kit);
     let Some(tree) = kept(&store, &join.kit, &parcel.release.digest) else {
         return config.channel.unpack(parcel, &top.scratch());
@@ -961,7 +991,8 @@ fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Res<Path
     let own = top.scratch().join("arrived");
     let own = own.join(parcel.release.generation.to_string());
     files::remove(&own)?;
-    copy(&tree, &own).map(|()| own)
+    copy(&tree, &own)?;
+    Ok(own)
 }
 
 fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
@@ -1366,12 +1397,6 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
     let mut faults = Vec::new();
     state.kept.clear();
     for join in joins.iter().flat_map(|laid| &laid.join) {
-        let programs = [top.program(), top.previous()];
-        let own = programs.iter().filter_map(|p| digest_of(p));
-        let own = own.chain(state.before.values().cloned());
-        let own = own.chain(state.ran.values().map(|(_, digest)| digest.clone()));
-        let tried = state.tried.values().flat_map(BTreeMap::values);
-        let own = own.chain(tried.flat_map(|(tree, began)| [tree.clone(), began.clone()]));
         let laid = match lay::record(top, join) {
             Ok(laid) => laid,
             Err(why) => {
@@ -1379,8 +1404,38 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
                 continue;
             }
         };
-        let own = own.chain(laid.map(|held| held.digest));
-        let own = own.collect();
+        let mut own = BTreeMap::new();
+        let mut add = |digest: Option<String>, why: &str| {
+            digest.map(|digest| own.entry(digest).or_insert_with(|| why.to_owned()).len())
+        };
+        let part = part_of(join);
+        // Where this does not read, the cleanup removes nothing either.
+        let used = in_use(top, join).ok().flatten();
+        add(used.map(|(_, digest)| digest), "it is in use");
+        add(
+            laid.map(|held| held.digest),
+            "the campaign's directory holds it",
+        );
+        let own_program =
+            |link: PathBuf| digest_of(&link).filter(|_| part == format!("{HOST}/{SELF}"));
+        add(own_program(top.program()), "the store runs from it");
+        for (release, (tree, began)) in state.tried.get(&part).into_iter().flatten() {
+            let why = format!("release {release} ran here on trial, and a stop of a later one can lead back to it");
+            add(Some(tree.clone()), &why);
+            add(Some(began.clone()), &why);
+        }
+        add(
+            state.before.get(&part).cloned(),
+            "it is what ran here ahead of the last trials",
+        );
+        add(
+            state.ran.get(&part).map(|(_, digest)| digest.clone()),
+            "the last trial began with it",
+        );
+        add(
+            own_program(top.previous()),
+            "the store goes back to it where its program fails",
+        );
         let store = top.store(&join.campaign, &join.kit);
         // The store cannot see each job that a link started, so none of these trees goes ahead of its time.
         // The same holds for a join that was left with links and stands again without them, for the
@@ -1393,7 +1448,9 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         match deployment::clean(&store, &own, Keep { most, ..keep }) {
             Ok(cleaned) => {
                 state.removed.extend(cleaned.removed);
-                state.kept.extend(cleaned.kept);
+                let kept = cleaned.needed.into_iter().chain(cleaned.kept);
+                let kept = kept.map(|(tree, why)| (format!("{part} {tree}"), why));
+                state.kept.extend(kept);
             }
             Err(error) => faults.push(format!("it stopped ahead of the next removal: {error}")),
         }
@@ -1446,6 +1503,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.left.retain(|part, _| stands(part));
     state.stops.retain(|part, _| stands(part));
     state.moves.retain(|part, _| stands(part));
+    state.broken.retain(|part, _| stands(part));
     state.urgent.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
@@ -1609,7 +1667,8 @@ fn running(top: &Top) -> bool {
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
     let shape = format!("{} {}", report["lines"], report["key"]);
-    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
+    // `let_go` can name every file of a kit and `kept` each tree of the host, and a publisher reads at most 256 KiB of a report.
+    report.as_object_mut().map(|report| report.remove("kept"));
     for row in report["directories"].as_array_mut().into_iter().flatten() {
         row.as_object_mut().map(|row| row.remove("let_go"));
     }

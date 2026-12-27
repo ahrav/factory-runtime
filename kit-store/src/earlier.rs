@@ -4,7 +4,7 @@
 //! The signed record of a release holds one digest of its whole tree. The digests of the single files come from its
 //! archive, which the channel checks against that record.
 
-use crate::channel::Channel;
+use crate::channel::{Channel, Miss};
 use crate::files::{self, Res};
 use crate::host::{Join, Top};
 use crate::lay::{self, Entry, Tree};
@@ -69,9 +69,12 @@ impl<'a> Earlier<'a> {
         let Some((parcel, _)) = self.channel.parcel(self.kit, &object, &self.scratch)? else {
             return Ok(None);
         };
-        let Some(sent) = self.channel.fetch(&parcel, &self.scratch)? else {
-            return Ok(None);
+        let sent = match self.channel.fetch(&parcel, &self.scratch) {
+            // A release that gives no tree was laid at no host.
+            Ok(None) | Err(Miss::Release(_)) => return Ok(None),
+            sent => sent?,
         };
+        let Some(sent) = sent else { return Ok(None) };
         let tree = lay::whole(&sent)?;
         files::remove(&sent)?;
         files::directory(&self.lists)?;
