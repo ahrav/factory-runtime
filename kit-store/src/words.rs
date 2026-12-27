@@ -292,9 +292,8 @@ impl End {
         let day = match self.day {
             Some(day) => day,
             None => {
-                let wrote = second(wrote)?;
-                let same = wrote / DAY * DAY + self.second;
-                wrote / DAY + u64::from(same + BEHIND.as_secs() <= wrote)
+                let from = second(wrote)?.saturating_sub(BEHIND.as_secs());
+                from / DAY + u64::from(from / DAY * DAY + self.second <= from)
             }
         };
         SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(day * DAY + self.second))
@@ -991,6 +990,27 @@ mod tests {
     use super::*;
     use crate::durable::staging;
     use std::fs;
+
+    /// Rejects a reader that takes an hour which has just passed for the one of a day later, on either side of midnight.
+    #[test]
+    fn an_hour_without_a_day_is_the_first_one_from_an_hour_ahead_of_the_write() {
+        let time = |day: u64, hour: u64, minute: u64| {
+            let seconds = day * DAY + hour * 3600 + minute * 60;
+            SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+        };
+        for (wrote, hour, minute, end) in [
+            (time(9, 0, 15), 23, 50, time(8, 23, 50)),
+            (time(9, 0, 15), 23, 10, time(9, 23, 10)),
+            (time(9, 0, 15), 0, 10, time(9, 0, 10)),
+            (time(9, 14, 0), 13, 30, time(9, 13, 30)),
+            (time(9, 14, 0), 12, 50, time(10, 12, 50)),
+            (time(9, 23, 0), 0, 30, time(10, 0, 30)),
+        ] {
+            let second = hour * 3600 + minute * 60;
+            let read = End { day: None, second }.at(wrote).unwrap();
+            assert_eq!(read, end, "{hour}:{minute}");
+        }
+    }
 
     /// Rejects a word that reads its file for each question. A campaign that writes the file between two of them would then get no answer to
     /// the second, and its hold would count as a file without one.
