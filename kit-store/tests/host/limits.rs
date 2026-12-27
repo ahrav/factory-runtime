@@ -632,6 +632,70 @@ fn a_leave_names_the_former_text_of_the_campaigns_files() {
     }
 }
 
+/// The campaign withholds two files behind a lay that changed them, in each way that it has. Rejects a `leave` whose archive has
+/// the former text, and a `forget-paths` that leaves the store's own copy of it.
+#[test]
+fn a_leave_keeps_no_former_text_of_a_file_that_the_campaign_withholds() {
+    let copies = |dir: &Path| {
+        let found = Command::new("grep")
+            .args(["-rl", "^mine"])
+            .arg(dir)
+            .output();
+        text(&found.unwrap().stdout).lines().count()
+    };
+    for way in ["none", "taken out", "off its list", "closed"] {
+        let whole = adopted();
+        whole.close("deep", 0o755);
+        whole.host.pass();
+        whole.with(&[("a", "3"), ("kept", "3"), ("deep/also", "3")]);
+        whole.host.pass();
+        assert_eq!(whole.four(), ["3", "3", "3", "absent"]);
+        let list = whole.host.dir.join("list");
+        let was = whole.host.dir.join("store/lays/whole.camp.was");
+        assert!(copies(&was) > 0);
+        match way {
+            "taken out" => {
+                fs::write(&list, "kept\ndeep/also\n").unwrap();
+                let words = ["forget-paths", "whole", "camp", list.to_str().unwrap()];
+                let record = whole.host.dir.join("store/lays/whole.camp.json");
+                let before = json_at(&record);
+                let kept = whole.host.dir.join("kept.was");
+                fs::create_dir(&kept).unwrap();
+                for copy in fs::read_dir(&was).unwrap().map(Result::unwrap) {
+                    fs::copy(copy.path(), kept.join(copy.file_name())).unwrap();
+                }
+                whole.host.top(&words, 0);
+                assert_eq!(copies(&was), 0);
+                // A build before this one, or a kill, left the copies. The next look ends it.
+                fs::remove_dir_all(&was).unwrap();
+                fs::rename(&kept, &was).unwrap();
+                change(&record, |held| held["was"] = before["was"].clone());
+                change(&whole.host.dir.join("store/state.json"), |state| {
+                    state["read_at"] = "2020-01-01T00:00:00.000Z".into()
+                });
+                whole.host.pass();
+                assert_eq!(copies(&was), 0);
+                assert_eq!(json_at(&record)["was"].get("kept"), None);
+            }
+            "off its list" => {
+                fs::write(&list, "LEAD.md\nops/tick\na\n").unwrap();
+                whole.renew(&[("open", "list".into())]);
+            }
+            "closed" => {
+                whole.close("kept", 0o600);
+                whole.close("deep", 0o700);
+            }
+            _ => {}
+        }
+        let said = whole.host.top(&["leave", "whole", "camp"], 0);
+        let place = said.split("Their former text lies in ").nth(1);
+        let place = place.map(|place| Path::new(place.lines().next().unwrap()));
+        let kept = place.map_or(0, copies);
+        assert_eq!(kept, if way == "none" { 2 } else { 0 }, "{way}: {said}");
+        assert!(!was.exists());
+    }
+}
+
 /// Releases 2 to 11 of eleven on trial are stopped. Rejects a host that stays with the last one while release 1 is on trial.
 #[test]
 fn a_stop_leads_to_the_release_that_is_still_on_trial_behind_ten_stops() {

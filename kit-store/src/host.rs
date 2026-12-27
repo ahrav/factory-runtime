@@ -86,6 +86,13 @@ pub struct Join {
     /// A directory of the campaign that holds the release's files as its own, between its state.
     #[serde(default)]
     pub tree: Option<PathBuf>,
+    /// The campaign's program that prints this directory, for one whose name changes. Each pass asks it, and `tree` is the
+    /// directory that the store has taken in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_from: Option<PathBuf>,
+    /// How long all checks of one release may take together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_seconds: Option<u64>,
     /// The campaign's test behind each lay in `tree`. Where it fails, the lay goes back.
     #[serde(default)]
     pub after: Option<PathBuf>,
@@ -131,7 +138,12 @@ pub struct Join {
     pub since: String,
 }
 
-const FIELDS: [&str; 19] = [
+/// The bounds of `check_seconds`. The unit of a pass ends after twenty minutes.
+const CHECKS: std::ops::RangeInclusive<u64> = 1..=600;
+
+const FIELDS: [&str; 21] = [
+    "tree_from",
+    "check_seconds",
     "go",
     "go_minutes",
     "offer",
@@ -168,16 +180,19 @@ struct Asked {
     ready: Option<Vec<u8>>,
     renew: Option<Vec<u8>>,
     used: Option<Vec<u8>>,
+    live: Option<Vec<u8>>,
 }
 
 impl Asked {
     fn form(&self) -> Res<String> {
         let scripts = (&self.after, &self.ready, &self.renew, &self.used);
-        let text = serde_json::to_vec(&(&self.join, &self.tests, scripts)).at("join")?;
+        let mut text = serde_json::to_vec(&(&self.join, &self.tests, scripts)).at("join")?;
+        // A join without this program keeps the digest that an earlier build gave it.
+        text.extend(self.live.iter().flatten());
         sha256(&text[..]).map(|(_, sum)| sum).at("join")
     }
 
-    fn read(file: &Path) -> Res<Asked> {
+    fn read(file: &Path, scratch: &Path) -> Res<Asked> {
         let value: serde_json::Value = files::read(file)?;
         let known = |name: &&String| !FIELDS.contains(&name.as_str());
         if let Some(name) = value.as_object().and_then(|o| o.keys().find(known)) {
@@ -226,6 +241,24 @@ impl Asked {
                 attach::own(path).display(),
                 path.display()
             ));
+        }
+        if join.check_seconds.is_some_and(|n| !CHECKS.contains(&n)) {
+            return Err(format!(
+                "`check_seconds`: expected {} to {}",
+                CHECKS.start(),
+                CHECKS.end()
+            ));
+        }
+        let base = file.parent().unwrap_or(Path::new("."));
+        let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
+        let live = join.tree_from.as_ref().map(read).transpose()?;
+        if let Some(text) = &live {
+            if join.tree.is_some() {
+                return Err("a join has a `tree` or a `tree_from`, and not both".into());
+            }
+            let script = scratch.join("live");
+            files::write(&script, text, 0o700)?;
+            join.tree = Some(crate::lay::live(&script, scratch)?);
         }
         let paths = join.programs.keys().chain(&join.links);
         for path in paths.chain(&join.tree).chain(&join.diff) {
@@ -280,8 +313,6 @@ impl Asked {
         if join.renew.is_some() == join.renewed.is_empty() {
             return Err("`renew` and `renewed` stand together".into());
         }
-        let base = file.parent().unwrap_or(Path::new("."));
-        let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());
         let mut tests = BTreeMap::new();
         for (name, test) in &join.checks {
             crate::text::check_id("check", name).at(file.display())?;
@@ -306,6 +337,7 @@ impl Asked {
             ready,
             renew,
             used,
+            live,
         })
     }
 }
@@ -534,6 +566,7 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
         ("ready", &ready),
         ("renew", &asked.renew),
         ("used", &asked.used),
+        ("live", &asked.live),
     ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;
@@ -562,9 +595,18 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
 /// the store's turn.
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
     let config = top.config()?;
-    let mut asked = Asked::read(file)?;
+    let scratch = top.scratch();
+    files::directory(&scratch)?;
+    let mut asked = Asked::read(file, &scratch)?;
     let record = top.laid(&asked.join.campaign, &asked.join.kit);
     let before: Option<Laid> = files::optional(&record)?;
+    // The pass goes over to another directory, by its own steps.
+    let stands = before
+        .as_ref()
+        .and_then(|laid| laid.join.as_ref()?.tree.clone());
+    if let (Some(dir), true) = (stands, asked.join.tree_from.is_some()) {
+        asked.join.tree = Some(dir);
+    }
     let form = asked.form()?;
     let stood = before.as_ref().and_then(|laid| laid.join.as_ref());
     asked.join.since = match stood.filter(|join| join.form == form) {

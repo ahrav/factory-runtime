@@ -19,7 +19,8 @@ pub use clean::{clean, Keep};
 pub use start::{last_start, start, starts, BrokenPipe};
 
 const DEADLINE: Duration = Duration::from_secs(600);
-const PROBE: Duration = Duration::from_secs(45);
+/// The time that the checks of one release have where the caller names none.
+pub const PROBE: Duration = Duration::from_secs(45);
 const MAX_DOCUMENT: u64 = 64 * 1024;
 // Each clock takes about 35 bytes of the kit's one publication record.
 const MAX_CLOCKS: usize = 256;
@@ -831,6 +832,7 @@ fn run_adapter<T: DeserializeOwned>(
     key: &Subscription,
     release: &Release,
     purpose: &str,
+    limit: Duration,
 ) -> io::Result<T> {
     let request = serde_json::json!({
         "subscription": key,
@@ -839,7 +841,7 @@ fn run_adapter<T: DeserializeOwned>(
         "checks": release.checks,
         "purpose": purpose,
     });
-    let evidence = probe::run(verify, &request.to_string(), &dir.join("checks"), PROBE)
+    let evidence = probe::run(verify, &request.to_string(), &dir.join("checks"), limit)
         .map_err(|error| Error::other(format!("kit {purpose} failed: {error}")))?;
     let proof = read(&evidence)?;
     bundle::verify(tree, &release.digest)?;
@@ -862,8 +864,9 @@ fn exercise(
     verify: &Path,
     key: &Subscription,
     release: &Release,
+    limit: Duration,
 ) -> io::Result<()> {
-    let proof: Proof = run_adapter(dir, tree, verify, key, release, "exercise")?;
+    let proof: Proof = run_adapter(dir, tree, verify, key, release, "exercise", limit)?;
     require(
         proof.subscription == *key
             && proof.generation == release.generation
@@ -876,11 +879,12 @@ fn exercise(
 /// One serialized pass. Publications use a different lock, so the current activation can finish
 /// while newer generations arrive. The pass exercises and activates a release only if `may(release.generation)` returns true. The count of
 /// failed attempts begins anew behind `since`, the time at which the caller last changed what a release has to pass.
+/// `limit` holds for all checks of one release together.
 pub fn reconcile(
     root: &Path,
     verify: &Path,
     key: &Subscription,
-    since: &str,
+    (since, limit): (&str, Duration),
     may: impl Fn(u64) -> bool,
 ) -> io::Result<Observation> {
     validate_worker(root, verify)?;
@@ -989,7 +993,7 @@ pub fn reconcile(
         failure.interrupted = true;
     }
     save(&path, &local)?;
-    if let Err(error) = exercise(&dir, &tree, verify, key, &release) {
+    if let Err(error) = exercise(&dir, &tree, verify, key, &release, limit) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
         local.failure = before;

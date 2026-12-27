@@ -60,6 +60,8 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `links` | A link that leads to the whole tree in use. It moves in one step. |
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. |
 | `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
+| `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
+| `check_seconds` | How long all checks of one release may take together, 1 to 600. 45 where the join says nothing. |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
@@ -361,7 +363,8 @@ finds a file of the campaign's. A build ahead of 0.3.9 noted nothing of this, so
 stood there: a stop leaves what that release brought, and `status` names it. A store that ran such a build in
 between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
 stays. `leave` and `remove` keep every file. Where one of the campaign's reads otherwise than ahead of the kit, its former text goes to the directory
-`former` of the archive that `leave` makes, and the call names it.
+`former` of the archive that `leave` makes, and the call names it. No text of a file goes there that is off the campaign's list,
+that `forget-paths` took out, or that is closed to others, itself or by a directory above it below the join's `tree`.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
 below the join's `tree` on each line:
@@ -373,6 +376,33 @@ kit-store forget-paths CAMPAIGN KIT FILE
 It writes the store's own record alone. From then on the store opens, lays and removes none of them, and no change of one is
 shown. A later release that still has one is refused whole, so the publisher takes them out of it. A `leave` ends this, and so
 does a store that goes back to a build ahead of 0.3.9.
+
+### A directory that changes its name
+
+A campaign can copy its kit to a new directory and go on there. A fixed `tree` would then lay each release into a directory that
+nothing reads, with every check green. `tree_from` names a program of the join that prints the live directory. Each pass asks it.
+
+- **A new answer counts once two passes in a row were given it.** Until then nothing is laid in either directory, and `status` says so.
+- **The store takes the new directory in as it stands and writes no file there.** A file that reads as the release has it is the
+  release's. Each other one is left out, and `status` names all of them. A closed file is not opened.
+- **The former directory is let go** with each of its files. `kit-store changed` copies the open files that were left out for the
+  publisher, and no revision takes one, since it can be an earlier form of the kit's own. What the campaign's last revision took
+  out of the kit stays out.
+- **A release on trial waits** while the campaign goes over, and for as long as one of its files is left out.
+- **The next release** lays each file that was left out and is absent there or reads as an earlier release has it, since the
+  campaign can have copied its kit from before the last one. A file that the campaign changed stays, and the release waits only
+  where it changes that file itself.
+- **Where the program fails** or names no directory without links, that is a fault, and nothing is laid until it does.
+
+A standing join goes from `tree` to `tree_from` by a `setup` with the new file. The store then stays at the directory that it has
+until the program names another.
+
+### Two kits in one directory
+
+Several kits can lay files in one directory, and each file has one kit. A release that would lay a file which another kit of the
+host has is refused whole, and `status` names both. The first release of a new join is refused in the same way. Take the paths out
+of one of the two: the kit that no longer has them lets them go, and the other one keeps them. Where two kits share a file since a
+build ahead of 0.3.11, each goes on until one of them changes it.
 
 ## A campaign's own changes
 
