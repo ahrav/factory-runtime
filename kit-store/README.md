@@ -391,8 +391,8 @@ still shows the last head that the key signed. It names each release that stands
 
 [The decision](../docs/decisions/462-a-lost-publishing-machine.md) lists what the channel cannot bring back.
 
-`kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. In four runs it took 7 to 16 s
-from the loss to the new key on each host, and 20 to 30 s to a first new release that stands on all five. A `setup` took up to
+`kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. In five runs it took 7 to 17 s
+from the loss to the new key on each host, and 20 to 31 s to a first new release that stands on all five. A `setup` took up to
 3 s. A real fleet adds the time of its ssh, of its stages and of a build of the program.
 
 If the machine can be in other hands, its holder can still sign for each host that step 6 has not reached. Take its rights to the
