@@ -2224,32 +2224,65 @@ fn opens(join: &Join, held: &Record) -> serde_json::Value {
     }
 }
 
-/// Leaves the marks out of REPORT that would take it over LIMIT bytes.
-pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
-    let rows = |report: &mut serde_json::Value| {
-        report["directories"]
-            .as_array_mut()
-            .cloned()
-            .unwrap_or_default()
-    };
-    let whole = rows(report);
-    let bare = whole.iter().cloned().map(|mut row| {
-        row["opens"] = serde_json::Value::Null;
-        row
-    });
-    report["directories"] = bare.collect();
-    // The time of the report comes later, and each row has a few bytes of form.
-    let length = serde_json::to_vec_pretty(report).at("report")?.len() + 4096 + 256 * whole.len();
-    let mut left = (limit as usize).saturating_sub(length);
-    let mut whole = whole;
-    for row in &mut whole {
-        let length = row["opens"].to_string().len();
-        match left.checked_sub(length) {
-            Some(rest) => left = rest,
-            None => row["opens"] = serde_json::Value::Null,
+/// Where a report is long, a line keeps this many bytes and a list this many names.
+const LINE: usize = 4096;
+const NAMES: usize = 100;
+
+/// Cuts long lines and lists of REPORT, with the count of each list in `cut`. The host's own `status` has them whole.
+fn shorten(report: &mut serde_json::Value) {
+    for line in report["lines"].as_array_mut().into_iter().flatten() {
+        if let Some(text) = line.as_str().filter(|text| text.len() > LINE) {
+            let end = (0..=LINE).rev().find(|at| text.is_char_boundary(*at));
+            *line = format!(
+                "{} ... `status` at the host has the rest",
+                &text[..end.unwrap_or(0)]
+            )
+            .into();
         }
     }
-    report["directories"] = whole.into();
+    for row in report["directories"].as_array_mut().into_iter().flatten() {
+        for list in ["changed", "left_out"] {
+            let count = row[list].as_array().map_or(0, Vec::len);
+            if count > NAMES {
+                row["cut"][list] = count.into();
+                row[list]
+                    .as_array_mut()
+                    .into_iter()
+                    .for_each(|list| list.truncate(NAMES));
+            }
+        }
+    }
+}
+
+/// How many names the list NAME of ROW had at the host.
+pub fn count(row: &serde_json::Value, name: &str) -> usize {
+    let cut = row["cut"][name].as_u64().map(|count| count as usize);
+    cut.unwrap_or_else(|| row[name].as_array().map_or(0, Vec::len))
+}
+
+/// Shortens REPORT and leaves marks out of it where the whole would take more than LIMIT bytes.
+pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    let marks: Vec<_> = rows.map(|row| row["opens"].take()).collect();
+    // The time of the report comes later, and each row has a few bytes of form.
+    let form = 4096 + 256 * marks.len();
+    let length = |report: &serde_json::Value| {
+        let text = serde_json::to_vec_pretty(report).at("report")?;
+        Ok::<_, String>(text.len() + form)
+    };
+    let mut taken = length(report)?;
+    if taken > limit as usize {
+        shorten(report);
+        taken = length(report)?;
+    }
+    let mut left = (limit as usize).saturating_sub(taken);
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    for (row, marks) in rows.zip(marks) {
+        if let Some(rest) = left.checked_sub(marks.to_string().len()) {
+            left = rest;
+            row["opens"] = marks;
+        }
+    }
     Ok(())
 }
 

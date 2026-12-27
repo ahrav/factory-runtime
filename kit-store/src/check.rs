@@ -190,6 +190,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
             holds: BTreeSet::new(),
             candidate: None,
             note: None,
+            beside: &[],
         };
         channel
             .ship(&key, wanted, &Plan::default(), &scratch)
