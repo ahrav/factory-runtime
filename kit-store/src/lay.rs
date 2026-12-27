@@ -19,6 +19,7 @@ use crate::go::{self, Asks};
 use crate::host::{Join, Top};
 use crate::pass::{key_of, named, told, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
+use crate::words;
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
     FileType, Mode, OFlags, CWD,
@@ -1361,11 +1362,10 @@ pub fn lay(
         if as_stands {
             kept.insert(path.clone(), now);
         } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
-            if held
-                .own
-                .get(path)
-                .is_some_and(|before| back(before.as_ref(), to, now.as_ref()))
-            {
+            // A list that `renew` made of the others goes back with them.
+            let follows = matches!(own, Own::Back) && join.renewed.contains(path);
+            let mut before = held.own.get(path).filter(|_| !follows).into_iter();
+            if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
             }
             steps.push(Step {
@@ -1478,9 +1478,22 @@ pub fn lay(
         }
     }
     let checks = top.checks(&join.campaign, &join.kit);
+    // The campaign's own word comes ahead of every test, and once more behind the test that can take its time.
+    let word = (number / STEP, matches!(own, Own::Back));
+    let paths: Vec<_> = steps.iter().map(|step| &*step.path).collect();
+    let said = || match steps.is_empty() {
+        true => None,
+        false => words::keeps(top, join, word, &paths),
+    };
+    if let Some(why) = said() {
+        return Ok(Lay::Waits(why));
+    }
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
         if let Err(why) = ask(&ready, dir, (tree, number, ""), diff, &top.scratch(), READY)? {
+            return Ok(Lay::Waits(why));
+        }
+        if let Some(why) = said() {
             return Ok(Lay::Waits(why));
         }
     }

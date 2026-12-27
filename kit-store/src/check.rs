@@ -7,7 +7,7 @@ use crate::deployment::{self, bundle, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::Plan;
 use crate::host::{remove, setup, Config, Top, HOST};
-use crate::pass::{pass, told, State};
+use crate::pass::{pass, told, State, STEP};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -54,13 +54,27 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
             }
         }
     }
+    // The campaign asked for the release that it ran, so no check of a new release stands in its way: one that compares it with what the
+    // campaign holds now would refuse it for each file that the later release brought. `after` judges it in a `tree`.
+    let backward = back == Some(asked.generation);
     let number = told(top, &asked.subscription, asked.generation);
-    let done = asked.checks.iter().try_for_each(|name| {
+    let digest = bundle::digest(&asked.tree).at("tree")?;
+    let state = State::of(top);
+    let part = format!("{campaign}/{kit}");
+    let recall = state.recalls.get(&part);
+    let ran = backward
+        && recall.is_some_and(|last| last.to.generation == number / STEP)
+        && (state.ran_here(&part, &digest)
+            || files::read::<Laid>(&top.laid(campaign, kit))?
+                .join
+                .is_some_and(|join| join.tree.is_some()));
+    let checks = asked.checks.iter().filter(|_| !ran);
+    let done = checks.into_iter().try_for_each(|name| {
         let tests: Vec<_> = [own.join(name), asked.tree.join(".kit/checks").join(name)]
             .into_iter()
             .filter(|test| test.is_file())
             .collect();
-        if tests.is_empty() && back == Some(asked.generation) {
+        if tests.is_empty() && backward {
             // The stopped release brought this check, and the tree that ran ahead of it knows none.
             return Ok(());
         }
@@ -85,6 +99,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
                 .env("TREE", &asked.tree)
                 .env("CAMPAIGN", campaign)
                 .env("GENERATION", number.to_string())
+                .envs(backward.then_some(("BACK", "1")))
                 .current_dir(&scratch)
                 .status()
                 .at(test.display())?;
@@ -99,7 +114,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
     let proof = serde_json::json!({
         "subscription": asked.subscription,
         "generation": asked.generation,
-        "loaded": bundle::digest(&asked.tree).at("tree")?,
+        "loaded": digest,
         "passed": asked.checks,
     });
     fs::write(evidence, proof.to_string()).at(evidence.display())

@@ -157,6 +157,18 @@ impl Named {
     }
 }
 
+/// The way back of one campaign by its own word or by the hand of its publisher. The channel's head says nothing of it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Recall {
+    pub at: String,
+    pub why: String,
+    /// The release that ran.
+    pub from: u64,
+    /// The last release that the channel had given then. The campaign takes a later one alone.
+    pub of: u64,
+    pub to: Named,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Row {
     /// The last release that passed its last stage. A new kit has none.
@@ -392,6 +404,39 @@ impl Row {
         })
     }
 
+    /// This row as one campaign sees it that went back to TO by a word of its own: each release up to `of` counts as stopped there, the
+    /// one that ran by its own name.
+    pub fn recalled(&self, last: &Recall) -> Row {
+        let Recall { from, of, .. } = *last;
+        let stop = |of| Back {
+            generation: of,
+            of,
+            at: last.at.clone(),
+            why: last.why.clone(),
+            beside: None,
+        };
+        let later = self
+            .trials()
+            .filter(|staged| staged.release.generation > of);
+        let mut later: Vec<_> = later.cloned().collect();
+        let named = (last.to.generation < from && from < of).then(|| stop(from));
+        // What the publisher stops behind that word counts here too, the release that the campaign went back to among them.
+        let stops = self.halts().filter(|stop| ![of, from].contains(&stop.of));
+        let stops = stops.cloned();
+        let gone = self.stops_at(last.to.generation);
+        Row {
+            stands: if gone {
+                self.stands.clone()
+            } else {
+                Some(last.to.clone())
+            },
+            staged: later.pop(),
+            earlier: later,
+            back: Some(stop(of)),
+            stops: named.into_iter().chain(stops).collect(),
+        }
+    }
+
     /// Puts STAGED on trial beside the releases that are. One of the same tree gives way to it.
     pub fn enter(&mut self, staged: Staged) {
         self.earlier.extend(self.staged.take());
@@ -413,6 +458,7 @@ impl Row {
 }
 
 /// What is in force for this host at one pass.
+#[derive(Clone)]
 pub struct Force {
     /// None: the channel has no head, and this host has seen none.
     pub head: Res<Option<Head>>,
@@ -431,6 +477,15 @@ impl Force {
             frozen: verified.or_else(|| frozen(top)),
             needs: needs.unwrap_or_else(|| needed(top)),
         }
+    }
+
+    /// What is in force for a join that sees ROW in the place of the channel's one.
+    pub fn with(&self, kit: &str, row: Row) -> Force {
+        let mut own = self.clone();
+        if let Ok(Some(head)) = &mut own.head {
+            head.kits.insert(kit.to_owned(), row);
+        }
+        own
     }
 
     /// Whether the last valid head is for a later build, which alone reads its row of KIT.

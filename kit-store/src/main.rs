@@ -21,6 +21,7 @@ mod text;
 mod trial;
 mod units;
 mod urgent;
+mod words;
 
 use channel::{Channel, Shipment};
 use deployment::{BrokenPipe, Subscription};
@@ -45,6 +46,7 @@ On a campaign host:
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
   kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
+  kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store forget-paths CAMPAIGN KIT FILE       open the paths in FILE no more, and lay and remove none of them
   kit-store pass [TOP]                           one pass now
@@ -467,6 +469,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             for line in host::leave(&top, campaign, kit)? {
                 say(&line);
             }
+            pass::left(&top, campaign, kit)?;
             say(&format!(
                 "{campaign} starts its own programs of {kit} again"
             ));
@@ -479,6 +482,23 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             for path in lay::changed(&top, &join, Path::new(to), true)? {
                 say(&path);
             }
+        }
+        ["go-back", campaign, kit, release @ .., why] if release.len() < 2 => {
+            let top = given(top)?;
+            let number = |n: &&str| n.parse().map_err(|_| format!("{n}: expected a number"));
+            let release = release.first().map(number).transpose()?;
+            if why.parse::<u64>().is_ok() {
+                return Err(format!("{why}: give the reason behind the release"));
+            }
+            {
+                let _turn = top.turn()?;
+                top.sweep()?;
+                let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
+                let join = laid.join.ok_or("the join did not finish")?;
+                say(&pass::go_back(&top, &join, release, why)?);
+            }
+            pass::pass(&top)?;
+            return status(&top, false);
         }
         ["revise", campaign, kit, tree @ ..] if tree.len() < 2 => {
             let top = given(top)?;

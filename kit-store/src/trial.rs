@@ -134,6 +134,14 @@ impl Look<'_> {
         if let Some(why) = self.state.broken(join, release) {
             return Err(failed(why));
         }
+        // The campaign left the release that ran here, and the word of others that it was given then is not known here.
+        let left = self.state.recalls.get(&part);
+        if let Some(left) = left.filter(|l| l.to.generation < release && release <= l.of) {
+            return Err(match release == left.from {
+                true => failed(&*left.why),
+                false => waits(&*left.why),
+            });
+        }
         let bases = bases(self.top, &key).map_err(waits)?;
         let mine = |generation: u64| base_in(&bases, generation) == release;
         let seen = observed(self.top, &key).map_err(waits)?;
