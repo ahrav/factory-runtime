@@ -191,6 +191,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
             candidate: None,
             note: None,
             beside: &[],
+            still: None,
         };
         channel
             .ship(&key, wanted, &Plan::default(), &scratch)

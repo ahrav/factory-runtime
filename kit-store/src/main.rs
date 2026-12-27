@@ -234,6 +234,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             candidate: None,
             note: None,
             beside: &[],
+            still: None,
         };
         let (release, word) =
             within(|scratch| channel.ship(Path::new(key), wanted, &plan, scratch))?;

@@ -901,6 +901,9 @@ impl Channel {
                 return Err(format!("{kit}: {why}"));
             }
         }
+        if let Some(why) = wanted.still.and_then(|still| still()) {
+            return Err(format!("{kit}: {why}"));
+        }
         if sent.known.last != last {
             return Err(format!(
                 "{kit}: release {last} was shipped while this one went up. Ship it again where it is still the right one"
@@ -1293,6 +1296,8 @@ pub struct Shipment<'a> {
     pub note: Option<&'a Path>,
     /// The other channels that the same tree goes to. A `withdraw` in one of them counts here too.
     pub beside: &'a [Known<'a>],
+    /// Why the tree is not to ship any more, asked ahead of the signature.
+    pub still: Option<&'a dyn Fn() -> Option<String>>,
 }
 
 /// A tree that the gate ships. AT is when it was handed in or approved.
