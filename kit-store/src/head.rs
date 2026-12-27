@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const HEAD: &str = "head.json";
+pub const HEAD: &str = "head.json";
 /// A writer of the channel can hold a host on an old head for this long.
 const LASTS: Duration = Duration::from_secs(72 * 3600);
 /// How old a head is when the publisher signs it anew.

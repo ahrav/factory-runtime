@@ -195,10 +195,15 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     for way in &ways {
         let source = &way.named.source;
         match ready(way, wanted, scratch) {
-            Ok(Ready { head, holds, notes }) => {
+            Ok(Ready {
+                least,
+                seen,
+                holds,
+                notes,
+            }) => {
                 held.extend(holds.into_iter().map(|why| format!("{source}: {why}")));
                 said.extend(notes.into_iter().map(|note| format!("{source}: {note}")));
-                open.push((way, head));
+                open.push((way, least, seen));
             }
             Err(why) => faults.push(format!("{source}: {why}")),
         }
@@ -216,11 +221,11 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let [old, new] = [from, &to].map(|pair| channel::signature(pair, &body));
         Ok::<_, String>(Envelope { body, old, new })
     };
-    for (way, head) in open {
+    for (way, least, seen) in open {
         let source = &way.named.source;
         let from = from.as_ref().filter(|_| !wanted.stolen);
         let vouch = from.map(|from| body(way, from)).transpose()?;
-        match change(way, wanted, vouch, head, scratch) {
+        match change(way, wanted, vouch, (least, seen), scratch) {
             Ok((lines, missed)) => {
                 said.extend(lines.into_iter().map(|line| format!("{source}: {line}")));
                 faults.extend(missed.into_iter().map(|why| format!("{source}: {why}")));
@@ -232,9 +237,11 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
 }
 
 struct Ready {
-    /// The head that goes over, and the version that its write replaces. The checks read the channel again behind it, so a head that
-    /// changes in between fails either a check or that write.
-    head: (Option<Head>, When),
+    /// The greatest serial that a host has reported.
+    least: u64,
+    /// With a lost key the head that was checked, and the version that its write replaces. A head that another writer lays into a
+    /// bucket behind that fails the write.
+    seen: Option<(Option<Head>, When)>,
     /// Why this channel cannot change its key now.
     holds: Vec<String>,
     notes: Vec<String>,
@@ -252,7 +259,9 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         let other = short(&next);
         if next != way.new.key && wanted.key.is_none() {
             leads = format!(
-                ". The channel leads from this key to {other}, so take the channel's file from a host that is on that one"
+                ". The channel leads from this key to {other}, so take the channel's file from a host that is on that one. \
+                 Where that change was never finished or is not yours, remove {} from the channel and run the same call again",
+                object(&way.old.key)
             );
         }
         if next != way.new.key && wanted.outside() {
@@ -330,7 +339,8 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         notes.clear();
     }
     Ok(Ready {
-        head: (head, over),
+        least,
+        seen: wanted.key.is_none().then_some((head, over)),
         holds,
         notes,
     })
@@ -388,10 +398,17 @@ fn change(
     way: &Way,
     wanted: &Wanted<'_>,
     vouch: Option<Envelope>,
-    (mut head, over): (Option<Head>, When),
+    (least, checked): (u64, Option<(Option<Head>, When)>),
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
+    let (mut head, over) = match checked {
+        Some(checked) => checked,
+        None => {
+            let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
+            head::handed(old, new, wanted.stolen, least, scratch)?
+        }
+    };
     let mut kits = way.named.kits()?;
     kits.retain(|kit| !PLACES.contains(&kit.as_str()));
     if let Some(vouch) = vouch {
@@ -444,6 +461,8 @@ fn change(
         if let Some(frozen) = &head.frozen {
             said.push(format!("it stays {}", frozen.sentence()));
         }
+    } else if wanted.key.is_none() && way.new.version(head::HEAD, scratch)? != When::Absent {
+        faults.push("another call laid a head there meanwhile".into());
     }
     // A stolen key can have signed an earlier release too, so there each stays as it is.
     if !wanted.stolen {

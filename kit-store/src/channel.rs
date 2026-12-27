@@ -244,6 +244,7 @@ impl From<Miss> for String {
 }
 
 /// What an object must be for a write of it to count.
+#[derive(PartialEq)]
 pub enum When {
     Always,
     Absent,

@@ -24,6 +24,16 @@ fn lost(fleet: &Fleet, next: &str, more: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Whether KEY signed the object in FILE.
+fn signed_by(fleet: &Fleet, key: &str, file: &Path) -> bool {
+    let words = json_at(file);
+    let pair = fs::read(fleet.host.dir.join(key)).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(&pair).unwrap();
+    let own = pair.sign(words["body"].as_str().unwrap().as_bytes());
+    let own: String = own.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    words["signature"] == own
+}
+
 fn make(fleet: &Fleet, next: &str) -> String {
     fleet
         .host
@@ -248,22 +258,9 @@ fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
             "{out:?}"
         );
     }
-    let signed = |object: &str| {
-        let words: Value = json_at(&fleet.host.dir.join("channel").join(object));
-        let body = words["body"].as_str().unwrap().to_owned();
-        let hex = words["signature"].as_str().unwrap().to_owned();
-        (body, hex)
-    };
-    let pair = Ed25519KeyPair::from_pkcs8(&fs::read(fleet.host.dir.join("next")).unwrap()).unwrap();
     for object in ["tool/releases/1.json", "tool/releases/3.json", "head.json"] {
-        let (body, hex) = signed(object);
-        let own: String = pair
-            .sign(body.as_bytes())
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(own, hex, "{object}");
+        let place = fleet.host.dir.join("channel").join(object);
+        assert!(signed_by(&fleet, "next", &place), "{object}");
     }
     assert_eq!(fleet.old_key(), next);
     fleet.by("next", "stop", &["tool", "3", "it loses rows"]);
@@ -399,6 +396,18 @@ fn a_release_that_the_head_names_and_the_channel_lacks_holds_the_recovery_open()
     fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
 }
 
+/// Lays the file `old` of the made bucket as the head, ahead of the read of the head with the number AT.
+fn swap_ahead_of_read(fleet: &Fleet, at: u32) {
+    let real = fleet.host.dir.join("bin/aws");
+    fs::rename(&real, fleet.host.dir.join("bin/aws-made")).unwrap();
+    let swap = format!(
+        "case \"$*\" in *get-object*head.json*) echo >> \"$MADE_S3/reads\"\n\
+         [ \"$(wc -l < \"$MADE_S3/reads\")\" != {at} ] || cp \"$MADE_S3/old\" \"$MADE_S3/made/channel/head.json\" ;; esac\n\
+         exec aws-made \"$@\""
+    );
+    script(&real, &swap);
+}
+
 /// A writer of the channel brings the head from before a freeze back while the call runs, ahead of each of its reads in turn. Rejects
 /// a recovery that checks one head and signs another.
 #[test]
@@ -423,14 +432,7 @@ fn a_head_that_changes_during_the_recovery_ends_no_freeze() {
         fs::write(root.join("made/channel/hosts/h1.json"), report.to_string()).unwrap();
         ok(&["key", &next]);
         lose(&fleet);
-        let real = fleet.host.dir.join("bin/aws");
-        fs::rename(&real, fleet.host.dir.join("bin/aws-made")).unwrap();
-        let swap = format!(
-            "case \"$*\" in *get-object*head.json*) echo >> \"$MADE_S3/reads\"\n\
-             [ \"$(wc -l < \"$MADE_S3/reads\")\" != {at} ] || cp \"$MADE_S3/old\" \"$MADE_S3/made/channel/head.json\" ;; esac\n\
-             exec aws-made \"$@\""
-        );
-        script(&real, &swap);
+        swap_ahead_of_read(&fleet, at);
         let out = fleet.cloud(&["rotate", &channel, &next, "--lost"]);
         let frozen = body(&head)["frozen"].is_object();
         assert!(frozen || !out.status.success(), "{at}: {out:?}");
@@ -470,4 +472,63 @@ fn a_channel_without_a_head_that_leads_to_another_key_holds_the_recovery() {
         );
         assert_eq!(fs::read(&channel).unwrap(), named);
     }
+    // As the text says for a change that was never finished.
+    let keys = fs::read_dir(fleet.host.dir.join("channel/keys"))
+        .unwrap()
+        .flatten();
+    keys.for_each(|key| fs::remove_file(key.path()).unwrap());
+    assert!(lost(&fleet, "next", &["--gone", "h1"]).status.success());
+}
+
+/// The channel has no head, and another call lays its first one ahead of each read of it in turn. Rejects a recovery that calls itself
+/// whole while that head is under the lost key.
+#[test]
+fn a_head_that_comes_during_the_recovery_is_not_left_under_the_lost_key() {
+    let mut held = 0;
+    for at in 1..=6 {
+        let (fleet, root) = limits::bucket(1000);
+        let [channel, key, next] =
+            ["channel.json", "key", "next"].map(|name| fleet.host.path(name));
+        let tree = fleet.tool("one");
+        let ok = |words: &[&str]| {
+            let out = fleet.cloud(words);
+            assert!(out.status.success(), "{out:?}");
+        };
+        ok(&["ship", &channel, &key, "tool", "v1", &tree, "says"]);
+        ok(&["sign", &channel, &key, "tool"]);
+        let head = root.join("made/channel/head.json");
+        fs::rename(&head, root.join("old")).unwrap();
+        ok(&["key", &next]);
+        lose(&fleet);
+        swap_ahead_of_read(&fleet, at);
+        let out = fleet.cloud(&["rotate", &channel, &next, "--lost"]);
+        let ours = !head.exists() || signed_by(&fleet, "next", &head);
+        assert!(ours || !out.status.success(), "{at}: {out:?}");
+        held += u32::from(!out.status.success());
+    }
+    assert!(held > 0);
+}
+
+/// Two files name one channel. Rejects a planned change of the key that no call finishes then.
+#[test]
+fn two_files_of_one_channel_get_the_new_key_in_one_call() {
+    let (fleet, _) = limits::bucket(1000);
+    let [channel, twin, key, next] =
+        ["channel.json", "twin.json", "key", "next"].map(|name| fleet.host.path(name));
+    fs::copy(&channel, &twin).unwrap();
+    let tree = fleet.tool("one");
+    let files = format!("{channel},{twin}");
+    for words in [
+        &["ship", &channel, &key, "tool", "v1", &tree, "says"][..],
+        &["sign", &channel, &key, "tool"],
+        &["key", &next],
+        &["rotate", &files, &key, &next],
+    ] {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(
+        json_at(Path::new(&channel))["key"],
+        json_at(Path::new(&twin))["key"]
+    );
 }
