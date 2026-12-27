@@ -32,7 +32,7 @@ pub struct Expected {
     pub ended: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Approved {
     Newest,
     Tree { digest: String, at: Option<String> },
@@ -175,7 +175,6 @@ pub fn expected(file: &Path) -> Listed {
             row.host == host && row.campaign == campaign && row.kit == kit
         });
         if twice.is_some() {
-            lost = true;
             fault(format!("{campaign} has this kit twice at {host}"));
         }
         let mut time = |text: &str| {
@@ -237,6 +236,13 @@ pub fn expected(file: &Path) -> Listed {
             None => rows.push(row),
             // One word that a campaign runs outweighs one that it has ended.
             Some(at) if rows[at].ended => rows[at] = row,
+            Some(_) if row.ended => {}
+            // Which of the two words counts is not known.
+            Some(at)
+                if rows[at].approved != row.approved || rows[at].approved_at != row.approved_at =>
+            {
+                rows[at].approved = Approved::Unread;
+            }
             Some(_) => {}
         }
     }

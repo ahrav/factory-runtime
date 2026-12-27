@@ -241,6 +241,7 @@ The gate refuses a candidate for one of these reasons:
 - `--stages` names a host that has not reported, or begins at more than one;
 - a release of the kit was stopped behind the `hand-in`, or the last one was shipped by hand or handed in behind it;
 - one of its files is the private key;
+- a release with the same tree was withdrawn behind the `hand-in`;
 - it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
   short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
 
@@ -254,7 +255,8 @@ ships it once.
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
 no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree
-that was refused is tried again behind an hour, and one that the file approves no more is refused.
+that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A tree that
+the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
 each finished candidate behind 30 days. A timer such as this one runs it:
@@ -314,12 +316,12 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 
 1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
 2. `kit-store key NEW-KEY` makes the new key.
-3. Stop the timer of `advance`.
+3. Stop the timers of `advance` and `gate`.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
    both sign. The call signs the head and each release that a host takes now with the new key, and writes the new public key
    into `CHANNEL.json`. Behind that it signs the earlier releases of each kit, with which a host that joins late compares its
    files. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
-5. Start the timer again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
+5. Start the timers again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
 6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
    host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
 
@@ -336,7 +338,7 @@ oversight and no lie.
 The thief can sign a change of the key too, so nothing in the channel helps. Until step 5 has reached a host, that host
 takes what the thief signs.
 
-1. Stop the timer of `advance`, and take the thief's access to the channel away where you can.
+1. Stop the timers of `advance` and `gate`, and take the thief's access to the channel away where you can.
 2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
 3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
    from the publisher's own copy of the head, which lies beside `KEY`. It signs no earlier release, so a host that joins late

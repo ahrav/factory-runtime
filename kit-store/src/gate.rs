@@ -29,6 +29,8 @@ const AGAIN: Duration = Duration::from_secs(3600);
 /// A longer wait is a fault of the pass, so that its caller learns of it. A freeze is somebody's word and is none.
 const LONG: Duration = Duration::from_secs(3600);
 const FROZEN: &str = "it is frozen";
+/// The record of a release has 64 KiB, and its checks take a part of that.
+const WORDS: usize = 8192;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Candidate {
@@ -96,7 +98,16 @@ fn name_of(kit: &str, at: &str, digest: &str) -> String {
 /// Lays a copy of TREE in INBOX as a candidate. It stands there whole or not at all.
 pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathBuf> {
     channel::admits(&candidate.kit, &candidate.contract, &candidate.checks)?;
+    let words = candidate.from.len() + candidate.holds.iter().map(String::len).sum::<usize>();
+    if words > WORDS {
+        return Err(format!(
+            "hand-in: FROM and the DIRs have {words} bytes, and a release takes {WORDS}"
+        ));
+    }
     files::directory(inbox)?;
+    // A home can be a link, and a digest takes no path through one.
+    let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
+    let tree = &fs::canonicalize(tree).at(tree.display())?;
     candidate.digest = bundle::digest(tree).at(tree.display())?;
     let new = inbox.join(format!(".hand-in.new-{}", std::process::id()));
     files::remove(&new)?;
@@ -144,8 +155,15 @@ struct Gate<'a> {
     seen: Vec<Res<Seen>>,
     key: &'a Path,
     scratch: &'a Path,
-    /// The trees that the file of expected campaigns approves, each with its kit and its time. None: it does not say.
-    approved: Option<BTreeSet<(String, String, String)>>,
+    approved: Option<Approvals>,
+}
+
+/// What the file of expected campaigns approves.
+struct Approvals {
+    /// The kit, the digest and the time of each tree.
+    trees: BTreeSet<(String, String, String)>,
+    /// The first line that does not read. It can approve one tree more.
+    unread: Option<String>,
 }
 
 /// One pass over INBOX. The first value has a line for each candidate that is not finished, and the second each input that did
@@ -159,6 +177,7 @@ pub fn pass(
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     files::directory(inbox)?;
+    let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
     let lock = inbox.join(LOCK);
     let lock = File::create(&lock).at(lock.display())?;
     match lock.try_lock() {
@@ -180,7 +199,7 @@ pub fn pass(
         approved: None,
     };
     if let Some(file) = expected {
-        gate.approved = gate.owed(inbox, file, &mut said, &mut faults);
+        gate.approved = Some(gate.owed(inbox, file, &mut faults));
     }
     let mut open = Vec::new();
     for entry in fs::read_dir(inbox).at(inbox.display())? {
@@ -258,18 +277,23 @@ struct Left<'a> {
 
 impl Gate<'_> {
     /// Hands in each approved tree of FILE that is younger than the last release of its kit. The answer is what FILE approves.
-    fn owed(
-        &self,
-        inbox: &Path,
-        file: &Path,
-        said: &mut Vec<String>,
-        faults: &mut Vec<String>,
-    ) -> Option<BTreeSet<(String, String, String)>> {
+    fn owed(&self, inbox: &Path, file: &Path, faults: &mut Vec<String>) -> Approvals {
         let listed = owed::expected(file);
+        let rows = listed.rows.iter().filter(|row| !row.ended);
+        let trees = rows.clone().filter_map(|row| match &row.approved {
+            Approved::Tree { digest, .. } => {
+                Some((row.kit.clone()?, digest.clone(), rfc3339(row.approved_at?)))
+            }
+            _ => None,
+        });
+        let approvals = Approvals {
+            trees: trees.collect(),
+            unread: listed.faults.first().cloned(),
+        };
         if listed.lost {
             // The lost line can approve another tree of any kit.
             faults.extend(listed.faults);
-            return None;
+            return approvals;
         }
         let owed = owed::owed(self.channels, &[], file, None, self.scratch);
         for why in owed.faults {
@@ -284,7 +308,6 @@ impl Gate<'_> {
                 kits.entry(kit).or_default().push(line);
             }
         }
-        let rows = listed.rows.iter().filter(|row| !row.ended);
         for (kit, lines) in kits {
             // The first host has to have the kit, since each later stage waits for its word.
             let first = rows.clone().find(|row| {
@@ -294,16 +317,10 @@ impl Gate<'_> {
             });
             let first = first.map_or("", |row| row.host.as_str());
             if let Err(why) = self.owe(inbox, &kit, &lines, first) {
-                said.push(format!("{kit}: its approved tree is not handed in: {why}"));
+                faults.push(format!("{kit}: its approved tree is not shipped: {why}"));
             }
         }
-        let trees = rows.filter_map(|row| match &row.approved {
-            Approved::Tree { digest, .. } => {
-                Some((row.kit.clone()?, digest.clone(), rfc3339(row.approved_at?)))
-            }
-            _ => None,
-        });
-        listed.faults.is_empty().then(|| trees.collect())
+        approvals
     }
 
     fn owe(&self, inbox: &Path, kit: &str, lines: &[owed::Line], first: &str) -> Res<()> {
@@ -314,6 +331,10 @@ impl Gate<'_> {
             .filter_map(|line| line.approved_at.clone())
             .max();
         let at = at.ok_or("the file does not date it")?;
+        if at > rfc3339(SystemTime::now()) {
+            // The clock that dated it is ahead. A release by hand before that time would read as an earlier one.
+            return Ok(());
+        }
         let last = self.channels.iter().zip(&self.seen).find_map(|(c, seen)| {
             let head = seen.as_ref().ok()?.head.as_ref()?;
             let last = head.kits.get(kit)?.last().0?;
@@ -322,7 +343,8 @@ impl Gate<'_> {
         });
         let last =
             last.ok_or("no release of it was shipped, so hand the first one in by a call")??;
-        let digest = bundle::digest(tree).at(tree.display())?;
+        let real = fs::canonicalize(tree).at(tree.display())?;
+        let digest = bundle::digest(&real).at(tree.display())?;
         let place = inbox.join(name_of(kit, &at, &digest));
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
         let old = files::optional::<Outcome>(&place.join(OUTCOME)).unwrap_or(None);
@@ -330,6 +352,9 @@ impl Gate<'_> {
             Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
             Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
                 files::remove(&place)?
+            }
+            Some(old) if old.outcome == Word::Refused => {
+                return Err(format!("it was refused at {}: {}", old.since, old.why))
             }
             _ if place.exists() => return Ok(()),
             _ => {}
@@ -398,14 +423,15 @@ impl Gate<'_> {
             return Err(refused(format!("it was shipped in one channel, and {why}")));
         }
         let own = (kit.clone(), candidate.digest.clone(), candidate.at.clone());
-        let gone = self
-            .approved
-            .as_ref()
-            .is_some_and(|all| !all.contains(&own));
-        if candidate.owed && gone && releases.is_empty() {
-            return Err(refused(
-                "the file of expected campaigns does not approve this tree any more",
-            ));
+        let approvals = self.approved.as_ref().filter(|_| candidate.owed);
+        if let Some(all) = approvals.filter(|all| !all.trees.contains(&own) && releases.is_empty())
+        {
+            return Err(match &all.unread {
+                Some(why) => waits(format!("no line approves it, and one does not read: {why}")),
+                None => {
+                    refused("the file of expected campaigns does not approve this tree any more")
+                }
+            });
         }
         if let Some(ahead) = ahead {
             return Err(waits(format!("{ahead} of the same kit is ahead of it")));
@@ -450,7 +476,13 @@ impl Gate<'_> {
             rest: candidate.rest,
         };
         let plan = head::plan(&channels, &seen, kit, &wanted, self.scratch).map_err(refused)?;
-        for Left { channel, .. } in left {
+        for Left { channel, last, .. } in left {
+            let last = last.map_or(0, |last| last.release.generation);
+            let withdrawn = || {
+                let (_, word) =
+                    channel.twins(kit, &digest, &candidate.at, 1..=last, self.scratch)?;
+                Ok::<_, String>(word)
+            };
             let wanted = Shipment {
                 kit,
                 contract: &candidate.contract,
@@ -461,12 +493,16 @@ impl Gate<'_> {
                 candidate: Some(channel::Candidate {
                     name,
                     at: &candidate.at,
+                    digest: &candidate.digest,
                 }),
             };
             // What the calls above can tell is settled, so a fault here can pass: the channel, the head's room, or a
             // word that came meanwhile.
             let shipped = channel.ship(self.key, wanted, &plan, self.scratch);
-            let (release, _) = shipped.map_err(waits)?;
+            let (release, _) = shipped.map_err(|why| match withdrawn() {
+                Ok(Some(word)) => refused(word),
+                _ => waits(why),
+            })?;
             releases.insert(channel.source.clone(), release.generation);
         }
         Ok(releases)
@@ -510,7 +546,15 @@ impl Gate<'_> {
                 return Ok(Place::Shipped(own, stop));
             }
         }
-        let of = channel::Candidate { name, at };
+        let last = match row {
+            Some(_) => last,
+            None => channel.newest(kit, self.scratch).map_err(waits)?,
+        };
+        let of = channel::Candidate {
+            name,
+            at,
+            digest: &candidate.digest,
+        };
         if let Some(why) = overtaken(row, last.as_ref(), of) {
             return Err(refused(format!(
                 "{why}. Hand it in again where it is still the right one"
