@@ -35,7 +35,7 @@ impl Fleet {
         )
     }
 
-    fn tool(&self, name: &str) -> String {
+    pub fn tool(&self, name: &str) -> String {
         script(
             &self.host.dir.join(name).join("bin/tool"),
             &format!("echo {name}"),

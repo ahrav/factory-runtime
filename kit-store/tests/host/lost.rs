@@ -398,3 +398,76 @@ fn a_release_that_the_head_names_and_the_channel_lacks_holds_the_recovery_open()
     assert_eq!(fleet.old_key(), next);
     fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
 }
+
+/// A writer of the channel brings the head from before a freeze back while the call runs, ahead of each of its reads in turn. Rejects
+/// a recovery that checks one head and signs another.
+#[test]
+fn a_head_that_changes_during_the_recovery_ends_no_freeze() {
+    let mut held = 0;
+    for at in 1..=9 {
+        let (fleet, root) = limits::bucket(1000);
+        let [channel, key, next] =
+            ["channel.json", "key", "next"].map(|name| fleet.host.path(name));
+        let tree = fleet.tool("one");
+        let ok = |words: &[&str]| {
+            let out = fleet.cloud(words);
+            assert!(out.status.success(), "{out:?}");
+        };
+        ok(&["ship", &channel, &key, "tool", "v1", &tree, "says"]);
+        ok(&["sign", &channel, &key, "tool"]);
+        let head = root.join("made/channel/head.json");
+        fs::copy(&head, root.join("old")).unwrap();
+        ok(&["freeze", &channel, &key, "a bad week"]);
+        let seen = body(&head)["serial"].clone();
+        let report = json!({"host": "h1", "head": seen, "at": ago(0)});
+        fs::write(root.join("made/channel/hosts/h1.json"), report.to_string()).unwrap();
+        ok(&["key", &next]);
+        lose(&fleet);
+        let real = fleet.host.dir.join("bin/aws");
+        fs::rename(&real, fleet.host.dir.join("bin/aws-made")).unwrap();
+        let swap = format!(
+            "case \"$*\" in *get-object*head.json*) echo >> \"$MADE_S3/reads\"\n\
+             [ \"$(wc -l < \"$MADE_S3/reads\")\" != {at} ] || cp \"$MADE_S3/old\" \"$MADE_S3/made/channel/head.json\" ;; esac\n\
+             exec aws-made \"$@\""
+        );
+        script(&real, &swap);
+        let out = fleet.cloud(&["rotate", &channel, &next, "--lost"]);
+        let frozen = body(&head)["frozen"].is_object();
+        assert!(frozen || !out.status.success(), "{at}: {out:?}");
+        held += u32::from(!out.status.success());
+    }
+    assert!((1..9).contains(&held), "{held}");
+}
+
+/// The channel shows no head, and its file comes from before a planned change of the key. Rejects a recovery that calls itself whole
+/// while each release stays under a key that nobody named.
+#[test]
+fn a_channel_without_a_head_that_leads_to_another_key_holds_the_recovery() {
+    let fleet = Fleet { host: Host::bare() };
+    fleet.host.ship("echo release 1");
+    let channel = fleet.host.dir.join("channel.json");
+    let named = fs::read(&channel).unwrap();
+    let second = make(&fleet, "second");
+    let words = ["channel.json", "key", "second"].map(|name| fleet.host.path(name));
+    fleet.host.ok(&["rotate", &words[0], &words[1], &words[2]]);
+    lose(&fleet);
+    fs::write(&channel, &named).unwrap();
+    make(&fleet, "next");
+    // A host has seen a head in the second case, and a person goes on without it.
+    let hosts = fleet.host.dir.join("channel/hosts");
+    fs::create_dir_all(&hosts).unwrap();
+    for more in [&[][..], &["--gone", "h1"]] {
+        if !more.is_empty() {
+            let report = json!({"host": "h1", "head": 4, "at": ago(0)});
+            fs::write(hosts.join("h1.json"), report.to_string()).unwrap();
+        }
+        let out = lost(&fleet, "next", more);
+        let said = text(&out.stderr);
+        assert!(
+            said.contains("nothing is changed")
+                && said.contains(&format!("leads from this key to {}", &second[..12])),
+            "{out:?}"
+        );
+        assert_eq!(fs::read(&channel).unwrap(), named);
+    }
+}

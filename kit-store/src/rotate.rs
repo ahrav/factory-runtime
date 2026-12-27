@@ -5,7 +5,7 @@
 
 use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
-use crate::head::{self, Named};
+use crate::head::{self, Head, Named};
 use crate::host::{Config, Top};
 use crate::pass::QUIET;
 use serde::{Deserialize, Serialize};
@@ -195,14 +195,10 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     for way in &ways {
         let source = &way.named.source;
         match ready(way, wanted, scratch) {
-            Ok(Ready {
-                least,
-                holds,
-                notes,
-            }) => {
+            Ok(Ready { head, holds, notes }) => {
                 held.extend(holds.into_iter().map(|why| format!("{source}: {why}")));
                 said.extend(notes.into_iter().map(|note| format!("{source}: {note}")));
-                open.push((way, least));
+                open.push((way, head));
             }
             Err(why) => faults.push(format!("{source}: {why}")),
         }
@@ -220,11 +216,11 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let [old, new] = [from, &to].map(|pair| channel::signature(pair, &body));
         Ok::<_, String>(Envelope { body, old, new })
     };
-    for (way, least) in open {
+    for (way, head) in open {
         let source = &way.named.source;
         let from = from.as_ref().filter(|_| !wanted.stolen);
         let vouch = from.map(|from| body(way, from)).transpose()?;
-        match change(way, wanted, vouch, least, scratch) {
+        match change(way, wanted, vouch, head, scratch) {
             Ok((lines, missed)) => {
                 said.extend(lines.into_iter().map(|line| format!("{source}: {line}")));
                 faults.extend(missed.into_iter().map(|why| format!("{source}: {why}")));
@@ -236,8 +232,9 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
 }
 
 struct Ready {
-    /// The greatest serial that a host has reported.
-    least: u64,
+    /// The head that goes over, and the version that its write replaces. The checks read the channel again behind it, so a head that
+    /// changes in between fails either a check or that write.
+    head: (Option<Head>, When),
     /// Why this channel cannot change its key now.
     holds: Vec<String>,
     notes: Vec<String>,
@@ -300,11 +297,14 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         }
     }
     let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
-    let (head, _) =
+    let (head, over) =
         head::handed(old, new, wanted.stolen, least, scratch).map_err(|why| why + &leads)?;
     if wanted.key.is_none() {
         holds.extend(behind(way, wanted, &seen_by, scratch)?);
         holds.extend(head::apart(&way.old, &way.new, wanted.new, scratch)?);
+        if matches!(over, When::Absent) && !leads.is_empty() {
+            holds.push(format!("it shows no head{leads}"));
+        }
     }
     for place in PLACES {
         let named = head.as_ref().map(|head| head.kits.contains_key(place));
@@ -330,7 +330,7 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         notes.clear();
     }
     Ok(Ready {
-        least,
+        head: (head, over),
         holds,
         notes,
     })
@@ -388,12 +388,10 @@ fn change(
     way: &Way,
     wanted: &Wanted<'_>,
     vouch: Option<Envelope>,
-    least: u64,
+    (mut head, over): (Option<Head>, When),
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
-    let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
-    let (mut head, over) = head::handed(old, new, wanted.stolen, least, scratch)?;
     let mut kits = way.named.kits()?;
     kits.retain(|kit| !PLACES.contains(&kit.as_str()));
     if let Some(vouch) = vouch {
