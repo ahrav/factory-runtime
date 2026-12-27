@@ -546,14 +546,14 @@ fn a_row_of_pins_without_a_tab_holds_and_is_refused_at_the_join() {
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1");
     assert!(
-        said.contains("of pins has no tab behind its path"),
+        said.contains("of pins wants a tab behind its path"),
         "{said}"
     );
     fs::write(&pins, "a  the look\tit ends\n").unwrap();
     assert!(whole
         .host
         .pass()
-        .contains("of pins has no tab behind its path"));
+        .contains("of pins wants a tab behind its path"));
     fs::write(
         &pins,
         "in put.csv\tthe look\tit ends\nmeta/\tthe review\tit refuses\n",
@@ -571,7 +571,7 @@ fn a_row_of_pins_without_a_tab_holds_and_is_refused_at_the_join() {
     });
     let said = whole.host.top(&["join", &whole.host.path("whole.json")], 1);
     assert!(
-        said.contains("of pins has no tab behind its path"),
+        said.contains("of pins wants a tab behind its path"),
         "{said}"
     );
 }
@@ -803,6 +803,8 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-REST-before-the-grade",
         "KIT-STORE-FREE-at-14-00",
         "KIT-STORE-FREE-don't-lay",
+        "KIT-STORE-FREE.bak",
+        "KIT-STORE-REST-2.md.orig",
         "kitstore-free-disk-is-low.md",
     ] {
         held(name, "", unread);
@@ -846,6 +848,8 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-NO-LAY",
         "KIT-STORE-GO-BACK-camp-1",
         "kit-store-do-not-lay.md",
+        "KIT-STORE-camp-HOLD",
+        "KIT-STORE-whole.harm.md",
     ] {
         // The file of an editor beside a word is none.
         let swap = whole.say(".KIT-STORE-FREE.swp", "", 0);
@@ -897,6 +901,410 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
     whole.next("4");
     whole.host.pass();
     assert_eq!(whole.read("a"), "4");
+}
+
+/// Rejects a store that reads the name of a harm as a timed hold and so passes over the way back that it asks for, and one that joins a number on
+/// the next line to a request that has its own.
+#[test]
+fn a_harm_that_speaks_of_a_timed_set_stays_a_harm() {
+    let whole = three();
+    whole.say(
+        "KIT-STORE-HARM-timed-set-until-0900.md",
+        "back: camp 2\n3\n",
+        0,
+    );
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+/// The clock of the machine that writes the files can go ahead of the host's. Rejects a store that keeps a request which it did by its own clock
+/// and so passes over the next one, and one that does a request again behind a `FREE` that came ahead of it.
+#[test]
+fn a_request_from_a_clock_that_goes_ahead_is_done_once() {
+    let whole = three();
+    let ahead = |file: PathBuf, seconds: u64| {
+        let at = SystemTime::now() + Duration::from_secs(seconds);
+        let open = fs::File::options().append(true).open(&file).unwrap();
+        open.set_modified(at).unwrap();
+        file
+    };
+    ahead(whole.say("KIT-STORE-FREE", "", 0), 4);
+    let harm = ahead(whole.say("KIT-STORE-HARM-1.md", "back: camp\n", 0), 3600);
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "2", "{said}");
+        assert!(!said.contains("way back of whole/camp"), "{said}");
+    }
+    fs::remove_file(harm).unwrap();
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    ahead(whole.say("KIT-STORE-HARM-1.md", "back: camp\n", 0), 3601);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+}
+
+/// A fault note of 27 December 2026 has ten made entries for a program that waits for a person's words. These are the same ten for a line
+/// `rest: camp 2`. Rejects a reader that misses one which grants, one that takes a denial or the words of another hand for the grant, and one
+/// that passes over an unclear entry without a word.
+#[test]
+fn of_the_ten_made_entries_three_grant_and_each_unclear_one_is_named() {
+    let (rest, other) = ("KIT-STORE-REST-1.md", "KIT-STORE-NOTICE-1.md");
+    let named = Some("does not read as a kit of this campaign and a release");
+    let ten = [
+        (1, rest, "rest: camp 2\n", true, None),
+        (2, rest, "REST: CAMP 2\n", true, None),
+        (
+            3,
+            rest,
+            "The release may lie.\nrest: camp\n  2.\n",
+            true,
+            None,
+        ),
+        (4, rest, "rest: camp\n", false, named),
+        (5, rest, "rest: not camp 2\n", false, named),
+        (6, rest, "rest: camp 3\n", false, None),
+        // The store asks for the line in its own page, in the very words.
+        (
+            7,
+            other,
+            "It waits for a line of the driver:\nrest: camp 2\n",
+            false,
+            None,
+        ),
+        (8, rest, "rest: camp 2 is not given\n", false, named),
+        (9, rest, "rest: camp has no release 2 yet\n", false, named),
+        (
+            10,
+            rest,
+            "rest: camp, its number comes at noon and is 2\n",
+            false,
+            named,
+        ),
+    ];
+    for (n, name, body, grants, says) in ten {
+        let whole = spoken();
+        whole.next("2");
+        whole.say("KIT-STORE-HOLD", "", 60);
+        whole.say(name, body, 0);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a") == "2", grants, "entry {n}: {said}");
+        let says = says.unwrap_or("KIT-STORE-HOLD");
+        assert!(grants || said.contains(says), "entry {n}: {said}");
+    }
+}
+
+/// A run holds the lays for a timed set, and the hold ends by itself. Rejects a store that misses the mark in one of its forms, one that reads
+/// an hour of another day, one that goes on holding behind the hour, and one that passes over a mark without an hour.
+#[test]
+fn a_mark_for_a_timed_set_holds_each_lay_until_its_minute() {
+    let whole = spoken();
+    whole.next("2");
+    let at = |ahead: i64, form: &str| {
+        let date = format!("{ahead} minutes");
+        let at = Command::new("date")
+            .args(["-u", "-d", &date, form])
+            .output();
+        text(&at.unwrap().stdout).trim().to_owned()
+    };
+    let mark = |time: &str| format!("KIT-STORE-TIMED-UNTIL-{time}");
+    for form in [
+        "+%FT%H:%MZ",
+        "+%Y%m%dT%H%MZ",
+        "+%F-%H%M",
+        "+%H:%M",
+        "+%H%MZ",
+        "+%FT%H-%M-%SZ",
+        "+%F_%H.%M_UTC-2-sets.md",
+    ] {
+        let name = mark(&at(30, form));
+        let file = whole.say(&name, "", 60);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        let end = at(30, "+%FT%H:%M:");
+        assert!(
+            said.contains(&format!("keeps the campaign's word: {name} of ")),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!("holds each lay until {end}")),
+            "{name}: {said}"
+        );
+        assert!(
+            said.contains(&format!("holds each lay of this campaign until {end}")),
+            "{said}"
+        );
+        fs::remove_file(file).unwrap();
+    }
+    for name in [
+        "KIT-STORE-TIMED",
+        "KIT-STORE-TIMED-UNTIL-noon",
+        "KIT-STORE-TIMED-UNTIL-25:00",
+        "KIT-STORE-TIMED-UNTIL-2026-02-30T10:00Z",
+        "KIT-STORE-TIMED-UNTIL-2026-12-28",
+    ] {
+        let file = whole.say(name, "", 0);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(
+            said.contains(&format!("{name} of 20")) && said.contains("reads as no word"),
+            "{said}"
+        );
+        fs::remove_file(file).unwrap();
+    }
+    // Yesterday's mark holds nothing, though its hour comes again today.
+    whole.say(&mark(&at(30 - 24 * 60, "+%FT%H:%MZ")), "", 0);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert!(
+        said.contains("holds nothing, since its hour has passed"),
+        "{said}"
+    );
+    // One that names its files lets every other release by.
+    let own = whole.say(&mark(&at(30, "+%H:%MZ")), "hold-files: b sub\n", 0);
+    whole.next("3");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.ship(&[LEAD, TICK_1, ("a", "3"), ("b", "1"), ("sub/c", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("sub/c"), "1", "{said}");
+    assert!(
+        said.contains("holds each lay that changes b, sub until 20"),
+        "{said}"
+    );
+    fs::remove_file(own).unwrap();
+    whole.say(
+        &mark(&at(30, "+%H:%MZ")),
+        "hold-files: a-name-that-nothing-has\n",
+        0,
+    );
+    whole.host.pass();
+    assert_eq!(whole.read("sub/c"), "1");
+}
+
+/// A `ready` asks the store for the words of a run, and keeps no reader of its own. Rejects a store that reads such a file otherwise than its
+/// own places, and one that gives the script no road to it.
+#[test]
+fn the_ready_of_a_join_asks_the_store_for_the_words_of_a_run() {
+    let whole = spoken();
+    let work = whole.host.dir.join("work-of-run");
+    fs::create_dir_all(work.join("timed")).unwrap();
+    let places = format!("{0}/hold-lay {0}/timed", work.display());
+    let ready = "echo \"rest ${REST-none}\" > WORK/asked\nsaid=$(\"$KIT_STORE\" holds PLACES) || { echo \"$said\"; exit 1; }";
+    let ready = ready.replace("WORK", &work.display().to_string());
+    whole.test("ready", &ready.replace("PLACES", &places));
+    let lay = |name: &str, body: &str| {
+        let path = work.join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        path
+    };
+    let at = |ahead: i64, form: &str| {
+        let date = format!("{ahead} minutes");
+        let at = Command::new("date")
+            .args(["-u", "-d", &date, form])
+            .output();
+        text(&at.unwrap().stdout).trim().to_owned()
+    };
+    let (soon, day, past) = (at(30, "+%H:%M"), at(30, "+%F %H:%M"), at(-30, "+%H:%M"));
+    lay("timed/record", "run 7, started\n");
+    lay("timed/over", &format!("hold-lay: run 6 until {past}\n"));
+    whole.next("2");
+    for (name, body, says) in [
+        (
+            "timed/grade",
+            format!("Hold-Lay: a grade until {soon} UTC\n"),
+            "a grade until",
+        ),
+        (
+            "timed/guard",
+            format!("2026-12-27T18:42:10Z hold-lay: nine hours until {day}\n"),
+            "nine hours until",
+        ),
+        (
+            "hold-lay",
+            format!("hold-lay: a set\nuntil {soon}\n"),
+            "a set until",
+        ),
+        (
+            "hold-lay",
+            "hold-lay: until I say so\n".into(),
+            "its hour does not read",
+        ),
+        (
+            "timed/KIT-STORE-TIMED-UNTIL-tonight",
+            String::new(),
+            "its hour does not read",
+        ),
+        (
+            "timed/sets",
+            format!("hold-lay: sets until {soon}\nhold-files: a\n"),
+            "sets until",
+        ),
+        // A name that no release can have says nothing on what the release changes.
+        (
+            "timed/sets",
+            format!(
+                "hold-lay: whole until {soon}\nhold-files: {}\n",
+                whole.at("a").display()
+            ),
+            "whole until",
+        ),
+        (
+            "timed/sets",
+            format!("hold-lay: up until {soon}\nhold-files: ../camp/a\n"),
+            "up until",
+        ),
+        (
+            "timed/sets",
+            format!("hold-lay: slashes until {soon}\nhold-files: sub//c\n"),
+            "slashes until",
+        ),
+        (
+            "timed/sets",
+            format!("hold-lay: inner until {soon}\nhold-files: sub/./c\n"),
+            "inner until",
+        ),
+        // A line of its own behind the hold is no end of it.
+        (
+            "timed/drive",
+            format!("hold-lay: the drive, until I say so\nthe first set ran until {past}\n"),
+            "its hour does not read",
+        ),
+        (
+            "timed/drive",
+            format!("hold-lay: the drive\nthe first set ran until {past}\n"),
+            "its hour does not read",
+        ),
+    ] {
+        let file = lay(name, &body);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(said.contains(says), "{name}: {said}");
+        fs::remove_file(file).unwrap();
+    }
+    // `mktemp` makes a file that others may not read, and the hold in it is none the less one.
+    let shut = lay("timed/shut", &format!("hold-lay: a grade until {soon}\n"));
+    fs::set_permissions(&shut, Permissions::from_mode(0o600)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    assert!(said.contains("shut: it is closed by its mode"), "{said}");
+    fs::remove_file(shut).unwrap();
+    lay(
+        "timed/sets",
+        &format!("hold-lay: sets until {soon}\nhold-files: b\n"),
+    );
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    assert_eq!(
+        fs::read_to_string(work.join("asked")).unwrap(),
+        "rest none\n"
+    );
+    let rest = whole.say("KIT-STORE-REST-3.md", "rest: camp 3\n", 0);
+    whole.next("3");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    let asked = fs::read_to_string(work.join("asked")).unwrap();
+    let asked = asked.trim().strip_prefix("rest ").unwrap();
+    assert_eq!(
+        fs::canonicalize(asked).unwrap(),
+        fs::canonicalize(rest).unwrap()
+    );
+}
+
+/// Rejects a store that lays over a sum which a program of the campaign holds, one that looks where the campaign has named such files itself,
+/// and one that takes a release for held for good.
+#[test]
+fn a_program_that_holds_an_old_sum_holds_the_lay_and_is_named() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
+    whole.renew(&[("search", json!({"places": [run]}))]);
+    let sum = sha256_of("1");
+    let tool = run.join("order.sh");
+    script(&tool, &format!("[ {} = \"$now\" ]", &sum[..16]));
+    whole.next("2");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    let why = format!(
+        "a program of the campaign holds the sum of a file that this release changes: a, by {}:2",
+        tool.display()
+    );
+    assert!(said.contains(&why), "{said}");
+    // Its own list takes the place of the look, also an empty one.
+    let own = whole.say("KIT-STORE-PINS.tsv", "# none\n", 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    fs::remove_file(own).unwrap();
+    script(&tool, &format!("[ {} = \"$now\" ]", &sha256_of("2")[..16]));
+    whole.next("3");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.say("KIT-STORE-REST-3.md", "rest: camp 3\n", 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    // The sum of an empty file stands in many programs and means none of the kit.
+    script(&tool, &format!("[ {} = \"$now\" ]", &sha256_of("")[..16]));
+    for b in ["", "2"] {
+        whole.ship(&[LEAD, TICK_1, ("a", "3"), ("b", b), ("sub/c", "1")]);
+        whole.host.pass();
+        assert_eq!(whole.read("b"), b);
+    }
+    // A release that changes no such file needs no word.
+    whole.ship(&[LEAD, TICK_1, ("a", "3"), ("b", "3"), ("sub/c", "1")]);
+    script(&tool, &format!("[ {} = \"$now\" ]", &sha256_of("3")[..16]));
+    whole.host.pass();
+    assert_eq!(whole.read("b"), "3");
+    // The moment that `ready` found is asked for again behind a look, which can take minutes.
+    let calls = whole.host.dir.join("calls");
+    whole.test(
+        "ready",
+        &format!(
+            "echo >> {0}; [ $(wc -l < {0}) != 2 ] || {{ echo a set began; exit 1; }}",
+            calls.display()
+        ),
+    );
+    whole.ship(&[LEAD, TICK_1, ("a", "3"), ("b", "4"), ("sub/c", "1")]);
+    script(&tool, "echo nothing");
+    let said = whole.host.pass();
+    assert!(said.contains("a set began"), "{said}");
+    assert_eq!(whole.read("b"), "3");
+    whole.host.pass();
+    assert_eq!(whole.read("b"), "4");
+}
+
+/// Rejects a store whose page on a waiting release does not name what its lay would end, one that asks at each pass, and one whose lay
+/// fails with that program.
+#[test]
+fn a_release_that_waits_names_what_its_lay_would_end() {
+    let whole = spoken();
+    let asked = whole.host.dir.join("asked-ends");
+    let body = |end: &str| {
+        format!("echo asked >> {}\necho \"gate 12 at work, 40 minutes, by $(cat \"$TREE/a\")\"\necho \"\"\necho pass 7 waits to land\n{end}", asked.display())
+    };
+    whole.test("ends", &body(""));
+    let hold = whole.say("KIT-STORE-HOLD", "", 0);
+    whole.next("2");
+    for _ in 0..3 {
+        let said = whole.host.pass();
+        let ends = "would have ended: gate 12 at work, 40 minutes, by 2; pass 7 waits to land";
+        assert!(said.contains(ends), "{said}");
+    }
+    assert_eq!(fs::read_to_string(&asked).unwrap(), "asked\n");
+    let report = json_at(&whole.host.dir.join("channel/hosts/made-host.json"));
+    let ends = &report["directories"][0]["refusal"]["ends"][1];
+    assert_eq!(ends[1], "pass 7 waits to land", "{report}");
+    whole.test("ends", &body("exit 3"));
+    let said = whole.host.pass();
+    assert!(
+        said.contains("what the lay would end is not known: exit status: 3"),
+        "{said}"
+    );
+    fs::remove_file(hold).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    assert!(!said.contains("would have ended"), "{said}");
 }
 
 /// Rejects a line that is read as nothing in capitals, and one with a denial that brings a release back.
@@ -1288,4 +1696,9 @@ fn a_way_back_brings_the_former_list_back_byte_for_byte() {
         ["2", "mine", &former],
         "{said}"
     );
+}
+
+fn sha256_of(text: &str) -> String {
+    let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes());
+    sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }

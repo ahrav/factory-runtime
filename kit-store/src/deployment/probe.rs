@@ -8,6 +8,7 @@ use rustix::io::Errno;
 use rustix::process::{kill_process_group, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -19,19 +20,37 @@ use std::time::{Duration, Instant};
 /// The most bytes that a verifier's output may hold at a look, and the time between two looks.
 const OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 const LOOK: Duration = Duration::from_millis(100);
+/// A verifier that has stood still for this long at its limit is stopped. One that works on gets more time.
+const STILL: Duration = Duration::from_secs(20);
+/// The most time of one that works on: this many limits, and no more than this time where its limit is less.
+const LIMITS: u32 = 4;
+const MOST: Duration = Duration::from_secs(900);
+/// The time between two looks at the work of a verifier.
+const WORK: Duration = Duration::from_millis(250);
 /// How far back from its end a failure quotes the output. The record of a failure keeps the last 2,048 characters
 /// of its text, so the cause ahead of the quotation stays.
 const QUOTED_BYTES: u64 = 1536;
 
+/// Why a run gave no evidence.
+#[derive(Debug)]
+pub struct Failed {
+    pub why: String,
+    /// It ran out of time, which says more on the host than on the release.
+    pub slow: bool,
+}
+
 /// Runs `program REQUEST EVIDENCE` and returns the path of the evidence, where the program ended at
-/// status 0 inside `limit` and left a regular file there. Each run has a new directory
+/// status 0 inside `limit` and left a regular file there. `limit` counts the work of the program and its children: at that time by the
+/// clock it is stopped where it has used as much of the processors, or stands still. Where it does neither, its host gives it little, and
+/// it goes on. Each run has a new directory
 /// `dir/attempt-<n>`, one past the highest that stands, which holds the request, the evidence and
 /// `output.log`. The error of a failed run ends with the last of that output.
 ///
-/// The program leads a process group of its own. The group gets a SIGKILL at `limit`, at an output
+/// The program leads a process group of its own. The group gets a SIGKILL at the end of its time, at an output
 /// past its bound, and at the program's own end, so no child of a verifier outlives it.
-pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result<PathBuf, String> {
-    let (attempt, output) = prepare(request, dir).map_err(|error| error.to_string())?;
+pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result<PathBuf, Failed> {
+    let other = |why: String| Failed { why, slow: false };
+    let (attempt, output) = prepare(request, dir).map_err(|error| other(error.to_string()))?;
     let evidence = attempt.join("evidence.md");
     let started = output.try_clone().and_then(|stdout| {
         Command::new(program)
@@ -45,12 +64,14 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
     });
     let mut child = started.map_err(|error| {
         unmake(&attempt);
-        named(program, error).to_string()
+        other(named(program, error).to_string())
     })?;
+    let mut slow = false;
     let why = match wait(&mut child, limit, &output) {
         Err(error) => format!("the verifier was lost: {error}"),
         // A kill that came behind the program's own end stopped nothing.
         Ok((status, Some(Stop::Limit))) if killed(status) => {
+            slow = true;
             let limit = limit.as_secs_f64();
             format!("the verifier ran past its limit of {limit:.1} seconds and was stopped")
         }
@@ -63,11 +84,12 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
     };
     let said = last_of(&output);
     let said = said.trim_end();
-    Err(if said.is_empty() {
+    let why = if said.is_empty() {
         why
     } else {
         format!("{why}; its last output:\n{said}")
-    })
+    };
+    Err(Failed { why, slow })
 }
 
 /// Makes the directory of the next attempt with the request and an empty output.
@@ -124,8 +146,71 @@ enum Stop {
     Output,
 }
 
+/// The processor time that the group GROUP and its ended children have used, in ticks. `stat` waits for no process, and `cmdline` and
+/// `maps` can.
+fn used(group: Pid) -> u64 {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let ticks = all.filter_map(|entry| {
+        let name = entry.file_name();
+        let first = name.as_bytes().first()?;
+        let stat = first
+            .is_ascii_digit()
+            .then(|| fs::read(entry.path().join("stat")));
+        let stat = String::from_utf8_lossy(&stat?.ok()?).into_owned();
+        // The name of the program stands in brackets and can hold any sign.
+        let rest: Vec<&str> = stat.rsplit_once(") ")?.1.split(' ').collect();
+        let number = |at: usize| rest.get(at)?.parse::<u64>().ok();
+        (number(2)? == group.as_raw_nonzero().get() as u64)
+            .then(|| (11..15).filter_map(number).sum::<u64>())
+    });
+    ticks.sum()
+}
+
+/// What a verifier has done by the last looks at it.
+struct Work {
+    group: Pid,
+    limit: Duration,
+    looked: Instant,
+    ticks: u64,
+    /// The last look at which it had done more than ahead of it.
+    moved: Instant,
+}
+
+impl Work {
+    fn of(group: Pid, limit: Duration, begun: Instant) -> Work {
+        Work {
+            group,
+            limit,
+            looked: begun,
+            ticks: 0,
+            moved: begun,
+        }
+    }
+
+    /// Whether the time of the verifier has ended, PAST the time since its start.
+    fn ended(&mut self, past: Duration) -> bool {
+        let still = STILL.min(self.limit);
+        // The looks begin so far ahead of the limit that a verifier which stands still is known as such there.
+        if past + still + WORK < self.limit {
+            return false;
+        }
+        if self.looked.elapsed() >= WORK || past >= self.limit {
+            let ticks = used(self.group);
+            // An ended child that nobody waits for takes its ticks along, so less is a change too.
+            if ticks != self.ticks {
+                (self.ticks, self.moved) = (ticks, Instant::now());
+            }
+            self.looked = Instant::now();
+        }
+        let most = (self.limit * LIMITS).min(MOST.max(self.limit));
+        let second = rustix::param::clock_ticks_per_second().max(1);
+        let done = Duration::from_millis(self.ticks.saturating_mul(1000) / second);
+        past >= self.limit && (past >= most || done >= self.limit || self.moved.elapsed() >= still)
+    }
+}
+
 /// Waits for `child`, the leader of a process group, kills what is left of its group and reads its
-/// status. A timer kills the group at `limit` and at an output past its bound.
+/// status. A timer kills the group at the end of its time and at an output past its bound.
 ///
 /// The child stays unread until the timer has ended and the group was killed, so its id names its
 /// own group for as long as a signal can go there.
@@ -138,20 +223,22 @@ fn wait(
     let begun = Instant::now();
     let (ended, told) = mpsc::channel::<()>();
     let waited = thread::scope(|scope| {
-        let timer = thread::Builder::new().spawn_scoped(scope, move || loop {
-            let look = LOOK.min(limit.saturating_sub(begun.elapsed()));
-            if told.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
-                return None;
+        let timer = thread::Builder::new().spawn_scoped(scope, move || {
+            let mut work = Work::of(group, limit, begun);
+            loop {
+                if told.recv_timeout(LOOK) != Err(RecvTimeoutError::Timeout) {
+                    return None;
+                }
+                let stop = if work.ended(begun.elapsed()) {
+                    Stop::Limit
+                } else if length(output) > OUTPUT_BYTES {
+                    Stop::Output
+                } else {
+                    continue;
+                };
+                let _ = kill_process_group(group, Signal::KILL);
+                return Some(stop);
             }
-            let stop = if begun.elapsed() >= limit {
-                Stop::Limit
-            } else if length(output) > OUTPUT_BYTES {
-                Stop::Output
-            } else {
-                continue;
-            };
-            let _ = kill_process_group(group, Signal::KILL);
-            return Some(stop);
         });
         // With no timer the run has no bound, so it ends here.
         let timer = timer.inspect_err(|_| {
@@ -206,6 +293,10 @@ mod tests {
         }
 
         fn run(&self, script: &str, limit: Duration) -> Result<PathBuf, String> {
+            self.tried(script, limit).map_err(|failed| failed.why)
+        }
+
+        fn tried(&self, script: &str, limit: Duration) -> Result<PathBuf, Failed> {
             let program = self.0.join("verify");
             executable(&program, &format!("#!/bin/sh\n{script}\n"));
             run(&program, "asked", &self.0.join("checks"), limit)
@@ -249,7 +340,7 @@ mod tests {
             assert!(kept.contains(why), "{script}: {kept}");
         }
         let absent = run(&scratch.0.join("none"), "", &scratch.0.join("checks"), LONG).unwrap_err();
-        assert!(absent.contains("none: No such file"), "{absent}");
+        assert!(absent.why.contains("none: No such file"), "{absent:?}");
         assert_eq!(attempts(&scratch.0.join("checks")).unwrap().len(), 5);
     }
 
@@ -277,6 +368,38 @@ mod tests {
         );
         ends(leaves, LONG, "wrote no evidence");
         assert!(begun.elapsed() < LONG);
+    }
+
+    /// Rejects a limit by the clock alone: a host that gives little of its processors makes a sound verifier last longer. Also rejects one
+    /// that lets a verifier go on which has had its work, or which stands still.
+    #[test]
+    fn a_verifier_that_a_busy_host_slows_down_goes_on_and_no_other_does() {
+        let scratch = Scratch::new();
+        let second = Duration::from_secs(1);
+        let begun = Instant::now();
+        // About a tenth of a processor on each machine. A count of steps would cost a fast one less than a tick in a second.
+        let little = "timeout --foreground 0.01 sh -c 'while :; do :; done'; sleep 0.1";
+        let slowly =
+            format!("n=0; while [ $n -lt 35 ]; do n=$((n + 1)); {little}; done; cp \"$1\" \"$2\"");
+        scratch.tried(&slowly, 3 * second).unwrap();
+        assert!(begun.elapsed() > 3 * second);
+        // One that has had its seconds of work, and one that stands still, end well ahead of four times the limit. Eight loops have had them
+        // by then on a loaded machine too.
+        let works = "for n in 1 2 3 4 5 6 7 8; do while :; do :; done & done; wait";
+        for script in [works, "echo begun; sleep 30"] {
+            let begun = Instant::now();
+            let failed = scratch.tried(script, 2 * second).unwrap_err();
+            assert!(failed.slow, "{failed:?}");
+            let past = begun.elapsed();
+            assert!(past < 6 * second, "{script}: {past:?}");
+        }
+        assert!(!scratch.tried("exit 3", second).unwrap_err().slow);
+        // One that always does a little ends at four times its limit.
+        let begun = Instant::now();
+        let on = format!("while :; do {little}; done");
+        assert!(scratch.tried(&on, 2 * second).unwrap_err().slow);
+        let past = begun.elapsed();
+        assert!(past >= 6 * second && past < 16 * second, "{past:?}");
     }
 
     #[test]

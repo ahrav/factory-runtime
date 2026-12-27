@@ -1,0 +1,227 @@
+//! A host that gives a check too little of its time holds up no sound release elsewhere.
+
+use super::*;
+
+/// Five hosts, of which h1 and h2 have a check that stands still for as long as the file `stuck-N` is there.
+fn slow_hosts() -> Fleet {
+    let fleet = Fleet::new();
+    for n in [1, 2] {
+        let dir = fleet.host.dir.display();
+        script(
+            &fleet.host.dir.join(format!("says-{n}")),
+            &format!("[ ! -e {dir}/stuck-{n} ] || sleep 30\nexec {dir}/says"),
+        );
+        renewed(&fleet, n);
+    }
+    fleet.round();
+    fleet
+}
+
+/// Sets the join of host N up again, so its next pass tries at once what failed there.
+fn renewed(fleet: &Fleet, n: u32) {
+    let file = fleet.host.dir.join(format!("c{n}.json"));
+    change(&file, |join| {
+        join["checks"] = json!({"says": format!("says-{n}")});
+        // Each call gives the join another form.
+        join["check_seconds"] = (join["check_seconds"].as_u64().unwrap_or(0) + 1).into();
+    });
+    let out = fleet.on(n, &["join", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
+    let file = fleet.host.dir.join(format!("stuck-{n}"));
+    fs::write(&file, "").unwrap();
+    file
+}
+
+fn trial(fleet: &Fleet, n: u32) -> Value {
+    let report = json_at(&fleet.host.dir.join(format!("channel/hosts/h{n}.json")));
+    let trials = report["trials"].as_array().unwrap();
+    let last = trials.iter().max_by_key(|trial| trial["release"].as_u64());
+    last.unwrap().clone()
+}
+
+/// Release 2 is good at h1 and on trial at every host.
+fn everywhere(fleet: &Fleet) {
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+}
+
+/// Rejects a host that stops a release for every host as its checks run out of time once, and one that waits for its next try as behind a
+/// true failure.
+#[test]
+fn checks_that_run_out_of_time_once_are_tried_again_in_the_next_pass() {
+    let fleet = slow_hosts();
+    everywhere(&fleet);
+    let file = stuck(&fleet, 2);
+    let said = fleet.pass(2);
+    assert!(
+        said.contains("its checks ran out of time and are tried once more"),
+        "{said}"
+    );
+    assert_eq!(trial(&fleet, 2)["verdict"], "waits");
+    let said = fleet.advance();
+    assert!(!said.contains("is stopped"), "{said}");
+    fs::remove_file(file).unwrap();
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+}
+
+/// H2 runs out of time twice, and each other host runs release 2 well.
+fn two_times_slow() -> (Fleet, PathBuf) {
+    let fleet = slow_hosts();
+    everywhere(&fleet);
+    let file = stuck(&fleet, 2);
+    for _ in 0..2 {
+        fleet.pass(2);
+    }
+
+    for n in [1, 3, 4, 5] {
+        fleet.pass(n);
+        fleet.work(n, 5);
+        fleet.pass(n);
+    }
+    assert_eq!(fleet.runs(), [2, 1, 2, 2, 2]);
+    (fleet, file)
+}
+
+/// Rejects a publisher that takes a release back everywhere since one slow host could not check it, one that waits for that host without
+/// end, and one that says nothing on it. Also rejects a host that never takes the release behind such a word.
+#[test]
+fn a_host_whose_checks_run_out_of_time_twice_holds_up_only_itself() {
+    let (fleet, file) = two_times_slow();
+    assert_eq!(trial(&fleet, 2)["verdict"], "slow");
+    // One that says nothing yet can still have a true failure.
+    let last = fleet.host.dir.join("channel/hosts/h5.json");
+    let whole = fs::read(&last).unwrap();
+    change(&last, |report| report["trials"] = json!([]));
+    let said = fleet.advance();
+    assert!(!said.contains("goes on without"), "{said}");
+    fs::write(&last, whole).unwrap();
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 goes on without h2: its checks ran out of time 2 times in a row"),
+        "{said}"
+    );
+    assert!(said.contains("release 2 stands"), "{said}");
+    fs::remove_file(file).unwrap();
+    renewed(&fleet, 2);
+    fleet.round();
+    assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
+}
+
+/// The first release with this rule is itself checked by stores that call the first such end a failure. Rejects a publisher that takes
+/// their word for one on the release.
+#[test]
+fn the_word_of_an_earlier_store_on_a_check_out_of_time_holds_up_only_its_host() {
+    let (fleet, _) = two_times_slow();
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        for trial in report["trials"].as_array_mut().unwrap() {
+            trial["verdict"] = "failed".into();
+            trial["why"] = "kit exercise failed: the verifier ran past its limit of 45.0 seconds and was stopped".into();
+        }
+    });
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 goes on without h2: kit exercise"),
+        "{said}"
+    );
+    assert!(!said.contains("is stopped"), "{said}");
+}
+
+/// Two campaigns of one host have the kit. Rejects a publisher that hears the slow one and passes over the failure of the other.
+#[test]
+fn a_true_failure_beside_a_slow_campaign_of_the_same_host_stops_the_release() {
+    let (fleet, _) = two_times_slow();
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        let mut other = trials
+            .iter()
+            .max_by_key(|trial| trial["release"].as_u64())
+            .unwrap()
+            .clone();
+        other["campaign"] = "other".into();
+        other["verdict"] = "failed".into();
+        other["why"] = "a job ended with a wrong answer".into();
+        trials.push(other);
+    });
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 is stopped: h2: a job ended with a wrong answer"),
+        "{said}"
+    );
+}
+
+/// The unit of a pass ends it after twenty minutes, and a host with many campaigns can need more. Rejects a host whose passes were cut three
+/// times and that calls this a failure of the release.
+#[test]
+fn a_host_whose_passes_are_cut_in_the_checks_holds_up_only_itself() {
+    let fleet = slow_hosts();
+    everywhere(&fleet);
+    let file = stuck(&fleet, 2);
+    for n in 1..=3 {
+        let mut pass = fleet.host.command();
+        pass.args([
+            "--no-units",
+            "--top",
+            &fleet.host.path("store-2"),
+            "--host",
+            "h2",
+            "pass",
+        ]);
+        let mut pass = pass.stderr(Stdio::null()).spawn().unwrap();
+        let begun = || {
+            let status = fleet.on(2, &["status", "--json"]);
+            let status: Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
+            status["campaigns"][0]["failure"]["attempts"].as_u64() >= Some(n)
+        };
+        for _ in 0..400 {
+            if begun() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(begun(), "pass {n}");
+        pass.kill().unwrap();
+        pass.wait().unwrap();
+    }
+    fs::remove_file(file).unwrap();
+    fleet.pass(2);
+    let last = trial(&fleet, 2);
+    assert_eq!(last["verdict"], "slow", "{last}");
+    for n in [1, 3, 4, 5] {
+        fleet.pass(n);
+        fleet.work(n, 5);
+        fleet.pass(n);
+    }
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 goes on without h2: its checks were cut 3 times"),
+        "{said}"
+    );
+    assert!(!said.contains("is stopped"), "{said}");
+}
+
+/// Rejects a publisher that sends a release on which no host could check in time.
+#[test]
+fn a_release_that_runs_out_of_time_at_the_first_host_is_stopped() {
+    let fleet = slow_hosts();
+    fleet.ship(2, "h1 / *");
+    stuck(&fleet, 1);
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(!said.contains("is stopped"), "{said}");
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(
+        said.contains("release 2 is stopped: h1: its checks ran out of time 2 times"),
+        "{said}"
+    );
+    fleet.round();
+    assert_eq!(fleet.runs(), [1, 1, 1, 1, 1]);
+}
