@@ -641,13 +641,17 @@ impl Channel {
         of: impl IntoIterator<Item = u64>,
         scratch: &Path,
     ) -> Res<Vec<Parcel>> {
-        let mut twins = Vec::new();
-        for n in of {
+        let of: Vec<_> = of.into_iter().collect();
+        let one = |n: &u64| {
             let name = format!("{kit}/releases/{n}.json");
             // No host takes a record that the present key has not signed.
             let seen = self.seen::<Parcel>(&name, &name, scratch)?;
             let parcel = seen.and_then(|(parcel, _)| parcel.ok());
-            twins.extend(parcel.filter(|parcel| parcel.release.digest == digest));
+            Ok(parcel.filter(|parcel| parcel.release.digest == digest))
+        };
+        let mut twins = Vec::new();
+        for read in eight(&of, one) {
+            twins.extend(read?);
         }
         Ok(twins)
     }
@@ -673,6 +677,8 @@ impl Channel {
         let mut own = self.twins(kit, digest, 1..=last, scratch)?;
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
+        // A change of the key signs each release anew, and this key then finds none in use.
+        crate::rotate::stands(self, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         for n in last + 1.. {
             let name = format!("{kit}/releases/{n}.json");
@@ -1191,20 +1197,29 @@ impl Channel {
             }
             files::read(&file).map_err(|why| format!("{object}: {why}"))
         };
-        let mut all = Vec::new();
-        for some in names.chunks(8) {
-            all.extend(std::thread::scope(|scope| {
-                let started: Vec<_> = some.iter().map(|name| scope.spawn(|| one(name))).collect();
-                let ended = |_| Err("a report was not read to its end".to_owned());
-                let read = started
-                    .into_iter()
-                    .map(|one| one.join().unwrap_or_else(ended));
-                read.collect::<Vec<_>>()
-            }));
-        }
         // One report that does not read hides no other.
-        Ok(all)
+        Ok(eight(&names, one))
     }
+}
+
+/// Reads each of ALL by ONE, eight at a time, and keeps their order.
+fn eight<T: Sync, U: Send>(all: &[T], one: impl Fn(&T) -> Res<U> + Sync) -> Vec<Res<U>> {
+    let one = &one;
+    let mut read = Vec::new();
+    for some in all.chunks(8) {
+        read.extend(std::thread::scope(|scope| {
+            let started: Vec<_> = some
+                .iter()
+                .map(|each| scope.spawn(move || one(each)))
+                .collect();
+            let ended = |_| Err("an object was not read to its end".to_owned());
+            let read = started
+                .into_iter()
+                .map(|one| one.join().unwrap_or_else(ended));
+            read.collect::<Vec<_>>()
+        }));
+    }
+    read
 }
 
 fn entries(dir: &Path, channel: &Path) -> Res<impl Iterator<Item = Res<fs::DirEntry>>> {
