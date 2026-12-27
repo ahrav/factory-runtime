@@ -1569,6 +1569,8 @@ fn follow(top: &Top, laid: &mut Laid, state: &mut State) -> Res<bool> {
     if join.tree_from.is_none() {
         return Ok(true);
     }
+    // No lay ends what a kill cut where the campaign has gone on or its program fails.
+    lay::take_back_cut(top, join)?;
     let to = lay::live(
         &top.checks(&join.campaign, &join.kit).join("live"),
         &top.scratch(),

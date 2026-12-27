@@ -14867,6 +14867,7 @@ fn a_kit_whose_directory_gets_another_name_is_taken_in_there_as_it_stands() {
 #[test]
 fn nothing_is_laid_while_the_program_names_no_directory() {
     let whole = moving();
+    whole.test("after", "exit 0");
     whole.fold("kit.2", &[]);
     std::os::unix::fs::symlink(whole.at("kit.2"), whole.at("link")).unwrap();
     let trial = |said: &str, why: &str| {
@@ -14910,11 +14911,21 @@ fn nothing_is_laid_while_the_program_names_no_directory() {
         .host
         .pass()
         .contains("ended with exit status: 3: a fold is open"));
+    // A kill in the middle of a lay is taken back also while the program fails.
     let names = whole.host.path("names");
-    script(
-        &whole.host.dir.join("store/checks/whole/camp/live"),
-        &format!("cat {names}"),
-    );
+    let live = whole.host.dir.join("store/checks/whole/camp/live");
+    script(&live, &format!("cat {names}"));
+    let after = whole.host.dir.join("store/checks/whole/camp/after");
+    script(&after, "kill -9 $PPID; sleep 5");
+    whole.points(&first);
+    let mut pass = whole.host.command();
+    let pass = pass.args(["pass", &whole.host.path("store")]).output();
+    assert!(!pass.unwrap().status.success());
+    assert_eq!(whole.of("kit.1"), ["3", "1", "1", "2"]);
+    whole.points("");
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"], "{said}");
+    script(&after, "exit 0");
     whole.points(whole.at("kit.2").to_str().unwrap());
     whole.host.pass();
     whole.points(whole.at("kit.1").to_str().unwrap());
@@ -14975,6 +14986,36 @@ fn a_kill_between_the_two_writes_of_a_move_loses_no_name() {
         said.contains("Left out, as they read otherwise there: a, new"),
         "{said}"
     );
+    // It has `mine`, and the campaign's new directory has it as `camp` does. A revision of `camp` leaves it with its kit.
+    whole.with(&[
+        ("a", "2"),
+        ("b", "1"),
+        ("c", "1"),
+        ("new", "2"),
+        ("mine", "1"),
+    ]);
+    whole.host.pass();
+    whole.ship_beside("ahead", &[("mine", "1")]);
+    let four = whole.at("kit.4");
+    whole.fold("kit.4", &[("a", "2"), ("new", "2")]);
+    whole.host.top(&["leave", "whole", "ahead"], 0);
+    whole.join_beside("ahead", &four);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Left out, as they read otherwise there: mine"),
+        "{said}"
+    );
+    fs::write(four.join("b"), "own").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Left out, as they read otherwise there: mine"),
+        "{said}"
+    );
+    whole.ship_beside("ahead", &[("mine", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("kit.4/mine"), "2", "{said}");
 }
 
 /// Kit `other` of the same campaign takes in a file that `camp` has, changes one, and drops one. Rejects a second kit on one

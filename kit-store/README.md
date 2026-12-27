@@ -364,7 +364,7 @@ stood there: a stop leaves what that release brought, and `status` names it. A s
 between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
 stays. `leave` and `remove` keep every file. Where one of the campaign's reads otherwise than ahead of the kit, its former text goes to the directory
 `former` of the archive that `leave` makes, and the call names it. No text of a file goes there that is off the campaign's list,
-that `forget-paths` took out, or that is closed to others, itself or by a directory above it.
+that `forget-paths` took out, or that is closed to others, itself or by a directory above it below the join's `tree`.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
 below the join's `tree` on each line:

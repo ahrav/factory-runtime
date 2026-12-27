@@ -1141,6 +1141,7 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(false);
     };
+    drop_withheld(&places, &mut held)?;
     let changed = changes(dir, &held, &Open::of(join, &held));
     // A record of an earlier build can hold a change and no time. Its rest begins now.
     let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
@@ -1226,6 +1227,7 @@ pub fn lay(
     let (mut let_go, mut restored) = (Vec::new(), BTreeMap::new());
     let mut former_modes = BTreeMap::new();
     let (others, mut clash) = (others(top, join)?, BTreeMap::<_, Vec<_>>::new());
+    let mut still_out = Tree::new();
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -1241,6 +1243,11 @@ pub fn lay(
             holder.filter(|_| to.is_some() && to != old && !matches!(own, Own::Copied))
         {
             clash.entry(holder).or_default().push(path.clone());
+            continue;
+        }
+        // A revision of the campaign writes nothing and takes no file from the other kit.
+        if let (Some(_), Own::Copied, None, Some(to)) = (holder, &own, old, to) {
+            still_out.insert(path.clone(), to.clone());
             continue;
         }
         // The release has it no more, and it stood here ahead of the kit. It is the campaign's again, as it reads now.
@@ -1384,7 +1391,6 @@ pub fn lay(
         Own::Made => !both.is_empty(),
         Own::Copied => true,
     };
-    let mut still_out = Tree::new();
     if record_alone {
         kept.append(&mut both);
         kept.extend(steps.drain(..).map(|step| (step.path, step.from)));
@@ -2029,7 +2035,17 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
     held.changed.retain(|path, _| !paths.contains(path));
     held.left_out.retain(|path, _| !paths.contains(path));
     held.forgotten.extend(paths);
-    // The store's own copy of the former text goes ahead of its name.
+    files::save(&places.record, &held)?;
+    drop_withheld(&places, &mut held)?;
+    Ok(held.forgotten.len())
+}
+
+/// Deletes the store's own copy of the former text of each path that was taken out. The record names the copy until it is gone, so
+/// the next look ends what a kill cut, and what `forget-paths` of an earlier build left.
+fn drop_withheld(places: &Places, held: &mut Record) -> Res<()> {
+    if !held.was.keys().any(|path| held.forgotten.contains(path)) {
+        return Ok(());
+    }
     for (path, was) in held
         .was
         .iter()
@@ -2039,8 +2055,7 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
         files::remove(&places.was_before_0_3_10(path)?)?;
     }
     held.was.retain(|path, _| !held.forgotten.contains(path));
-    files::save(&places.record, &held)?;
-    Ok(held.forgotten.len())
+    files::save(&places.record, held)
 }
 
 pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
@@ -2111,7 +2126,8 @@ pub fn stays(top: &Top, join: &Join) -> Option<String> {
     })
 }
 
-/// Whether PATH in DIR, or a directory on the way to it, is closed to others.
+/// Whether PATH in DIR, or a directory on the way to it, is closed to others. DIR itself does not count: the join gives it to the
+/// store by its name, and where the login's files are its own alone each tree reads so.
 fn withheld(dir: &Path, path: &str) -> bool {
     let parts = Path::new(path)
         .ancestors()

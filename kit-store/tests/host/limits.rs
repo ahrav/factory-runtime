@@ -657,8 +657,25 @@ fn a_leave_keeps_no_former_text_of_a_file_that_the_campaign_withholds() {
             "taken out" => {
                 fs::write(&list, "kept\ndeep/also\n").unwrap();
                 let words = ["forget-paths", "whole", "camp", list.to_str().unwrap()];
+                let record = whole.host.dir.join("store/lays/whole.camp.json");
+                let before = json_at(&record);
+                let kept = whole.host.dir.join("kept.was");
+                fs::create_dir(&kept).unwrap();
+                for copy in fs::read_dir(&was).unwrap().map(Result::unwrap) {
+                    fs::copy(copy.path(), kept.join(copy.file_name())).unwrap();
+                }
                 whole.host.top(&words, 0);
                 assert_eq!(copies(&was), 0);
+                // A build before this one, or a kill, left the copies. The next look ends it.
+                fs::remove_dir_all(&was).unwrap();
+                fs::rename(&kept, &was).unwrap();
+                change(&record, |held| held["was"] = before["was"].clone());
+                change(&whole.host.dir.join("store/state.json"), |state| {
+                    state["read_at"] = "2020-01-01T00:00:00.000Z".into()
+                });
+                whole.host.pass();
+                assert_eq!(copies(&was), 0);
+                assert_eq!(json_at(&record)["was"].get("kept"), None);
             }
             "off its list" => {
                 fs::write(&list, "LEAD.md\nops/tick\na\n").unwrap();
