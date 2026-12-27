@@ -761,16 +761,17 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         " Kit Store Hold",
         "KIT_STORE_HOLD_now",
         "KIT-STORE-HOLDS",
+        "KIT-STORE - HOLD",
+        "KIT-STORE--HOLD.md",
         "kit-store-at-once-hold",
         "Kit-Store-Harm",
     ] {
         held(name, "", holds);
     }
-    held(
-        "hold-lay",
-        &format!("Hold-Lay : a grade  until {} utc\n", hours(30)),
-        holds,
-    );
+    for name in ["hold-lay", "Hold_Lay.md"] {
+        let body = format!("Hold-Lay : a grade  until {} utc\n", hours(30));
+        held(name, &body, "holds each lay of this campaign until 20");
+    }
     let unread = "reads as no word of the store and can be meant as one";
     for name in [
         "KIT-STORE-FREEZE",
@@ -778,13 +779,27 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-WAIT",
         "KIT-STORE-PIN",
         "KIT-STORE-RESTORE-1",
+        "KIT-STORE-PAUSE",
+        "KIT-STORE-AT-ONCE-stop",
     ] {
         held(name, "", unread);
     }
     held("hold-lay", "hold-lay: a grade until the evening\n", unread);
-    let lost = "does not read as KIT and RELEASE";
+    // The last line counts, and the earlier one is no answer for it.
+    let two = format!(
+        "hold-lay: a grade until {}\nhold-lay: the landing, until I say so\n",
+        hours(-10)
+    );
+    held("hold-lay", &two, unread);
+    let lost = "does not read as a kit of this campaign and a release";
     for body in [
         "rest: none\n",
+        "rest: camp 2 after 14:00\n",
+        "rest: camp 2, after 14:00\n",
+        "rest: camp 2 isn't free yet\n",
+        "rest: camp 2, isn't free yet\n",
+        "rest: camp 2, as it is\n",
+        "rest: cmp 2\n",
         "Rest: camp 2 is not free\n",
         "REST : camp two\n",
         "rest: camp 1 or 2\n",
@@ -792,14 +807,25 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         whole.say("KIT-STORE-HOLD", "", 300);
         held("KIT-STORE-REST", body, lost);
     }
-    let call = whole.say("KIT-STORE-AT-ONCE-lay-nothing-more.md", "", 0);
-    let said = whole.host.pass();
-    assert!(
-        said.contains("KIT-STORE-AT-ONCE-lay-nothing-more.md of 20")
-            && said.contains("asks for a person"),
-        "{said}"
-    );
-    fs::remove_file(call).unwrap();
+    for name in [
+        "KIT-STORE-AT-ONCE-lay-nothing-more.md",
+        "KIT-STORE-AT-ONCE-free-disk-is-low.md",
+        "KIT-STORE-AT-ONCE",
+        "KIT-STORE-NO-LAY",
+    ] {
+        // The hold of 300 seconds ago stands, so a word that frees would let release 2 in.
+        let call = whole.say(name, "", 0);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(
+            said.contains(&format!("{name} of 20")) && said.contains("a person has to read it"),
+            "{said}"
+        );
+        fs::remove_file(call).unwrap();
+    }
+    let own = whole.say("KIT-STORE-LAYS.md", "", 0);
+    assert!(!whole.host.pass().contains("KIT-STORE-LAYS.md"));
+    fs::remove_file(own).unwrap();
     whole.say("kit-store-rest.md", "**Rest :**  `Camp`  RELEASE 2.\n", 0);
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
@@ -811,8 +837,12 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         1800,
     );
     whole.next("3");
-    whole.host.pass();
+    let said = whole.host.pass();
     assert_eq!(whole.read("a"), "3");
+    assert!(
+        said.contains("holds nothing, since its hour has passed"),
+        "{said}"
+    );
     whole.say(
         "hold-lay",
         &format!("hold-lay: a grade until {}\nhold-files: b\n", hours(30)),
@@ -830,6 +860,9 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
         "BACK: CAMP 2",
         "- **Back:** camp release 2, as it stood",
         "back : release 2 of `camp`",
+        "\"back: camp 2\"",
+        "1. back: camp 2 (it loses rows)",
+        "back: camp 1\n\nback: camp 2",
     ] {
         let whole = three();
         whole.say(
@@ -841,7 +874,23 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
         assert_eq!(whole.read("a"), "2", "{line}: {said}");
     }
     let whole = three();
-    for line in ["back: camp 2 is not wanted", "back: 2", "back: camp 1 2"] {
+    let said = |body: &str| {
+        whole.say("KIT-STORE-HARM", body, 0);
+        whole.host.pass()
+    };
+    assert!(said("back to camp 2\n").contains("and asks for no release"));
+    let now = said("back: camp 3\n");
+    assert!(now.contains("release 3 is the one that runs here"), "{now}");
+    for line in [
+        "back: camp 2 is not wanted",
+        "back: 2",
+        "back: release 2",
+        "back: camp 1 2",
+        "back: camp 2 days ago",
+        "back: camp 2, but not today",
+        "back: camp 2, it doesn't help",
+        "back: cmp 2",
+    ] {
         whole.say("KIT-STORE-HARM", &format!("{line}\n"), 0);
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "3", "{line}");
@@ -856,7 +905,8 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
 /// campaign stays on the release that does harm.
 #[test]
 fn a_way_back_that_a_later_hold_keeps_comes_behind_it() {
-    for own in [true, false] {
+    // The later releases are on trial, or the last one stands by then.
+    for (own, stands) in [(true, false), (false, false), (true, true), (false, true)] {
         let whole = three();
         if own {
             fs::write(whole.at("b"), "mine").unwrap();
@@ -871,18 +921,82 @@ fn a_way_back_that_a_later_hold_keeps_comes_behind_it() {
             whole.host.pass();
             assert_eq!(whole.read("a"), "3");
         }
+        if stands {
+            let mut head = body(&whole.host.dir.join("channel/head.json"));
+            let last = head["kits"]["camp"]["staged"]["release"].take();
+            assert_eq!(last["generation"], 5);
+            head["kits"]["camp"] = json!({ "stands": last });
+            sign_at(&whole.host, "channel/head.json", &head);
+            whole.host.pass();
+        }
         fs::remove_file(hold).unwrap();
         let mut said = String::new();
         for _ in 0..3 {
             said = whole.host.pass();
         }
-        assert_eq!(whole.read("a"), "2", "{own}: {said}");
+        assert_eq!(whole.read("a"), "2", "{own} {stands}: {said}");
     }
 }
 
-/// No release has stood yet. Rejects a way back that drops the one behind it, and one that leads to a release that was stopped before.
+/// Rejects a store in which the way back that waits keeps out the very release that the campaign lets by.
 #[test]
-fn a_stop_of_the_release_that_was_gone_back_to_leads_further_back() {
+fn a_rest_for_a_later_release_comes_ahead_of_the_way_back_that_waits() {
+    let whole = three();
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 9);
+    whole.say("KIT-STORE-HOLD", "", 5);
+    whole.host.pass();
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.say("KIT-STORE-REST", "rest: camp 4\n", 1);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "4", "{said}");
+}
+
+/// Release 2 passed its checks and waits for `ready`, and release 3 comes under a hold. Rejects a store that looks at release 3 alone then.
+#[test]
+fn a_release_that_was_let_by_is_laid_while_a_later_one_is_held() {
+    let whole = spoken();
+    let busy = whole.host.path("busy");
+    fs::write(&busy, "").unwrap();
+    whole.test(
+        "ready",
+        &format!("[ ! -e {busy} ] || {{ echo a landing; exit 1; }}"),
+    );
+    whole.say("KIT-STORE-HOLD", "", 9);
+    whole.say("KIT-STORE-REST", "rest: camp 2\n", 5);
+    whole.next("2");
+    whole.host.pass();
+    whole.next("3");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    fs::remove_file(&busy).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+/// Five files of pins, each near the bound of a file. Rejects a report that its publisher does not read.
+#[test]
+fn long_pins_stay_below_the_bound_of_a_report() {
+    let whole = spoken();
+    let half = "x".repeat(30_000);
+    for n in 0..5 {
+        whole.say(
+            &format!("KIT-STORE-PINS-{n}"),
+            &format!("a\t{half}\t{half}\n"),
+            9,
+        );
+    }
+    whole.next("2");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    let report = fs::read(whole.host.dir.join("channel/hosts/made-host.json")).unwrap();
+    assert!(report.len() < 64 * 1024, "{}", report.len());
+}
+
+/// No release has stood yet. Rejects a way back that drops the one behind it, and one that leads to a release that was stopped before.
+fn further_back(later: bool) {
     let whole = spoken();
     keeps(&whole);
     let host = &whole.host;
@@ -903,10 +1017,26 @@ fn a_stop_of_the_release_that_was_gone_back_to_leads_further_back() {
     host.pass();
     assert_eq!(whole.read("a"), "2");
     fs::remove_file(harm).unwrap();
+    if later {
+        whole.whole_of("4", &[]);
+        host.pass();
+        assert_eq!(whole.read("a"), "4");
+        whole.publish(&["stop", "camp", "4", "it loses rows"]);
+        host.pass();
+        let said = host.pass();
+        assert_eq!(whole.read("a"), "2", "{said}");
+    }
     whole.publish(&["stop", "camp", "2", "it loses rows"]);
     host.pass();
     let said = host.pass();
-    assert_eq!(whole.read("a"), "1", "{said}");
+    assert_eq!(whole.read("a"), "1", "{later}: {said}");
+}
+
+#[test]
+fn a_stop_of_the_release_that_was_gone_back_to_leads_further_back() {
+    for later in [false, true] {
+        further_back(later);
+    }
 }
 
 /// Rejects a store that asks a done file again once the later one is gone or its text did not read for a pass, and a way back that lives on
@@ -948,7 +1078,10 @@ fn what_was_given_ahead_of_the_word_stays_away_too() {
     whole.host.pass();
     // A pin holds for as long as the campaign wants, and that is no fault.
     change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
-        held["refusal"]["since"] = ago(26 * 60).into();
+        held["refusal"]["since"] = ago(26 * 60).trim().into();
+    });
+    change(&whole.host.dir.join("store/state.json"), |state| {
+        state["reported"] = Value::Null;
     });
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "3");
@@ -956,14 +1089,17 @@ fn what_was_given_ahead_of_the_word_stays_away_too() {
         said.contains("keeps the campaign's pins") && !said.contains("fault since"),
         "{said}"
     );
+    let fleet = whole.host.ok(&["fleet", &whole.host.path("channel.json")]);
+    assert_eq!(late(&fleet), [""; 0]);
     let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    let hold = whole.say("KIT-STORE-HOLD", "", 1);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 was stopped at "), "{said}");
+    fs::remove_file(hold).unwrap();
     whole.host.pass();
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
-    assert!(
-        said.contains("Release 3 was stopped at ") || said.contains("Release 4 was stopped at "),
-        "{said}"
-    );
     fs::remove_file(harm).unwrap();
     fs::remove_file(pins).unwrap();
     for _ in 0..2 {
@@ -990,6 +1126,11 @@ fn a_freeze_lets_a_way_back_by_that_leads_to_a_release_which_never_ran_here() {
     for path in ["a", "b", "d", "sub/c", "ops/tick"] {
         fs::remove_file(whole.at(path)).unwrap();
     }
+    change(&whole.host.dir.join("store/state.json"), |state| {
+        for past in ["before", "before_of", "tried", "ran", "left"] {
+            state.as_object_mut().unwrap().remove(past);
+        }
+    });
     whole.host.top(&["join", &whole.host.path("whole.json")], 0);
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");

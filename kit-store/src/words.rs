@@ -18,12 +18,26 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 const START: &str = "KIT-STORE-";
-const AT_ONCE: &str = "AT-ONCE-";
+const AT_ONCE: &str = "AT-ONCE";
 const FREE: &str = "KIT-STORE-FREE";
 const REST: &str = "KIT-STORE-REST";
 
-/// Beginnings of a name that is no word and can be meant as one.
-const LIKE: [&str; 5] = ["FREE", "REST", "PIN", "STOP", "WAIT"];
+/// Beginnings of a name that is no word and can be meant as a hold.
+const STOPS: [&str; 4] = ["STOP", "WAIT", "PAUSE", "HALT"];
+
+/// Beginnings of a name that is no word and can be meant to let a lay go on.
+const FREES: [&str; 3] = ["FREE", "REST", "PIN"];
+
+/// The names of files that the store's own programs and answers have beside a campaign's words.
+const OWN: [&str; 9] = [
+    "CHANGES", "CUSTODY", "FILES", "GO", "LAID", "LAYS", "NOTICE", "OPEN", "ROWS",
+];
+
+/// Words behind a kit and a release that can deny them or put them off.
+const DENIES: [&str; 12] = [
+    "not", "no", "never", "none", "cannot", "without", "unless", "until", "before", "after",
+    "except", "but",
+];
 
 /// A file of this name holds each lay for some hours, by a line `hold-lay: WHY until HH:MM`.
 const HOLD_LAY: &str = "HOLD-LAY";
@@ -85,8 +99,10 @@ enum Kind {
     Hold,
     /// It can be meant as a word and is none, so it holds.
     Unread,
-    /// `KIT-STORE-AT-ONCE-` with other words behind it. A person reads it, and it holds nothing.
+    /// Another name. A person reads it, and it holds nothing.
     Call,
+    /// A hold whose hour has passed.
+    Past,
     Free,
     Rest,
     Pins,
@@ -95,26 +111,30 @@ enum Kind {
 impl Kind {
     /// What NAME says. None: it is no word for the store.
     fn of(name: &str) -> Option<Kind> {
-        let name = folded(name, "-");
-        if name == HOLD_LAY {
+        if hours(name) {
             return Some(Kind::Hold);
         }
-        let rest = name.strip_prefix(START)?;
-        let (rest, other) = match rest.strip_prefix(AT_ONCE) {
-            Some(rest) => (rest, Some(Kind::Call)),
-            None => (rest, None),
-        };
+        let name = folded(name, "-");
+        let all = name.strip_prefix(START)?;
+        // A call for a person can speak of a free disk, so behind it a hold alone is a word.
+        let call = all.strip_prefix(AT_ONCE);
+        let rest = call.unwrap_or(all).trim_start_matches('-');
         let end = rest.find(|c: char| !c.is_ascii_alphabetic());
         // The name of a hold counts for itself, so `HOLDS` holds too. What lets a lay go on is the whole word alone.
-        match &rest[..end.unwrap_or(rest.len())] {
-            word if word.starts_with("HARM") => Some(Kind::Harm),
-            word if word.starts_with("HOLD") => Some(Kind::Hold),
-            "FREE" => Some(Kind::Free),
-            "REST" => Some(Kind::Rest),
-            "PINS" => Some(Kind::Pins),
-            word if LIKE.iter().any(|like| word.starts_with(like)) => Some(Kind::Unread),
-            _ => other,
-        }
+        let word = &rest[..end.unwrap_or(rest.len())];
+        let starts = |all: &[&str]| all.iter().any(|start| word.starts_with(start));
+        Some(match word {
+            _ if starts(&["HARM"]) => Kind::Harm,
+            _ if starts(&["HOLD"]) => Kind::Hold,
+            _ if starts(&STOPS) => Kind::Unread,
+            _ if call.is_some() => Kind::Call,
+            "FREE" => Kind::Free,
+            "REST" => Kind::Rest,
+            "PINS" => Kind::Pins,
+            _ if starts(&FREES) => Kind::Unread,
+            _ if OWN.contains(&word) => return None,
+            _ => Kind::Call,
+        })
     }
 
     fn holds(self) -> bool {
@@ -122,52 +142,64 @@ impl Kind {
     }
 }
 
-/// TEXT in capitals, with BETWEEN in the place of each run of spaces and low lines.
+/// Whether NAME is a file that holds each lay for some hours.
+fn hours(name: &str) -> bool {
+    [HOLD_LAY, "HOLD-LAY.MD", "HOLD-LAY.TXT"].contains(&&*folded(name, "-"))
+}
+
+/// TEXT in capitals, with BETWEEN in the place of each run of spaces, dashes and low lines.
 fn folded(text: &str, between: &str) -> String {
-    let parts = text.split(|c: char| c.is_whitespace() || c == '_');
+    let parts = text.split(|c: char| c.is_whitespace() || c == '_' || c == '-');
     let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
     parts.join(between).to_ascii_uppercase()
 }
 
-/// What stands behind `START:` in LINE, where START can stand in a list, in bold or as code.
+/// What stands behind `START:` in LINE, where START can stand in a list, in quotes, in bold or as code.
 fn behind<'a>(line: &'a str, start: &str) -> Option<&'a str> {
-    let marks = ['-', '*', '>', '#', '`', ' ', '\t'];
-    let line = line.trim_start_matches(marks);
+    let mark = |c: char| " \t-*>#`\"'.)".contains(c);
+    let line = line.trim_start_matches(|c: char| mark(c) || c.is_ascii_digit());
     let word = line.get(..start.len())?;
     let rest = &line[word.len()..];
-    let rest = rest.trim_start_matches(marks).strip_prefix(':');
+    let rest = rest.trim_start_matches(mark).strip_prefix(':');
     rest.filter(|_| word.eq_ignore_ascii_case(start))
 }
 
-/// `KIT N`, `KIT release N`, `release N of KIT` or `KIT` alone. None: it does not read so, or a word in it denies it.
-fn named(text: &str) -> Option<(String, Option<u64>)> {
+/// At most MOST signs of TEXT, since the host's report has a bound.
+fn cut(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
+}
+
+/// `KIT`, `KIT N`, `KIT release N` or `release N of KIT`. None: it does not read so. GOES: more words can stand behind a comma or a full stop,
+/// where none of them denies the line or puts it off.
+fn named(text: &str, goes: bool) -> Option<(String, Option<u64>)> {
+    let ends = [", ", ". ", "; ", " ("].map(|end| text.find(end));
+    let end = ends.into_iter().flatten().min().unwrap_or(text.len());
     let bare = |word: &str| {
-        word.trim_matches(['`', '*', '.', ',', ';', '"'])
+        word.trim_matches(|c: char| "`*.,;\"'()".contains(c))
             .to_ascii_lowercase()
     };
-    let words: Vec<_> = text.split_whitespace().map(bare).collect();
-    if words
-        .iter()
-        .any(|word| ["no", "not", "never", "none"].contains(&&**word))
-    {
+    let words = |text: &str| {
+        let words = text.split_whitespace().map(bare);
+        words.filter(|word| !word.is_empty()).collect::<Vec<_>>()
+    };
+    let denies = |word: &String| {
+        DENIES.contains(&&**word) || word.contains("n't") || word.contains("n\u{2019}t")
+    };
+    let more = words(&text[end..]);
+    if more.iter().any(denies) || !goes && !more.is_empty() {
         return None;
     }
-    let small = ["", "release", "to", "of", "kit", "the", "number"];
-    let mut words = words.iter().filter(|word| !small.contains(&&***word));
-    let number = |word: &String| word.parse::<u64>().ok();
-    let (first, second) = (words.next()?, words.next());
-    // A further number leaves open which one is meant.
-    if words.any(|word| number(word).is_some()) {
-        return None;
-    }
-    let (kit, release) = match (number(first), second, second.and_then(number)) {
-        (None, None, _) => (first, None),
-        (None, _, Some(release)) => (first, Some(release)),
-        (Some(release), Some(kit), None) => (kit, Some(release)),
+    let words = words(&text[..end]);
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    let (kit, release) = match words[..] {
+        [kit] => (kit, None),
+        [kit, release] | [kit, "release", release] | ["release", release, "of", kit] => {
+            (kit, Some(release.parse().ok()?))
+        }
         _ => return None,
     };
     // A longer one is no name of a kit, and the host's report has a bound.
-    (kit.len() <= 96).then(|| (kit.clone(), release))
+    (kit.len() <= 96).then(|| (kit.to_owned(), release))
 }
 
 struct Word {
@@ -179,13 +211,14 @@ struct Word {
 }
 
 impl Word {
-    /// The text of an open file. A closed one stays closed, and its name still counts.
+    /// The text of an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the
+    /// open, so the open file is asked again.
     fn text(&self) -> Option<String> {
-        if self.meta.permissions().mode() & 0o004 == 0 || self.meta.len() > LONGEST {
-            return None;
-        }
+        let open =
+            |meta: &Metadata| meta.permissions().mode() & 0o004 != 0 && meta.len() <= LONGEST;
+        let file = regular(CWD, &self.path).ok().filter(|_| open(&self.meta))?;
+        let file = Some(file).filter(|file| file.metadata().is_ok_and(|meta| open(&meta)))?;
         let mut text = Vec::new();
-        let file = regular(CWD, &self.path).ok()?;
         file.take(LONGEST).read_to_end(&mut text).ok()?;
         Some(String::from_utf8_lossy(&text).into_owned())
     }
@@ -194,7 +227,7 @@ impl Word {
     fn names(&self, start: &str) -> (Vec<(String, Option<u64>)>, Vec<String>) {
         let (mut read, mut lost) = (Vec::new(), Vec::new());
         for line in self.text().unwrap_or_default().lines() {
-            match behind(line, start).map(named) {
+            match behind(line, start).map(|text| named(text, start == "back")) {
                 None => {}
                 Some(Some(found)) => read.push(found),
                 Some(None) => lost.push(line.trim().chars().take(120).collect()),
@@ -203,10 +236,27 @@ impl Word {
         (read, lost)
     }
 
+    /// What this file asks for the kits KITS, and each line that names none of them.
+    fn asked(&self, kits: &[&str]) -> (Vec<(String, Option<u64>)>, Vec<String>) {
+        let start = match self.kind {
+            Kind::Harm => "back",
+            Kind::Rest => "rest",
+            _ => return (Vec::new(), Vec::new()),
+        };
+        let (read, mut lost) = self.names(start);
+        let has = |kit: &str| kits.iter().any(|name| name.eq_ignore_ascii_case(kit));
+        let (read, other): (Vec<_>, Vec<_>) = read.into_iter().partition(|(kit, _)| has(kit));
+        lost.extend(other.into_iter().map(|(kit, release)| match release {
+            Some(release) => format!("{start}: {kit} {release}"),
+            None => format!("{start}: {kit}"),
+        }));
+        (read, lost)
+    }
+
     /// The end of a hold for some hours, in UTC: the first such hour behind the last write of the file. None: no line reads.
     fn until(&self) -> Option<SystemTime> {
         let hour = |line: &str| {
-            let line = folded(behind(line, HOLD_LAY)?, " ");
+            let line = folded(line, " ");
             let (_, hour) = line.rsplit_once("UNTIL ")?;
             let hour = hour.trim_end_matches(['.', '`', '*', ' ']);
             let hour = hour.strip_suffix("UTC").unwrap_or(hour).trim_end();
@@ -217,7 +267,10 @@ impl Word {
             };
             Some(read(hour, 24)? * 3600 + read(minute, 60)? * 60)
         };
-        let second = self.text()?.lines().rev().find_map(hour)?;
+        // The last such line counts, so one that does not read is not passed over for an earlier one.
+        let text = self.text()?;
+        let last = text.lines().rev().find_map(|line| behind(line, HOLD_LAY))?;
+        let second = hour(last)?;
         let wrote = self.at.duration_since(SystemTime::UNIX_EPOCH).ok()?;
         let day = wrote.as_secs() - wrote.as_secs() % DAY;
         let end = Duration::from_secs(day + second);
@@ -231,7 +284,7 @@ impl Word {
 
     /// What the file says now, where its text or its date has a part in that. None: its hour has passed, or it is for `ready` alone.
     fn now(&self) -> Option<Kind> {
-        if folded(&self.name, "-") == HOLD_LAY {
+        if hours(&self.name) {
             // Such a file can name the few files that it needs. `ready` knows what a release changes of them.
             let text = self.text().unwrap_or_default();
             if text
@@ -242,7 +295,8 @@ impl Word {
             }
             return match self.until() {
                 None => Some(Kind::Unread),
-                Some(end) => (end > SystemTime::now()).then_some(Kind::Hold),
+                Some(end) if end > SystemTime::now() => Some(Kind::Hold),
+                Some(_) => Some(Kind::Past),
             };
         }
         // A date to come would free each hold of the time until then.
@@ -346,6 +400,14 @@ fn held(words: &[Word], join: &Join, release: u64, back: bool) -> Option<String>
     ))
 }
 
+/// Whether the campaign lets RELEASE by with a word that is later than each one that holds.
+pub fn rests(top: &Top, join: &Join, release: u64) -> bool {
+    let words = words(top, &join.campaign).ok().flatten();
+    words.is_some_and(|words| {
+        rest(&words, join, release).is_some() && held(&words, join, release, false).is_none()
+    })
+}
+
 /// Why JOIN gets no lay that changes PATHS now: the campaign's word, or a program of the campaign that holds the sum of one of them.
 pub fn keeps(
     top: &Top,
@@ -380,7 +442,8 @@ fn waits(
         // A list that follows from the other files changes with each of them.
         let follows = || join.renewed.iter().find(|path| pin.holds(path));
         let path = path.or_else(|| follows().map(String::as_str))?;
-        Some(format!("{path}, by {}: {}", pin.program, pin.does))
+        let [path, program, does] = [path, &pin.program, &pin.does].map(|text| cut(text, 200));
+        Some(format!("{path}, by {program}: {does}"))
     });
     let held: Vec<_> = held.collect();
     if held.is_empty() {
@@ -411,8 +474,9 @@ pub struct Ask {
 pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
     let words = words(top, &join.campaign)?.unwrap_or_default();
     let ask = |word: &Word| {
+        // The last line counts, so one that a person adds below another is read.
         let mut all = word.names("back").0.into_iter();
-        let (_, release) = all.find(|(kit, _)| kit.eq_ignore_ascii_case(&join.kit))?;
+        let (_, release) = all.rfind(|(kit, _)| kit.eq_ignore_ascii_case(&join.kit))?;
         let number = release.map_or(String::new(), |n| format!(" {n}"));
         Some(Ask {
             word: (word.name.clone(), format!("{}{number}", join.kit)),
@@ -430,8 +494,9 @@ pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
     Ok((last, names))
 }
 
-/// The words of CAMPAIGN that its publisher has to know, and a sentence on each. None: the campaign has no place for a word here.
-pub fn rows(top: &Top, campaign: &str) -> Option<Vec<(Value, String)>> {
+/// The words of CAMPAIGN that its publisher has to know, and a sentence on each. KITS are those of the campaign at this host. None: the
+/// campaign has no place for a word here.
+pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, String)>> {
     let words = match words(top, campaign) {
         Ok(words) => words?,
         Err(why) => {
@@ -441,11 +506,7 @@ pub fn rows(top: &Top, campaign: &str) -> Option<Vec<(Value, String)>> {
         }
     };
     let row = |word: &Word| {
-        let (named, lost) = match word.kind {
-            Kind::Harm => word.names("back"),
-            Kind::Rest => word.names("rest"),
-            _ => (Vec::new(), Vec::new()),
-        };
+        let (named, lost) = word.asked(kits);
         let back = named.iter().filter(|_| word.kind == Kind::Harm).take(4);
         let back = back.map(|(kit, release)| json!({"kit": kit, "release": release}));
         let row = json!({
@@ -459,17 +520,35 @@ pub fn rows(top: &Top, campaign: &str) -> Option<Vec<(Value, String)>> {
             "back": back.collect::<Vec<_>>(),
             "lost": &lost[..lost.len().min(4)],
         });
+        let holds = "holds each lay of this campaign";
         let what = match word.kind {
             Kind::Unread => {
-                "reads as no word of the store and can be meant as one, so it holds each lay of this campaign"
+                format!("reads as no word of the store and can be meant as one, so it {holds}")
             }
-            Kind::Call => "asks for a person, and it holds no lay",
-            Kind::Rest => "lets a release by",
-            _ => "holds each lay of this campaign",
+            Kind::Call => {
+                "is no word of the store. It holds no lay, and a person has to read it".into()
+            }
+            Kind::Past => "holds nothing, since its hour has passed".into(),
+            Kind::Rest => "lets a release by".into(),
+            Kind::Harm if named.is_empty() => format!("{holds}, and asks for no release"),
+            Kind::Harm => {
+                let all = named.iter().take(4).map(|(kit, release)| match release {
+                    Some(release) => format!("{kit} {release}"),
+                    None => format!("{kit} as it was before"),
+                });
+                format!(
+                    "{holds}, and asks for {}",
+                    all.collect::<Vec<_>>().join(", ")
+                )
+            }
+            _ => match word.until().filter(|_| hours(&word.name)) {
+                Some(end) => format!("{holds} until {}", rfc3339(end)),
+                None => holds.into(),
+            },
         };
         let lost = lost.first().map_or(String::new(), |line| {
             format!(
-                ". Its line `{line}` does not read as KIT and RELEASE, and nothing was done by it"
+                ". Its line `{line}` does not read as a kit of this campaign and a release, and nothing was done by it"
             )
         });
         (
@@ -480,11 +559,14 @@ pub fn rows(top: &Top, campaign: &str) -> Option<Vec<(Value, String)>> {
     let mut all: Vec<_> = standing(&words).rev().take(8).map(row).collect();
     // What a person has to read, and a line that lets nothing by.
     let new = |word: &&Word| {
+        // A file can come with an older date, and its place there is new.
+        let came = u64::try_from(word.meta.ctime()).unwrap_or_default();
+        let came = SystemTime::UNIX_EPOCH + Duration::from_secs(came);
         let calls = match word.kind {
-            Kind::Rest => !word.names("rest").1.is_empty(),
-            kind => kind == Kind::Call,
+            Kind::Rest => !word.asked(kits).1.is_empty(),
+            kind => matches!(kind, Kind::Call | Kind::Past),
         };
-        calls && word.at.elapsed().is_ok_and(|age| age.as_secs() < DAY)
+        calls && came.elapsed().is_ok_and(|age| age.as_secs() < DAY)
     };
     all.extend(words.iter().rev().filter(new).take(8).map(row));
     // A hold that came to this name behind the word that ends it was perhaps meant to stand.

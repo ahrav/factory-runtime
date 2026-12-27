@@ -628,26 +628,30 @@ fn wanted(
     };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
-    let next = || row.wants(&config.host, base, least);
+    // A release that the campaign lets by does not wait behind the number of a way back or of a revision.
+    let rests = row.wants(&config.host, base, 0);
+    let rests = rests.filter(|next| words::rests(top, join, next.generation));
+    let next = || (rests.clone()).or_else(|| row.wants(&config.host, base, least));
     let running = what_runs(top, join)?;
     let runs = running.as_ref().map(|(generation, _)| *generation);
     let runs = base_of(top, &key, runs.unwrap_or_default())?;
-    let (stopped, release) = match leaves(top, join, row, left, (base, target), runs)? {
-        // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
-        // never came into use.
-        Leaves::One(from) => match row
-            .leads(from, stood)
-            .map_or_else(|| last(from), |to| Ok(Some(to)))?
-        {
-            None => (None, next()),
-            back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
-                None => (Some(from), back),
-                next => (None, next),
+    let (stopped, release) =
+        match leaves(top, join, row, left, (base, target), runs, rests.is_some())? {
+            // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
+            // never came into use.
+            Leaves::One(from) => match row
+                .leads(from, stood)
+                .map_or_else(|| last(from), |to| Ok(Some(to)))?
+            {
+                None => (None, next()),
+                back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
+                    None => (Some(from), back),
+                    next => (None, next),
+                },
             },
-        },
-        Leaves::Soon => (None, None),
-        Leaves::None => (None, next()),
-    };
+            Leaves::Soon => (None, None),
+            Leaves::None => (None, next()),
+        };
     state.stops.remove(&part);
     if stopped.is_some() || release.is_none() {
         let left = left.filter(|left| *left > runs.min(base));
@@ -774,11 +778,17 @@ fn recall(
     // A word that was written anew asks for the way back that is done.
     let last = state.recalls.get(&part);
     let last = last.filter(|last| last.to.generation == to && from == to);
+    let of = given.unwrap_or_default().max(from);
+    if last.is_none() && to == of {
+        return Err(format!(
+            "release {to} is the one that runs here, so name the release to go back to"
+        ));
+    }
     Ok(Recall {
         why: format!("this campaign alone goes back to release {to}, by {by}"),
         at: rfc3339(SystemTime::now()),
         from: last.map_or(from, |last| last.from),
-        of: given.unwrap_or_default().max(from),
+        of,
         to: Named::of(&parcel.release),
     })
 }
@@ -863,7 +873,7 @@ enum Leaves {
 }
 
 /// The stopped release that JOIN has to leave. BASE is the one that it took last, as the generation TARGET. The campaign can
-/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last.
+/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last. RESTS: the campaign lets a later one by.
 fn leaves(
     top: &Top,
     join: &Join,
@@ -871,16 +881,17 @@ fn leaves(
     left: Option<u64>,
     (base, target): (u64, u64),
     runs: u64,
+    rests: bool,
 ) -> Res<Leaves> {
     if row.stops_at(base) {
         return Ok(Leaves::One(base));
     }
-    // A way back that a word of the campaign keeps from its checks comes ahead of each later release.
+    if rests {
+        return Ok(Leaves::None);
+    }
+    // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
     let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));
-    if back
-        && row.stops_at(runs)
-        && !ended(top, &key_of(join), target)?
-        && words::holds(top, join, base, false).is_some()
+    if back && !ended(top, &key_of(join), target)? && words::holds(top, join, base, false).is_some()
     {
         return Ok(Leaves::Soon);
     }
@@ -2035,12 +2046,19 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
-    let campaigns: BTreeSet<_> = (joins.iter().flat_map(|laid| &laid.join))
-        .map(|join| &join.campaign)
-        .collect();
+    let mut campaigns = BTreeMap::<_, Vec<_>>::new();
+    for join in joins.iter().flat_map(|laid| &laid.join) {
+        campaigns
+            .entry(&join.campaign)
+            .or_default()
+            .push(&*join.kit);
+    }
     let (mut said, mut mute) = (Vec::new(), Vec::new());
-    for campaign in campaigns.into_iter().filter(|campaign| *campaign != HOST) {
-        let Some(rows) = words::rows(top, campaign) else {
+    for (campaign, kits) in campaigns
+        .into_iter()
+        .filter(|(campaign, _)| *campaign != HOST)
+    {
+        let Some(rows) = words::rows(top, campaign, &kits) else {
             mute.push(campaign.clone());
             continue;
         };
