@@ -28,10 +28,8 @@ const STOPS: [&str; 4] = ["STOP", "WAIT", "PAUSE", "HALT"];
 /// Beginnings of a name that is no word and can be meant to let a lay go on.
 const FREES: [&str; 3] = ["FREE", "REST", "PIN"];
 
-/// The names of files that the store's own programs and answers have beside a campaign's words.
-const OWN: [&str; 10] = [
-    "CHANGES", "CUSTODY", "FILES", "GO", "LAID", "LAYS", "NOTICE", "OPEN", "ROWS", "USED",
-];
+/// Beginnings of a name that is no word, holds nothing, and can be meant for this hour. Each other name is a letter between hands.
+const CALLS: [&str; 5] = ["NO", "DO-NOT", "DONT", "BACK", "GO-BACK"];
 
 /// Words behind a kit and a release that can deny them or put them off.
 const DENIES: [&str; 15] = [
@@ -81,7 +79,7 @@ pub fn pins(text: &str) -> Res<Vec<Pin>> {
             part.unwrap_or_else(|| other.to_owned())
         };
         // Spaces in the place of a tab would make one long path that no release changes.
-        if path.is_empty() || !line.contains('\t') && path.contains(char::is_whitespace) {
+        if path.is_empty() || line.matches('\t').count() < 2 && path.contains(char::is_whitespace) {
             let line: String = line.chars().take(80).collect();
             return Err(format!(
                 "the row {line:?} of pins has no tab behind its path"
@@ -102,7 +100,7 @@ enum Kind {
     Hold,
     /// It can be meant as a word and is none, so it holds.
     Unread,
-    /// Another name. A person reads it, and it holds nothing.
+    /// Another name that can be meant for this hour. A person reads it, and it holds nothing.
     Call,
     /// A hold whose hour has passed.
     Past,
@@ -147,8 +145,12 @@ impl Kind {
             "REST" => Kind::Rest,
             "PINS" => Kind::Pins,
             _ if starts(&FREES) => Kind::Unread,
-            _ if OWN.contains(&word) && !rest.starts_with("GO-BACK") => return None,
-            _ => Kind::Call,
+            // `NO` is a word and `NOTICE` is none of it.
+            _ => {
+                let whole = |more: &str| !more.starts_with(|c: char| c.is_ascii_alphanumeric());
+                let mut calls = CALLS.iter().filter_map(|call| rest.strip_prefix(call));
+                return calls.any(whole).then_some(Kind::Call);
+            }
         })
     }
 
