@@ -11,7 +11,7 @@ use crate::pass::{copy, moment};
 use crate::text::rfc3339;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
@@ -26,6 +26,7 @@ const OUTCOME: &str = "outcome.json";
 /// The sum of the archive that a pass began to lay in a channel.
 const SENT: &str = "sent";
 const LOCK: &str = ".lock";
+const COPY: &str = "candidate";
 /// A finished candidate stays this long as a record.
 const STAYS: Duration = Duration::from_secs(30 * 24 * 3600);
 /// An owed tree that was refused is looked at again behind this time.
@@ -75,6 +76,9 @@ struct Outcome {
     /// The number of the release in each channel.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     releases: BTreeMap<String, u64>,
+    /// When the gate last asked the check about this candidate, which still waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -162,6 +166,7 @@ struct Gate<'a> {
     check: Option<&'a Check>,
     /// `unstarted` collects distinct reasons for check startup failures.
     unstarted: RefCell<BTreeSet<String>>,
+    asked: Cell<bool>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
@@ -299,6 +304,7 @@ pub fn pass(
         expected,
         check,
         unstarted: RefCell::default(),
+        asked: Cell::default(),
         channels,
         seen,
         key,
@@ -347,7 +353,17 @@ pub fn pass(
             Err(why) => faults.push(format!("{name}: {why}")),
         }
     }
-    open.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let mut late = BTreeMap::<String, String>::new();
+    for (_, _, _, candidate, last) in &open {
+        let last = last.as_ref().ok().and_then(Option::as_ref);
+        if let Some(asked) = last.and_then(|last| last.asked.clone()) {
+            let of = late.entry(candidate.kit.clone()).or_default();
+            *of = asked.max(of.clone());
+        }
+    }
+    open.sort_by_cached_key(|(at, name, _, own, _)| {
+        (late.get(&own.kit).cloned(), at.clone(), name.clone())
+    });
     let mut held = BTreeMap::new();
     for (_, name, dir, candidate, last) in open {
         let last = match last {
@@ -362,6 +378,7 @@ pub fn pass(
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
+        faults.extend(files::remove(&scratch.join(COPY)).err());
         let verdict = gate.cleanse(&dir, &candidate, verdict);
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
@@ -384,12 +401,14 @@ pub fn pass(
         if outcome == Word::Waits && !queued && !why.starts_with(FROZEN) && older(&since, LONG) {
             faults.push(format!("{name} has waited since {since}: {why}"));
         }
-        if same.is_none_or(|last| last.why != why) {
+        let asked = gate.asked.take() && outcome == Word::Waits;
+        if asked || same.is_none_or(|last| last.why != why) {
             let outcome = Outcome {
                 outcome,
                 why,
                 since,
                 releases,
+                asked: asked.then(|| rfc3339(SystemTime::now())),
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -713,14 +732,13 @@ impl Gate<'_> {
             rest: candidate.rest,
         };
         let plan = head::plan(&channels, &seen, kit, &wanted, self.scratch).map_err(refused)?;
-        let own = self.check.map(|_| self.copied(name, &tree, candidate));
-        let own = own.transpose().map_err(waits)?;
-        let tree = own.as_ref().map_or(tree, |own| own.join(TREE));
+        let own = self.copied(name, &tree, candidate).map_err(waits)?;
+        let tree = own.join(TREE);
         // `calls` divides the `check.within` timeout budget into equal per-check limits.
         let calls = left.len() as u32 + 1;
-        let asks = || match (self.check, &own) {
-            (Some(check), Some(own)) => self.asks(check, own, check.within / calls),
-            _ => Ok(()),
+        let asks = || match self.check {
+            Some(check) => self.asks(check, &own, check.within / calls),
+            None => Ok(()),
         };
         asks().map_err(|(word, why)| (word, partly(&releases, why)))?;
         let told = RefCell::new(None);
@@ -789,9 +807,7 @@ impl Gate<'_> {
     }
 
     fn copied(&self, name: &str, tree: &Path, candidate: &Candidate) -> Res<PathBuf> {
-        let all = self.scratch.join("candidate");
-        files::remove(&all)?;
-        let own = all.join(name);
+        let own = self.scratch.join(COPY).join(name);
         copy(tree, &own.join(TREE))?;
         files::save(&own.join(CANDIDATE), candidate)?;
         Ok(own)
@@ -799,6 +815,7 @@ impl Gate<'_> {
 
     fn asks(&self, check: &Check, own: &Path, limit: Duration) -> Result<(), (Word, String)> {
         let place = self.scratch.join("asked");
+        self.asked.set(true);
         files::remove(&place).map_err(waits)?;
         files::directory(&place).map_err(waits)?;
         let kept = ["HOME", "PATH"].map(|name| (name, std::env::var_os(name)));

@@ -1290,15 +1290,14 @@ fn count(fleet: &Fleet, name: &str) -> usize {
     fs::read_dir(dir).unwrap().count()
 }
 
-/// A `withdraw` comes while the gate or a hand sends the same tree, once behind a freeze. The mode of a directory gives the gate's
-/// archive a sum of its own. Rejects a channel that still has an archive of that tree, also where the first delete is denied.
+/// `withdraw` races with a gate or manual send of the same tree. The two archives have different sums, since the modes in them
+/// differ. `withdraw` must clear either archive from the channel even if the first deletion fails with a permission error.
 #[test]
 fn no_archive_of_a_withdrawn_tree_stays_behind_an_upload() {
     for freeze in [false, true] {
         let (fleet, first) = owed::five_pages();
         fleet.ship_draft(&fleet.draft("second", "second"), &["--urgent", "a cure"]);
         let place = fleet.hand_page(&first);
-        fs::set_permissions(place.join("tree"), Permissions::from_mode(0o711)).unwrap();
         let [inbox, channel, key] =
             ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
         let archives = fleet.host.dir.join("channel/page/archives");
@@ -1954,7 +1953,7 @@ fn an_upload_that_another_release_overtook_leaves_no_archive() {
     let (fleet, _) = owed::five_pages();
     let tree = fleet.draft("a", "a");
     let place = fleet.hand_page(&tree);
-    fs::set_permissions(place.join("tree"), Permissions::from_mode(0o711)).unwrap();
+    fs::set_permissions(&tree, Permissions::from_mode(0o711)).unwrap();
     let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
     let out = fleet.slowly(&["gate", &inbox, &channel, &key], || {
         fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
@@ -2213,6 +2212,7 @@ fn the_publishers_own_check_says_what_ships() {
     let (fleet, _) = owed::five_pages();
     let check = fleet.checker(
         "grep -q '\"kit\": \"page\"' \"$1/candidate.json\" || exit 3\n\
+         [ \"$(ls \"${1%/*}\" | wc -l)\" = 1 ] || exit 4\n\
          [ ! -e \"$1/tree/SECRET\" ] || { echo SECRET may not ship; exit 1; }",
     );
     let tree = fleet.draft("a", "a");
@@ -2309,6 +2309,29 @@ fn a_check_that_hangs_is_stopped_with_its_child_and_the_next_kit_ships() {
     }
 }
 
+/// The checker kills the gate to simulate a pass interrupted during a check. The gate must give `tool` a turn in a later pass, and
+/// it must ship the two candidates of `page` in the order of their `hand-in`.
+#[test]
+fn a_check_that_hangs_until_the_pass_is_killed_starves_no_other_kit() {
+    let (fleet, [page, tool]) = two_kits();
+    let second = fleet.hand_page(&fleet.draft("c", "c"));
+    let gate = |page: &str, tool: &str| {
+        let of = "grep -q '\"kit\": \"page\"' \"$1/candidate.json\"";
+        let check = fleet.checker(&format!("if {of}; then {page}; else {tool}; fi"));
+        fleet.gate_by(&check, &[]).status.success()
+    };
+    let (waits, killed) = ("exit 2", "kill -9 $PPID");
+    assert!(gate(waits, waits));
+    assert!(!gate(waits, killed));
+    assert!(!gate(killed, "exit 0"));
+    ended(&tool, "shipped", "");
+    ended(&page, "waits", "");
+    assert!(gate("exit 0", "exit 0"));
+    let source = fleet.host.path("channel");
+    let number = |place: &Path| outcome(place)["releases"][&source].clone();
+    assert_eq!([number(&page), number(&second)], [2, 3]);
+}
+
 /// Rejects a gate that starts the check for a candidate that is held or refused already, and one that fails a pass without any
 /// candidate because the check is missing.
 #[test]
@@ -2358,19 +2381,35 @@ fn the_check_starts_in_an_empty_directory_and_gets_no_path_of_the_key() {
     assert!(seen.contains(name) && !seen.contains(&key), "{seen}");
 }
 
-/// The tree in the inbox changes while its archive goes up. Rejects a gate that packs the changed tree.
+/// If the inbox tree changes during the upload, the shipped archive must still unpack to a tree with the candidate's digest, with
+/// `--check` and without it.
 #[test]
-fn a_change_in_the_inbox_after_the_check_does_not_ship() {
-    let (fleet, _) = owed::five_pages();
-    let check = fleet.checker("exit 0");
-    let place = fleet.hand_page(&fleet.draft("a", "a"));
-    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
-    fleet.slowly(&["gate", &inbox, &channel, &key, "--check", &check], || {
-        fs::write(place.join("tree/PAGE.md"), "another").unwrap()
-    });
-    ended(&place, "shipped", "");
-    fleet.pass(1);
-    assert_eq!(fleet.page("one"), "a");
+fn a_change_in_the_inbox_during_the_upload_does_not_ship() {
+    for checked in [false, true] {
+        let (fleet, _) = owed::five_pages();
+        let check = fleet.checker("exit 0");
+        let place = fleet.hand_page(&fleet.draft("a", "a"));
+        let [inbox, channel, key, other, unpacked] =
+            ["inbox", "channel.json", "key", "other", "unpacked"].map(|n| fleet.host.path(n));
+        let words = ["gate", &inbox, &channel, &key, "--check", &check];
+        fleet.slowly(&words[..if checked { 6 } else { 4 }], || {
+            fs::write(place.join("tree/PAGE.md"), "another").unwrap()
+        });
+        ended(&place, "shipped", "");
+        let dir = fleet.host.dir.join("channel/page");
+        let release = body(&dir.join("releases/2.json"));
+        let sum = release["archive"].as_str().unwrap();
+        let archive = dir.join(format!("archives/{sum}.tar.zst"));
+        fs::create_dir(&unpacked).unwrap();
+        let mut tar = Command::new("tar");
+        tar.args(["--zstd", "-C", &unpacked, "-xf"]).arg(archive);
+        assert!(tar.status().unwrap().success());
+        // `hand-in` writes the digest of the unpacked tree.
+        let words = ["hand-in", &other, "page", "v1", &unpacked, "reads"];
+        let digest = |place: &Path| json_at(&place.join("candidate.json"))["digest"].clone();
+        let held = digest(Path::new(fleet.host.ok(&words).trim()));
+        assert_eq!(held, digest(&place), "{checked}");
+    }
 }
 
 /// The first call of the check writes in the tree. Rejects a gate that ships the tree with that change.

@@ -274,7 +274,8 @@ can have it.
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
-ships it once.
+ships it once. The gate packs each release from a copy of the candidate that it made for itself, so a change in the inbox does not
+ship. It holds one such copy at a time, and `TMPDIR` needs room for that and for its archive.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
@@ -294,20 +295,23 @@ at that path about each candidate that would ship, an owed one too. PROGRAM gets
 | another status or a signal, or it does not end in time | `waits`, and the next pass asks again |
 | no start, since it is missing or cannot run | `waits`, and the pass fails at once and names PROGRAM |
 
-That directory is a copy which the pass made for itself, and the release is packed from it. So a change in the inbox does not ship,
-and a tree that PROGRAM changed waits. The gate asks ahead of the upload, and once more behind the upload to each channel, so a rule
-that changes while an archive goes up still counts. A `stop`, a `freeze` and an `advance` go through during each call. The calls for
-one candidate have 120 seconds together, or `--within SECONDS`, and each gets an equal part. At the end of its part PROGRAM is killed
-with its process group, and the next kit goes on. It starts in an empty directory with `HOME`, `PATH` and `TMPDIR` alone. The gate
-gives it no path of the key. A pass with nothing to ship starts no PROGRAM.
+That directory is the copy from which the release is packed, so a tree that PROGRAM changed waits. The gate asks ahead of the upload,
+and once more behind the upload to each channel, so a rule that changes while an archive goes up still counts. A `stop`, a `freeze`
+and an `advance` go through during each call. The calls for one candidate have 120 seconds together, or `--within SECONDS`, and each
+gets an equal part. At the end of its part PROGRAM is killed with its process group, and the next kit goes on. A kit that waits behind
+a call comes behind the other kits in the next pass, so no kit is kept out for good. Keep SECONDS far below the `TimeoutStartSec` of
+the unit. PROGRAM starts in an empty directory with `HOME`, `PATH` and `TMPDIR` alone. The gate gives it no path of the key. A pass
+with nothing to ship starts no PROGRAM.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
-each finished candidate behind 30 days. A timer such as this one runs it:
+each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one
+ships nothing twice:
 
 ```ini
 # kit-gate.service
 [Service]
 Type=oneshot
+TimeoutStartSec=20min
 ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv --check %h/bin/may-ship
 
 # kit-gate.timer

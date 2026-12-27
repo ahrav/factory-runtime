@@ -1,12 +1,14 @@
-## 2026-12-27: The gate asks the publisher's own check
+## 2026-12-27: The gate asks the publisher's own check, and ships from a copy of its own
 
 **Decision:** `gate --check PROGRAM` asks a program of the publisher about each candidate that would ship, an owed one too. It asks
-once ahead of the upload and once more behind the upload to each channel. Status 0 goes on, 1 refuses, and any other end waits.
+once ahead of the upload and once more behind the upload to each channel. Status 0 goes on, 1 refuses, and any other end waits. With
+a check or without one, each release is packed from a copy that the pass made for itself.
 
-- **The check reads a copy, and that copy ships.** The pass copies the candidate from the inbox into its own scratch directory,
-  gives that copy to the check and packs it. A change in the inbox reaches neither. `ship` compares the digest of the tree that it
-  packs with the one of the candidate, so a tree that the check changed waits. That comparison holds without `--check` too: before,
-  a tree that changed between the two reads of the gate shipped as it was then.
+- **What ships is what was looked at.** The pass copies each candidate that would ship from the inbox into its own scratch
+  directory. The check reads that copy, and the archive is packed from it. A change in the inbox reaches neither. `ship` compares the
+  digest of the copy with the one of the candidate, so a tree that changed during the copy waits, and so does one that the check
+  changed. Before, a change between the two reads of the gate shipped, and a change between the second read and `tar` gave an archive
+  that each host refuses. The pass removes the copy behind each candidate, so it holds one at a time.
 - **There are two calls.** The first one keeps a forbidden file out of the channel, which every host reads. The second one counts
   a word that the publisher changed while a large archive went up. With one call that gap is as long as the upload. What is left
   is the wait for the key's turn and the reads in it. A `freeze` counts there.
@@ -15,6 +17,11 @@ once ahead of the upload and once more behind the upload to each channel. Status
 - **The calls for one candidate have 120 seconds in equal parts,** and `--within` sets another number. A check that hangs in one
   kit holds the others up for that time at most. A check that is too slow ends at its first call, ahead of the upload. An archive
   that went from the channel goes up again, up to three times, and each upload brings a call of its own.
+- **A kit that still waits behind its check goes behind the other kits in the next pass.** `asked` in `outcome.json` holds the time of
+  that call, and the kit that was asked longest ago comes first among those. The unit ends a pass at 20 minutes. Ten kits that hang
+  at their first call take 10 of them, and twenty take all. Without this order each pass would begin at the same kits, and the ones
+  behind them would never ship. The candidates of one kit keep their own order. The part of one call has to stay far below the time
+  of the unit, since a pass that ends during a call notes nothing of it.
 - **Status 1 alone refuses.** A refusal is the last word on a candidate, and a check that crashed said nothing about the tree.
 - **A check that does not start fails the pass at once.** It holds every candidate back, so its caller learns of it now and not
   behind an hour.
