@@ -178,8 +178,8 @@ struct Approvals {
     lost: bool,
     /// What the file was as it was read.
     version: Option<String>,
-    /// The kit, the path and the digest of each tree that the file names by its path.
-    places: BTreeSet<(String, String, String)>,
+    /// The kit, the path, the digest and the time of each tree that the file names by its path.
+    places: BTreeSet<(String, String, String, String)>,
 }
 
 impl Approvals {
@@ -201,7 +201,10 @@ impl Approvals {
             Approved::Tree {
                 digest,
                 at: Some(place),
-            } => Some((row.kit.clone()?, place.clone(), digest.clone())),
+            } => {
+                let at = row.approved_at.map(rfc3339).unwrap_or_default();
+                Some((row.kit.clone()?, place.clone(), digest.clone(), at))
+            }
             _ => None,
         });
         let approvals = Approvals {
@@ -398,14 +401,6 @@ impl Gate<'_> {
             return approvals;
         }
         let owed = owed::owed(self.channels, &[], file, None, self.scratch);
-        if version(file) != approvals.version {
-            // A tree of the later file would be refused by what the earlier one approves.
-            faults.push(format!(
-                "{} changed during this look, and the next pass hands in what it approves",
-                file.display()
-            ));
-            return approvals;
-        }
         for why in owed.faults {
             // A channel that did not answer the look above does not answer here either.
             if !faults.iter().any(|fault| why.contains(fault.as_str())) {
@@ -454,14 +449,21 @@ impl Gate<'_> {
                 row.kit.as_ref() == Some(&kit) && lines.iter().any(mine)
             });
             let first = first.map_or("", |row| row.host.as_str());
-            if let Err(why) = self.owe(inbox, &kit, &lines, first) {
+            if let Err(why) = self.owe(inbox, &kit, &lines, first, &approvals) {
                 faults.push(format!("{kit}: its approved tree is not shipped: {why}"));
             }
         }
         approvals
     }
 
-    fn owe(&self, inbox: &Path, kit: &str, lines: &[owed::Line], first: &str) -> Res<()> {
+    fn owe(
+        &self,
+        inbox: &Path,
+        kit: &str,
+        lines: &[owed::Line],
+        first: &str,
+        all: &Approvals,
+    ) -> Res<()> {
         let tree = lines.iter().find_map(|line| line.tree.as_ref());
         let tree = Path::new(tree.ok_or("the file has its digest and no path")?);
         let at = lines
@@ -483,17 +485,6 @@ impl Gate<'_> {
             last.ok_or("no release of it was shipped, so hand the first one in by a call")??;
         let real = fs::canonicalize(tree).at(tree.display())?;
         let digest = bundle::digest(&real).at(tree.display())?;
-        let place = inbox.join(name_of(kit, &at, &digest));
-        // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
-        let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
-        match old {
-            Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
-            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
-                files::remove(&place)?
-            }
-            _ if place.exists() => return Ok(()),
-            _ => {}
-        }
         let candidate = Candidate {
             kit: kit.to_owned(),
             contract: last.0.release.contract,
@@ -507,6 +498,23 @@ impl Gate<'_> {
             at,
             owed: true,
         };
+        if let Some((_, why)) = all.against(&candidate) {
+            // The file and its trees were read once ahead of this. A candidate of the later state would be refused by the earlier one.
+            return Err(format!(
+                "it changed during this look, and the next pass tries again: {why}"
+            ));
+        }
+        let place = inbox.join(name_of(kit, &candidate.at, &candidate.digest));
+        // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
+        let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
+        match old {
+            Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
+            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
+                files::remove(&place)?
+            }
+            _ if place.exists() => return Ok(()),
+            _ => {}
+        }
         hand_in(inbox, tree, candidate).map(|_| ())
     }
 
@@ -699,8 +707,10 @@ impl Gate<'_> {
             if let Some(why) = changed() {
                 return Some(why);
             }
-            let mut places = all.places.iter().filter(|(of, ..)| of == kit);
-            let other = places.find_map(|(_, place, digest)| {
+            // An earlier approval of the kit gives way to this one, whatever stands at its path.
+            let mut places = (all.places.iter())
+                .filter(|(of, _, _, at)| of == kit && (at.is_empty() || *at >= candidate.at));
+            let other = places.find_map(|(_, place, digest, _)| {
                 let now = fs::canonicalize(place)
                     .at(place)
                     .and_then(|real| bundle::digest(&real).at(place));
