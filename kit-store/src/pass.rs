@@ -826,7 +826,8 @@ fn recalled(
         state.asked.entry(part.clone()).or_default().insert((
             ask.file,
             ask.line,
-            rfc3339(SystemTime::now()),
+            // The time of the file and not that of this host's clock, which can be another one. The text has whole milliseconds.
+            rfc3339(ask.at + Duration::from_millis(1)),
         ));
         files::save(&top.at("state.json"), state)
     });

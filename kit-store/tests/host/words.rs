@@ -549,6 +549,11 @@ fn a_row_of_pins_without_a_tab_holds_and_is_refused_at_the_join() {
         said.contains("of pins has no tab behind its path"),
         "{said}"
     );
+    fs::write(&pins, "a  the look\tit ends\n").unwrap();
+    assert!(whole
+        .host
+        .pass()
+        .contains("of pins has no tab behind its path"));
     fs::write(
         &pins,
         "in put.csv\tthe look\tit ends\nmeta/\tthe review\tit refuses\n",
@@ -840,6 +845,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-AT-ONCE",
         "KIT-STORE-NO-LAY",
         "KIT-STORE-GO-BACK-camp-1",
+        "kit-store-do-not-lay.md",
     ] {
         // The file of an editor beside a word is none.
         let swap = whole.say(".KIT-STORE-FREE.swp", "", 0);
@@ -856,9 +862,16 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
             fs::remove_file(file).unwrap();
         }
     }
-    let own = whole.say("KIT-STORE-LAYS.md", "", 0);
-    assert!(!whole.host.pass().contains("KIT-STORE-LAYS.md"));
-    fs::remove_file(own).unwrap();
+    for name in [
+        "KIT-STORE-LAYS.md",
+        "kit-store.json",
+        "KIT-STORE-NOTICE.md",
+        "KIT-STORE-LINES-roll.ANSWER.md",
+    ] {
+        let own = whole.say(name, "", 0);
+        assert!(!whole.host.pass().contains(name));
+        fs::remove_file(own).unwrap();
+    }
     whole.say("kit-store-rest.md", "**Rest :**  `Camp`  RELEASE 2.\n", 0);
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
