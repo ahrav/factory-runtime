@@ -2021,3 +2021,23 @@ fn an_archive_of_a_tree_that_another_channel_withdrew_goes_before_the_candidate_
     );
     assert!(!archive.exists());
 }
+
+/// An earlier line approves another tree of the kit, and that one changes during the upload. Rejects a gate that holds the later tree
+/// back for it.
+#[test]
+fn a_tree_of_an_earlier_approval_holds_the_later_one_back_by_no_change() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let [inbox, channel, key, expected] =
+        ["inbox", "channel.json", "key", "expected"].map(|name| fleet.host.path(name));
+    let (first, second) = (fleet.draft("a", "a"), fleet.draft("b", "b"));
+    fleet.expect(&[
+        ["h1", "one", day, "page", &first, "2026-12-26T00:00Z"],
+        ["h2", "two", day, "page", &second, &just_now()],
+    ]);
+    let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+    fleet.slowly(&words, || {
+        fs::write(Path::new(&first).join("more"), "more").unwrap()
+    });
+    assert_eq!(count(&fleet, "releases"), 2);
+}
