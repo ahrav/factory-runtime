@@ -178,6 +178,8 @@ struct Approvals {
     lost: bool,
     /// What the file was as it was read.
     version: Option<String>,
+    /// The kit, the path and the digest of each tree that the file names by its path.
+    places: BTreeSet<(String, String, String)>,
 }
 
 impl Approvals {
@@ -194,8 +196,17 @@ impl Approvals {
             let at = row.approved_at.map(rfc3339).unwrap_or_default();
             Some((row.kit.clone()?, digest, at))
         });
+        let rows = listed.rows.iter().filter(|row| !row.ended);
+        let places = rows.filter_map(|row| match &row.approved {
+            Approved::Tree {
+                digest,
+                at: Some(place),
+            } => Some((row.kit.clone()?, place.clone(), digest.clone())),
+            _ => None,
+        });
         let approvals = Approvals {
             trees: trees.collect(),
+            places: places.collect(),
             unread: listed.faults.first().cloned(),
             lost: listed.lost,
             version,
@@ -665,15 +676,25 @@ impl Gate<'_> {
             rest: candidate.rest,
         };
         let plan = head::plan(&channels, &seen, kit, &wanted, self.scratch).map_err(refused)?;
-        // The file can change while an archive goes up. To read it takes as long as to read each tree in it, and a `stop` would wait.
+        // The file and a tree that it names can change while an archive goes up. A `stop` waits meanwhile, so only the trees of
+        // this kit are read again.
         let still = || {
             let (file, all) = self
                 .expected
                 .zip(self.approved.as_ref())
                 .filter(|_| candidate.owed)?;
-            let same = all.version.is_some() && version(file) == all.version;
-            (!same).then(|| {
-                "the file of expected campaigns changed, and the next pass reads it".to_owned()
+            if all.version.is_none() || version(file) != all.version {
+                let why = "the file of expected campaigns changed, and the next pass reads it";
+                return Some(why.to_owned());
+            }
+            let mut places = all.places.iter().filter(|(of, ..)| of == kit);
+            places.find_map(|(_, place, digest)| {
+                let now = fs::canonicalize(place)
+                    .at(place)
+                    .and_then(|real| bundle::digest(&real).at(place));
+                (now.as_ref() != Ok(digest)).then(|| {
+                    format!("the approved tree {place} changed, and the next pass reads it")
+                })
             })
         };
         for Left { channel, .. } in left {

@@ -1917,3 +1917,28 @@ fn an_upload_that_another_release_overtook_leaves_no_archive() {
         (2, 2)
     );
 }
+
+/// The approval names a path, and the tree there changes, goes, or gives way to another behind a link while the archive goes up.
+/// Rejects a gate that looks at the file of expected campaigns alone.
+#[test]
+fn an_approved_path_with_another_tree_after_the_upload_does_not_ship() {
+    let day = "2026-12-25T00:00Z";
+    for change in ["edit", "remove", "link"] {
+        let (fleet, _) = owed::five_pages();
+        let [inbox, channel, key, expected, named] =
+            ["inbox", "channel.json", "key", "expected", "named"].map(|name| fleet.host.path(name));
+        let (tree, other) = (fleet.draft("a", "a"), fleet.draft("b", "b"));
+        std::os::unix::fs::symlink(&tree, &named).unwrap();
+        fleet.expect(&[["h1", "one", day, "page", &named, &just_now()]]);
+        let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+        fleet.slowly(&words, || match change {
+            "edit" => fs::write(Path::new(&tree).join("more"), "more").unwrap(),
+            "remove" => fs::remove_file(&named).unwrap(),
+            _ => {
+                fs::remove_file(&named).unwrap();
+                std::os::unix::fs::symlink(&other, &named).unwrap();
+            }
+        });
+        assert_eq!(count(&fleet, "releases"), 1, "{change}");
+    }
+}
