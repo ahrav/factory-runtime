@@ -191,6 +191,41 @@ fn pack(tree: &Path, archive: &Path) -> Res<()> {
     .map(|_| ())
 }
 
+/// Whether FILE itself is at fault where `tar` does not unpack it. A full disk or a host without `zstd` gives the same status, so
+/// `tar` has to fail at its list too, and to list an archive that was made here.
+fn broken(file: &Path, scratch: &Path) -> bool {
+    let lists = |file: &Path| run(Command::new("tar").args(["--zstd", "-tf"]).arg(file)).is_ok();
+    if lists(file) {
+        return false;
+    }
+    let (tree, archive) = (scratch.join("made"), scratch.join("made.archive"));
+    let made = files::directory(&tree)
+        .and_then(|()| files::write(&tree.join("a"), b"a", 0o600))
+        .and_then(|()| pack(&tree, &archive));
+    made.is_ok() && lists(&archive) && !lists(file)
+}
+
+/// Why the tree of a release did not arrive.
+pub enum Miss {
+    /// Its archive has the signed sum and gives no tree, or another one than the release names. Every host gets the same.
+    Release(String),
+    /// The channel, the way to it or this host. The next pass tries again.
+    Road(String),
+}
+
+impl From<String> for Miss {
+    fn from(why: String) -> Miss {
+        Miss::Road(why)
+    }
+}
+
+impl From<Miss> for String {
+    fn from(miss: Miss) -> String {
+        let (Miss::Release(why) | Miss::Road(why)) = miss;
+        why
+    }
+}
+
 /// What an object must be for a write of it to count.
 pub enum When {
     Always,
@@ -483,15 +518,17 @@ impl Channel {
     }
 
     /// Unpacks the parcel's tree below SCRATCH and returns its directory.
-    pub fn unpack(&self, parcel: &Parcel, scratch: &Path) -> Res<PathBuf> {
+    pub fn unpack(&self, parcel: &Parcel, scratch: &Path) -> Result<PathBuf, Miss> {
         self.fetch(parcel, scratch)?.ok_or_else(|| {
             let kit = &parcel.release.kit;
-            format!("{kit}: the channel lacks the archive of the newest release")
+            Miss::Road(format!(
+                "{kit}: the channel lacks the archive of the newest release"
+            ))
         })
     }
 
     /// The same, or None where the channel lacks the archive.
-    pub fn fetch(&self, parcel: &Parcel, scratch: &Path) -> Res<Option<PathBuf>> {
+    pub fn fetch(&self, parcel: &Parcel, scratch: &Path) -> Result<Option<PathBuf>, Miss> {
         let kit = &parcel.release.kit;
         let file = scratch.join(format!("{kit}.archive"));
         let name = format!("{kit}/archives/{}.tar.zst", parcel.archive);
@@ -500,18 +537,37 @@ impl Channel {
         }
         let (_, sum) = sha256(File::open(&file).at(file.display())?).at(file.display())?;
         if sum != parcel.archive {
-            return Err(format!(
+            return Err(Miss::Road(format!(
                 "{kit}: the archive differs from the signed release"
-            ));
+            )));
         }
         let tree = scratch.join(format!("{kit}.{}.tree", parcel.release.generation));
         files::remove(&tree)?;
         files::directory(&tree)?;
-        run(Command::new("tar")
+        let unpacked = run(Command::new("tar")
             .args(["--zstd", "--no-same-owner", "--preserve-permissions", "-xf"])
             .arg(&file)
             .arg("-C")
-            .arg(&tree))?;
+            .arg(&tree));
+        unpacked.map_err(|why| match broken(&file, scratch) {
+            true => Miss::Release(format!("its archive does not unpack: {why}")),
+            false => Miss::Road(why),
+        })?;
+        match bundle::digest(&tree) {
+            Ok(digest) if digest == parcel.release.digest => {}
+            Err(why) if why.kind() != ErrorKind::InvalidData => {
+                return Err(Miss::Road(format!("{}: {why}", tree.display())));
+            }
+            other => {
+                let why = other.map_or_else(
+                    |why| format!("which no store takes: {why}"),
+                    |digest| format!("with the digest {digest}"),
+                );
+                return Err(Miss::Release(format!(
+                    "its archive holds another tree, {why}"
+                )));
+            }
+        }
         fs::remove_file(&file).at(file.display())?;
         Ok(Some(tree))
     }

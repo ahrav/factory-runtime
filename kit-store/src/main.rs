@@ -26,7 +26,7 @@ use deployment::{BrokenPipe, Subscription};
 use files::{At, Res};
 use host::{Config, Top};
 use pass::State;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
@@ -125,11 +125,21 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
             }
         }
     }
-    for (release, why) in &state.kept {
-        say(&format!(
-            "{}: kept: {why}",
-            &release[..release.len().min(40)]
-        ));
+    // One line for each reason of a join, since a store can hold many trees.
+    let mut kept = BTreeMap::<_, Vec<_>>::new();
+    for (tree, why) in &state.kept {
+        let (part, tree) = tree.split_once(' ').unwrap_or(("the store", tree));
+        let short: String = tree
+            .rsplit('/')
+            .next()
+            .unwrap_or(tree)
+            .chars()
+            .take(12)
+            .collect();
+        kept.entry((part, why)).or_default().push(short);
+    }
+    for ((part, why), trees) in kept {
+        say(&format!("{part} keeps {}: {why}", trees.join(" ")));
     }
     Ok(ExitCode::from(u8::from(!state.faults.is_empty())))
 }
