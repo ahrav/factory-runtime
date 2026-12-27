@@ -27,11 +27,21 @@ a check or without one, each release is packed from a copy that the pass made fo
   behind an hour.
 - **A refusal behind the upload takes the archive out of the channel again.** The candidate waits until each delete went well,
   since the archive can hold the file that may not ship.
+- **An archive that a release has stays, and the refusal names that release.** A pass that was killed between a release and the head
+  leaves a release that no head names. `sign` can still bring it into force, so the gate neither deletes its archive nor withdraws
+  it. A `withdraw` would also refuse the same approval for good. `why` says that `withdraw` takes the archive out, and a person
+  chooses. The note `sent` stays with the candidate until then, so a later refusal says it again. `owed` calls an approved tree
+  `unknown` while such a release lies behind the last one, so the gate does not try it again there. Behind a repair of the check a
+  `hand-in` by a call ships it.
+- **A pass clears up behind the killed ones.** With a time limit in the unit such kills are ordinary, and each one leaves its
+  directory with a copy of a tree in `TMPDIR`. The next pass removes it where its process is gone and nothing in it changed for an
+  hour. The hour covers a process that this host cannot see, such as one in a container with the same `TMPDIR`.
 - **The check gets `HOME`, `PATH`, `TMPDIR` and one directory.** The words and the variables of the gate can name the key. Under one
   login the check can still find it, as each program there can (docs/TRUST.md).
 - **An owed tree that the check refuses follows the rule for each refused owed tree.** The gate tries it again behind an hour, and
   each pass fails until then. That is right here as well. The approval and the check are two words of the publisher that disagree,
-  and nobody handed the tree in, so the failed pass is what tells him. Behind a repair of the check the tree ships by itself.
+  and nobody handed the tree in, so the failed pass is what tells him. Behind a repair of the check the tree ships by itself, except
+  where a killed pass left a release as above.
 - **The code that runs a campaign's own tests runs the check.** It has the limit, the kill of the process group and the bound on the
   output already. A child that leaves the process group goes on, as with those tests.
 

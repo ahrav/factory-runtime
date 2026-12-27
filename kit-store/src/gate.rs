@@ -548,6 +548,7 @@ impl Gate<'_> {
         let place = inbox.join(name_of(kit, &candidate.at, &candidate.digest));
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
         let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
+        let sent = fs::read(place.join(SENT)).ok();
         match old {
             Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
             Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
@@ -556,7 +557,8 @@ impl Gate<'_> {
             _ if place.exists() => return Ok(()),
             _ => {}
         }
-        hand_in(inbox, tree, candidate).map(|_| ())
+        hand_in(inbox, tree, candidate)?;
+        sent.map_or(Ok(()), |sent| files::write(&place.join(SENT), &sent, 0o600))
     }
 
     /// Whether CANDIDATE is an owed tree that the file of expected campaigns still approves.
@@ -861,25 +863,42 @@ impl Gate<'_> {
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let checked = self.check.is_some() && verdict.is_err();
         let mut gone = None;
+        let mut left = Vec::new();
         // A word in one channel makes the delete in each of them certain, so they are asked once more behind it.
         for certain in [false, true] {
             if certain && gone.is_none() {
                 break;
             }
+            left.clear();
             for channel in self.channels {
                 let archive = (archive.as_str(), certain || checked);
                 let seen = channel.cleanse(self.key, &candidate.kit, of, archive, self.scratch);
-                let seen = seen.map_err(|other| {
+                let (word, unnamed) = seen.map_err(|other| {
                     waits(format!(
                         "its archive can still lie in {}: {other}{besides}",
                         channel.source
                     ))
                 })?;
-                gone = gone.or(seen);
+                gone = gone.or(word);
+                left.extend(unnamed.map(|n| format!("release {n} in {}", channel.source)));
             }
         }
-        files::remove(&note).map_err(waits)?;
-        verdict.map_err(|told| gone.map_or(told, refused))
+        let (word, mut why) = match verdict {
+            Err(told) => gone.map_or(told, refused),
+            shipped => {
+                files::remove(&note).map_err(waits)?;
+                return shipped;
+            }
+        };
+        if left.is_empty() {
+            files::remove(&note).map_err(waits)?;
+        } else if word == Word::Refused {
+            why += &format!(
+                ". Its archive stays as {}, which no head names. `withdraw` takes it out",
+                left.join(" and ")
+            );
+        }
+        Err((word, why))
     }
 
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at
