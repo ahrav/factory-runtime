@@ -1667,7 +1667,8 @@ fn running(top: &Top) -> bool {
 fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let mut report = report(top, state)?;
     let shape = format!("{} {}", report["lines"], report["key"]);
-    // `let_go` can name every file of a kit, and a publisher reads at most 256 KiB of a report.
+    // `let_go` can name every file of a kit and `kept` each tree of the host, and a publisher reads at most 256 KiB of a report.
+    report.as_object_mut().map(|report| report.remove("kept"));
     for row in report["directories"].as_array_mut().into_iter().flatten() {
         row.as_object_mut().map(|row| row.remove("let_go"));
     }

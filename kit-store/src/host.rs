@@ -728,6 +728,10 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
             fs::copy(&from, kept.join(name)).at(from.display())?;
         }
     }
+    if let Some(kept) = kept.filter(|kept| kept.is_dir()) {
+        let me = top.path().display().to_string();
+        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
+    }
     if !laid.links.is_empty() {
         files::write(&top.store(campaign, kit).join(LINKED), b"", 0o600)?;
     }
@@ -796,12 +800,14 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     Ok(cleaned.kept)
 }
 
-/// What each `leave` kept in a directory of its own below the records of the store.
+/// What each `leave` kept in a directory of its own below the records of the store, beside the name of that store.
 const RECORDS: [&str; 3] = ["uses.jsonl", "uses.1.jsonl", "selection.json"];
+const OWNER: &str = "of";
 
-/// Removes the records that each `leave` kept below DIR. The answer names what stays, which is the campaigns': the former text of
-/// a file of theirs, and a program of theirs that changed by hand.
-fn end_records(dir: &Path) -> Res<Option<String>> {
+/// Removes the records that each `leave` of this store kept below DIR. Another store with the same last name has its own there. The
+/// answer names what stays: what is the campaigns', which is the former text of a file of theirs or a program that changed by hand,
+/// and the records of an earlier build, which name no store.
+fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
     let entries = |dir: &Path| -> Res<Vec<PathBuf>> {
         let all = match fs::read_dir(dir) {
             Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -812,13 +818,18 @@ fn end_records(dir: &Path) -> Res<Option<String>> {
         all.sort();
         Ok(all)
     };
-    let mut stays = Vec::new();
-    for left in entries(dir)? {
-        if !left.is_dir() {
-            stays.push(left);
-            continue;
+    let me = top.path().display().to_string();
+    let (mut stays, mut unknown) = (Vec::new(), 0);
+    for left in entries(dir)?.into_iter().filter(|left| left.is_dir()) {
+        match fs::read_to_string(left.join(OWNER)) {
+            Ok(of) if of == me => {}
+            Ok(_) => continue,
+            Err(_) => {
+                unknown += usize::from(RECORDS.iter().any(|name| left.join(name).exists()));
+                continue;
+            }
         }
-        for name in RECORDS {
+        for name in RECORDS.iter().chain([&OWNER]) {
             files::remove(&left.join(name))?;
         }
         // A directory with something else in it stays.
@@ -831,13 +842,22 @@ fn end_records(dir: &Path) -> Res<Option<String>> {
         .iter()
         .map(|path| path.display().to_string())
         .collect();
-    Ok((!stays.is_empty()).then(|| {
+    let mut said = Vec::new();
+    said.extend((!stays.is_empty()).then(|| {
         format!(
-            "the campaigns' own files from ahead of the kit stay in {}. The store reads them no more, so move or delete them as \
-             you like",
+            "the campaigns' own files from ahead of the kit stay in {}. The store reads them no more, so move or delete them \
+             as you like",
             stays.join(" and in ")
         )
-    }))
+    }));
+    said.extend((unknown > 0).then(|| {
+        format!(
+            "{unknown} records of a build before 0.3.12 stay in {}. They do not say which store they are of, so delete them by \
+             hand where no other store on this host needs them",
+            dir.display()
+        )
+    }));
+    Ok(said)
 }
 
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
@@ -1066,7 +1086,7 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     }
     // Ahead of the store's own directory, whose settings name this one.
     if let Some(records) = &config.archive {
-        said.extend(end_records(records)?);
+        said.extend(end_records(top, records)?);
     }
     for name in OWN {
         files::remove(&top.at(name))?;

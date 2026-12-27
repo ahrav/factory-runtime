@@ -22,7 +22,8 @@ file or one of its scripts changed, what the earlier form refused is tried again
 under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
 campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
-`~/.local/state/<name of the store's directory>` go too. What a campaign had there ahead of the kit stays: the former text of a
+`~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
+`remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
 file that a release changed, under `former`, and a program of its own that somebody changed by hand, under `programs`. `remove`
 names each such place, and nobody reads it from then on. **A job that still runs from a release keeps the store's directory,** since
 it reads its programs from there until it ends, and `remove` ends no job. The first call then gives the campaigns their programs back, stops

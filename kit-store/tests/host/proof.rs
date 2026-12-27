@@ -55,6 +55,56 @@ fn a_removal_ends_its_records_and_names_the_former_texts_that_stay() {
     );
 }
 
+/// Two stores of one login have the same last name and so one directory of records, and an earlier build left a record there too.
+/// Rejects a `remove` that takes a record of the other store, and one that is silent on what names no store.
+#[test]
+fn a_removal_leaves_the_records_of_another_store_of_the_same_name() {
+    let host = Host::new();
+    let records = host.dir.join("state/store");
+    let other = host.dir.join("other/store");
+    let there = |words: &[&str]| {
+        let mut command = host.command();
+        command.args([
+            "--no-units",
+            "--top",
+            other.to_str().unwrap(),
+            "--host",
+            "b",
+        ]);
+        let out = command.args(words).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        text(&out.stdout)
+    };
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    host.ship("echo release one \"$@\"");
+    script(&host.dir.join("work-b/tool"), "echo own");
+    let file = host.dir.join("b.json");
+    let join = json!({"campaign": "b", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+        "programs": {host.path("work-b/tool"): "bin/tool"}});
+    fs::write(&file, join.to_string()).unwrap();
+    there(&["setup", &host.path("channel.json"), file.to_str().unwrap()]);
+    host.pass();
+    there(&["leave", "b", "tool"]);
+    let mine = below(&records);
+    assert!(!mine.is_empty());
+    let old = records.join("made.tool.2026-12-01T000000.000Z");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("selection.json"), "{}").unwrap();
+    let said = host.top(&["remove"], 0);
+    assert!(
+        said.contains("1 records of a build before 0.3.12 stay in "),
+        "{said}"
+    );
+    let mut left = [mine, below(&old)].concat();
+    left.sort();
+    let mut now = below(&records);
+    now.sort();
+    assert_eq!(now, left);
+    fs::remove_dir_all(&old).unwrap();
+    there(&["remove"]);
+    assert!(!records.exists());
+}
+
 impl Host {
     /// Gives release N of KIT these bytes as its archive. The signature and the sum are right.
     fn forge(&self, kit: &str, n: u64, bytes: &[u8]) -> PathBuf {
@@ -258,6 +308,12 @@ fn each_tree_that_stays_has_its_reason_and_goes_once_no_stop_leads_back_to_it() 
             .sum()
     };
     assert_eq!(trees(&said), 12, "{said}");
+    // The report for the publisher has a limit, and it needs none of this.
+    let sent = json_at(&host.dir.join("channel/hosts/made-host.json"));
+    assert!(
+        sent.get("kept").is_none() && sent["lines"].is_array(),
+        "{sent}"
+    );
     assert!(said.contains(": it is in use"), "{said}");
     publish("stop", &["tool", "12", "a doubt"]);
     host.pass();
