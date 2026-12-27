@@ -338,7 +338,7 @@ pub fn pass(
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
-        let verdict = verdict.or_else(|(word, why)| gate.cleanse(&dir, &candidate, word, why));
+        let verdict = gate.cleanse(&dir, &candidate, verdict);
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
@@ -398,6 +398,14 @@ impl Gate<'_> {
             return approvals;
         }
         let owed = owed::owed(self.channels, &[], file, None, self.scratch);
+        if version(file) != approvals.version {
+            // A tree of the later file would be refused by what the earlier one approves.
+            faults.push(format!(
+                "{} changed during this look, and the next pass hands in what it approves",
+                file.display()
+            ));
+            return approvals;
+        }
         for why in owed.faults {
             // A channel that did not answer the look above does not answer here either.
             if !faults.iter().any(|fault| why.contains(fault.as_str())) {
@@ -683,19 +691,25 @@ impl Gate<'_> {
                 .expected
                 .zip(self.approved.as_ref())
                 .filter(|_| candidate.owed)?;
-            if all.version.is_none() || version(file) != all.version {
+            let changed = || {
+                let same = all.version.is_some() && version(file) == all.version;
                 let why = "the file of expected campaigns changed, and the next pass reads it";
-                return Some(why.to_owned());
+                (!same).then(|| why.to_owned())
+            };
+            if let Some(why) = changed() {
+                return Some(why);
             }
             let mut places = all.places.iter().filter(|(of, ..)| of == kit);
-            places.find_map(|(_, place, digest)| {
+            let other = places.find_map(|(_, place, digest)| {
                 let now = fs::canonicalize(place)
                     .at(place)
                     .and_then(|real| bundle::digest(&real).at(place));
                 (now.as_ref() != Ok(digest)).then(|| {
                     format!("the approved tree {place} changed, and the next pass reads it")
                 })
-            })
+            });
+            // The trees take a while, and a person can change the file meanwhile.
+            other.or_else(changed)
         };
         for Left { channel, .. } in left {
             let wanted = Shipment {
@@ -723,13 +737,17 @@ impl Gate<'_> {
     }
 
     /// Takes the archive that a pass laid for CANDIDATE out of each channel that has no release with it. A `withdraw` from the
-    /// time of the candidate on refuses it, and that waits until no archive of the tree is left.
-    fn cleanse(&self, dir: &Path, candidate: &Candidate, word: Word, why: String) -> Verdict {
+    /// time of the candidate on refuses it, and that waits until no archive of the tree is left. One that has shipped stays so.
+    fn cleanse(&self, dir: &Path, candidate: &Candidate, verdict: Verdict) -> Verdict {
         let note = dir.join(SENT);
+        let besides = match &verdict {
+            Ok(_) => String::new(),
+            Err((_, why)) => format!(". Besides, {why}"),
+        };
         let archive = match fs::read_to_string(&note) {
             Ok(archive) => archive,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Err((word, why)),
-            Err(e) => return Err(waits(format!("{}: {e}. Besides, {why}", note.display()))),
+            Err(e) if e.kind() == ErrorKind::NotFound => return verdict,
+            Err(e) => return Err(waits(format!("{}: {e}{besides}", note.display()))),
         };
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let mut gone = None;
@@ -743,7 +761,7 @@ impl Gate<'_> {
                 let seen = channel.cleanse(self.key, &candidate.kit, of, archive, self.scratch);
                 let seen = seen.map_err(|other| {
                     waits(format!(
-                        "its archive can still lie in {}: {other}. Besides, {why}",
+                        "its archive can still lie in {}: {other}{besides}",
                         channel.source
                     ))
                 })?;
@@ -751,7 +769,7 @@ impl Gate<'_> {
             }
         }
         files::remove(&note).map_err(waits)?;
-        Err(gone.map_or((word, why), refused))
+        verdict.map_err(|told| gone.map_or(told, refused))
     }
 
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at
