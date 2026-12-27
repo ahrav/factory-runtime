@@ -5,7 +5,7 @@ use crate::channel::{Channel, Parcel};
 use crate::deployment::bundle;
 use crate::files::{At, Res};
 use crate::head::{self, Frozen, Head, Named, Row, Seen};
-use crate::host::SELF;
+use crate::host::{HOST, SELF};
 use crate::late;
 use crate::pass::{moment, QUIET};
 use crate::text::rfc3339;
@@ -203,7 +203,9 @@ pub fn expected(file: &Path) -> Listed {
                 }
             }
             place if place.starts_with('/') => {
-                let read = || bundle::digest(Path::new(place)).at(place);
+                // A home can be a link, and a digest takes no path through one.
+                let real = || bundle::digest(&fs::canonicalize(place)?);
+                let read = || real().at(place);
                 match trees.entry(place.to_owned()).or_insert_with(read) {
                     Ok(digest) => Approved::Tree {
                         digest: digest.clone(),
@@ -267,12 +269,18 @@ impl<'a> Join<'a> {
     fn of(report: &'a Value, campaign: &str, kit: &str) -> Join<'a> {
         let mine = |row: &Value| row["campaign"] == campaign && row["kit"] == kit;
         let start = format!("{campaign} {kit}: ");
+        // The store's own join names itself in no other way until its first release arrives.
+        let bare = |line: &&str| {
+            campaign == HOST
+                && kit == SELF
+                && line.starts_with("the store runs the program that setup laid")
+        };
         let mut lines = rows(report, "lines").filter_map(Value::as_str);
         Join {
             report,
             campaign: rows(report, "campaigns").find(|row| mine(&row["subscription"])),
             directory: rows(report, "directories").find(|row| mine(row)),
-            line: lines.find_map(|line| line.strip_prefix(&start)),
+            line: lines.find_map(|line| line.strip_prefix(&start).or(Some(line).filter(bare))),
         }
     }
 
@@ -431,7 +439,8 @@ impl Look<'_> {
             Err(word) => return alone(word),
         };
         let release = target.generation;
-        let word = self.compare(at, &join, row, (kit, named), &target, head.frozen.as_ref());
+        let mut word = self.compare(at, &join, row, (kit, named), &target, head.frozen.as_ref());
+        word.1 = word.1.or(begun.map(str::to_owned));
         (word, Some(release))
     }
 
@@ -454,7 +463,13 @@ impl Look<'_> {
                 "the head does not name this kit, and release {} of it lies in the channel. `sign` names it",
                 parcel.release.generation
             )),
-            Ok(None) => self.hidden(at, kit, 1).or_else(|| self.rival(row, kit)),
+            Ok(None) => {
+                let undated = "no release of this kit was shipped, and the file does not date the approved tree";
+                let undated = row.approved_at.is_none().then(|| undated.to_owned());
+                self.hidden(at, kit, 1)
+                    .or_else(|| self.rival(row, kit))
+                    .or(undated)
+            }
         }
     }
 
@@ -616,8 +631,20 @@ impl Look<'_> {
                 );
                 return word(State::Failed, row["failure"]["since"].as_str(), why);
             }
-            if kit == SELF && join.says("runs the program that setup laid") {
-                return word(State::Unknown, since, join.line.unwrap_or_default());
+            // A build can pass its checks and fail its first pass. The program before it runs then.
+            let runs = &join.report["program"];
+            if kit == SELF && holds.is_some_and(|(_, digest)| *runs != digest) {
+                let fault = &join.report["faults"]["own program"];
+                if let Some(why) = fault[1].as_str() {
+                    return word(State::Failed, fault[0].as_str(), why);
+                }
+                let why = match join.says("runs the program that setup laid") {
+                    true => join.line.unwrap_or_default().to_owned(),
+                    false => format!(
+                        "release {n} passed its checks there, and the store runs another program"
+                    ),
+                };
+                return word(State::Unknown, since, why);
             }
             let paused = join.campaign.is_some_and(|row| row["paused"] == true);
             let own = paused || join.says("the last start took the campaign's own program");
@@ -634,7 +661,12 @@ impl Look<'_> {
                 0 => String::new(),
                 changed => format!(", with {changed} files changed by the campaign"),
             };
-            return word(State::Current, since, format!("release {n} {place}{own}"));
+            // A later release that was stopped is work for a person, and the campaign lacks nothing.
+            let stopped = named.halts().map(|stop| stop.of).filter(|of| *of > n);
+            let stopped = stopped.max().and_then(|of| named.sentence(of));
+            let stopped = stopped.map_or(String::new(), |why| format!(". {why}"));
+            let why = format!("release {n} {place}{own}{stopped}");
+            return word(State::Current, since, why);
         }
         let shipped = self
             .parcel(at, kit, n)
@@ -747,11 +779,15 @@ pub fn owed(
         faults.extend(unread);
         // A campaign can move, so a row at a host that the earlier file lacks takes the place of the lost one.
         let old: BTreeSet<_> = (earlier.iter())
-            .map(|row| (row.campaign.clone(), row.host.clone()))
+            .map(|row| (&row.campaign, &row.host, &row.kit))
             .collect();
-        let new = |row: &&Expected| !old.contains(&(row.campaign.clone(), row.host.clone()));
+        // A row that has got the name of its kit was there before.
+        let new = |row: &&Expected| {
+            let was = |kit| old.contains(&(&row.campaign, &row.host, kit));
+            !was(&row.kit) && !was(&None)
+        };
         let mut moved: Vec<_> = all.iter().filter(new).collect();
-        for last in earlier.into_iter().filter(|last| !last.ended) {
+        for last in earlier.iter().filter(|last| !last.ended) {
             let same = |row: &Expected| {
                 row.campaign == last.campaign && (row.kit == last.kit || last.kit.is_none())
             };
@@ -760,7 +796,7 @@ pub fn owed(
             }
             match moved.iter().position(|row| same(row)) {
                 Some(at) => drop(moved.remove(at)),
-                None => lost.push(last),
+                None => lost.push(last.clone()),
             }
         }
     }

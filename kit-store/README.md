@@ -502,13 +502,13 @@ starts with `#` is a comment.
 | `CAMPAIGN` | the name in its join |
 | `SINCE` | when the store was to have it, such as `2026-12-26T20:45Z` |
 | `KIT` | `-` for a campaign whose kit has no name yet |
-| `APPROVED` | the absolute path of the approved tree or its digest. `-` approves the newest release |
+| `APPROVED` | the absolute path of the approved tree or its digest. `-` approves the newest release that no stop took back |
 | `APPROVED_AT` | when that tree was approved |
 | when and why it ended | left out while the campaign runs |
 
 | State | What it says |
 |---|---|
-| `current` | the campaign runs the approved tree |
+| `current` | the campaign runs the approved tree. The reason names a later release that was stopped |
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
 | `waiting` | the campaign holds the lay for now, or a freeze holds the kit |
 | `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
