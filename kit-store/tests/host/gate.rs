@@ -209,6 +209,55 @@ fn a_candidate_that_cannot_go_is_refused_with_its_reason() {
     );
 }
 
+/// A check that comes with a release binds each later one, so that none drops it unseen. Rejects a channel where the check of a release that
+/// was stopped does so too, which would bar each way back by a new release: by the gate, and by hand.
+#[test]
+fn a_check_that_came_with_a_stopped_release_binds_no_later_one() {
+    let (fleet, _) = owed::five_pages();
+    let stages = ["--stages", "h1 / *"];
+    let with_starts = |name: &str| {
+        let tree = fleet.draft(name, name);
+        script(&Path::new(&tree).join(".kit/checks/starts"), "exit 0");
+        fleet.host.mark(Path::new(&tree));
+        tree
+    };
+    let place = fleet.hand_in("page", &with_starts("bad"), "reads,starts", &stages);
+    fleet.gate();
+    ended(&place, "shipped", "");
+    let place = fleet.hand_page(&fleet.draft("less", "less"));
+    fleet.gate();
+    ended(&place, "refused", "it leaves out the check starts");
+    fleet.publish("stop", &["page", "2", "it loses a word"]);
+    let place = fleet.hand_page(&fleet.draft("good", "good"));
+    fleet.gate();
+    ended(&place, "shipped", "");
+    // The check of the release that stands still binds.
+    let place = fleet.hand_in("page", &with_starts("other"), "starts", &stages);
+    fleet.gate();
+    ended(&place, "refused", "it leaves out the check reads");
+    // By hand, behind another stop of such a release.
+    fleet.publish(
+        "ship",
+        &[
+            &["page", "v1", &with_starts("worse"), "reads,starts"][..],
+            &stages,
+        ]
+        .concat(),
+    );
+    let good = fleet.draft("hand", "hand");
+    let out = fleet.call(
+        "ship",
+        &[&["page", "v1", &good, "reads"][..], &stages].concat(),
+    );
+    assert!(
+        text(&out.stderr).contains("has the check starts"),
+        "{out:?}"
+    );
+    let last = fleet.head()["kits"]["page"]["staged"]["release"]["generation"].to_string();
+    fleet.publish("stop", &["page", &last, "it loses a line"]);
+    fleet.ship_draft(&good, &stages);
+}
+
 /// Rejects a gate where one kit that waits holds up another, and one that sends a later candidate of a kit ahead of an earlier one.
 #[test]
 fn a_kit_that_waits_holds_up_no_other_kit_and_goes_on_by_itself() {

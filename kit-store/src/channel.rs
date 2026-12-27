@@ -911,6 +911,13 @@ impl Channel {
             }
         });
         let last = newest.as_ref().map(|p| p.release.clone());
+        let kept = match row.as_ref().map(|row| row.kept()) {
+            Some(None) => None,
+            Some(Some(n)) if last.as_ref().is_none_or(|last| last.generation != n) => {
+                read(n)?.map(|parcel| parcel.release)
+            }
+            _ => last.clone(),
+        };
         // The one on trial can be earlier than the last one that was stopped.
         let staged = row.as_ref().and_then(|row| row.staged.clone());
         let same = match staged.as_ref().filter(|_| stopped) {
@@ -939,7 +946,7 @@ impl Channel {
                 return Ok(Entered::Stood(last.clone(), word));
             }
         }
-        if let Some(last) = &last {
+        if let Some(last) = &kept {
             if let Some(lost) = last.checks.difference(checks).next() {
                 return Err(format!(
                     "{kit}: release {} has the check {lost}, and each later one must keep it",

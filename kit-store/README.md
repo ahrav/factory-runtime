@@ -280,7 +280,7 @@ since when and why:
 The gate refuses a candidate for one of these reasons:
 
 - its tree has another digest than at the `hand-in`;
-- it leaves out a check of the last release, or names a new one without a program for it in `.kit/checks/`;
+- it leaves out a check of the last release that no stop took back, or names a new one without a program for it in `.kit/checks/`;
 - `--stages` names a host that has not reported, or begins at more than one;
 - a release of the kit was stopped behind the `hand-in`, or the last one was shipped by hand or handed in behind it;
 - one of its files is the private key;

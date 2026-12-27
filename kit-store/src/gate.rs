@@ -393,6 +393,8 @@ struct Left<'a> {
     channel: &'a Channel,
     frozen: Option<String>,
     last: Option<Box<Parcel>>,
+    /// The checks of the last release that no stop took back.
+    checks: Option<BTreeSet<String>>,
 }
 
 impl Gate<'_> {
@@ -667,7 +669,7 @@ impl Gate<'_> {
             return Err(refused("a file of its tree is the private key"));
         }
         for place in &left {
-            tested(&tree, candidate, place.last.as_deref()).map_err(refused)?;
+            tested(&tree, candidate, place.checks.as_ref()).map_err(refused)?;
         }
         let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
         opened(&seen, kit, &tree)?;
@@ -844,7 +846,17 @@ impl Gate<'_> {
             )));
         }
         let frozen = head.frozen.as_ref().filter(|frozen| frozen.covers(kit));
+        let checks = |parcel: &Parcel| parcel.release.checks.clone();
+        let checks = match row.map(|row| row.kept()) {
+            Some(None) => None,
+            Some(Some(n)) if n != given => {
+                let kept = channel.parcel(kit, &format!("releases/{n}"), self.scratch);
+                kept.map_err(waits)?.map(|(parcel, _)| checks(&parcel))
+            }
+            _ => last.as_ref().map(checks),
+        };
         Ok(Place::Left(Left {
+            checks,
             channel,
             frozen: frozen.map(|frozen| format!("it is {}", frozen.sentence())),
             last: last.map(Box::new),
@@ -889,9 +901,8 @@ enum Place<'a> {
     Left(Left<'a>),
 }
 
-/// Refuses a tree that lacks a program for one of its checks. A check that the LAST release has too can be the campaign's own.
-fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> {
-    let before = last.map(|last| &last.release.checks);
+/// Refuses a tree that lacks a program for one of its checks. A check that the release BEFORE has too can be the campaign's own.
+fn tested(tree: &Path, candidate: &Candidate, before: Option<&BTreeSet<String>>) -> Res<()> {
     if let Some(lost) = before.and_then(|b| b.difference(&candidate.checks).next()) {
         return Err(format!(
             "it leaves out the check {lost}, which each later release must keep"

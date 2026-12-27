@@ -317,6 +317,13 @@ impl Row {
         (last, last.is_some_and(|last| self.stops_at(last)))
     }
 
+    /// The last release that no stop took back. A later one keeps the names of its checks, and none that came with a stopped release alone.
+    pub fn kept(&self) -> Option<u64> {
+        let trials = self.trials().map(|staged| staged.release.generation);
+        let stands = self.stands.iter().map(|named| named.generation);
+        stands.chain(trials).max()
+    }
+
     /// Whether RELEASE was stopped, or ended its trial ahead of one that was.
     pub fn stops_at(&self, release: u64) -> bool {
         self.stopped()
