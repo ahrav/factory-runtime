@@ -194,6 +194,55 @@ fn a_release_that_gives_no_tree_fails_its_trial_at_the_first_host() {
     assert_eq!(fleet.work(1, 1), "release 4 x");
 }
 
+/// The files that the host makes to try its own `tar` stand beside those of the kit. Rejects one that takes the place of the archive.
+#[test]
+fn a_broken_release_is_known_whatever_the_name_of_its_kit() {
+    let host = Host::bare();
+    for kit in ["made", "control", "tree", "a"] {
+        let store = host.path(&format!("store-{kit}"));
+        let words = |words: &[&str]| {
+            let mut command = host.command();
+            command
+                .args(["--no-units", "--top", &store, "--host", "h"])
+                .args(words);
+            let out = command.output().unwrap();
+            text(&[out.stdout, out.stderr].concat())
+        };
+        script(&host.dir.join(format!("work-{kit}/tool")), "echo own");
+        let file = host.dir.join(format!("{kit}.json"));
+        let join = json!({"campaign": "c", "kit": kit, "contract": "v1", "checks": {"says": "says"},
+            "programs": {host.path(&format!("work-{kit}/tool")): "bin/tool"}});
+        fs::write(&file, join.to_string()).unwrap();
+        for n in 1..=2 {
+            let tree = host.dir.join(format!("tree-{kit}-{n}"));
+            script(&tree.join("bin/tool"), &format!("echo release {n}"));
+            let (channel, key) = (host.path("channel.json"), host.path("key"));
+            host.ok(&[
+                "ship",
+                &channel,
+                &key,
+                kit,
+                "v1",
+                tree.to_str().unwrap(),
+                "says",
+            ]);
+        }
+        let bytes = fs::read(host.archive(kit, 2)).unwrap();
+        host.forge(kit, 2, &bytes[..bytes.len() / 2]);
+        let latest = format!("channel/{kit}/latest.json");
+        fs::copy(
+            host.dir.join(format!("channel/{kit}/releases/2.json")),
+            host.dir.join(latest),
+        )
+        .unwrap();
+        let said = words(&["setup", &host.path("channel.json"), file.to_str().unwrap()]);
+        assert!(
+            said.contains("Release 2 is broken: its archive does not unpack"),
+            "{kit}: {said}"
+        );
+    }
+}
+
 /// What keeps the archive of release 2 from the host is in turn the channel, its rights, the disk of the host, and a host without
 /// `zstd`. Rejects a store that takes one of these for a fault of the release, and one that does not try again.
 #[test]

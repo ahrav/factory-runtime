@@ -198,7 +198,9 @@ fn broken(file: &Path, scratch: &Path) -> bool {
     if lists(file) {
         return false;
     }
-    let (tree, archive) = (scratch.join("made"), scratch.join("made.archive"));
+    // No file of a kit has this place: each has the kit's name and an ending.
+    let own = scratch.join("control");
+    let (tree, archive) = (own.join("tree"), own.join("archive"));
     let made = files::directory(&tree)
         .and_then(|()| files::write(&tree.join("a"), b"a", 0o600))
         .and_then(|()| pack(&tree, &archive));
