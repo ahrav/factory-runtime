@@ -8,6 +8,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 | A writer of the channel changes a release | Each host verifies a signature with the key in its own store | He can hold hosts on the release that they have |
 | A writer of the channel shows an old release | The signed head ends 72 hours behind its signing, and no host goes below the greatest serial that it saw | A host that has seen no later head, for those 72 hours |
 | The publisher's key is due for a change | The old key and the new one sign the change, and each host then refuses the old one | A host that has not followed yet |
+| The publisher's machine is lost with the key | `rotate --lost` goes on from the head in the channel, with each stop and freeze, and `setup` brings the new key to each host | An older head in the channel, where no host has reported a later one. What only that machine held (docs/decisions) |
 | The publisher's key is stolen, or lost ahead of a change | `setup` brings a new key to each host by another road | A thief runs code at each host until then |
 | Releases have to stop now | One command freezes the channel, and one lifts the freeze | A host that a writer of the channel holds on an earlier head |
 | A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
@@ -44,6 +45,10 @@ the present key signed.
   publisher brings the new key to each host by `setup`, over a road that the thief does not have. Until then
   the thief runs code there. From then on no word of the old key moves that host. What he ran before stays: a
   new key cleans no host.
+- **`rotate --lost` believes the channel.** With the key the publisher's own copy of the head is gone. What the old key signed in
+  the channel then says what is in force. A writer of the channel can show an older head there, without the last stop or freeze. The
+  hosts report the greatest serial that they saw, and `rotate` changes nothing below that. The reports are unsigned, so a writer who
+  changes them too is not found. This call is for a key that is lost and not stolen: a thief could have signed that head himself.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host
   takes what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs
   from its own copy of the last head, and never on top of what the channel shows where that is older.

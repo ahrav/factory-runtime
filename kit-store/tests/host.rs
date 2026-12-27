@@ -18,6 +18,8 @@ use std::time::Duration;
 mod gate;
 #[path = "host/limits.rs"]
 mod limits;
+#[path = "host/lost.rs"]
+mod lost;
 #[path = "host/owed.rs"]
 mod owed;
 #[path = "host/proof.rs"]

@@ -612,17 +612,19 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
     Ok((known(head)?, when))
 }
 
-/// The head that goes over from the first of KEYS to the second, with the greatest serial that anyone has seen. LEAST is
-/// what the hosts have reported of that. Where the first key is STOLEN, a head by it in the channel counts for its
-/// serial alone, and the publisher's own copy says what is in force.
+/// The head that goes over from the key OLD to NEW, with the greatest serial that anyone has seen. LEAST is
+/// what the hosts have reported of that. Where the old key is STOLEN, a head by it in the channel counts for its serial
+/// alone, and the publisher's own copy says what is in force. A lost key has no file, and the channel's head is the only word.
 pub fn handed(
-    keys: [(&Channel, &Path); 2],
+    old: (&Channel, Option<&Path>),
+    new: (&Channel, &Path),
     stolen: bool,
     least: u64,
     scratch: &Path,
 ) -> Res<(Option<Head>, When)> {
-    let [(old, key), (new, new_key)] = keys;
-    let (by_new, by_old) = (saved(new, new_key)?, saved(old, key)?);
+    let ((old, key), (new, new_key)) = (old, new);
+    let by_old = key.map(|key| saved(old, key)).transpose()?.flatten();
+    let by_new = saved(new, new_key)?;
     let mut seen = shown(new, scratch)?;
     let changed = !matches!(seen, Some((Err(_), _)));
     if !changed {
@@ -642,13 +644,14 @@ pub fn handed(
         heads.max_by_key(|head| head.serial).cloned()
     };
     let head = match stolen {
-        false => newest(&all),
+        // The hosts have seen a head that the channel lost with the key, so the next one counts on from theirs.
+        false => newest(&all).or((key.is_none() && least > 0).then(Head::default)),
         true => {
             if !changed && shown.is_some() && by_new.is_none() && by_old.is_none() {
                 return Err(format!(
                     "it shows a head, and no copy of the last one lies beside {}. Bring the copy there, or remove \
                      head.json from the channel where the publisher signed none",
-                    key.display()
+                    key.unwrap_or(new_key).display()
                 ));
             }
             newest(&[by_new, shown.filter(|_| changed)]).or(by_old)
@@ -656,6 +659,44 @@ pub fn handed(
     };
     let head = known(head)?.map(|head| Head { serial, ..head });
     Ok((head, over))
+}
+
+/// Why a recovery without the key OLD cannot choose a head by itself: the channel shows one by that key, and the copy beside the new
+/// key KEY says something else. That is so where a later head came back, or where a call with the new key ended at the channel.
+pub fn apart(old: &Channel, new: &Channel, key: &Path, scratch: &Path) -> Res<Option<String>> {
+    let signed =
+        |channel| Ok::<_, String>(shown(channel, scratch)?.and_then(|(head, _)| head.ok()));
+    let (None, Some(shown), Some(own)) = (signed(new)?, signed(old)?, saved(new, key)?) else {
+        return Ok(None);
+    };
+    let says = |head: &Head| serde_json::to_value((&head.kits, &head.frozen)).at("head");
+    if says(&own)? == says(&shown)? {
+        return Ok(None);
+    }
+    let frozen = says(&own)?[1] != says(&shown)?[1];
+    let frozen = own.frozen.iter().filter(|_| frozen);
+    let mut more: Vec<_> = frozen.map(Frozen::sentence).collect();
+    for (kit, row) in &own.kits {
+        let has = |of| {
+            shown
+                .kits
+                .get(kit)
+                .is_some_and(|row| row.halts().any(|back| back.of == of))
+        };
+        let stops = row.halts().filter(|back| !has(back.of));
+        more.extend(stops.map(|back| format!("{kit} release {} is stopped", back.of)));
+    }
+    let more = match more.is_empty() {
+        true => "has no stop and no freeze that the channel's head lacks".to_owned(),
+        false => format!("alone says: {}", more.join("; ")),
+    };
+    Ok(Some(format!(
+        "the channel shows the head {} by the old key, and the copy in {} is another one. That copy {more}. To go on from the \
+         channel's head, move the copy away and run the same call again. Then repeat each stop and freeze that is named here, \
+         ahead of the first `setup`. Where a stopped release stands in the channel's head, ship the tree ahead of it instead. A release that the new key has shipped since is not in force then",
+        shown.serial,
+        copies_at(new, key)?[0].display()
+    )))
 }
 
 /// A call can save the publisher's copy of `head` and end before the channel shows it.
