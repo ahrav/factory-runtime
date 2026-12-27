@@ -399,7 +399,7 @@ still shows the last head that the key signed. It names each release that stands
    and start the timer of `gate`. A helper hands a candidate in again only where it had not shipped. `candidate` in each
    `releases/N.json` of the kit names what has. A stopped one that is handed in again ships as a new release.
 
-[The decision](../docs/decisions/462-a-lost-publishing-machine.md) lists what the channel cannot bring back.
+[The decision](../docs/decisions/468-a-lost-publishing-machine.md) lists what the channel cannot bring back.
 
 `kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. In five runs it took 7 to 17 s
 from the loss to the new key on each host, and 20 to 31 s to a first new release that stands on all five. On a busy host a run took
