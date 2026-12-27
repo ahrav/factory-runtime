@@ -561,7 +561,11 @@ fn an_owed_tree_is_handed_in_by_the_timer() {
     assert_eq!(gate(), (true, String::new()));
     rows([&second, &second, &second, &second, &third]);
     // The file does not tell which of the two is the later one.
-    assert_eq!(gate(), (true, String::new()));
+    let (good, said) = gate();
+    assert!(
+        !good && said.contains("page: two lines approve two trees"),
+        "{said}"
+    );
     rows([&second; 5]);
     let (_, said) = gate();
     assert!(said.contains(": shipped as release 2"), "{said}");
@@ -1547,45 +1551,55 @@ fn a_list_of_open_files_with_the_same_length_is_reported_at_once() {
 /// A pass ended between a release and the head, and that release was withdrawn. Rejects a gate that ships the tree again.
 #[test]
 fn a_withdrawn_release_that_no_head_named_refuses_its_candidate() {
-    let (fleet, _) = owed::five_pages();
-    let place = fleet.hand_page(&fleet.draft("a", "a"));
-    let kept = fleet.host.dir.join("kept");
-    let copy = |from: &Path, to: &Path| {
-        let done = Command::new("cp")
-            .arg("-a")
-            .arg(from)
-            .arg(to)
-            .status()
-            .unwrap();
-        assert!(done.success());
-    };
-    copy(&place, &kept);
-    let dir = fleet.host.dir.clone();
-    let files = fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|file| file.path());
-    let own = files.filter(|file| file.to_string_lossy().contains("/key.head"));
-    let all = own.chain([dir.join("channel/head.json")]);
-    let before: Vec<_> = all.map(|file| (fs::read(&file).unwrap(), file)).collect();
-    fleet.gate();
-    ended(&place, "shipped", "");
-    for (bytes, file) in before {
-        fs::write(file, bytes).unwrap();
+    for changed in [false, true] {
+        let (fleet, _) = owed::five_pages();
+        let place = fleet.hand_page(&fleet.draft("a", "a"));
+        let kept = fleet.host.dir.join("kept");
+        let copy = |from: &Path, to: &Path| {
+            let done = Command::new("cp")
+                .arg("-a")
+                .arg(from)
+                .arg(to)
+                .status()
+                .unwrap();
+            assert!(done.success());
+        };
+        copy(&place, &kept);
+        let dir = fleet.host.dir.clone();
+        let files = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|file| file.path());
+        let own = files.filter(|file| file.to_string_lossy().contains("/key.head"));
+        let all = own.chain([dir.join("channel/head.json")]);
+        let before: Vec<_> = all.map(|file| (fs::read(&file).unwrap(), file)).collect();
+        fleet.gate();
+        ended(&place, "shipped", "");
+        for (bytes, file) in before {
+            fs::write(file, bytes).unwrap();
+        }
+        fs::remove_dir_all(&place).unwrap();
+        copy(&kept, &place);
+        fleet.publish("withdraw", &["page", "2", "it held a secret"]);
+        let [inbox, channel, key, next] =
+            ["inbox", "channel.json", "key", "next"].map(|name| fleet.host.path(name));
+        if changed {
+            fleet.host.ok(&["key", &next]);
+            fleet.host.ok(&["rotate", &channel, &key, &next]);
+        }
+        fleet
+            .host
+            .ok(&["gate", &inbox, &channel, if changed { &next } else { &key }]);
+        ended(
+            &place,
+            "refused",
+            "release 2 has this tree and was withdrawn at",
+        );
+        assert_eq!(
+            (count(&fleet, "archives"), count(&fleet, "releases")),
+            (1, 2)
+        );
     }
-    fs::remove_dir_all(&place).unwrap();
-    copy(&kept, &place);
-    fleet.publish("withdraw", &["page", "2", "it held a secret"]);
-    fleet.gate();
-    ended(
-        &place,
-        "refused",
-        "release 2 has this tree and was withdrawn at",
-    );
-    assert_eq!(
-        (count(&fleet, "archives"), count(&fleet, "releases")),
-        (1, 2)
-    );
 }
 
 /// A person shipped the tree already, so that release has no candidate's name. Rejects a gate that removes the tree while it cannot
@@ -1603,4 +1617,103 @@ fn a_candidate_keeps_its_tree_until_its_outcome_is_written() {
     fleet.gate();
     ended(&place, "shipped", "");
     assert_eq!(count(&fleet, "releases"), 2);
+}
+
+/// The tree was withdrawn in the second of two channels. Rejects a gate that ships it in the first one ahead of that word. Then the
+/// second channel has lost its head. Rejects a gate that goes on without it.
+#[test]
+fn each_channel_is_asked_ahead_of_the_first_release() {
+    let (fleet, files) = two_channels();
+    let [other, inbox, key] = ["other.json", "inbox", "key"].map(|name| fleet.host.path(name));
+    let rush = fleet.tool("rush");
+    fleet.host.ok(&[
+        "ship", &files, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
+    ]);
+    let place = fleet.hand_in("tool", &fleet.tool("one"), "says", &["--stages", "h1 / *"]);
+    fleet
+        .host
+        .ok(&["withdraw", &other, &key, "tool", "1", "it held a secret"]);
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(
+        &place,
+        "refused",
+        "release 1 has this tree and was withdrawn at",
+    );
+    let count = || {
+        fs::read_dir(fleet.host.dir.join("channel/tool/releases"))
+            .unwrap()
+            .count()
+    };
+    assert_eq!(count(), 2);
+    let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
+    fs::remove_file(fleet.host.dir.join("other/head.json")).unwrap();
+    change(&fleet.host.dir.join("other/hosts/h2.json"), |report| {
+        for part in ["kits", "campaigns", "directories"] {
+            report[part] = json!([]);
+        }
+    });
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "waits", "shows no head");
+    fleet.host.ok(&["advance", &files, &key]);
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "shipped", "");
+    assert_eq!(outcome(&place)["releases"].as_object().unwrap().len(), 2);
+}
+
+/// A pass ended with the release in the publisher's copy of the head and not in the channel, and the approval is taken back. Rejects
+/// a gate that calls the candidate refused, since the next `advance` lays that head.
+#[test]
+fn a_release_in_the_publishers_head_counts_as_shipped() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let tree = fleet.draft("a", "a");
+    let head = fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
+    fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
+    gate();
+    let places = fs::read_dir(fleet.host.dir.join("inbox"))
+        .unwrap()
+        .flatten();
+    let place = places
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    ended(&place, "shipped", "");
+    fs::write(&head, before).unwrap();
+    fs::remove_file(place.join("outcome.json")).unwrap();
+    fleet.expect(&[["h1", "one", day, "page", "-", "-"]]);
+    gate();
+    ended(&place, "shipped", "");
+    assert_eq!(
+        fleet.head()["kits"]["page"]["staged"]["release"]["generation"],
+        2
+    );
+    assert_eq!(count(&fleet, "releases"), 2);
+}
+
+/// A line of one campaign stands twice, and its later word is behind the candidate that waits. Rejects a gate that keeps the time of
+/// the first word alone.
+#[test]
+fn a_doubled_line_counts_by_its_later_word() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let [tree, second, third] = ["a", "b", "c"].map(|name| fleet.draft(name, name));
+    let first = just_now();
+    let own = just_now();
+    let last = just_now();
+    fleet.expect(&[
+        ["h1", "one", day, "page", &tree, &own],
+        ["h2", "two", day, "page", &second, &first],
+        ["h2", "two", day, "page", &third, &last],
+    ]);
+    let out = gate();
+    assert!(
+        text(&out.stderr).contains("two has this kit twice at h2"),
+        "{out:?}"
+    );
+    assert_eq!(count(&fleet, "releases"), 1);
 }

@@ -242,6 +242,8 @@ pub fn expected(file: &Path) -> Listed {
                 if rows[at].approved != row.approved || rows[at].approved_at != row.approved_at =>
             {
                 rows[at].approved = Approved::Unread;
+                let both = rows[at].approved_at.zip(row.approved_at);
+                rows[at].approved_at = both.map(|(one, other)| one.max(other));
             }
             Some(_) => {}
         }

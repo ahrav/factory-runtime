@@ -386,7 +386,12 @@ fn change(
 // key signed stays as it is and is named.
 fn history(way: &Way, key: &Path, kit: &str, newest: u64, scratch: &Path) -> Option<String> {
     let (mut signed, mut left) = (0, Vec::new());
-    for n in 1..newest {
+    // A call that was cut off can have left one behind the newest, and a `withdraw` can have marked it.
+    let past = way.new.beyond(kit, newest, scratch).unwrap_or_else(|why| {
+        left.push(why);
+        Vec::new()
+    });
+    for n in (1..newest).chain(past) {
         match sign(way, key, kit, &format!("releases/{n}"), None, scratch) {
             Ok(parcel) => signed += u64::from(parcel.is_some()),
             Err(why) => left.push(why),

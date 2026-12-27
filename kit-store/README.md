@@ -256,7 +256,7 @@ ships it once.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
-no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree
+no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
 that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.

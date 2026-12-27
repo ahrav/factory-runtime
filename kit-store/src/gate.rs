@@ -209,6 +209,29 @@ impl Approvals {
     }
 }
 
+/// Each kit whose last approval is one of two trees. Neither ships, and a person has to say which one it is.
+fn ties(trees: &BTreeSet<(String, String, String)>) -> Vec<String> {
+    let mut kits = BTreeMap::<_, Vec<_>>::new();
+    for (kit, digest, at) in trees.iter().filter(|(_, digest, _)| !digest.is_empty()) {
+        kits.entry(kit).or_default().push((at, digest));
+    }
+    kits.retain(|_, all| {
+        let last = all.iter().map(|(at, _)| *at).max();
+        let open = all
+            .iter()
+            .filter(|(at, _)| at.is_empty() || Some(*at) == last);
+        open.map(|(_, digest)| *digest)
+            .collect::<BTreeSet<_>>()
+            .len()
+            > 1
+    });
+    let kits = kits.into_keys();
+    kits.map(|kit| {
+        format!("{kit}: two lines approve two trees, and none is the later one, so neither ships")
+    })
+    .collect()
+}
+
 /// One pass over INBOX. The first value has a line for each candidate that is not finished, and the second each input that did
 /// not read and each wait that lasts too long.
 pub fn pass(
@@ -350,8 +373,10 @@ impl Gate<'_> {
                 row.approved_at.map(rfc3339).unwrap_or_default(),
             ))
         });
+        let trees: BTreeSet<_> = trees.collect();
+        faults.extend(ties(&trees));
         let approvals = Approvals {
-            trees: trees.collect(),
+            trees,
             unread: listed.faults.first().cloned(),
             lost: listed.lost,
         };
@@ -496,7 +521,11 @@ impl Gate<'_> {
         if all.len() > 1 {
             let mut mine = Vec::new();
             for (channel, seen) in all {
-                let named = seen.head.as_ref().is_some_and(|h| h.kits.contains_key(kit));
+                let named = match &seen.head {
+                    Some(head) => head.kits.contains_key(kit),
+                    // The channel can have lost its head.
+                    None => self.had(channel, kit).map_err(waits)?,
+                };
                 let mut reports = seen.reports.iter().flatten();
                 if named || reports.any(|report| head::has_kit(report, kit)) {
                     mine.push((channel, seen));
@@ -515,6 +544,13 @@ impl Gate<'_> {
             return Err(refused(why));
         }
         Ok(all)
+    }
+
+    /// Whether KIT is in CHANNEL, which shows no head.
+    fn had(&self, channel: &Channel, kit: &str) -> Res<bool> {
+        let (head, _) = head::current(channel, self.key, self.scratch)?;
+        let named = head.is_some_and(|head| head.kits.contains_key(kit));
+        Ok(named || channel.newest(kit, self.scratch)?.is_some())
     }
 
     /// Ships CANDIDATE where nothing holds it, AHEAD being an earlier one of its kit that waits. A pass that was killed is done
@@ -543,11 +579,6 @@ impl Gate<'_> {
         }
         if left.is_empty() {
             return Ok(releases);
-        }
-        for (channel, last) in done {
-            let of = (candidate.digest.as_str(), candidate.at.as_str());
-            let word = channel.withdrawal(kit, of, last, self.scratch);
-            stopped = stopped.or(word.map_err(waits)?);
         }
         if let Some(why) = stopped {
             return Err(refused(format!("it was shipped in one channel, and {why}")));
@@ -591,6 +622,24 @@ impl Gate<'_> {
         }
         let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
         opened(&seen, kit, &tree)?;
+        // A word in any channel counts for all of them, so each is asked ahead of the first release.
+        let last = |place: &Left| {
+            place
+                .last
+                .as_ref()
+                .map_or(0, |last| last.release.generation)
+        };
+        done.extend(left.iter().map(|place| (place.channel, last(place))));
+        for (channel, last) in done {
+            let of = (candidate.digest.as_str(), candidate.at.as_str());
+            let word = channel.withdrawal(kit, of, last, self.scratch);
+            if let Some(why) = word.map_err(waits)? {
+                return Err(refused(match releases.is_empty() {
+                    true => why,
+                    false => format!("it was shipped in one channel, and {why}"),
+                }));
+            }
+        }
         let channels: Vec<_> = chosen.iter().map(|(channel, _)| *channel).collect();
         let wanted = head::Wanted {
             stages: candidate.stages.as_deref(),
@@ -690,9 +739,11 @@ impl Gate<'_> {
                      Hand it in again only where its tree is to follow release {given}"
                 )));
             }
-            if own < given || shown >= Some(own) {
-                return Ok(Place::Shipped(own, given, later));
+            if own == given && shown < Some(own) {
+                // The publisher's copy of the head names it, and any later call lays that head.
+                channel.show(self.key, self.scratch).map_err(waits)?;
             }
+            return Ok(Place::Shipped(own, given, later));
         }
         if let Some(why) = later {
             return Err(refused(format!(

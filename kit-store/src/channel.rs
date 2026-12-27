@@ -659,8 +659,18 @@ impl Channel {
         Ok(twins)
     }
 
+    /// Lays the publisher's copy of the head where the channel does not show it.
+    pub fn show(&self, key: &Path, scratch: &Path) -> Res<()> {
+        let _turn = turn(key)?;
+        let (head, over) = head::current(self, key, scratch)?;
+        match head.filter(|head| !head::shows(self, head, scratch)) {
+            Some(mut head) => head::sign(self, key, &mut head, over, scratch),
+            None => Ok(()),
+        }
+    }
+
     /// The numbers behind LAST that have a release. A call that was cut off ahead of the head leaves one.
-    fn beyond(&self, kit: &str, last: u64, scratch: &Path) -> Res<Vec<u64>> {
+    pub fn beyond(&self, kit: &str, last: u64, scratch: &Path) -> Res<Vec<u64>> {
         let mut past = Vec::new();
         for n in last + 1.. {
             let name = format!("{kit}/releases/{n}.json");
