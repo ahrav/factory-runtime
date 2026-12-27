@@ -20,30 +20,42 @@ pub fn timed(why: &str) -> bool {
         .any(|line| line.contains("hold-lay") && line.as_bytes().windows(5).any(hour))
 }
 
+/// The start of the wait in ROW, a directory of a report.
+pub fn since(row: &Value) -> Option<&str> {
+    let refusal = &row["refusal"];
+    // A go that was given starts the wait for `ready`, and the campaign has waited since the release asked for it.
+    let since = [&refusal["since"], &refusal["asks"]["since"]];
+    let since = since.into_iter().filter_map(Value::as_str);
+    since.filter(|since| !since.is_empty()).min()
+}
+
+/// The number of the release that waits in ROW, a directory of REPORT.
+pub fn release(report: &Value, row: &Value) -> Option<u64> {
+    let generation = row["refusal"]["generation"].as_u64()?;
+    // Behind a way back the count of the host is ahead of the publisher's number, which the other row has.
+    let mut rows = report["campaigns"].as_array().into_iter().flatten();
+    let number = rows.find(|other| {
+        let key = &other["subscription"];
+        key["campaign"] == row["campaign"]
+            && key["kit"] == row["kit"]
+            && other["desired"] == generation
+    });
+    let number = number.and_then(|other| other["release"].as_u64());
+    Some(number.unwrap_or(generation / STEP))
+}
+
 /// One line for each release that has waited too long in a directory of the host of REPORT, each with the start of its wait.
 pub fn lays(report: &Value) -> Vec<(String, String)> {
     let rows = |name: &str| report[name].as_array().into_iter().flatten();
     let host = head::host_of(report);
     let line = |row: &Value| {
         let refusal = &row["refusal"];
-        // A go that was given starts the wait for `ready`, and the campaign has waited since the release asked for it.
-        let since = [&refusal["since"], &refusal["asks"]["since"]];
-        let since = since.into_iter().filter_map(Value::as_str);
-        let since = since.filter(|since| !since.is_empty()).min()?;
+        let since = since(row)?;
         let why = refusal["why"].as_str()?;
         if timed(why) || !older(since, LONG) {
             return None;
         }
-        let generation = refusal["generation"].as_u64()?;
-        // Behind a way back the count of the host is ahead of the publisher's number, which the other row has.
-        let number = rows("campaigns").find(|other| {
-            let key = &other["subscription"];
-            key["campaign"] == row["campaign"]
-                && key["kit"] == row["kit"]
-                && other["desired"] == generation
-        });
-        let number = number.and_then(|other| other["release"].as_u64());
-        let number = number.unwrap_or(generation / STEP);
+        let number = release(report, row)?;
         let (campaign, kit) = (row["campaign"].as_str()?, row["kit"].as_str()?);
         let why = why.replace('\n', " | ");
         let line = format!(

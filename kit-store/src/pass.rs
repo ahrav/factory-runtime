@@ -283,7 +283,7 @@ fn overdue(since: &str, why: &str) -> bool {
 }
 
 /// Reads a date in UTC that ends with its minutes, seconds or milliseconds.
-fn moment(date: &str) -> Option<SystemTime> {
+pub fn moment(date: &str) -> Option<SystemTime> {
     let date = date.strip_suffix('Z')?;
     let ends = [":00.000Z", ".000Z", "Z"];
     ends.iter()

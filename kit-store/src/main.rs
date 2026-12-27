@@ -13,6 +13,7 @@ mod head;
 mod host;
 mod late;
 mod lay;
+mod owed;
 mod pass;
 mod rotate;
 mod text;
@@ -62,8 +63,11 @@ At the publisher:
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
                                                  --stolen vouches for nothing, and `setup` brings each host the new key
-  kit-store fleet CHANNEL.json                   what is in force, the urgent releases of the last 30 days,
+  kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
+  kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
+                                                 one state for each campaign and kit of the file EXPECTED; a row that
+                                                 EARLIER has and EXPECTED lost stays in the list
   kit-store forget CHANNEL.json KEY HOST WHY     count a host no more that reports no more; its next report undoes it
   kit-store withdraw CHANNEL.json KEY KIT RELEASE WHY
                                                  delete the archive of a release in every version; its record stays
@@ -293,6 +297,37 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn owed(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let before = option(&mut words, "--before")?.map(Path::new);
+    let json = words.iter().position(|word| *word == "--json");
+    let json = json.map(|at| words.remove(at)).is_some();
+    let [file, files] = words[..] else {
+        return usage();
+    };
+    let (mut read, mut unread) = (Vec::new(), Vec::new());
+    for file in files.split(',') {
+        match channels(file) {
+            Ok(channel) => read.extend(channel),
+            Err(why) => unread.push(why),
+        }
+    }
+    let file = Path::new(file);
+    let owed = within(|scratch| Ok(owed::owed(&read, &unread, file, before, scratch)))?;
+    if json {
+        say(&serde_json::to_string(&owed).at("owed")?);
+    } else {
+        tell(&owed.sentences());
+    }
+    match owed.complete {
+        true => Ok(ExitCode::SUCCESS),
+        false => Err(format!(
+            "this list is INCOMPLETE: {}",
+            owed.faults.join("; ")
+        )),
+    }
+}
+
 fn run(args: &[&str]) -> Res<ExitCode> {
     let mut args = args;
     let mut top = None;
@@ -473,6 +508,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             say(&head.map_or(0, |(head, _)| head.serial).to_string());
         }
         ["fleet", files] => return fleet(&channels(files)?),
+        ["fleet", files, "--json"] => {
+            let channels = channels(files)?;
+            let (said, faults) = within(|scratch| Ok(head::data(&channels, scratch)))?;
+            let whole = serde_json::json!({"complete": faults.is_empty(), "faults": faults, "channels": said});
+            say(&whole.to_string());
+            return Ok(ExitCode::from(u8::from(!faults.is_empty())));
+        }
+        ["owed", rest @ ..] => return owed(rest),
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),
     }
