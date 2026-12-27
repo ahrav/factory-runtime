@@ -274,7 +274,7 @@ can have it.
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
-ships it once. Where the candidate is refused instead and no head named that release, `why` names it. Its archive stays in the channel
+ships it once. Where the candidate is refused instead and no head names that release any more, `why` says its number. Its archive stays in the channel
 until `withdraw` takes it out. The withdrawal refuses the tree for this `hand-in` or approval. To ship it after all, hand it in by a
 call.
 

@@ -302,7 +302,8 @@ pub fn pass(
     let scratch = place.join(now.at("the clock")?.as_nanos().to_string());
     files::directory(&scratch)?;
     let done = locked(inbox, channels, key, expected, check, &scratch);
-    let gone = files::remove(&place);
+    // An entry that stays there from an earlier pass keeps nothing of this one.
+    let gone = files::remove(&scratch).and(files::remove(&place));
     let (said, mut faults) = done?;
     faults.extend(gone.err());
     Ok((said, faults))
@@ -931,10 +932,10 @@ impl Gate<'_> {
             why += &match self.left(channel, name, own) {
                 Ok(None) => continue,
                 Ok(Some(n)) => format!(
-                    ". A killed pass left it as release {n} in {source}, which no head named. `withdraw` takes its archive out"
+                    ". It is release {n} in {source}, and no head names that now. `withdraw` takes its archive out"
                 ),
                 Err(other) => format!(
-                    ". Whether a killed pass left a release of it in {source} is not known: {other}"
+                    ". It is not known whether {source} has a release of it that no head names: {other}"
                 ),
             };
         }

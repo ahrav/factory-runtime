@@ -747,7 +747,7 @@ fn a_release_that_no_head_named_is_not_called_shipped() {
             "a pass that was cut off made release 2 of it",
         );
         let why = outcome(&place)["why"].clone();
-        let advised = why.as_str().unwrap().contains("left it as release 2 in /");
+        let advised = why.as_str().unwrap().contains("It is release 2 in /");
         assert_eq!(advised, !same, "{why}");
     }
 }
@@ -2654,7 +2654,7 @@ fn a_refusal_names_the_release_that_a_killed_pass_left() {
     };
     gate();
     ended(&place, "refused", "it may not ship");
-    let left = "A killed pass left it as release 1 in s3://made/channel, which no head named";
+    let left = "It is release 1 in s3://made/channel, and no head names that now";
     ended(&place, "refused", left);
     assert_eq!(archives(), 1);
     publish(&["withdraw", "tool", "1", "it may not ship"]);
@@ -2741,7 +2741,7 @@ fn an_approved_tree_that_a_killed_pass_left_ships_by_a_call() {
     assert!(copied.unwrap().success());
     fs::write(&rule, "").unwrap();
     gate();
-    ended(&place, "refused", "A killed pass left it as release 2 in /");
+    ended(&place, "refused", "It is release 2 in /");
     fs::remove_file(rule).unwrap();
     let second = fleet.hand_page(&tree);
     gate();
@@ -2763,7 +2763,7 @@ fn a_refusal_stands_where_the_channel_does_not_answer() {
     ended(
         &place,
         "refused",
-        "it may not ship. Whether a killed pass left",
+        "it may not ship. It is not known whether",
     );
 }
 
