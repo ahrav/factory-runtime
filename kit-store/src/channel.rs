@@ -43,6 +43,9 @@ pub struct Channel {
     /// an earlier build reads no such field here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub least: Option<u64>,
+    /// The file that names this channel at the publisher. The last whole report of each host lies beside it.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 const FIELDS: [&str; 4] = ["source", "aws", "key", "least"];
@@ -271,7 +274,11 @@ impl Channel {
         if let Some(name) = value.as_object().and_then(|all| all.keys().find(strange)) {
             return Err(format!("{}: unknown field {name}", file.display()));
         }
-        serde_json::from_value(value).at(file.display())
+        let channel: Channel = serde_json::from_value(value).at(file.display())?;
+        Ok(Channel {
+            file: Some(file.to_owned()),
+            ..channel
+        })
     }
 
     pub fn check(&self) -> Res<()> {
@@ -1317,8 +1324,30 @@ impl Channel {
         Ok(kits)
     }
 
-    /// Every host's last report. Each host can write there, so their number and the length of each are bounded.
-    pub fn reports(&self, scratch: &Path) -> Res<Vec<Res<serde_json::Value>>> {
+    /// The file with the last whole report of HOST, which is the name of an object of the channel.
+    fn kept(&self, host: &str) -> Option<PathBuf> {
+        let file = self.file.as_ref()?;
+        let name = file.file_name()?.to_string_lossy();
+        let plain = !host.is_empty() && !host.contains('/') && !host.starts_with('.');
+        plain.then(|| file.with_file_name(format!("{name}.reports/{host}.json")))
+    }
+
+    /// The last whole report of HOST that `keep` laid. One that does not read says no more than none.
+    pub fn last(&self, host: &str) -> Option<Value> {
+        files::optional(&self.kept(host)?).ok().flatten()
+    }
+
+    /// Keeps REPORT as the last whole one of HOST.
+    pub fn keep(&self, host: &str, report: &Value) -> Res<()> {
+        let Some(file) = self.kept(host) else {
+            return Ok(());
+        };
+        files::directory(files::directory_of(&file))?;
+        files::save(&file, report)
+    }
+
+    /// Every host's last report behind its name. Each host can write there, so their number and the length of each are bounded.
+    pub fn reports(&self, scratch: &Path) -> Res<Vec<(String, Res<Value>)>> {
         let names = self.names("hosts", "")?;
         let names: Vec<_> = names.into_iter().enumerate().collect();
         let one = |(at, name): &(usize, String)| {
@@ -1337,7 +1366,14 @@ impl Channel {
             files::read(&file).map_err(|why| format!("{object}: {why}"))
         };
         // One report that does not read hides no other.
-        Ok(eight(&names, one))
+        let read = eight(&names, one);
+        let host = |name: String| {
+            name.strip_suffix(".json")
+                .map(str::to_owned)
+                .unwrap_or(name)
+        };
+        let names = names.into_iter().map(|(_, name)| host(name));
+        Ok(names.zip(read).collect())
     }
 }
 

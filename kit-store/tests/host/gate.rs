@@ -346,6 +346,7 @@ fn a_file_that_the_campaign_has_not_opened_holds_the_release_back() {
     let place = hand("open-now", &[("a", "4"), ("private", "4")]);
     fleet.gate();
     ended(&place, "shipped", "");
+    let whole = fs::read(&report).unwrap();
     change(&report, |report| {
         report["version"] = "0.3.9".into();
         let row = report["directories"][0].as_object_mut().unwrap();
@@ -358,14 +359,16 @@ fn a_file_that_the_campaign_has_not_opened_holds_the_release_back() {
         "refused",
         "does not report which files whole opened. It runs 0.3.9",
     );
-    fs::write(&report, "{").unwrap();
-    let place = hand("unread", &[("a", "6")]);
+    // The last whole report says it where the present one does not read.
+    fs::write(&report, whole).unwrap();
     fleet.gate();
-    ended(
-        &place,
-        "waits",
-        "which files its campaigns opened is not known",
-    );
+    fs::write(&report, "{").unwrap();
+    let place = hand("unread", &[("a", "6"), ("b", "6")]);
+    fleet.gate();
+    ended(&place, "refused", "whole at made-host has not opened b");
+    let place = hand("unread-open", &[("a", "6")]);
+    fleet.gate();
+    ended(&place, "shipped", "");
 }
 
 /// Kills the gate at each call of the bucket, ahead of the call and behind it, and starts it again. Rejects a candidate that is
@@ -2040,4 +2043,77 @@ fn a_tree_of_an_earlier_approval_holds_the_later_one_back_by_no_change() {
         fs::write(Path::new(&first).join("more"), "more").unwrap()
     });
     assert_eq!(count(&fleet, "releases"), 2);
+}
+
+/// The reports of a host in the way and of one that is not. Rejects a gate where one such report holds back every candidate.
+#[test]
+fn a_report_that_does_not_read_holds_back_no_candidate() {
+    let fleet = pages(&[&["one"], &["two"], &["three"]]);
+    let file = fleet.host.path("two.json");
+    fs::write(fleet.host.dir.join("list"), "PAGE.md\n").unwrap();
+    change(Path::new(&file), |join| join["open"] = "list".into());
+    assert!(fleet.on(2, &["join", &file]).status.success());
+    fleet.ship_page("one", &["--urgent", "the first one"]);
+    for n in 1..=3 {
+        fleet.pass(n);
+    }
+    // The first pass keeps the whole reports.
+    let first = fleet.hand_page(&fleet.draft("a", "a"));
+    fleet.gate();
+    ended(&first, "shipped", "");
+    let whole = fs::read(fleet.host.dir.join("channel/hosts/h2.json")).unwrap();
+    for n in [2, 3] {
+        fs::write(fleet.host.dir.join(format!("channel/hosts/h{n}.json")), "{").unwrap();
+    }
+    let place = fleet.hand_page(&fleet.draft("b", "b"));
+    let said = fleet.gate();
+    ended(&place, "shipped", "");
+    assert!(
+        said.contains("h2: its report does not read: hosts/h2.json"),
+        "{said}"
+    );
+    // What a campaign opened is known by the last whole report.
+    let more = fleet.draft("c", "c");
+    fs::write(Path::new(&more).join("MORE.md"), "more").unwrap();
+    let place = fleet.hand_page(&more);
+    fleet.gate();
+    ended(&place, "refused", "two at h2 has not opened MORE.md");
+    // So it does where the record of one join does not read.
+    fs::write(fleet.host.dir.join("channel/hosts/h2.json"), whole).unwrap();
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        report["faults"]["joins"] = json!([ago(1), "two.json: EOF"]);
+        report["directories"] = json!([]);
+    });
+    let place = fleet.hand_page(&more);
+    fleet.gate();
+    ended(&place, "refused", "two at h2 has not opened MORE.md");
+}
+
+/// The head of the second channel does not name the kit, and the report of its host does not read. Rejects a gate that leaves that channel
+/// out where the last whole report has the kit there, and one that waits where it has not.
+#[test]
+fn the_last_whole_report_says_whether_another_channel_has_the_kit() {
+    for has in [true, false] {
+        let (fleet, files) = two_channels();
+        let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+        let gate = || fleet.host.ok(&["gate", &inbox, &files, &key]);
+        gate();
+        let other = fleet.host.dir.join("other");
+        let mut head = body(&other.join("head.json"));
+        head["kits"] = json!({});
+        head["serial"] = 9.into();
+        sign_at(&fleet.host, "other/head.json", &head);
+        if !has {
+            change(&fleet.host.dir.join("other.json.reports/h2.json"), |last| {
+                last["kits"] = json!([]);
+                last["campaigns"] = json!([]);
+            });
+        }
+        fs::write(other.join("hosts/h2.json"), "{").unwrap();
+        let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
+        gate();
+        ended(&place, "shipped", "");
+        let all = outcome(&place)["releases"].as_object().unwrap().len();
+        assert_eq!(all, 1 + usize::from(has));
+    }
 }

@@ -126,6 +126,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         aws: Vec::new(),
         key: make_key(&key)?,
         least: None,
+        file: None,
     };
     let top = Top::new(&dir.join("made"))?;
     let config = Config {

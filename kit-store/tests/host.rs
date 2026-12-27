@@ -24,6 +24,8 @@ mod lost;
 mod owed;
 #[path = "host/proof.rs"]
 mod proof;
+#[path = "host/reports.rs"]
+mod reports;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -3931,7 +3933,11 @@ fn a_quiet_a_silent_or_a_busy_first_host_holds_the_stage_and_the_fleet_says_for_
     fs::write(&path, report.to_string()).unwrap();
     assert!(fleet.advance().contains("h5: no report since"));
     fs::write(&path, "{").unwrap();
-    assert!(fleet.advance().contains("a report does not read"));
+    let said = fleet.advance();
+    assert!(
+        said.contains("waits at * h1: h5: its report does not read: hosts/h5.json"),
+        "{said}"
+    );
     report["at"] = ago(73 * 60).into();
     fs::write(&path, report.to_string()).unwrap();
     assert!(fleet.advance().contains("release 2 stands"));
@@ -4470,9 +4476,8 @@ fn a_release_needs_its_stages_named_where_more_than_one_host_would_take_it() {
     // release, though no call had named it to the head.
     host.ship("echo release one");
     host.ok(&["sign", &host.path("channel.json"), &host.path("key")]);
+    // A host that was never read holds no kit of the others.
     fs::write(host.dir.join("channel/hosts/other.json"), "{").unwrap();
-    assert!(ship(&[]).contains("tool runs on made-host and one whose report does not read"));
-    fs::remove_file(host.dir.join("channel/hosts/other.json")).unwrap();
     assert!(ship(&[]).contains("release 2 on trial at made-host"));
     let head = body(&host.dir.join("channel/head.json"));
     assert_eq!(head["kits"]["tool"]["stands"]["generation"], 1);
@@ -5676,12 +5681,14 @@ fn a_release_on_trial_with_no_rest_gets_the_hour_once_every_store_knows_it() {
     assert!(fleet.pass(1).contains("its publisher named no --rest"));
     assert!(fleet.advance().contains("page release 1 waits at h1"));
     assert_eq!(rest(), Value::Null);
+    // A report that does not read counts by the last whole one, and a host that was never read holds up no other.
     change(&report, |report| report["frozen"] = Value::Null);
-    let unread = report.with_file_name("other.json");
-    fs::write(&unread, "{").unwrap();
+    let whole = fs::read(&report).unwrap();
+    fs::write(&report, "{").unwrap();
     fleet.advance();
     assert_eq!(rest(), Value::Null);
-    fs::remove_file(unread).unwrap();
+    fs::write(&report, whole).unwrap();
+    fs::write(report.with_file_name("other.json"), "{").unwrap();
     fleet.advance();
     assert_eq!(rest(), 60);
     // The files have stood long enough already.
@@ -5713,10 +5720,12 @@ fn the_reports_that_a_publisher_reads_are_bounded_and_none_of_them_stops_the_hou
         said.contains("hosts/long.json: a report has at most 256 KiB"),
         "{said}"
     );
-    assert!(fleet.advance().contains("release 2 goes on to *"));
-    assert!(fleet
-        .advance()
-        .contains("a report does not read: hosts/long.json"));
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on to *"), "{said}");
+    assert!(
+        said.contains("long: its report does not read: hosts/long.json"),
+        "{said}"
+    );
     fs::remove_file(hosts.join("long.json")).unwrap();
     for n in 0..2000 {
         fs::write(hosts.join(format!("many-{n}.json")), "{}").unwrap();
@@ -9163,6 +9172,13 @@ fn a_host_where_the_record_of_a_join_does_not_read_holds_the_stage() {
     );
     // The host counts among those that need a stage.
     let out = fleet.ship_page("second", &[]);
+    assert!(
+        text(&out.stderr).contains("page runs on h1, h2. Name its stages"),
+        "{out:?}"
+    );
+    // So does one that was never read whole.
+    fs::remove_dir_all(fleet.host.dir.join("channel.json.reports")).unwrap();
+    let out = fleet.ship_page("third", &[]);
     assert!(
         text(&out.stderr).contains("one where the record of a join does not read"),
         "{out:?}"

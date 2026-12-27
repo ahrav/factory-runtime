@@ -329,20 +329,29 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
     let mut seen = Vec::new();
     for channel in channels {
         let reports = within(|scratch| channel.reports(scratch))?;
-        seen.extend(reports.into_iter().map(|report| (&channel.key, report)));
+        let row = |(host, report)| (channel, host, report);
+        seen.extend(reports.into_iter().map(row));
     }
-    let reports = seen.iter().filter_map(|(_, report)| report.as_ref().ok());
+    let reports = seen
+        .iter()
+        .filter_map(|(_, _, report)| report.as_ref().ok());
     let mut late: Vec<_> = reports
         .filter(|report| !report["removed"].is_string())
         .flat_map(late::lays)
         .collect();
     late.sort();
     tell(&late.into_iter().map(|(_, line)| line).collect::<Vec<_>>());
-    for (key, report) in seen {
+    for (channel, host, report) in seen {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
-                say(&shown(&format!("a report that does not read: {why}")));
+                let last = channel.last(&host);
+                let last = last.as_ref().and_then(|last| last["at"].as_str());
+                let last = last.map(|at| format!(". The last whole one is of {at}"));
+                let last = last.unwrap_or_default();
+                say(&shown(&format!(
+                    "{host}: its report does not read: {why}{last}"
+                )));
                 continue;
             }
         };
@@ -357,7 +366,7 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         }
         let program = text("program").chars().take(12).collect::<String>();
         let on = match report["key"].as_str() {
-            Some(on) if on == key => "on the present key".to_owned(),
+            Some(on) if on == channel.key => "on the present key".to_owned(),
             Some(on) => format!("NOT ON THE PRESENT KEY but on {}", rotate::short(on)),
             None => "an earlier build that names no key".to_owned(),
         };

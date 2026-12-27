@@ -275,12 +275,11 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         }
     }
     let (mut least, mut seen_by) = (0, BTreeMap::new());
-    for report in way.named.reports(scratch)? {
+    for (host, report) in way.named.reports(scratch)? {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
-                let gone = |host: &String| why.starts_with(&format!("hosts/{host}.json:"));
-                if !wanted.stolen && !wanted.gone.iter().any(gone) {
+                if !wanted.stolen && !wanted.gone.contains(&host) {
                     holds.push(format!("a report does not read: {why}"));
                 }
                 continue;
