@@ -607,8 +607,8 @@ fn a_way_back_from_a_revision_takes_no_text_of_the_release_that_did_harm() {
     fs::write(whole.at("b"), "mine").unwrap();
     whole.revise();
     whole.host.pass();
-    let hold = whole.say("KIT-STORE-HOLD", "", 9);
-    // Release 4 has `a` as release 2 had it.
+    // Release 4 has `a` as release 2 had it. It passes its checks, and its lay waits by a pin.
+    whole.say("KIT-STORE-PINS", "a\tthe look\tit ends\n", 9);
     let files = [
         LEAD,
         TICK_1,
@@ -619,19 +619,14 @@ fn a_way_back_from_a_revision_takes_no_text_of_the_release_that_did_harm() {
     ];
     whole.ship_on(&files, &URGENT);
     whole.host.pass();
-    fs::remove_file(hold).unwrap();
-    whole.test("ready", "echo a landing is at work; exit 1");
-    whole.host.pass();
-    assert_eq!(whole.read("a"), "3");
-    whole.test("ready", "exit 0");
-    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    assert_eq!([whole.read("a"), whole.read("d")], ["3", "3"]);
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
     let mut said = String::new();
     for _ in 0..3 {
         said = whole.host.pass();
     }
     let all = ["a", "b", "d"].map(|path| whole.read(path));
     assert_eq!(all, ["2", "mine", "absent"], "{said}");
-    fs::remove_file(harm).unwrap();
 }
 
 /// Rejects a file that asks again with each edit, a hand's way back that the standing file turns round, and a store where the next harm under
@@ -935,4 +930,94 @@ fn each_word_that_stands_is_done_once_and_a_leave_ends_it() {
     whole.host.top(&["join", &whole.host.path("whole.json")], 0);
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");
+}
+
+/// Release 4 was given and never ran here. Rejects a way back that lets it in as soon as the word ends, one that names another release than the
+/// one that ran, and one that goes to what ran last where the campaign names a release that never ran here.
+#[test]
+fn what_was_given_ahead_of_the_word_stays_away_too() {
+    let whole = spoken();
+    whole.publish(&["sign", "camp"]);
+    keeps(&whole);
+    whole.whole_of("2", &URGENT);
+    whole.whole_of("3", &URGENT);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    let pins = whole.say("KIT-STORE-PINS", "a\tthe look\tit ends\n", 9);
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    // A pin holds for as long as the campaign wants, and that is no fault.
+    change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+        held["refusal"]["since"] = ago(26 * 60).into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    assert!(
+        said.contains("keeps the campaign's pins") && !said.contains("fault since"),
+        "{said}"
+    );
+    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert!(
+        said.contains("Release 3 was stopped at ") || said.contains("Release 4 was stopped at "),
+        "{said}"
+    );
+    fs::remove_file(harm).unwrap();
+    fs::remove_file(pins).unwrap();
+    for _ in 0..2 {
+        whole.host.pass();
+        assert_eq!(whole.read("a"), "2");
+    }
+    let head = body(&whole.host.dir.join("channel/head.json"));
+    let row = head["kits"]["camp"].to_string();
+    assert!(row.contains("\"generation\":4"), "{row}");
+    // The word on the release that ran stays where the same way back is asked again.
+    whole.say("KIT-STORE-HARM", "back: camp 2, once more\n", 1);
+    whole.host.pass();
+    whole
+        .host
+        .top(&["go-back", "whole", "camp", "2", "by a hand"], 0);
+    assert_eq!(whole.report()["recalls"]["whole/camp"]["from"], 3);
+}
+
+/// The host joined at release 3 and ran nothing ahead of it. Rejects a way back that a freeze stops there.
+#[test]
+fn a_freeze_lets_a_way_back_by_that_leads_to_a_release_which_never_ran_here() {
+    let whole = three();
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    for path in ["a", "b", "d", "sub/c", "ops/tick"] {
+        fs::remove_file(whole.at(path)).unwrap();
+    }
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.publish(&["freeze", "a bad week"]);
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+/// The way back has passed its checks and waits for the moment that `ready` names, and a later release arrives. Rejects a store that looks at
+/// the later one alone then.
+#[test]
+fn a_way_back_that_waits_for_its_moment_comes_ahead_of_a_later_release() {
+    let whole = three();
+    let busy = whole.host.path("busy");
+    fs::write(&busy, "").unwrap();
+    whole.test(
+        "ready",
+        &format!("[ ! -e {busy} ] || {{ echo a landing; exit 1; }}"),
+    );
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.host.pass();
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    fs::remove_file(&busy).unwrap();
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
 }
