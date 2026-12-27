@@ -864,9 +864,10 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         for row in rows.filter(|row| row["kit"] == kit) {
             let campaign = row["campaign"].as_str().unwrap_or_default();
             let forgot = told(campaign, "`forget-paths` took out");
-            let shut: Vec<_> = match &row["opens"] {
-                Value::Null if row["open"].is_null() && !forgot => continue,
-                Value::Null => {
+            // A build from 0.3.12 on says `all` for a join without a list. Where it says nothing, its marks had no room.
+            let shut: Vec<_> = match row.get("opens") {
+                None if row["open"].is_null() && !forgot => continue,
+                None | Some(Value::Null) => {
                     let version = report["version"].as_str().unwrap_or("an earlier build");
                     return Err(refused(format!(
                         "the store of {host} does not report which files {campaign} opened. It runs {version}, and \
@@ -874,7 +875,7 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
                         lay::MARKED
                     )));
                 }
-                opens => (paths.iter())
+                Some(opens) => (paths.iter())
                     .filter(|path| !lay::opens_to(opens, path))
                     .collect(),
             };
