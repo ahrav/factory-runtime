@@ -787,6 +787,9 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-FREE-not-yet",
         "KIT-STORE-FREE-after-14-00.md",
         "KIT-STORE-REST-before-the-grade",
+        "KIT-STORE-FREE-at-14-00",
+        "KIT-STORE-FREE-don't-lay",
+        "kitstore-free-disk-is-low.md",
     ] {
         held(name, "", unread);
     }
@@ -810,6 +813,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "Rest: camp 2 is not free\n",
         "REST : camp two\n",
         "rest: camp 1 or 2\n",
+        "rest: camp\n",
         "# rest: camp 2\n",
         "rest camp 2\n",
     ] {
@@ -827,6 +831,9 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "KIT-STORE-NO-LAY",
         "KIT-STORE-GO-BACK-camp-1",
     ] {
+        // The file of an editor beside a word is none.
+        let swap = whole.say(".KIT-STORE-FREE.swp", "", 0);
+        let copy = whole.say("KIT-STORE-FREE~", "", 0);
         // The hold of 300 seconds ago stands, so a word that frees would let release 2 in.
         let call = whole.say(name, "", 0);
         let said = whole.host.pass();
@@ -835,7 +842,9 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
             said.contains(&format!("{name} of 20")) && said.contains("a person has to read it"),
             "{said}"
         );
-        fs::remove_file(call).unwrap();
+        for file in [call, swap, copy] {
+            fs::remove_file(file).unwrap();
+        }
     }
     let own = whole.say("KIT-STORE-LAYS.md", "", 0);
     assert!(!whole.host.pass().contains("KIT-STORE-LAYS.md"));
@@ -876,6 +885,7 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
         "back : release 2 of `camp`",
         "\"back: camp 2\"",
         "1. back: camp 2 (it loses rows)",
+        "back: camp 2, release 3 loses rows",
         "back: camp 1\n\nback: camp 2",
     ] {
         let whole = three();
@@ -1112,7 +1122,7 @@ fn what_was_given_ahead_of_the_word_stays_away_too() {
     let row = head["kits"]["camp"].to_string();
     assert!(row.contains("\"generation\":4"), "{row}");
     // The word on the release that ran stays where the same way back is asked again.
-    whole.say("KIT-STORE-HARM", "back: camp 2, once more\n", 1);
+    whole.say("KIT-STORE-HARM", "back: camp 2, again\n", 1);
     whole.host.pass();
     whole
         .host

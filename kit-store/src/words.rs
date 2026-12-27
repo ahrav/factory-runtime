@@ -39,6 +39,9 @@ const DENIES: [&str; 15] = [
     "before", "after", "except", "but",
 ];
 
+/// The same in the name of a file, which has no sentence behind it.
+const LATER: [&str; 6] = ["at", "from", "later", "tomorrow", "don", "dont"];
+
 /// A file of this name holds each lay for some hours, by a line `hold-lay: WHY until HH:MM`.
 const HOLD_LAY: &str = "HOLD-LAY";
 
@@ -111,13 +114,16 @@ enum Kind {
 impl Kind {
     /// What NAME says. None: it is no word for the store.
     fn of(name: &str) -> Option<Kind> {
+        // An editor writes its own file beside the one that it has open, with the time of now.
+        if name.starts_with('.') || name.ends_with('~') {
+            return None;
+        }
         if hours(name) {
             return Some(Kind::Hold);
         }
         let name = plain(name);
-        let all = name
-            .strip_prefix(START)
-            .or_else(|| name.strip_prefix("KITSTORE-"))?;
+        let short = name.strip_prefix("KITSTORE-");
+        let all = name.strip_prefix(START).or(short)?;
         // A call for a person can speak of a free disk, so behind it a hold alone is a word.
         let call = all.strip_prefix(AT_ONCE);
         let rest = call.unwrap_or(all).trim_start_matches('-');
@@ -126,7 +132,9 @@ impl Kind {
         let word = &rest[..end.unwrap_or(rest.len())];
         let put_off = rest.split(|c: char| !c.is_ascii_alphabetic());
         let put_off = put_off.map(str::to_ascii_lowercase);
-        let put_off = put_off.into_iter().any(|word| DENIES.contains(&&*word));
+        let put_off = put_off
+            .into_iter()
+            .any(|word| DENIES.contains(&&*word) || LATER.contains(&&*word));
         let starts = |all: &[&str]| all.iter().any(|start| word.starts_with(start));
         Some(match word {
             _ if starts(&["HARM"]) => Kind::Harm,
@@ -134,7 +142,7 @@ impl Kind {
             _ if starts(&STOPS) => Kind::Unread,
             _ if call.is_some() => Kind::Call,
             // `FREE-not-yet` and `REST-after-the-grade` put off what they say.
-            "FREE" | "REST" if put_off => Kind::Unread,
+            "FREE" | "REST" if put_off || short.is_some() => Kind::Unread,
             "FREE" => Kind::Free,
             "REST" => Kind::Rest,
             "PINS" => Kind::Pins,
@@ -200,14 +208,15 @@ fn named(text: &str, goes: bool) -> Option<(String, Option<u64>)> {
     let denies = |word: &String| {
         DENIES.contains(&&**word) || word.contains("n't") || word.contains("n\u{2019}t")
     };
-    let more = words(&text[end..]);
-    // A number there can be the one that is meant.
+    let (first, more) = (words(&text[..end]), words(&text[end..]));
+    // Where no number stands ahead of it, one there can be the one that is meant.
     let number = |word: &String| word.parse::<u64>().is_ok();
+    let number = |word| number(word) && !first.iter().any(number);
     let unclear = more.iter().any(|word| denies(word) || number(word));
     if unclear || !goes && !more.is_empty() {
         return None;
     }
-    let words = words(&text[..end]);
+    let words = first;
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     let (kit, release) = match words[..] {
         [kit] => (kit, None),
@@ -263,7 +272,10 @@ impl Word {
         };
         let (read, mut lost) = self.names(start);
         let has = |kit: &str| kits.iter().any(|name| name.eq_ignore_ascii_case(kit));
-        let (read, other): (Vec<_>, Vec<_>) = read.into_iter().partition(|(kit, _)| has(kit));
+        // A `rest:` lets one release by, so it names its number.
+        let whole = |release: Option<u64>| self.kind == Kind::Harm || release.is_some();
+        let (read, other): (Vec<_>, Vec<_>) =
+            (read.into_iter()).partition(|(kit, release)| has(kit) && whole(*release));
         lost.extend(other.into_iter().map(|(kit, release)| match release {
             Some(release) => format!("{start}: {kit} {release}"),
             None => format!("{start}: {kit}"),
@@ -543,6 +555,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
             }
             Kind::Past => "holds nothing, since its hour has passed".into(),
             Kind::Rest if named.is_empty() => "names no release, so it lets nothing by".into(),
+            Kind::Rest if !lost.is_empty() => "lets nothing by".into(),
             Kind::Rest => "lets a release by".into(),
             Kind::Harm if named.is_empty() => format!("{holds}, and asks for no release"),
             Kind::Harm => {

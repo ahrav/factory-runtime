@@ -488,7 +488,7 @@ no form and no open mode.
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
 
 Of a hold and a harm that both stand, the later one counts, so a way back passes an older hold and waits for a newer one. No later release
-takes its place while it waits, also none that a `rest:` line names.
+takes its place while a hold keeps it from its checks, also none that a `rest:` line names.
 
 **A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE` or `-RESTORE`, holds each lay, and so do a `FREE`
@@ -501,7 +501,7 @@ A line that reads otherwise, that names no kit of the campaign, or that has a de
 one line that does not read lets nothing by. A `FREE` or `REST` whose name puts it off, such as `KIT-STORE-FREE-not-yet` or
 `-FREE-after-14-00`, holds each lay.
 
-A file `hold-lay` or `hold-lay.md` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC
+A file `hold-lay`, `hold-lay.md` or `hold-lay-...` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC
 behind its last write, so a write behind that hour holds until the next day. `status` says until when. The last such line counts, and one that
 does not read holds until it does. A file with a line `hold-files:` is for the join's `ready` alone.
 
