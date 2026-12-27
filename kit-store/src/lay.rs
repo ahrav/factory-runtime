@@ -19,6 +19,7 @@ use crate::go::{self, Asks};
 use crate::host::{Join, Top};
 use crate::pass::{key_of, named, told, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
+use crate::words;
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
     FileType, Mode, OFlags, CWD,
@@ -1478,9 +1479,28 @@ pub fn lay(
         }
     }
     let checks = top.checks(&join.campaign, &join.kit);
+    // The campaign's own word comes ahead of every test, and once more behind the test that can take its time.
+    let marked = fs::read_to_string(tree.join(words::BACK)).unwrap_or_default();
+    let stop = matches!(own, Own::Back);
+    let word = words::Goes {
+        release: number / STEP,
+        back: stop || marked.split_whitespace().next() == Some(&*join.campaign),
+        stop,
+        paths: steps.iter().map(|step| &*step.path).collect(),
+    };
+    let said = || match steps.is_empty() {
+        true => None,
+        false => words::keeps(top, join, &word),
+    };
+    if let Some(why) = said() {
+        return Ok(Lay::Waits(why));
+    }
     if join.ready.is_some() && !steps.is_empty() {
         let ready = checks.join("ready");
         if let Err(why) = ask(&ready, dir, (tree, number, ""), diff, &top.scratch(), READY)? {
+            return Ok(Lay::Waits(why));
+        }
+        if let Some(why) = said() {
             return Ok(Lay::Waits(why));
         }
     }

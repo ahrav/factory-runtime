@@ -26,6 +26,8 @@ mod owed;
 mod proof;
 #[path = "host/reports.rs"]
 mod reports;
+#[path = "host/words.rs"]
+mod words;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_kit-store");
 static NEXT: AtomicU32 = AtomicU32::new(0);

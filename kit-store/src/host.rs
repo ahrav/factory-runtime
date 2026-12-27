@@ -11,6 +11,7 @@ use crate::head;
 use crate::lay;
 use crate::text::rfc3339;
 use crate::units;
+use crate::words::{self, Pin};
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +25,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.17";
+pub const VERSION: &str = "0.3.18";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -123,6 +124,12 @@ pub struct Join {
     /// The paths in the file `open`, as the join read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub listed: Option<BTreeSet<String>>,
+    /// The file that lists the files of `tree` whose sum a program of the campaign holds. Setting it requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<PathBuf>,
+    /// The rows of the file `pins`, as the join read them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Vec<Pin>>,
     /// The campaign's go file, in which it names each release that may be laid now. Setting it requires `tree`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<PathBuf>,
@@ -142,7 +149,8 @@ pub struct Join {
 /// The bounds of `check_seconds`. The unit of a pass ends after twenty minutes.
 const CHECKS: std::ops::RangeInclusive<u64> = 1..=600;
 
-const FIELDS: [&str; 21] = [
+const FIELDS: [&str; 22] = [
+    "pins",
     "tree_from",
     "check_seconds",
     "go",
@@ -297,10 +305,11 @@ impl Asked {
             || join.renew.is_some()
             || join.diff.is_some()
             || join.open.is_some()
+            || join.pins.is_some()
             || join.go.is_some()
         {
             return Err(
-                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff`, `open` and `go` need a `tree`"
+                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff`, `open`, `pins` and `go` need a `tree`"
                     .into(),
             );
         }
@@ -327,6 +336,8 @@ impl Asked {
         let used = join.used.as_ref().map(read).transpose()?;
         let open = join.open.as_ref().map(read).transpose()?;
         join.listed = open.map(|text| listed(&text)).transpose()?;
+        let pins = join.pins.as_ref().map(read).transpose()?;
+        join.pinned = pins.map(|text| words::pins(&String::from_utf8_lossy(&text)));
         // A build ahead of 0.3.5 knows no go and asks `ready` alone.
         if join.go.is_some() {
             join.ready.get_or_insert("go".into());

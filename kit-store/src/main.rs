@@ -21,6 +21,7 @@ mod text;
 mod trial;
 mod units;
 mod urgent;
+mod words;
 
 use channel::{Channel, Shipment};
 use deployment::{BrokenPipe, Subscription};

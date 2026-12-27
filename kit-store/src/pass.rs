@@ -17,6 +17,7 @@ use crate::rotate;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Look, Trial, Verdict};
 use crate::units;
+use crate::words;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -286,6 +287,8 @@ fn note_base(top: &Top, key: &Subscription, generation: u64, release: u64) -> Re
 fn overdue(since: &str, why: &str) -> bool {
     let said = why.strip_prefix("exit status: ");
     let said = said.and_then(|end| Some(end.split_once(": ")?.1));
+    // The store says this of a word of the campaign that stands.
+    let said = said.or(Some(why).filter(|why| why.starts_with("keeps ")));
     let last = said.and_then(|said| said.lines().rfind(|line| !line.trim().is_empty()));
     let mut words = last.unwrap_or_default().split_whitespace();
     let from = match [words.next(), words.next(), words.next()] {
@@ -1547,7 +1550,10 @@ pub fn pass(top: &Top) -> Res<()> {
         let took = complete(top, &config, join)
             .and_then(|()| take(top, &config, join, &force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
-        let held = force.holds(&join.kit) || unkept.contains(&part);
+        // A join without `tree` lays no file, so its word counts ahead of the release itself.
+        let word = Some(join).filter(|join| join.tree.is_none());
+        let word = word.and_then(|join| words::stops(top, &join.campaign));
+        let held = force.holds(&join.kit) || unkept.contains(&part) || word.is_some();
         state.note(&part, advance(top, &config, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
@@ -1847,6 +1853,20 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(format!("{campaign}: {why}"));
         }
     }
+    let campaigns: BTreeSet<_> = (joins.iter().flat_map(|laid| &laid.join))
+        .map(|join| &join.campaign)
+        .collect();
+    let said: Vec<_> = (campaigns.iter())
+        .flat_map(|campaign| words::rows(top, campaign))
+        .collect();
+    for row in &said {
+        let [campaign, file, at] =
+            ["campaign", "file", "at"].map(|name| row[name].as_str().unwrap_or_default());
+        lines.push(match row["unread"].as_str() {
+            Some(why) => format!("{campaign}: its words do not read, so nothing is laid: {why}"),
+            None => format!("{campaign}: its file {file} of {at} holds each lay of this campaign"),
+        });
+    }
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));
@@ -1886,6 +1906,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "trials": state.trials.values().collect::<Vec<_>>(),
         "directories": directories,
         "faults": state.faults,
+        "words": said,
         "removed": state.removed,
         "kept": state.kept,
     }))

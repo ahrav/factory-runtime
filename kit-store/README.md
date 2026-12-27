@@ -76,6 +76,7 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
 | `open` | A file beside the join with the paths of `tree` that the store may open, one a line (below). None by default, and the store then reads each file of a release. |
+| `pins` | A file beside the join with the files of `tree` whose sum a program of the campaign holds. See "The campaign's own word". |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, and the kit's checks
@@ -438,7 +439,7 @@ then stays, `status` shows it, and each pass tries again. No release waits for i
 other, the programs last. A job that starts between two renames can read files of both releases. Where a pass is
 killed there, its unit takes the lay back at once. A pass that a call by hand ran, such as `setup`, and a host that
 goes down leave that to the next pass: a minute later, or behind the host's next start.
-While `after` runs, jobs start on the new files, and its failure takes them back. No way back asks `ready`. A campaign that cannot
+While `after` runs, jobs start on the new files, and its failure takes them back. No way back of a stop asks `ready`. A campaign that cannot
 bear this names its safe moment in `ready`. A program that starts through `units` or `programs` always
 comes from one sealed release.
 
@@ -469,6 +470,29 @@ judged by itself. This holds for the first lay alone; behind it such a file is t
 The first release of such a kit holds the campaign's files as they stand, so that nothing moves and the
 store knows from what each later change starts. The publisher puts a file `.kit/as-stands` with the campaign's name in it.
 A file that the campaign has changed since that copy then stays and counts as its own change, and so does a closed one.
+
+### The campaign's own word
+
+A campaign says in a file of its own that nothing is laid now. The store reads the names in `words/CAMPAIGN/` of its directory at each
+pass, ahead of every test of the join and once more behind `ready`. `words` is a link that the host's owner makes to the directory in
+which each campaign has its own, and without it no campaign has a word here. **The name of a hold counts for itself,** so it needs no
+form and no open mode.
+
+| The file's name begins with | What the store does |
+|---|---|
+| `KIT-STORE-HOLD`, `KIT-STORE-AT-ONCE-hold` | No lay of any kit of this campaign, no way back and no revision that writes a file. |
+| `KIT-STORE-HARM` | The same, and a way back goes on: that of a stop, and a release whose `.kit/back` begins with the campaign's name. A line `back: KIT N` names the release that the campaign asks for. It stands in the report, and the publisher acts on it. |
+| `KIT-STORE-FREE` | It ends each hold and each harm that is older than this file. So does taking the file away. |
+| `KIT-STORE-REST` | A line `rest: KIT N` lets this one release be laid, past a hold that is older than the file and past the pins. `ready` is still asked. |
+| `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
+
+**The pins.** A program of a campaign can hold the sum of a kit file and refuse at another one. A row names the path, the program and what
+it does, with a tab between them; a path with a slash at its end stands for the directory. A release that changes such a file waits for the
+line `rest: KIT N`. A pinned file of `renewed` changes with every other one, so it holds each release. The way back of a stop passes the
+pins.
+
+`status` names the file that holds, the report has it in `words`, and this wait is no fault however long it lasts. A directory or a file of
+rows that does not read holds as well. A join without `tree` takes no release while a hold or a harm stands.
 
 ### Whose file it is
 
