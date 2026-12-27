@@ -15,13 +15,15 @@ impl Fleet {
         tree.to_str().unwrap().to_owned()
     }
 
-    /// `hand-in` records `tree`'s digest in the separate `aside` inbox.
+    /// The digest of TREE as a `hand-in` takes it, which `digest` prints too.
     pub fn digest(&self, tree: &str) -> String {
         let aside = self.host.path("aside");
         let words = ["hand-in", &aside, "page", "v1", tree, "reads"];
         let place = self.host.ok(&words);
         let candidate = json_at(&Path::new(place.trim()).join("candidate.json"));
-        candidate["digest"].as_str().unwrap().to_owned()
+        let digest = candidate["digest"].as_str().unwrap().to_owned();
+        assert_eq!(self.host.ok(&["digest", tree]).trim(), digest);
+        digest
     }
 
     pub fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
