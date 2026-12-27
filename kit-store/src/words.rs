@@ -10,6 +10,7 @@ use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
@@ -366,6 +367,8 @@ struct Word {
     at: SystemTime,
     path: PathBuf,
     meta: Metadata,
+    /// The text, from the one read of the file. None in it: the store does not get the text.
+    said: OnceCell<Option<String>>,
 }
 
 impl Word {
@@ -387,12 +390,18 @@ impl Word {
             at: meta.modified().at(path.display())?,
             path: path.to_owned(),
             meta,
+            said: OnceCell::new(),
         }))
     }
 
-    /// The text of an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the
-    /// open, so the open file is asked again.
-    fn text(&self) -> Option<String> {
+    /// The text of an open file. Each question on this word gets the same one, whatever the campaign writes meanwhile.
+    fn text(&self) -> Option<&str> {
+        self.said.get_or_init(|| self.read()).as_deref()
+    }
+
+    /// Reads an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the open, so
+    /// the open file is asked again.
+    fn read(&self) -> Option<String> {
         let open =
             |meta: &Metadata| meta.permissions().mode() & 0o004 != 0 && meta.len() <= LONGEST;
         let file = regular(CWD, &self.path).ok().filter(|_| open(&self.meta))?;
@@ -790,7 +799,7 @@ fn waits(
         let text = word.text();
         let text =
             text.ok_or_else(|| format!("{}: it is closed, or longer than 64 KiB", word.name))?;
-        all.extend(pins(&text).map_err(|why| format!("{}: {why}", word.name))?);
+        all.extend(pins(text).map_err(|why| format!("{}: {why}", word.name))?);
     }
     let held = all.iter().filter_map(|pin| {
         let path = paths.iter().find(|path| pin.holds(path)).copied();
@@ -975,4 +984,29 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
         }));
     }
     Some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::staging;
+    use std::fs;
+
+    /// Rejects a word that reads its file for each question. A campaign that writes the file between two of them would then get no answer to
+    /// the second, and its hold would count as a file without one.
+    #[test]
+    fn a_word_keeps_the_text_that_it_read_first() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let file = staging(&base.join("word")).unwrap();
+        fs::write(&file, "hold-lay: a grade until 23:59\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let word = Word::of(&file, Some(Kind::Hold)).unwrap().unwrap();
+        assert!(word.text().is_some());
+        fs::write(&file, "").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let open = fs::File::options().append(true).open(&file).unwrap();
+        open.set_modified(later).unwrap();
+        assert_eq!(word.hold().as_deref(), Some(" a grade until 23:59"));
+        fs::remove_file(file).unwrap();
+    }
 }
