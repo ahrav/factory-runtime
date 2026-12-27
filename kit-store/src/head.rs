@@ -421,7 +421,8 @@ impl Row {
         let mut later: Vec<_> = later.cloned().collect();
         let named = (last.to.generation < from && from < of).then(|| stop(from));
         // What the publisher stops behind that word counts here too, the release that the campaign went back to among them.
-        let stops = self.halts().filter(|stop| stop.of > of).cloned();
+        let stops = self.halts().filter(|stop| ![of, from].contains(&stop.of));
+        let stops = stops.cloned();
         let gone = self.stops_at(last.to.generation);
         Row {
             stands: if gone {

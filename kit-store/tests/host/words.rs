@@ -739,3 +739,200 @@ fn a_campaign_with_programs_alone_goes_back_and_holds_too() {
     let said = host.pass();
     assert!(host.start().contains("release one"), "{said}");
 }
+
+/// A person writes these, each in another way. Rejects a store that takes another spelling for no word, one that lets a lay by where it cannot
+/// read what was meant, and one that takes a denial for the word itself.
+#[test]
+fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_named() {
+    let whole = spoken();
+    whole.next("2");
+    let hours = |ahead: i64| {
+        let at = Command::new("date")
+            .args(["-u", "-d", &format!("{ahead} minutes"), "+%H:%M"])
+            .output();
+        text(&at.unwrap().stdout).trim().to_owned()
+    };
+    let held = |name: &str, body: &str, word: &str| {
+        let file = whole.say(name, body, 0);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(said.contains(word), "{name}: {said}");
+        fs::remove_file(file).unwrap();
+        whole.say("KIT-STORE-HOLD", "", 300);
+    };
+    let holds = "holds each lay of this campaign";
+    for name in [
+        "kit-store-hold.md",
+        " Kit Store Hold",
+        "KIT_STORE_HOLD_now",
+        "KIT-STORE-HOLDS",
+        "kit-store-at-once-hold",
+        "Kit-Store-Harm",
+    ] {
+        held(name, "", holds);
+    }
+    held(
+        "hold-lay",
+        &format!("Hold-Lay : a grade  until {} utc\n", hours(30)),
+        holds,
+    );
+    let unread = "reads as no word of the store and can be meant as one";
+    for name in [
+        "KIT-STORE-FREEZE",
+        "KIT-STORE-STOP-it",
+        "KIT-STORE-WAIT",
+        "KIT-STORE-PIN",
+        "KIT-STORE-RESTORE-1",
+    ] {
+        held(name, "", unread);
+    }
+    held("hold-lay", "hold-lay: a grade until the evening\n", unread);
+    let lost = "does not read as KIT and RELEASE";
+    for body in [
+        "rest: none\n",
+        "Rest: camp 2 is not free\n",
+        "REST : camp two\n",
+        "rest: camp 1 or 2\n",
+    ] {
+        whole.say("KIT-STORE-HOLD", "", 300);
+        held("KIT-STORE-REST", body, lost);
+    }
+    let call = whole.say("KIT-STORE-AT-ONCE-lay-nothing-more.md", "", 0);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("KIT-STORE-AT-ONCE-lay-nothing-more.md of 20")
+            && said.contains("asks for a person"),
+        "{said}"
+    );
+    fs::remove_file(call).unwrap();
+    whole.say("kit-store-rest.md", "**Rest :**  `Camp`  RELEASE 2.\n", 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    fs::remove_file(whole.host.dir.join("said/whole/KIT-STORE-HOLD")).unwrap();
+    // An hour that has passed holds nothing, and one that names its files is for `ready` alone.
+    whole.say(
+        "hold-lay",
+        &format!("hold-lay: a grade until {}\n", hours(-10)),
+        1800,
+    );
+    whole.next("3");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.say(
+        "hold-lay",
+        &format!("hold-lay: a grade until {}\nhold-files: b\n", hours(30)),
+        0,
+    );
+    whole.next("4");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+}
+
+/// Rejects a line that is read as nothing in capitals, and one with a denial that brings a release back.
+#[test]
+fn the_line_of_a_harm_is_read_in_each_spelling() {
+    for line in [
+        "BACK: CAMP 2",
+        "- **Back:** camp release 2, as it stood",
+        "back : release 2 of `camp`",
+    ] {
+        let whole = three();
+        whole.say(
+            "kit-store-harm it stops the look.md",
+            &format!("Please.\n{line}\n"),
+            0,
+        );
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "2", "{line}: {said}");
+    }
+    let whole = three();
+    for line in ["back: camp 2 is not wanted", "back: 2", "back: camp 1 2"] {
+        whole.say("KIT-STORE-HARM", &format!("{line}\n"), 0);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "3", "{line}");
+        assert!(
+            said.contains(&format!("Its line `{line}` does not read")),
+            "{said}"
+        );
+    }
+}
+
+/// A hold comes behind the harm, and two releases are shipped ahead of its end. Rejects a store that forgets the way back then, so that the
+/// campaign stays on the release that does harm.
+#[test]
+fn a_way_back_that_a_later_hold_keeps_comes_behind_it() {
+    for own in [true, false] {
+        let whole = three();
+        if own {
+            fs::write(whole.at("b"), "mine").unwrap();
+            whole.revise();
+            whole.host.pass();
+        }
+        whole.say("KIT-STORE-HARM", "back: camp 2\n", 9);
+        let hold = whole.say("KIT-STORE-HOLD", "", 5);
+        whole.host.pass();
+        for a in ["4", "5"] {
+            whole.whole_of(a, &URGENT);
+            whole.host.pass();
+            assert_eq!(whole.read("a"), "3");
+        }
+        fs::remove_file(hold).unwrap();
+        let mut said = String::new();
+        for _ in 0..3 {
+            said = whole.host.pass();
+        }
+        assert_eq!(whole.read("a"), "2", "{own}: {said}");
+    }
+}
+
+/// No release has stood yet. Rejects a way back that drops the one behind it, and one that leads to a release that was stopped before.
+#[test]
+fn a_stop_of_the_release_that_was_gone_back_to_leads_further_back() {
+    let whole = spoken();
+    keeps(&whole);
+    let host = &whole.host;
+    let head = host.dir.join("channel/head.json");
+    whole.publish(&["sign", "camp"]);
+    let mut signed = body(&head);
+    let first = signed["kits"]["camp"]["stands"].take();
+    signed["kits"]["camp"] = json!({"staged": {"release": first, "hosts": ["*"], "then": [], "since": ago(5).trim(), "uses": 5}});
+    sign_at(host, "channel/head.json", &signed);
+    host.pass();
+    for a in ["2", "3"] {
+        whole.whole_of(a, &[]);
+        host.pass();
+    }
+    assert_eq!(whole.read("a"), "3");
+    let harm = whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    host.pass();
+    host.pass();
+    assert_eq!(whole.read("a"), "2");
+    fs::remove_file(harm).unwrap();
+    whole.publish(&["stop", "camp", "2", "it loses rows"]);
+    host.pass();
+    let said = host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+}
+
+/// Rejects a store that asks a done file again once the later one is gone or its text did not read for a pass, and a way back that lives on
+/// in a join that was made anew.
+#[test]
+fn each_word_that_stands_is_done_once_and_a_leave_ends_it() {
+    let whole = three();
+    let harm = whole.say("KIT-STORE-HARM-1", "back: camp\n", 9);
+    whole.host.pass();
+    let later = whole.say("KIT-STORE-HARM-2", "back: camp 1\n", 5);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "1");
+    fs::remove_file(later).unwrap();
+    assert!(!whole.host.pass().contains("way back of whole/camp"));
+    fs::set_permissions(&harm, Permissions::from_mode(0o600)).unwrap();
+    whole.host.pass();
+    fs::set_permissions(&harm, Permissions::from_mode(0o644)).unwrap();
+    assert!(!whole.host.pass().contains("way back of whole/camp"));
+    fs::remove_file(harm).unwrap();
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    whole.host.top(&["join", &whole.host.path("whole.json")], 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+}

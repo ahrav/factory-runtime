@@ -469,6 +469,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             for line in host::leave(&top, campaign, kit)? {
                 say(&line);
             }
+            pass::left(&top, campaign, kit)?;
             say(&format!(
                 "{campaign} starts its own programs of {kit} again"
             ));

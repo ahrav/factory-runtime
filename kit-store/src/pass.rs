@@ -94,9 +94,9 @@ pub struct State {
     /// The last way back of each join by a word of the campaign or a hand at the host.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recalls: BTreeMap<String, Recall>,
-    /// The word of the campaign that asked for such a way back and was done, while it stands.
+    /// The words of the campaign that asked for such a way back and were done, each with the name of its file and its line, while they stand.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub asked: BTreeMap<String, String>,
+    pub asked: BTreeMap<String, BTreeSet<(String, String)>>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -621,6 +621,11 @@ fn wanted(
         let parcel = parcel.filter(|(parcel, _)| parcel.withdrawn.is_none());
         Ok(parcel.map(|(parcel, _)| Named::of(&parcel.release)))
     };
+    // The campaign's own way back says nothing on whether that release stood, so what ran ahead of it stays known.
+    let chose = |state: &State, runs: u64| {
+        let last = state.recalls.get(&part);
+        last.is_some_and(|last| last.to.generation == runs && row.stands_at() == runs)
+    };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
     let next = || row.wants(&config.host, base, least);
@@ -662,7 +667,7 @@ fn wanted(
         // No stop leads behind a release that stands, so the trees of the trials ahead of it have no use from here on. Where a later
         // one is here and waits for the campaign, its stop leads back by these.
         let ends = stopped.is_none() && running.is_some() && base == runs && !row.halted(runs);
-        if ends && approved(top, join, row, runs)? {
+        if ends && approved(top, join, row, runs)? && !chose(state, runs) {
             state.tried.remove(&part);
         }
         return Ok(None);
@@ -693,7 +698,7 @@ fn wanted(
             .numbered(&join.kit, &release, &top.scratch())?,
     };
     if let (None, Some((_, digest))) = (stopped, running) {
-        if approved(top, join, row, runs)? {
+        if approved(top, join, row, runs)? && !chose(state, runs) {
             state.before.insert(part.clone(), digest);
             state.before_of.insert(part.clone(), runs);
             state.tried.remove(&part);
@@ -788,26 +793,39 @@ fn recalled(
     state: &mut State,
 ) -> (Option<Row>, Res<()>) {
     let part = part_of(join);
-    let asked = words::asks(top, join).and_then(|ask| {
-        // The word that was done is known by its name and its lines for as long as it stands.
-        let Some(ask) = ask else {
-            state.asked.remove(&part);
+    let asked = words::asks(top, join).and_then(|(ask, standing)| {
+        // A word that was done is known by the name of its file and its line for as long as that file stands.
+        let done = state.asked.entry(part.clone()).or_default();
+        done.retain(|(file, _)| standing.contains(file));
+        let Some(ask) = ask.filter(|ask| !done.contains(&ask.word)) else {
             return Ok(());
         };
-        if state.asked.get(&part) == Some(&ask.word) {
-            return Ok(());
-        }
         let row =
             row.ok_or("the channel's head does not read, or it names no release of this kit")?;
         let last = recall((top, config, join), row, state, (&ask.said, ask.release))?;
         state.recalls.insert(part.clone(), last);
-        state.asked.insert(part.clone(), ask.word);
+        state
+            .asked
+            .entry(part.clone())
+            .or_default()
+            .insert(ask.word);
         files::save(&top.at("state.json"), state)
     });
     let last = state.recalls.get(&part).zip(row);
     let last =
         last.filter(|(last, row)| last.to.generation < last.of && row.stands_at() <= last.of);
     (last.map(|(last, row)| row.recalled(last)), asked)
+}
+
+/// The way back of a join ends with it.
+pub fn left(top: &Top, campaign: &str, kit: &str) -> Res<()> {
+    let (mut state, part) = (State::of(top), format!("{campaign}/{kit}"));
+    let recall = state.recalls.remove(&part).is_some();
+    let asked = state.asked.remove(&part).is_some();
+    match recall || asked {
+        true => files::save(&top.at("state.json"), &state),
+        false => Ok(()),
+    }
 }
 
 /// Takes the campaign of JOIN back to RELEASE by a hand at the host. The next pass does it.
@@ -856,6 +874,15 @@ fn leaves(
 ) -> Res<Leaves> {
     if row.stops_at(base) {
         return Ok(Leaves::One(base));
+    }
+    // A way back that a word of the campaign keeps from its checks comes ahead of each later release.
+    let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));
+    if back
+        && row.stops_at(runs)
+        && !ended(top, &key_of(join), target)?
+        && words::holds(top, join, base, false).is_some()
+    {
+        return Ok(Leaves::Soon);
     }
     if join.tree.is_none() || !row.stops_at(runs) {
         return Ok(Leaves::None);

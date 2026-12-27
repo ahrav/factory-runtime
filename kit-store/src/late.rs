@@ -16,8 +16,9 @@ pub fn timed(why: &str) -> bool {
         let digits = [0, 1, 3, 4].iter().all(|n| at[*n].is_ascii_digit());
         digits && at[2] == b':'
     };
+    let holds = |line: &str| line.to_ascii_lowercase().contains("hold-lay");
     why.lines()
-        .any(|line| line.contains("hold-lay") && line.as_bytes().windows(5).any(hour))
+        .any(|line| holds(line) && line.as_bytes().windows(5).any(hour))
 }
 
 /// The start of the wait in ROW, a directory of a report.

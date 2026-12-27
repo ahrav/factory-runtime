@@ -719,7 +719,7 @@ impl Look<'_> {
         }
         // A join without `tree` has no row that waits.
         let mut words = rows(join.report, "words");
-        let holds = |word: &&Value| word["campaign"] == row.campaign && word["ended"] != true;
+        let holds = |word: &&Value| word["campaign"] == row.campaign && (word["holds"] == true);
         if let Some(own) = words.find(holds).filter(|_| join.directory.is_none()) {
             let file = own["file"].as_str().unwrap_or("a file that does not read");
             let why = format!("the campaign's own word holds it: {file}");

@@ -487,8 +487,16 @@ no form and no open mode.
 | `KIT-STORE-REST` | A line `rest: KIT N` lets this one release be laid, past a hold that is older than the file and past the pins. `ready` is still asked. |
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
 
-`FREE`, `REST` and `PINS` count where the name ends there or goes on with `-`, `.` or `_`, and not with a date to come. The text of a file
-is read where others may read it.
+Of a hold and a harm that both stand, the later one counts, so a way back passes an older hold and waits for a newer one.
+
+**A person writes these, so each is read in any case and with other spaces or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
+name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP` or `-RESTORE`, holds each lay, and so do a `FREE` and a
+`REST` with a date to come. A line `back:` or `rest:` that does not read as a kit and a release, or that has a denial in it, does nothing.
+`status` and the report name each of these. `KIT-STORE-AT-ONCE-` with other words behind it holds nothing and is reported for a day, so that
+a person reads it. The text of a file is read where others may read it.
+
+A file `hold-lay` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC behind its last
+write. One whose line does not read holds until it does. One with a line `hold-files:` is for the join's `ready` alone.
 
 **The way back** leads to the tree that ran here, with what the campaign changed since, as that of a stop does. It touches no other campaign
 and no head, and a freeze lets it pass. No check of a new release stands in its way in a `tree`: one that compares a release with what the
