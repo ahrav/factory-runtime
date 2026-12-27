@@ -1220,7 +1220,7 @@ fn last_stands(whole: &Whole, n: u64) {
 #[test]
 fn a_harm_that_is_written_again_behind_a_free_asks_anew() {
     let whole = three();
-    whole.say("KIT-STORE-HARM", "back: camp 2\n", 60);
+    whole.say("KIT-STORE-HARM", "back: camp\n", 60);
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
     whole.say("KIT-STORE-FREE", "", 0);
@@ -1228,7 +1228,7 @@ fn a_harm_that_is_written_again_behind_a_free_asks_anew() {
     whole.host.pass();
     assert_eq!(whole.read("a"), "4");
     std::thread::sleep(Duration::from_millis(50));
-    whole.say("KIT-STORE-HARM", "back: camp 2\n", 0);
+    whole.say("KIT-STORE-HARM", "back: camp\n", 0);
     for _ in 0..2 {
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "2", "{said}");
@@ -1267,7 +1267,7 @@ fn a_way_back_brings_the_former_list_back_byte_for_byte() {
         [whole.read("a"), whole.read("b"), whole.read("SUMS")],
         ["3", "mine", "anew of 3\n"]
     );
-    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.say("KIT-STORE-HARM", "back: camp\n", 5);
     let said = host.pass();
     assert_eq!(
         [whole.read("a"), whole.read("b"), whole.read("SUMS")],
