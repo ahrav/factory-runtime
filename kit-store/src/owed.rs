@@ -658,6 +658,14 @@ impl Look<'_> {
             if join.directory.is_none() && own {
                 return word(State::Failed, since, join.line.unwrap_or_default());
             }
+            let out = join.directory.and_then(|row| row["left_out"].as_array());
+            if let Some(out) = out.filter(|out| !out.is_empty()) {
+                let why = format!(
+                    "release {n} lacks {} of its files in the campaign's new directory, and the next release lays them",
+                    out.len()
+                );
+                return word(State::Waiting, since, why);
+            }
             let place = if trial.is_some() {
                 "is on trial"
             } else {

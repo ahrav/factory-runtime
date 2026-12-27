@@ -21,6 +21,9 @@ Read `REVIEW.md` before you review a change.
 Read `docs/DECISIONS.md` before you merge, deploy, change the tracker, or
 commit to a cost, and `docs/SPEND.md` before you commit to a cost.
 
+A session that asks you to wait follows `docs/decisions/463-a-hold-on-a-merge.md`. Apply it
+yourself, and go on when the hold ends.
+
 ## No Python
 
 The project holds no Python. This is the owner's rule. Its code, checks,

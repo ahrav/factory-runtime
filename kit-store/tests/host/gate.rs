@@ -1071,7 +1071,7 @@ fn an_owed_tree_goes_by_the_file_and_its_refusal_is_told() {
 /// channel. Rejects a gate that goes on to the second one, and a `hand-in` whose inbox lies in the tree.
 #[test]
 fn a_later_word_ends_a_candidate_between_two_channels() {
-    for revoked in [true, false] {
+    for way in ["revoked", "withdrawn", "overtaken"] {
         let (fleet, files) = two_channels();
         let [channel, inbox, key, expected] =
             ["channel.json", "inbox", "key", "expected"].map(|name| fleet.host.path(name));
@@ -1098,15 +1098,30 @@ fn a_later_word_ends_a_candidate_between_two_channels() {
             .flatten()
             .map(|entry| entry.path());
         let place = place.into_iter().find(|path| path.is_dir()).unwrap();
-        let why = if revoked {
-            rows("-", "-");
-            "does not approve this tree any more"
-        } else {
-            let rush = fleet.tool("rush");
-            fleet.host.ok(&[
-                "ship", &channel, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
-            ]);
-            "it was shipped in one channel, and release 3 was shipped by hand"
+        let why = match way {
+            "revoked" => {
+                rows("-", "-");
+                "does not approve this tree any more"
+            }
+            "withdrawn" => {
+                drop(fleet.pass(1));
+                let first = fleet.host.dir.join("channel/head.json");
+                let mut head = body(&first);
+                let row = &mut head["kits"]["tool"];
+                row["stands"] = row["staged"]["release"].clone();
+                row.as_object_mut().unwrap().remove("staged");
+                head["serial"] = 9.into();
+                sign_head(&fleet.host, &head);
+                fleet.publish("withdraw", &["tool", "2", "it held a secret"]);
+                "it was shipped in one channel, and release 2 has this tree and was withdrawn at"
+            }
+            _ => {
+                let rush = fleet.tool("rush");
+                fleet.host.ok(&[
+                    "ship", &channel, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
+                ]);
+                "it was shipped in one channel, and release 3 was shipped by hand"
+            }
         };
         gate();
         ended(&place, "refused", why);

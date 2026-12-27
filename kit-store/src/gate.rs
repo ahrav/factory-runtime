@@ -419,20 +419,15 @@ impl Gate<'_> {
 
     /// Whether the tree of CANDIDATE stands or is on trial in each channel that has its kit.
     fn runs(&self, candidate: &Candidate) -> bool {
-        let heads = self
-            .seen
-            .iter()
-            .flatten()
-            .filter_map(|seen| seen.head.as_ref());
-        let mut rows = heads
-            .filter_map(|head| head.kits.get(&candidate.kit))
-            .peekable();
+        let kit = &candidate.kit;
         let runs = |row: &head::Row| {
             let trials = row.trials().map(|staged| &staged.release);
             let mut named = trials.chain(&row.stands);
             named.any(|named| named.digest == candidate.digest)
         };
-        rows.peek().is_some() && rows.all(runs)
+        let row = |seen: &Seen| seen.head.as_ref()?.kits.get(kit).map(runs);
+        let all = self.chosen(kit);
+        all.is_ok_and(|all| all.iter().all(|(_, seen)| row(seen) == Some(true)))
     }
 
     /// The channels of KIT. One that did not answer can be one of them.
@@ -467,9 +462,11 @@ impl Gate<'_> {
         channel::admits(kit, &candidate.contract, &candidate.checks).map_err(refused)?;
         let chosen = self.chosen(kit)?;
         let (mut releases, mut left, mut stopped) = (BTreeMap::new(), Vec::new(), None);
+        let mut done = Vec::new();
         for (channel, seen) in &chosen {
             match self.place(channel, seen, name, candidate)? {
-                Place::Shipped(own, stop) => {
+                Place::Shipped(own, last, stop) => {
+                    done.push((*channel, last));
                     releases.insert(channel.source.clone(), own);
                     stopped = stopped.or(stop);
                 }
@@ -478,6 +475,11 @@ impl Gate<'_> {
         }
         if left.is_empty() {
             return Ok(releases);
+        }
+        for (channel, last) in done {
+            let of = (candidate.digest.as_str(), candidate.at.as_str());
+            let word = channel.withdrawal(kit, of, last, self.scratch);
+            stopped = stopped.or(word.map_err(waits)?);
         }
         if let Some(why) = stopped {
             return Err(refused(format!("it was shipped in one channel, and {why}")));
@@ -627,7 +629,7 @@ impl Gate<'_> {
                 )));
             }
             if own < given || shown >= Some(own) {
-                return Ok(Place::Shipped(own, later));
+                return Ok(Place::Shipped(own, given, later));
             }
         }
         if let Some(why) = later {
@@ -676,8 +678,8 @@ impl Gate<'_> {
 }
 
 enum Place<'a> {
-    /// The number of its release there, and a later word there that keeps it out of the other channels.
-    Shipped(u64, Option<String>),
+    /// The number of its release there, that of the last one, and a later word there that keeps it out of the other channels.
+    Shipped(u64, u64, Option<String>),
     Left(Left<'a>),
 }
 

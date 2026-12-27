@@ -110,7 +110,8 @@ impl Campaign {
 
     fn pass(&self, campaign: &str) -> io::Result<Observation> {
         let verify = self.dir.join("verify");
-        reconcile(&self.root, &verify, &self.key(campaign), "", |_| true)
+        let key = self.key(campaign);
+        reconcile(&self.root, &verify, &key, ("", PROBE), |_| true)
     }
 
     /// One pass of `sample`, and whether it ends on the target.

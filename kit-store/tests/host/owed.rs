@@ -567,6 +567,12 @@ fn a_campaign_is_current_only_where_it_runs_the_approved_files() {
         "unknown",
         "the record of its files does not read there",
     );
+    // The campaign went to a new directory, where one file reads otherwise.
+    let row = seen(&|report| {
+        let digest = report["campaigns"][0]["exercised_digest"].clone();
+        report["directories"] = json!([{"campaign": "c1", "kit": "tool", "release": 1, "digest": digest, "left_out": ["a"]}]);
+    });
+    is(&row, "waiting", "release 1 lacks 1 of its files");
     let own = |release: u64, text: &str| {
         let text = text.to_owned();
         move |report: &mut Value| {

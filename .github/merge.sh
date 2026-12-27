@@ -6,8 +6,9 @@
 # The repository has no branch protection, so this command is what holds back a red head and an
 # unfinished one. It reads the head's commit once, asks for every check run and every commit status
 # of that commit, and hands the same commit to the merge, which the code host refuses where the
-# head has moved. The job `checks` of .github/workflows/checks.yml must have passed there. Behind
-# the merge it reads the same commit once more and reports that read on the pull request.
+# head has moved. The job `checks` of .github/workflows/checks.yml must have passed there. It
+# refuses while a review thread is open or the threads do not read whole. Behind the merge it reads
+# the same commit once more and reports that read on the pull request.
 #
 # A failure stands against its head, also where a later run of the same check passed. The rules are
 # those of docs/decisions/436-how-a-change-lands.md.
@@ -56,6 +57,18 @@ red() {
     echo "${said//$'\n'/, }"
 }
 
+# The count of open review threads. It fails where the pages do not hold as many threads as the host counts.
+open_threads() {
+    gh api graphql --paginate --slurp -F "number=$number" -F "owner=${repo%/*}" -F "name=${repo#*/}" -f query='
+        query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+            reviewThreads(first: 100, after: $endCursor) {
+              totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }' |
+        jq -er '[.[].data.repository.pullRequest.reviewThreads] |
+            if length > 0 and .[0].totalCount == (map(.nodes | length) | add)
+            then [.[].nodes[] | select(.isResolved != true)] | length else error("short") end'
+}
+
 pull=$(gh pr view "$number" -R "$repo" --json headRefOid,state,isDraft,baseRefName)
 head=$(jq -r .headRefOid <<<"$pull")
 [[ $head =~ ^[0-9a-f]{40}$ ]] || refuse "the pull request $number shows no head"
@@ -63,6 +76,8 @@ jq -e '.state == "OPEN" and .isDraft == false and .baseRefName == "main"' <<<"$p
     refuse "$number is no open pull request on main that is ready: $pull"
 why=$(red "$head")
 [ -z "$why" ] || refuse "$head is not green: $why"
+open=$(open_threads) || refuse "the review threads of $number were not read whole"
+[ "$open" = 0 ] || refuse "$number has $open open review threads"
 gh pr merge "$number" -R "$repo" --merge --match-head-commit "$head"
 echo "merge.sh: merged $number at $head"
 

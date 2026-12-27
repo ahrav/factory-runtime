@@ -582,6 +582,8 @@ impl Channel {
             plan,
             scratch,
         );
+        // A pass of the gate ships many kits from one place.
+        files::remove(&file)?;
         shipped.map_err(|why| {
             if wanted.note.is_some() {
                 return why;
@@ -654,6 +656,20 @@ impl Channel {
             twins.extend(read?);
         }
         Ok(twins)
+    }
+
+    /// The word of a `withdraw` from SINCE on, on a release up to LAST that has the tree DIGEST.
+    pub fn withdrawal(
+        &self,
+        kit: &str,
+        (digest, since): (&str, &str),
+        last: u64,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        Ok(withdrawn(
+            &self.twins(kit, digest, 1..=last, scratch)?,
+            since,
+        ))
     }
 
     /// Takes ARCHIVE of the tree DIGEST out of the channel, which a call that failed can have laid there, where no release has it
