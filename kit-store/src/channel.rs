@@ -588,7 +588,7 @@ impl Channel {
             if wanted.note.is_some() {
                 return why;
             }
-            match self.cleanse(key, kit, (&digest, &since), &archive, scratch) {
+            match self.cleanse(key, kit, (&digest, &since), (&archive, false), scratch) {
                 Ok(Some(word)) => format!("{kit}: {word}"),
                 Ok(None) => why,
                 Err(other) => format!("{why}. Its archive can still lie in the channel: {other}"),
@@ -612,9 +612,8 @@ impl Channel {
         let bytes = file.metadata().at("archive")?.len();
         // A `withdraw` can take the archive away ahead of the signature, so it goes up again then.
         for _ in 0..3 {
-            let past = self.beyond(kit, last, scratch)?;
-            let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
-            if let Some(word) = withdrawn(&twins, since) {
+            let (known, word) = self.known(kit, (digest, since), last, scratch)?;
+            if let Some(word) = word {
                 return Err(format!("{kit}: {word}"));
             }
             let name = format!("{kit}/archives/{archive}.tar.zst");
@@ -622,8 +621,7 @@ impl Channel {
             let sent = Sent {
                 archive: archive.to_owned(),
                 bytes,
-                last,
-                twins: twins.iter().map(|twin| twin.release.generation).collect(),
+                known,
                 since: since.to_owned(),
             };
             match self.enter(key, wanted, digest, Some(sent), plan, scratch)? {
@@ -682,27 +680,37 @@ impl Channel {
         Ok(past)
     }
 
-    /// The word of a `withdraw` from SINCE on, on a release up to LAST that has the tree DIGEST.
-    pub fn withdrawal(
+    /// The releases that have the tree DIGEST, where LAST is the last one, and the word of a `withdraw` from SINCE on.
+    pub fn known(
         &self,
         kit: &str,
         (digest, since): (&str, &str),
         last: u64,
         scratch: &Path,
-    ) -> Res<Option<String>> {
+    ) -> Res<(Known<'_>, Option<String>)> {
         let past = self.beyond(kit, last, scratch)?;
         let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
-        Ok(withdrawn(&twins, since))
+        let word = withdrawn(&twins, since);
+        let twins = twins.iter().map(|twin| twin.release.generation).collect();
+        Ok((
+            Known {
+                channel: self,
+                last,
+                twins,
+            },
+            word,
+        ))
     }
 
     /// Takes ARCHIVE of the tree DIGEST out of the channel, which a call that failed can have laid there, where no release has it
-    /// in use. The answer is the word of a `withdraw` from SINCE on, and then each archive of that tree is gone.
+    /// in use. The answer is the word of a `withdraw` from SINCE on, and then each archive of that tree is gone. CERTAIN says
+    /// that a delete which fails is an error, also without such a word here.
     pub fn cleanse(
         &self,
         key: &Path,
         kit: &str,
         (digest, since): (&str, &str),
-        archive: &str,
+        (archive, certain): (&str, bool),
         scratch: &Path,
     ) -> Res<Option<String>> {
         let (head, _) = head::current(self, key, scratch)?;
@@ -731,7 +739,7 @@ impl Channel {
         for sum in named.collect::<BTreeSet<_>>().difference(&used) {
             let gone = self.purge(&format!("{kit}/archives/{sum}.tar.zst"));
             // Without a withdrawal it is an object that nothing reads.
-            if word.is_some() {
+            if word.is_some() || certain {
                 gone?;
             }
         }
@@ -745,7 +753,7 @@ impl Channel {
         key: &Path,
         wanted: &Shipment<'_>,
         digest: &str,
-        sent: Option<Sent>,
+        sent: Option<Sent<'_>>,
         plan: &Plan,
         scratch: &Path,
     ) -> Res<Entered> {
@@ -880,18 +888,13 @@ impl Channel {
         let Some(sent) = sent else {
             return Ok(Entered::Send(last));
         };
-        let past = self.beyond(kit, last, scratch)?;
-        let past = sent
-            .twins
-            .iter()
-            .copied()
-            .chain(past)
-            .collect::<BTreeSet<_>>();
-        let twins = self.twins(kit, digest, past, scratch)?;
-        if let Some(word) = withdrawn(&twins, &sent.since) {
-            return Err(format!("{kit}: {word}"));
+        // One turn covers each channel of the key, so no `withdraw` comes between this and the signature.
+        for known in [&sent.known].into_iter().chain(wanted.beside) {
+            if let Some(word) = known.word(kit, (digest, &sent.since), scratch)? {
+                return Err(format!("{kit}: {word}"));
+            }
         }
-        if sent.last != last {
+        if sent.known.last != last {
             return Err(format!(
                 "{kit}: release {last} was shipped while this one went up. Ship it again where it is still the right one"
             ));
@@ -1281,6 +1284,8 @@ pub struct Shipment<'a> {
     pub candidate: Option<Candidate<'a>>,
     /// Where the sum of the archive is noted ahead of its upload. The caller then calls `cleanse` behind a fault.
     pub note: Option<&'a Path>,
+    /// The other channels that the same tree goes to. A `withdraw` in one of them counts here too.
+    pub beside: &'a [Known<'a>],
 }
 
 /// A tree that the gate ships. AT is when it was handed in or approved.
@@ -1290,13 +1295,35 @@ pub struct Candidate<'a> {
     pub at: &'a str,
 }
 
-/// An archive that went up while LAST was the last release.
-struct Sent {
+/// The releases TWINS of one tree in CHANNEL, where LAST was the last one.
+pub struct Known<'a> {
+    channel: &'a Channel,
+    last: u64,
+    twins: Vec<u64>,
+}
+
+impl Known<'_> {
+    /// The word of a `withdraw` from SINCE on, by a second look at these and at each later release.
+    fn word(
+        &self,
+        kit: &str,
+        (digest, since): (&str, &str),
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        let past = self.channel.beyond(kit, self.last, scratch)?;
+        let of: BTreeSet<_> = self.twins.iter().copied().chain(past).collect();
+        Ok(withdrawn(
+            &self.channel.twins(kit, digest, of, scratch)?,
+            since,
+        ))
+    }
+}
+
+/// An archive that went up, and what the channel had of its tree then.
+struct Sent<'a> {
     archive: String,
     bytes: u64,
-    last: u64,
-    /// The releases that have its tree already. A `withdraw` of one from SINCE on is a word on this one too.
-    twins: Vec<u64>,
+    known: Known<'a>,
     since: String,
 }
 

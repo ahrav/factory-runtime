@@ -1763,3 +1763,64 @@ fn two_old_approvals_of_one_time_are_no_fault() {
     let out = fleet.gate_with(|_| {}, &["--expected", &fleet.host.path("expected")]);
     assert!(out.status.success(), "{out:?}");
 }
+
+/// The tree goes to two channels, and a person withdraws it in the second one while the archive for the first goes up. Rejects a gate
+/// that signs it in the first.
+#[test]
+fn a_withdrawal_in_the_second_channel_counts_during_the_upload_to_the_first() {
+    let (fleet, files) = two_channels();
+    let [other, inbox, key] = ["other.json", "inbox", "key"].map(|name| fleet.host.path(name));
+    let rush = fleet.tool("rush");
+    fleet.host.ok(&[
+        "ship", &files, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
+    ]);
+    let place = fleet.hand_in("tool", &fleet.tool("one"), "says", &["--stages", "h1 / *"]);
+    fleet.slowly(&["gate", &inbox, &files, &key], || {
+        fleet
+            .host
+            .ok(&["withdraw", &other, &key, "tool", "1", "it held a secret"]);
+    });
+    ended(
+        &place,
+        "refused",
+        "release 1 has this tree and was withdrawn at",
+    );
+    let releases = fs::read_dir(fleet.host.dir.join("channel/tool/releases")).unwrap();
+    assert_eq!(releases.count(), 2);
+}
+
+/// A report has thousands of long names. Rejects a host whose report is then longer than a publisher reads, and an `owed` that counts
+/// the names which the report has left.
+#[test]
+fn a_report_with_thousands_of_names_stays_readable() {
+    let fleet = pages(&[&["a"], &[], &[], &[], &[]]);
+    fleet.ship_draft(&fleet.draft("first", "first"), &["--urgent", "the first"]);
+    fleet.pass(1);
+    let record = fleet.host.dir.join("store-1/lays/a.page.json");
+    change(&record, |record| {
+        let entry = record["files"]["PAGE.md"].clone();
+        let left = &mut record["left_out"];
+        *left = json!({});
+        for n in 0..4000 {
+            left[format!("notes/{n:0>80}")] = entry.clone();
+        }
+    });
+    let state = fleet.host.dir.join("store-1/state.json");
+    change(&state, |state| state["reported"][0] = ago(11).into());
+    // The store holds the lay, so its record stays as it is.
+    fleet.publish("freeze", &["a bad week"]);
+    fleet.pass(1);
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    assert!(report.metadata().unwrap().len() < 256 * 1024);
+    let row = json_at(&report)["directories"][0].clone();
+    assert_eq!(
+        (
+            row["left_out"].as_array().unwrap().len(),
+            &row["cut"]["left_out"]
+        ),
+        (100, &json!(4000))
+    );
+    fleet.expect(&[["h1", "a", "2026-12-25T00:00Z", "page", "-", "-"]]);
+    let (_, said) = fleet.owed_says(&[]);
+    assert!(said.contains("lacks 4000 of its files"), "{said}");
+}

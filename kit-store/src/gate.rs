@@ -625,10 +625,12 @@ impl Gate<'_> {
                 .map_or(0, |last| last.release.generation)
         };
         done.extend(left.iter().map(|place| (place.channel, last(place))));
+        let mut beside = Vec::new();
         for (channel, last) in done {
             let of = (candidate.digest.as_str(), candidate.at.as_str());
-            let word = channel.withdrawal(kit, of, last, self.scratch);
-            if let Some(why) = word.map_err(waits)? {
+            let (known, word) = channel.known(kit, of, last, self.scratch).map_err(waits)?;
+            beside.push(known);
+            if let Some(why) = word {
                 return Err(refused(match releases.is_empty() {
                     true => why,
                     false => format!("it was shipped in one channel, and {why}"),
@@ -656,6 +658,7 @@ impl Gate<'_> {
                     at: &candidate.at,
                 }),
                 note: Some(&dir.join(SENT)),
+                beside: &beside,
             };
             // What the calls above can tell is settled, so a fault here can pass: the channel, the head's room, or a
             // word that came meanwhile.
@@ -677,15 +680,22 @@ impl Gate<'_> {
         };
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let mut gone = None;
-        for channel in self.channels {
-            let seen = channel.cleanse(self.key, &candidate.kit, of, &archive, self.scratch);
-            let seen = seen.map_err(|other| {
-                waits(format!(
-                    "its archive can still lie in {}: {other}. Besides, {why}",
-                    channel.source
-                ))
-            })?;
-            gone = gone.or(seen);
+        // A word in one channel makes the delete in each of them certain, so they are asked once more behind it.
+        for certain in [false, true] {
+            if certain && gone.is_none() {
+                break;
+            }
+            for channel in self.channels {
+                let archive = (archive.as_str(), certain);
+                let seen = channel.cleanse(self.key, &candidate.kit, of, archive, self.scratch);
+                let seen = seen.map_err(|other| {
+                    waits(format!(
+                        "its archive can still lie in {}: {other}. Besides, {why}",
+                        channel.source
+                    ))
+                })?;
+                gone = gone.or(seen);
+            }
         }
         files::remove(&note).map_err(waits)?;
         Err(gone.map_or((word, why), refused))

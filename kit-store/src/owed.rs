@@ -7,6 +7,7 @@ use crate::files::{At, Res};
 use crate::head::{self, Frozen, Head, Named, Row, Seen};
 use crate::host::{HOST, SELF};
 use crate::late;
+use crate::lay;
 use crate::pass::{moment, QUIET};
 use crate::text::rfc3339;
 use serde::Serialize;
@@ -663,11 +664,10 @@ impl Look<'_> {
             if join.directory.is_none() && own {
                 return word(State::Failed, since, join.line.unwrap_or_default());
             }
-            let out = join.directory.and_then(|row| row["left_out"].as_array());
-            if let Some(out) = out.filter(|out| !out.is_empty()) {
+            let out = join.directory.map_or(0, |row| lay::count(row, "left_out"));
+            if out > 0 {
                 let why = format!(
-                    "release {n} lacks {} of its files in the campaign's new directory, and the next release lays them",
-                    out.len()
+                    "release {n} lacks {out} of its files in the campaign's new directory, and the next release lays them"
                 );
                 return word(State::Waiting, since, why);
             }
@@ -676,8 +676,7 @@ impl Look<'_> {
             } else {
                 "stands"
             };
-            let changed = join.directory.and_then(|row| row["changed"].as_array());
-            let own = match changed.map_or(0, Vec::len) {
+            let own = match join.directory.map_or(0, |row| lay::count(row, "changed")) {
                 0 => String::new(),
                 changed => format!(", with {changed} files changed by the campaign"),
             };

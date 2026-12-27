@@ -236,6 +236,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
             candidate: None,
             note: None,
+            beside: &[],
         };
         let (release, word) =
             within(|scratch| channel.ship(Path::new(key), wanted, &plan, scratch))?;

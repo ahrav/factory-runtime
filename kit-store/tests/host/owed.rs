@@ -37,7 +37,7 @@ impl Fleet {
             .unwrap()
     }
 
-    fn owed_says(&self, words: &[&str]) -> (Option<i32>, String) {
+    pub fn owed_says(&self, words: &[&str]) -> (Option<i32>, String) {
         let out = self.ask_owed(words);
         (out.status.code(), text(&[out.stdout, out.stderr].concat()))
     }
