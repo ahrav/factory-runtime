@@ -14707,3 +14707,507 @@ fn a_stop_leads_to_no_release_whose_own_stop_the_head_can_have_lost() {
         "{said}"
     );
 }
+
+/// A campaign whose kit stands in `kit.1` and whose program `live` names the directory. It holds release 2, which changed
+/// `a` and brought `new`, and release 1 ran there first.
+fn moving() -> Whole {
+    moving_from(&[])
+}
+
+/// The same, where the campaign had the files HAD ahead of the kit.
+fn moving_from(had: &[(&str, &str)]) -> Whole {
+    let whole = Whole::new();
+    whole.publish(&["sign"]);
+    let (camp, names) = (whole.at(""), whole.host.path("names"));
+    fs::create_dir_all(camp.join("kit.1")).unwrap();
+    for (path, body) in had {
+        let file = camp.join("kit.1").join(path);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+    }
+    fs::write(&names, camp.join("kit.1").to_str().unwrap()).unwrap();
+    script(
+        &whole.host.dir.join("live"),
+        &format!("echo looking; cat {names}"),
+    );
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    whole.renew(&[("tree", Value::Null), ("tree_from", "live".into())]);
+    whole.with(&[("a", "1"), ("b", "1"), ("c", "1")]);
+    whole.host.pass();
+    whole.with(&[("a", "2"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    whole.host.pass();
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"]);
+    whole
+}
+
+/// A lay had changed a file of the campaign's, and the campaign goes to a new directory. Rejects a store that drops the former text
+/// without a word.
+#[test]
+fn a_move_names_each_file_whose_former_text_goes() {
+    let whole = moving_from(&[("a", "1"), ("b", "1")]);
+    whole.fold("kit.2", &[]);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("as they read now. What these were ahead of the kit is gone: a\n")
+            || said.contains("ahead of the kit is gone: a. "),
+        "{said}"
+    );
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"]);
+}
+
+impl Whole {
+    /// What stands in DIR at `a`, `b`, `c` and `new`.
+    fn of(&self, dir: &str) -> [String; 4] {
+        ["a", "b", "c", "new"].map(|path| self.read(&format!("{dir}/{path}")))
+    }
+
+    /// The campaign joins KIT too, with its files in DIR.
+    fn join_beside(&self, kit: &str, dir: &Path) {
+        let file = self.host.dir.join(format!("{kit}.json"));
+        let mut join = json_at(&self.host.dir.join("whole.json"));
+        join["kit"] = kit.into();
+        join["checks"] = json!({"any": "any"});
+        join["tree"] = dir.to_str().unwrap().trim_end_matches('/').into();
+        join["tree_from"] = Value::Null;
+        script(&self.host.dir.join("any"), "exit 0");
+        fs::write(&file, join.to_string()).unwrap();
+        self.host.top(&["join", file.to_str().unwrap()], 0);
+    }
+
+    fn ship_beside(&self, kit: &str, files: &[(&str, &str)]) {
+        let name = format!("o-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        let tree = self.host.dir.join(name);
+        fs::create_dir_all(&tree).unwrap();
+        for (path, body) in files {
+            fs::write(tree.join(path), body).unwrap();
+        }
+        self.publish(&["ship", kit, "v1", tree.to_str().unwrap(), "any"]);
+    }
+
+    /// The run copies its kit from another place to DIR, as it was ahead of release 2, and goes on there.
+    fn fold(&self, dir: &str, more: &[(&str, &str)]) {
+        let at = self.at(dir);
+        fs::create_dir_all(at.join("ops")).unwrap();
+        script(&at.join("ops/tick"), TICK);
+        for (path, body) in [
+            ("LEAD.md", "read this\n"),
+            ("a", "1"),
+            ("b", "1"),
+            ("c", "1"),
+        ] {
+            self.has(&format!("{dir}/{path}"), body);
+        }
+        for (path, body) in more {
+            self.has(&format!("{dir}/{path}"), body);
+        }
+        self.points(at.to_str().unwrap());
+    }
+
+    fn points(&self, to: &str) {
+        fs::write(self.host.dir.join("names"), to).unwrap();
+    }
+}
+
+/// Rejects a store that lays on in the former directory, that writes in the new one as it takes it in, that takes a file of
+/// the campaign for its own, that goes over at the first word, and one that loses a file of the former directory.
+#[test]
+fn a_kit_whose_directory_gets_another_name_is_taken_in_there_as_it_stands() {
+    let whole = moving();
+    whole.fold("kit.2", &[("b", "mine"), ("own", "own")]);
+    fs::set_permissions(whole.at("kit.2/c"), Permissions::from_mode(0o600)).unwrap();
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let (times, camp) = (whole.times(), whole.at(""));
+    let two = camp.join("kit.2").to_str().unwrap().to_owned();
+    let said = whole.host.pass();
+    assert!(
+        said.contains(&format!("Its directory is {two} now")),
+        "{said}"
+    );
+    assert_eq!(whole.times(), times, "{said}");
+    // The second word counts. What the release had there is its own, and each other file is left out by its name.
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    whole.test("ready", "echo busy; exit 1");
+    let said = whole.host.pass();
+    assert_eq!(whole.times(), times, "{said}");
+    assert!(
+        said.contains(&format!(
+            "{two} holds release 2. The campaign went on to it from "
+        )),
+        "{said}"
+    );
+    assert!(
+        said.contains("with 2 files as the release has them"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Left out, as they read otherwise there: a, b, c, new"),
+        "{said}"
+    );
+    let held = json_at(&record);
+    let files: Vec<_> = held["files"].as_object().unwrap().keys().collect();
+    assert_eq!(files, ["LEAD.md", "ops/tick"]);
+    // The publisher gets each of them that is open, and no release is on trial where its files are left out.
+    let sent = whole.host.dir.join("sent");
+    whole
+        .host
+        .top(&["changed", "whole", "camp", sent.to_str().unwrap()], 0);
+    let sent =
+        ["a", "b", "c"].map(|path| fs::read_to_string(sent.join(path)).unwrap_or("none".into()));
+    assert_eq!(sent, ["1", "mine", "none"]);
+    assert!(
+        said.contains("release 2 is on trial here: 4 of its files are left out"),
+        "{said}"
+    );
+    // One that the campaign withholds is named no more.
+    let list = whole.host.dir.join("list");
+    fs::write(&list, "c\n").unwrap();
+    let words = ["forget-paths", "whole", "camp", list.to_str().unwrap()];
+    let forgets = whole.host.dir.join("store/lays/whole.camp.json");
+    let before = fs::read(&forgets).unwrap();
+    whole.host.top(&words, 0);
+    assert_eq!(json_at(&forgets)["left_out"].get("c"), None);
+    fs::write(&forgets, before).unwrap();
+    // The next release lays what the new directory has in an earlier form or lacks. It leaves the campaign's change and its
+    // closed file where it changes neither.
+    whole.test("ready", "exit 0");
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["3", "mine", "1", "2"], "{said}");
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"], "{said}");
+    assert!(
+        said.contains("holds release 3, with 2 changed by the campaign: b, c (closed)"),
+        "{said}"
+    );
+    // A release that changes the campaign's file waits.
+    whole.with(&[("a", "3"), ("b", "4"), ("c", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed b"), "{said}");
+    // A release without them takes away what the store brought there. What the campaign had is as it was.
+    whole.publish(&["stop", "camp", "4", "a doubt"]);
+    whole.with(&[("b", "1")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["1", "mine", "1", "absent"], "{said}");
+    assert_eq!(whole.read("kit.2/own"), "own");
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    assert_eq!(whole.of("kit.2"), ["1", "mine", "1", "absent"]);
+}
+
+/// Rejects a store that lays while nobody knows where, one that follows a link or a wrong word, and one that goes over at a
+/// word that the campaign took back.
+#[test]
+fn nothing_is_laid_while_the_program_names_no_directory() {
+    let whole = moving();
+    whole.test("after", "exit 0");
+    whole.fold("kit.2", &[]);
+    std::os::unix::fs::symlink(whole.at("kit.2"), whole.at("link")).unwrap();
+    let trial = |said: &str, why: &str| {
+        let line = format!("whole/camp: release 2 is on trial here: {why}");
+        assert!(said.contains(&line), "{said}");
+    };
+    trial(
+        &whole.host.pass(),
+        "the campaign has gone on to another directory",
+    );
+    // A join that names its directory by itself again has no move open.
+    let first = whole.at("kit.1").to_str().unwrap().to_owned();
+    whole.renew(&[("tree", first.clone().into()), ("tree_from", Value::Null)]);
+    trial(&whole.host.pass(), "its files stand since ");
+    whole.points(&first);
+    whole.renew(&[("tree", Value::Null), ("tree_from", "live".into())]);
+    whole.points("");
+    trial(&whole.host.pass(), "a fault since ");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let link = whole.at("link").to_str().unwrap().to_owned();
+    for word in [&*link, "kit.2", "", "/absent"] {
+        whole.points(word);
+        for _ in 0..2 {
+            let said = whole.host.pass();
+            assert!(
+                said.contains("in directory of whole/camp: "),
+                "{word}: {said}"
+            );
+            assert!(
+                said.contains("Nothing is laid until it names one"),
+                "{word}: {said}"
+            );
+        }
+        assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"], "{word}");
+    }
+    script(
+        &whole.host.dir.join("store/checks/whole/camp/live"),
+        "echo a fold is open; exit 3",
+    );
+    assert!(whole
+        .host
+        .pass()
+        .contains("ended with exit status: 3: a fold is open"));
+    // A kill in the middle of a lay is taken back also while the program fails.
+    let names = whole.host.path("names");
+    let live = whole.host.dir.join("store/checks/whole/camp/live");
+    script(&live, &format!("cat {names}"));
+    let after = whole.host.dir.join("store/checks/whole/camp/after");
+    script(&after, "kill -9 $PPID; sleep 5");
+    whole.points(&first);
+    let mut pass = whole.host.command();
+    let pass = pass.args(["pass", &whole.host.path("store")]).output();
+    assert!(!pass.unwrap().status.success());
+    assert_eq!(whole.of("kit.1"), ["3", "1", "1", "2"]);
+    whole.points("");
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"], "{said}");
+    script(&after, "exit 0");
+    whole.points(whole.at("kit.2").to_str().unwrap());
+    whole.host.pass();
+    whole.points(whole.at("kit.1").to_str().unwrap());
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.1"), ["3", "1", "1", "2"], "{said}");
+    assert_eq!(whole.of("kit.2"), ["1", "1", "1", "absent"], "{said}");
+    assert!(!said.contains("fault since"), "{said}");
+}
+
+/// The pass that goes over is killed behind its record. Rejects a store that then loses the names it left out, and a renewed
+/// join that is refused because the directory has moved.
+#[test]
+fn a_kill_between_the_two_writes_of_a_move_loses_no_name() {
+    let whole = moving();
+    let joined = whole.host.dir.join("store/joins/whole.camp.json");
+    let before = fs::read(&joined).unwrap();
+    whole.fold("kit.2", &[("b", "mine")]);
+    whole.host.pass();
+    whole.host.pass();
+    // The campaign points back to the former directory behind that kill. The store lets it go like any other.
+    fs::write(&joined, &before).unwrap();
+    whole.points(whole.at("kit.1").to_str().unwrap());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Its directory is ") && said.contains("/kit.1 now"),
+        "{said}"
+    );
+    fs::write(&joined, before).unwrap();
+    whole.points(whole.at("kit.2").to_str().unwrap());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Left out, as they read otherwise there: a, b, new"),
+        "{said}"
+    );
+    assert_eq!(
+        json_at(&joined)["join"]["tree"],
+        whole.at("kit.2").to_str().unwrap()
+    );
+    // A kit whose turn comes ahead of this one finds the files where the record has them.
+    whole.ship_beside("ahead", &[("c", "1")]);
+    let after = json_at(&joined)["join"]["tree"].clone();
+    change(&joined, |laid| {
+        laid["join"]["tree"] = whole.at("kit.1").to_str().unwrap().into()
+    });
+    whole.join_beside("ahead", &whole.at("kit.2"));
+    let said = whole.host.pass();
+    assert!(
+        said.contains("whole/ahead and whole/camp would both lay c in "),
+        "{said}"
+    );
+    assert_eq!(json_at(&joined)["join"]["tree"], after);
+    // The campaign is ahead of the store when somebody renews the join.
+    whole.fold("kit.3", &[("b", "1")]);
+    whole.renew(&[("ready", Value::Null)]);
+    let said = whole.host.pass();
+    assert!(said.contains("kit.3 holds release 2"), "{said}");
+    assert!(
+        said.contains("Left out, as they read otherwise there: a, new"),
+        "{said}"
+    );
+    // It has `mine`, and the campaign's new directory has it as `camp` does. A revision of `camp` leaves it with its kit.
+    whole.with(&[
+        ("a", "2"),
+        ("b", "1"),
+        ("c", "1"),
+        ("new", "2"),
+        ("mine", "1"),
+    ]);
+    whole.host.pass();
+    whole.ship_beside("ahead", &[("mine", "1")]);
+    let four = whole.at("kit.4");
+    whole.fold("kit.4", &[("a", "2"), ("new", "2")]);
+    whole.host.top(&["leave", "whole", "ahead"], 0);
+    whole.join_beside("ahead", &four);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Left out, as they read otherwise there: mine"),
+        "{said}"
+    );
+    fs::write(four.join("b"), "own").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("Left out, as they read otherwise there: mine"),
+        "{said}"
+    );
+    whole.ship_beside("ahead", &[("mine", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("kit.4/mine"), "2", "{said}");
+}
+
+/// Kit `other` of the same campaign takes in a file that `camp` has, changes one, and drops one. Rejects a second kit on one
+/// file, and one that removes the other's.
+#[test]
+fn a_file_has_one_kit_of_the_host() {
+    let whole = Whole::new();
+    whole.publish(&["sign"]);
+    whole.with(&[("a", "1"), ("b", "1")]);
+    whole.host.pass();
+    let ship = |files: &[(&str, &str)]| whole.ship_beside("other", files);
+    ship(&[("a", "1"), ("mine", "1")]);
+    whole.join_beside("other", &whole.at(""));
+    let said = whole.host.pass();
+    let both = "whole/other and whole/camp would both lay a in ";
+    assert!(said.contains(both), "{said}");
+    assert_eq!(whole.read("mine"), "absent");
+    ship(&[("mine", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("mine"), "2", "{said}");
+    // The other way round, and with bytes of its own.
+    whole.with(&[("a", "2"), ("b", "2"), ("mine", "3")]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("whole/camp and whole/other would both lay mine in "),
+        "{said}"
+    );
+    assert_eq!(
+        ["a", "b", "mine"].map(|path| whole.read(path)),
+        ["1", "1", "2"]
+    );
+    // Two that share a file since an earlier build: neither changes it, and the one that lets it go takes it from nobody.
+    let record = whole.host.dir.join("store/lays/whole.other.json");
+    let a = json_at(&whole.host.dir.join("store/lays/whole.camp.json"))["files"]["a"].clone();
+    change(&record, |held| {
+        held["files"]["a"] = a.clone();
+        held["made"] = json!(["a", "mine"]);
+    });
+    whole.with(&[("a", "3"), ("b", "3")]);
+    assert!(whole
+        .host
+        .pass()
+        .contains("whole/camp and whole/other would both lay a in "));
+    ship(&[("mine", "4")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        ["a", "mine"].map(|path| whole.read(path)),
+        ["1", "4"],
+        "{said}"
+    );
+    whole.with(&[("a", "4"), ("b", "4")]);
+    let said = whole.host.pass();
+    assert_eq!(
+        ["a", "b"].map(|path| whole.read(path)),
+        ["4", "4"],
+        "{said}"
+    );
+}
+
+/// Rejects a join whose checks still have the store's own limit, and one without bounds.
+#[test]
+fn a_join_names_how_long_its_checks_may_take() {
+    let whole = Whole::new();
+    script(&whole.host.dir.join("slow"), "sleep 3");
+    whole.renew(&[
+        ("checks", json!({"reads": "slow"})),
+        ("check_seconds", 1.into()),
+    ]);
+    whole.with(&[("a", "1")]);
+    let said = whole.host.pass();
+    assert!(said.contains("ran past its limit of 1.0 seconds"), "{said}");
+    whole.renew(&[("check_seconds", 30.into())]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    let file = whole.host.dir.join("whole.json");
+    for n in [0, 601] {
+        change(&file, |join| join["check_seconds"] = n.into());
+        let said = whole.host.top(&["join", file.to_str().unwrap()], 1);
+        assert!(
+            said.contains("`check_seconds`: expected 1 to 600"),
+            "{said}"
+        );
+    }
+}
+
+/// The campaign's revision took `c` out of the kit and changed `b`. Rejects a store that forgets this as the campaign goes on to
+/// another directory, and brings the file back with the next release.
+#[test]
+fn what_the_campaigns_revision_took_out_stays_out_behind_a_move() {
+    let whole = moving();
+    fs::remove_file(whole.at("kit.1/c")).unwrap();
+    fs::write(whole.at("kit.1/b"), "mine").unwrap();
+    whole.revise();
+    assert!(whole.host.pass().contains("own revision 1"));
+    whole.fold("kit.2", &[("a", "2"), ("b", "mine"), ("new", "2")]);
+    fs::remove_file(whole.at("kit.2/c")).unwrap();
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("kit.2 holds release 2 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert!(!said.contains("Left out"), "{said}");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["3", "mine", "absent", "2"], "{said}");
+}
+
+/// The new directory has `a` in its earlier form and lacks `new`. Rejects a revision that takes the earlier form for the campaign's
+/// change, and a release with the same tree that leaves the directory without its files.
+#[test]
+fn what_a_move_left_out_goes_into_no_revision_and_comes_with_the_same_tree_again() {
+    let whole = moving();
+    let both = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+    let more = [("a", "2"), ("b", "1"), ("c", "1"), ("new", "2")];
+    let tree = whole.made(&[&both[..], &more].concat());
+    let moves = |to: &str| {
+        whole.fold(to, &[]);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert!(
+            said.contains("Left out, as they read otherwise there: a, new"),
+            "{said}"
+        );
+        whole.host.pass();
+        assert_eq!(whole.of(to), ["1", "1", "1", "absent"]);
+    };
+    moves("kit.2");
+    // The host sees nothing of the release between the two. A lay of it that fails goes back like any other.
+    whole.test("after", "exit 1");
+    whole.with(&[("a", "9")]);
+    whole.ship_tree(&tree, &[]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["1", "1", "1", "absent"], "{said}");
+    whole.test("after", "exit 0");
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.2"), ["2", "1", "1", "2"], "{said}");
+    assert!(
+        !said.contains("Left out") && said.contains("holds release 4"),
+        "{said}"
+    );
+    moves("kit.3");
+    let words = ["revise", "whole", "camp"];
+    let said = whole.host.top(&words, 1);
+    assert!(said.contains("the campaign has changed no file"), "{said}");
+    fs::write(whole.at("kit.3/b"), "mine").unwrap();
+    whole.revise();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("own revision 1")
+            && said.contains("Left out, as they read otherwise there: a, new"),
+        "{said}"
+    );
+    assert_eq!(whole.of("kit.3"), ["1", "mine", "1", "absent"], "{said}");
+    // The way back from a release that was not laid writes nothing.
+    whole.with(&[("a", "3"), ("b", "4"), ("c", "1"), ("new", "2")]);
+    assert!(whole.host.pass().contains("both changed b"));
+    whole.publish(&["stop", "camp", "5", "a doubt"]);
+    let said = whole.host.pass();
+    assert!(!said.contains("both changed b"), "{said}");
+    assert_eq!(whole.of("kit.3"), ["1", "mine", "1", "absent"], "{said}");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "2")]);
+    let said = whole.host.pass();
+    assert_eq!(whole.of("kit.3"), ["3", "mine", "1", "2"], "{said}");
+}

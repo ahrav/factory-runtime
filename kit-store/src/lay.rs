@@ -175,6 +175,13 @@ pub struct Record {
     /// The files that the last lay left to the campaign, since the release has them no more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     let_go: Vec<String>,
+    /// The directory that this record is of, where the campaign's own program names it, and how the store came to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<Moved>,
+    /// The files of the release that the directory did not have as the release has them when the store took it in. They
+    /// are the campaign's, and a later release is held against what the last one had.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    left_out: Tree,
     /// The files that `forget-paths` took out. The store opens, lays and removes none of them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     forgotten: BTreeSet<String>,
@@ -183,6 +190,19 @@ pub struct Record {
     /// The generation of the last lay that failed behind a go, its time and its reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<(u64, String, String)>,
+}
+
+/// A directory that took the place of another.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Moved {
+    from: PathBuf,
+    to: PathBuf,
+    at: String,
+    /// No release was laid in it since.
+    new: bool,
+    /// The files of the former directory that a lay had changed. What they were ahead of the kit went with the move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    former: Vec<String>,
 }
 
 /// The paths that the store may open in the campaign's directory: those of the join's list and those that a lay brought.
@@ -212,6 +232,120 @@ impl<'a> Open<'a> {
     pub fn shuts(&self, dir: &Path, path: &str) -> bool {
         !self.holds(path) && (self.forgotten.contains(path) || files::stands(&dir.join(path)))
     }
+}
+
+/// The directory that SCRIPT, the campaign's own program, prints as its last line.
+pub fn live(script: &Path, scratch: &Path) -> Res<PathBuf> {
+    let said = ask(
+        script,
+        scratch,
+        (Path::new(""), 0, ""),
+        None,
+        scratch,
+        READY,
+    )?;
+    let said =
+        said.map_err(|why| format!("the program that names the directory ended with {why}"))?;
+    let dir = PathBuf::from(said.lines().last().unwrap_or_default());
+    let real = dir.is_absolute() && fs::canonicalize(&dir).is_ok_and(|real| real == dir);
+    match real && dir.is_dir() {
+        true => Ok(dir),
+        false => Err(format!(
+            "the program that names the directory said {:?}, and that is no directory without links",
+            dir.display().to_string()
+        )),
+    }
+}
+
+/// Goes over to the directory TO, which holds the campaign's kit from now on. It writes the store's record alone: a file
+/// that reads there as the release has it is the release's, and every other one is left out by its name. The former
+/// directory keeps each of its files.
+pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
+    let places = places(top, join);
+    if let Some(from) = &join.tree {
+        undo(from, &places)?;
+        sweep(top, join)?;
+    }
+    let Some(held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+
+    let bare = Record {
+        forgotten: held.forgotten,
+        ..Record::default()
+    };
+    let open = Open::of(join, &bare);
+    let others = others(top, join)?;
+    let (mut files, mut left_out) = (Tree::new(), Tree::new());
+
+    let former = held
+        .was
+        .iter()
+        .filter(|(path, was)| held.files.get(*path) != Some(*was));
+    let former = former.map(|(path, _)| path.clone()).collect();
+    for (path, entry) in held.files.into_iter().chain(held.left_out) {
+        if !open.holds(&path) {
+            continue;
+        }
+        let mine = !others.contains_key(&to.join(&path)) && real_parent(to, &path).is_ok();
+        let now = theirs(CWD, &to.join(&path), false).filter(|_| mine);
+        match now.as_ref() == Some(&entry) {
+            true => files.insert(path, entry),
+            false => left_out.insert(path, entry),
+        };
+    }
+    let record = Record {
+        own: held.own,
+        generation: held.generation,
+        digest: held.digest,
+        kit: held.kit,
+        next: held.next,
+        used: held.used,
+        went: held.went,
+        moved: join.tree.clone().map(|from| Moved {
+            from,
+            to: to.to_owned(),
+            at: rfc3339(SystemTime::now()),
+            new: true,
+            former,
+        }),
+        files,
+        left_out,
+        ..bare
+    };
+    files::save(&places.record, &record)?;
+    // What a lay left beside the former files, and what they were ahead of the kit, has no use behind this.
+    files::remove(&places.left)?;
+    files::remove(&places.was)
+}
+
+/// The directory that the record of JOIN is of, where the store has gone over to it.
+pub fn stands_at(top: &Top, join: &Join) -> Res<Option<PathBuf>> {
+    Ok(record(top, join)?.and_then(|held| Some(held.moved?.to)))
+}
+
+/// Each file that another kit of this host has laid or taken in, by its whole path, with the name of its join.
+fn others(top: &Top, join: &Join) -> Res<BTreeMap<PathBuf, String>> {
+    let (joins, _) = top.joins()?;
+    let mut all = BTreeMap::new();
+    for other in joins.iter().flat_map(|laid| &laid.join) {
+        let same = (&other.campaign, &other.kit) == (&join.campaign, &join.kit);
+        let Some(dir) = other.tree.as_ref().filter(|_| !same) else {
+            continue;
+        };
+        // A record that does not read is a fault of its own join.
+        let held = files::optional::<Record>(&places(top, other).record);
+        let held = held.ok().flatten().unwrap_or_default();
+        // A move that was cut has its record ahead of its join.
+        let dir = held.moved.as_ref().map_or(dir, |moved| &moved.to);
+        let name = format!("{}/{}", other.campaign, other.kit);
+        all.extend(
+            held.files
+                .into_keys()
+                .map(|path| (dir.join(path), name.clone())),
+        );
+    }
+    Ok(all)
 }
 
 /// Refuses TREE where the campaign has one of its files off its list of open files. The refusal says how many.
@@ -254,6 +388,10 @@ fn left_out(off: usize) -> String {
 #[derive(Deserialize, Serialize)]
 struct Journal {
     digest: String,
+    /// The number that the record has once this lay is done. A release can have the tree of the one before it. An earlier build
+    /// names none.
+    #[serde(default)]
+    generation: Option<u64>,
     /// The copies are being made beside their places, and no place has changed yet. An earlier build never says so.
     #[serde(default)]
     staging: bool,
@@ -280,6 +418,11 @@ struct Step {
 }
 
 impl Record {
+    /// How many files of the release the directory did not have when the store took it in, with no release laid since.
+    pub fn lacks(&self) -> usize {
+        self.left_out.len()
+    }
+
     /// An earlier build laid this revision, and its record of what is the campaign's own can lack something: what the
     /// campaign took back of a release that it was joined to, and what it changed while a newer release was refused.
     pub fn earlier(&self) -> bool {
@@ -771,7 +914,8 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         return Ok(());
     };
     let held: Record = files::optional(&places.record)?.unwrap_or_default();
-    if held.digest == journal.digest {
+    let done = journal.generation.is_none_or(|n| n == held.generation);
+    if done && held.digest == journal.digest {
         return finish(dir, places, &journal);
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
@@ -1011,6 +1155,7 @@ pub fn look(top: &Top, join: &Join) -> Res<bool> {
     let Some(mut held) = files::optional::<Record>(&places.record)? else {
         return Ok(false);
     };
+    drop_withheld(&places, &mut held)?;
     let changed = changes(dir, &held, &Open::of(join, &held));
     // A record of an earlier build can hold a change and no time. Its rest begins now.
     let timed = changed.is_empty() || parse_rfc3339(&held.changed_at).is_some();
@@ -1067,7 +1212,8 @@ pub fn lay(
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
     let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
-    if held.digest == digest {
+    // A later release with the same tree still brings what the campaign's new directory lacks.
+    if held.digest == digest && held.left_out.is_empty() {
         // A release that joins to the very tree that stands still changes what the campaign's own is.
         if held.generation != generation || held.refusal.is_some() || noted.is_some() {
             let own = noted.map_or(held.own, |(_, own)| own);
@@ -1094,6 +1240,8 @@ pub fn lay(
     let mut off = 0;
     let (mut let_go, mut restored) = (Vec::new(), BTreeMap::new());
     let mut former_modes = BTreeMap::new();
+    let (others, mut clash) = (others(top, join)?, BTreeMap::<_, Vec<_>>::new());
+    let mut still_out = Tree::new();
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -1103,11 +1251,26 @@ pub fn lay(
             shut();
             continue;
         }
+        // One of two kits has a file. The other one lays it neither anew nor otherwise, and takes none away.
+        let holder = others.get(&dir.join(path));
+        if let Some(holder) =
+            holder.filter(|_| to.is_some() && to != old && !matches!(own, Own::Copied))
+        {
+            clash.entry(holder).or_default().push(path.clone());
+            continue;
+        }
+        // A revision of the campaign writes nothing and takes no file from the other kit.
+        if let (Some(_), Own::Copied, None, Some(to)) = (holder, &own, old, to) {
+            still_out.insert(path.clone(), to.clone());
+            continue;
+        }
         // The release has it no more, and it stood here ahead of the kit. It is the campaign's again, as it reads now.
-        let theirs = old.is_some() && to.is_none() && !held.made.contains(path);
+        let theirs = holder.is_some() || !held.made.contains(path);
+        let theirs = theirs && old.is_some() && to.is_none();
         let theirs = theirs && !matches!(own, Own::Copied);
         let edited = held.own.contains_key(path);
-        let was = held.was.get(path).filter(|_| theirs && !edited);
+        let was = held.was.get(path);
+        let was = was.filter(|_| theirs && !edited && holder.is_none());
         if theirs && was.is_none() {
             let_go.extend(files::stands(&dir.join(path)).then(|| path.clone()));
             continue;
@@ -1187,9 +1350,12 @@ pub fn lay(
             continue;
         }
         former_modes.extend(had.map(|had| (path.clone(), had)));
-        // On the first lay a file of an earlier release is the kit's, whoever laid it. No release has a closed one.
+        // On the first lay a file of an earlier release is the kit's, whoever laid it. No release has a closed one. The
+        // same holds for one that a new directory of the campaign had in such a form.
+        let last = held.left_out.get(path);
         let mut kits = || {
-            let now = now.as_ref().filter(|now| first && !now.closed());
+            let now = now.as_ref();
+            let now = now.filter(|now| (first || last.is_some()) && !now.closed());
             now.is_some_and(|now| earlier.holds(path, now))
         };
         if as_stands {
@@ -1211,7 +1377,10 @@ pub fn lay(
                 to: to.cloned(),
                 cleared: Vec::new(),
             });
-        } else if to == old || matches!(own, Own::Back) && old.is_none() {
+        } else if to == old
+            || last.is_some() && to == last
+            || matches!(own, Own::Back) && old.is_none()
+        {
             // The campaign changed it and this release does not. A file that the stopped release lacks holds up no way back.
             kept.insert(path.clone(), now);
         } else {
@@ -1220,6 +1389,16 @@ pub fn lay(
     }
     if off > 0 {
         return Err(left_out(off));
+    }
+    if let Some((other, paths)) = clash.first_key_value() {
+        return Err(format!(
+            "{}/{} and {other} would both lay {} in {}. A file has one kit, so nothing of this release was laid. Take these \
+             paths out of one of the two",
+            join.campaign,
+            join.kit,
+            list(paths),
+            dir.display()
+        ));
     }
     let record_alone = match own {
         Own::No | Own::Back => false,
@@ -1230,6 +1409,12 @@ pub fn lay(
         kept.append(&mut both);
         kept.extend(steps.drain(..).map(|step| (step.path, step.from)));
         dropped.clear();
+        // What the campaign's new directory had otherwise is no change of the campaign's, and no revision makes it one.
+        for path in held.left_out.keys() {
+            if let Some(entry) = new.get(path).filter(|_| kept.remove(path).is_some()) {
+                still_out.insert(path.clone(), entry.clone());
+            }
+        }
     }
     if !both.is_empty() {
         let named = both.iter().map(|(path, now)| named_as(path, now.as_ref()));
@@ -1322,6 +1507,7 @@ pub fn lay(
     }
     let mut journal = Journal {
         digest: digest.to_owned(),
+        generation: Some(generation),
         staging: true,
         steps: steps.clone(),
     };
@@ -1468,12 +1654,19 @@ pub fn lay(
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
     used.extend(went);
+    let brought = brought.cloned().collect();
+    new.retain(|path, _| !still_out.contains_key(path));
     let record = Record {
+        moved: held.moved.map(|moved| Moved {
+            new: false,
+            ..moved
+        }),
+        left_out: still_out,
         made,
         was,
         let_go,
         forgotten: held.forgotten,
-        brought: brought.cloned().collect(),
+        brought,
         beyond: beyond.into_iter().cloned().collect(),
         generation,
         digest: digest.to_owned(),
@@ -1845,6 +2038,7 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
     let named = |path: &&String| {
         held.files.contains_key(*path)
             || held.beyond.contains(*path)
+            || held.left_out.contains_key(*path)
             || held.forgotten.contains(*path)
     };
     let unknown = paths.iter().filter(|path| !named(path)).count();
@@ -1854,9 +2048,29 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
         ));
     }
     held.changed.retain(|path, _| !paths.contains(path));
+    held.left_out.retain(|path, _| !paths.contains(path));
     held.forgotten.extend(paths);
     files::save(&places.record, &held)?;
+    drop_withheld(&places, &mut held)?;
     Ok(held.forgotten.len())
+}
+
+/// Deletes the store's own copy of the former text of each path that was taken out. The record names the copy until it is gone, so
+/// the next look ends what a kill cut, and what `forget-paths` of an earlier build left.
+fn drop_withheld(places: &Places, held: &mut Record) -> Res<()> {
+    if !held.was.keys().any(|path| held.forgotten.contains(path)) {
+        return Ok(());
+    }
+    for (path, was) in held
+        .was
+        .iter()
+        .filter(|(path, _)| held.forgotten.contains(*path))
+    {
+        files::remove(&places.was_of(path, &was.0)?)?;
+        files::remove(&places.was_before_0_3_10(path)?)?;
+    }
+    held.was.retain(|path, _| !held.forgotten.contains(path));
+    files::save(&places.record, held)
 }
 
 pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
@@ -1868,10 +2082,20 @@ pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
 
 /// Copies each file that the campaign has changed to TO, for the publisher's next release, and
 /// returns the paths. A file that the campaign removed or closed to others is in the answer alone.
-pub fn changed(top: &Top, join: &Join, to: &Path) -> Res<Vec<String>> {
+pub fn changed(top: &Top, join: &Join, to: &Path, left_out: bool) -> Res<Vec<String>> {
     let dir = join.tree.as_ref().ok_or("this kit lays no files")?;
     look(top, join)?;
-    let held = record(top, join)?.unwrap_or_default();
+    let mut held = record(top, join)?.unwrap_or_default();
+    // The publisher joins a release with these too. No revision takes one, since it can be an earlier form of the kit's.
+    let open = Open::of(join, &held);
+    let more = held.left_out.keys();
+    let more = more.filter(|path| left_out && open.holds(path));
+    let more = more.filter_map(|path| {
+        let now = theirs(CWD, &dir.join(path), false)?;
+        Some((path.clone(), Some(now)))
+    });
+    let more: Vec<_> = more.collect();
+    held.changed.extend(more);
     for (path, now) in &held.changed {
         if let Some(Entry(_, program)) = now.as_ref().filter(|now| !now.closed()) {
             let target = to.join(path);
@@ -1917,19 +2141,33 @@ pub fn stays(top: &Top, join: &Join) -> Option<String> {
     })
 }
 
-/// Copies the former bytes of each file of the campaign that reads otherwise now below TO. The answer says how many.
-pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<usize> {
+/// Whether PATH in DIR, or a directory on the way to it, is closed to others. DIR itself does not count: the join gives it to the
+/// store by its name, and where the login's files are its own alone each tree reads so.
+fn withheld(dir: &Path, path: &str) -> bool {
+    let parts = Path::new(path)
+        .ancestors()
+        .filter(|part| *part != Path::new(""));
+    let mut modes = parts.filter_map(|part| dir.join(part).symlink_metadata().ok());
+    modes.any(|seen| closed(seen.permissions().mode()))
+}
+
+/// Copies the former bytes of each file of the campaign that reads otherwise now below TO, and none of a file that the campaign
+/// has off its list, had taken out, or closed. The answer says how many, and which of those had another text that is lost here.
+pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)> {
     let (places, Some(dir)) = (places(top, join), &join.tree) else {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     };
     undo(dir, &places)?;
     let held = files::optional::<Record>(&places.record)?.unwrap_or_default();
     let open = Open::of(join, &held);
     let changed = changes(dir, &held, &open);
-    let mut copied = 0;
+    let (mut copied, mut lost) = (0, Vec::new());
     for (path, was) in &held.was {
-        let read = open.holds(path) && !changed.contains_key(path);
-        let same = read && held.files.get(path) == Some(was);
+        if !open.holds(path) || withheld(dir, path) {
+            lost.extend((held.files.get(path) != Some(was)).then(|| path.clone()));
+            continue;
+        }
+        let same = !changed.contains_key(path) && held.files.get(path) == Some(was);
         if let Some((copy, _)) = places.former(path, was)?.filter(|_| !same) {
             let to = to.join(path);
             files::directory(to.parent().unwrap_or(&to))?;
@@ -1937,7 +2175,7 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<usize> {
             copied += 1;
         }
     }
-    Ok(copied)
+    Ok((copied, lost))
 }
 
 /// Forgets the lay. The files stay as they are and are the campaign's own from then on. The answer names what a closed
@@ -2029,7 +2267,8 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
         "refusal": held.refusal, "left": left, "open": open,
-        "opens": opens, "let_go": held.let_go}),
+        "opens": opens, "let_go": held.let_go,
+        "left_out": held.left_out.keys().collect::<Vec<_>>()}),
     )
 }
 
@@ -2055,6 +2294,28 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
                     &format!(". {off} of the release's files stand off the list and stay unopened")
             }
         }
+    }
+    if let Some(moved) = held.moved.as_ref().filter(|moved| moved.new) {
+        said += &format!(
+            ". The campaign went on to it from {}, and the store took it in at {} with {} files as the release has them. \
+             The former one keeps all of its files",
+            moved.from.display(),
+            moved.at,
+            held.files.len()
+        );
+        if !moved.former.is_empty() {
+            said += &format!(
+                " as they read now. What these were ahead of the kit is gone: {}",
+                moved.former.join(", ")
+            );
+        }
+    }
+    if !held.left_out.is_empty() {
+        let names: Vec<_> = held.left_out.keys().cloned().collect();
+        said += &format!(
+            ". Left out, as they read otherwise there: {}",
+            names.join(", ")
+        );
     }
     if !held.forgotten.is_empty() {
         said += &format!(
