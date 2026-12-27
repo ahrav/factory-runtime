@@ -693,7 +693,7 @@ pub fn apart(old: &Channel, new: &Channel, key: &Path, scratch: &Path) -> Res<Op
     Ok(Some(format!(
         "the channel shows the head {} by the old key, and the copy in {} is another one. That copy {more}. To go on from the \
          channel's head, move the copy away and run the same call again. Then repeat each stop and freeze that is named here, \
-         ahead of the first `setup`. A release that the new key has shipped since is not in force then",
+         ahead of the first `setup`. Where a stopped release stands in the channel's head, ship the tree ahead of it instead. A release that the new key has shipped since is not in force then",
         shown.serial,
         copies_at(new, key)?[0].display()
     )))

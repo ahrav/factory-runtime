@@ -373,3 +373,29 @@ fn a_channel_file_from_before_a_change_of_the_key_is_told_apart() {
     );
     assert_eq!(fs::read(&channel).unwrap(), named);
 }
+
+/// A release on trial is missing in the channel for a while. Rejects a recovery that calls itself whole then, since no later call
+/// signs that release.
+#[test]
+fn a_release_that_the_head_names_and_the_channel_lacks_holds_the_recovery_open() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    let trial = fleet.host.dir.join("channel/tool/releases/2.json");
+    let kept = fs::read(&trial).unwrap();
+    fs::remove_file(&trial).unwrap();
+    lose(&fleet);
+    let next = make(&fleet, "next");
+    let out = lost(&fleet, "next", &[]);
+    let said = text(&out.stderr);
+    assert!(
+        !out.status.success()
+            && said.contains("the head names releases/2, and the channel lacks it"),
+        "{said}"
+    );
+    assert_ne!(fleet.old_key(), next);
+    fs::write(&trial, kept).unwrap();
+    let out = lost(&fleet, "next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(fleet.old_key(), next);
+    fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
+}

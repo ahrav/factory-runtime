@@ -113,6 +113,8 @@ pub fn follow(top: &Top, config: &mut Config) -> Res<Option<String>> {
 /// One channel with the file that names it, under the old key and under the new one.
 struct Way {
     file: PathBuf,
+    /// The old key has no file.
+    lost: bool,
     named: Channel,
     old: Channel,
     new: Channel,
@@ -178,6 +180,7 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let (old, new) = (under(&old), under(&new));
         ways.push(Way {
             file,
+            lost: wanted.key.is_none(),
             named,
             old,
             new,
@@ -544,8 +547,14 @@ fn again(
     };
     let most = named.iter().map(|(n, _)| *n).max().unwrap_or(0);
     for (n, digest) in named {
-        let missed = one(&format!("releases/{n}"), digest.as_deref()).err();
-        faults.extend(missed.map(String::from));
+        match one(&format!("releases/{n}"), digest.as_deref()) {
+            // A later call can find it back, and with the lost key this is the call that signs it.
+            Ok(None) if way.lost => faults.push(format!(
+                "{kit}: the head names releases/{n}, and the channel lacks it"
+            )),
+            Ok(_) => {}
+            Err(why) => faults.push(why.into()),
+        }
     }
     if let Some(stands) = row.and_then(|row| row.stands.as_ref()) {
         newest(way, kit, stands, scratch)?;
@@ -577,10 +586,14 @@ fn sign(
     digest: Option<&str>,
     scratch: &Path,
 ) -> Result<Option<Parcel>, Miss> {
-    let done = way.new.parcel(kit, object, scratch);
-    let (seen, by_old) = match done {
+    let (seen, by_old) = match way.new.told(kit, object, scratch) {
         Ok(seen) => (seen, false),
-        Err(_) => (way.old.told(kit, object, scratch)?, true),
+        Err(first) => match (way.old.told(kit, object, scratch), first) {
+            (Ok(seen), _) => (seen, true),
+            // The new key can have signed it, since nobody has read it as that.
+            (Err(Miss::Release(_)), Miss::Road(first)) => return Err(Miss::Road(first)),
+            (Err(why), _) => return Err(why),
+        },
     };
     let Some((parcel, version)) = seen else {
         return Ok(None);
