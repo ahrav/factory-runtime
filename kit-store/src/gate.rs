@@ -4,7 +4,7 @@
 use crate::channel::{self, overtaken, Channel, Parcel, Shipment};
 use crate::deployment::bundle;
 use crate::files::{self, At, Res};
-use crate::head::{self, Seen};
+use crate::head::{self, Head, Seen};
 use crate::lay;
 use crate::owed::{self, Approved, State};
 use crate::pass::{copy, moment};
@@ -18,7 +18,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TREE: &str = "tree";
 const CANDIDATE: &str = "candidate.json";
@@ -26,6 +26,7 @@ const OUTCOME: &str = "outcome.json";
 /// The sum of the archive that a pass began to lay in a channel.
 const SENT: &str = "sent";
 const LOCK: &str = ".lock";
+const PASS: &str = ".pass";
 const COPY: &str = "candidate";
 /// A finished candidate stays this long as a record.
 const STAYS: Duration = Duration::from_secs(30 * 24 * 3600);
@@ -79,6 +80,8 @@ struct Outcome {
     /// When the gate last asked the check about this candidate, which still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    left: BTreeMap<String, u64>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -132,6 +135,9 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
         }
         files::save(&new.join(CANDIDATE), &candidate)?;
         let place = inbox.join(name_of(&candidate.kit, &candidate.at, &candidate.digest));
+        if candidate.owed {
+            files::remove(&place)?;
+        }
         if place.exists() {
             files::remove(&new)?;
             return Ok(place);
@@ -276,21 +282,44 @@ pub fn pass(
     key: &Path,
     expected: Option<&Path>,
     check: Option<&Check>,
-    scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
-    let (mut said, mut faults) = (Vec::new(), Vec::new());
     files::directory(inbox)?;
     let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
-    let scratch = &fs::canonicalize(scratch).at(scratch.display())?;
     let lock = inbox.join(LOCK);
     let lock = File::create(&lock).at(lock.display())?;
     match lock.try_lock() {
         Err(TryLockError::WouldBlock) => {
-            return Ok((vec!["another pass is at work".into()], faults))
+            return Ok((vec!["another pass is at work".into()], Vec::new()))
         }
         taken => taken.at(inbox.display())?,
     }
     clear(inbox)?;
+    // Each pass uses a fresh directory under `place` because a command can outlive the pass that started it.
+    let place = inbox.join(PASS);
+    let gone = files::remove(&place);
+    if !place.symlink_metadata().is_ok_and(|seen| seen.is_dir()) {
+        gone?;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let scratch = place.join(now.at("the clock")?.as_nanos().to_string());
+    files::directory(&scratch)?;
+    let done = locked(inbox, channels, key, expected, check, &scratch);
+    let gone = files::remove(&place);
+    let (said, mut faults) = done?;
+    faults.extend(gone.err());
+    Ok((said, faults))
+}
+
+/// `pass` calls this with the lock of INBOX held.
+fn locked(
+    inbox: &Path,
+    channels: &[Channel],
+    key: &Path,
+    expected: Option<&Path>,
+    check: Option<&Check>,
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
     let seen: Vec<_> = (channels.iter())
         .map(|channel| head::look(channel, scratch).at(&channel.source))
         .collect();
@@ -322,13 +351,14 @@ pub fn pass(
             continue;
         }
         let name = name.into_owned();
-        let last = files::optional::<Outcome>(&dir.join(OUTCOME));
+        let mut last = files::optional::<Outcome>(&dir.join(OUTCOME));
         if let Some(last) = last
-            .as_ref()
+            .as_mut()
             .ok()
-            .and_then(Option::as_ref)
+            .and_then(Option::as_mut)
             .filter(|last| last.outcome != Word::Waits)
         {
+            faults.extend(gate.look_again(&dir, last).err());
             let done = match older(&last.since, STAYS) {
                 true => files::remove(&dir),
                 false if last.outcome == Word::Shipped => files::remove(&dir.join(TREE)),
@@ -380,6 +410,7 @@ pub fn pass(
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
         faults.extend(files::remove(&scratch.join(COPY)).err());
         let verdict = gate.cleanse(&dir, &candidate, verdict);
+        let (verdict, left) = gate.leaves(&name, &candidate, verdict);
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
@@ -409,6 +440,7 @@ pub fn pass(
                 since,
                 releases,
                 asked: asked.then(|| rfc3339(SystemTime::now())),
+                left,
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -548,17 +580,13 @@ impl Gate<'_> {
         let place = inbox.join(name_of(kit, &candidate.at, &candidate.digest));
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
         let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
-        let sent = fs::read(place.join(SENT)).ok();
         match old {
-            Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
-            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
-                files::remove(&place)?
-            }
+            Some(old) if old.outcome == Word::Shipped => {}
+            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {}
             _ if place.exists() => return Ok(()),
             _ => {}
         }
-        hand_in(inbox, tree, candidate)?;
-        sent.map_or(Ok(()), |sent| files::write(&place.join(SENT), &sent, 0o600))
+        hand_in(inbox, tree, candidate).map(|_| ())
     }
 
     /// Whether CANDIDATE is an owed tree that the file of expected campaigns still approves.
@@ -863,42 +891,114 @@ impl Gate<'_> {
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let checked = self.check.is_some() && verdict.is_err();
         let mut gone = None;
-        let mut left = Vec::new();
         // A word in one channel makes the delete in each of them certain, so they are asked once more behind it.
         for certain in [false, true] {
             if certain && gone.is_none() {
                 break;
             }
-            left.clear();
             for channel in self.channels {
                 let archive = (archive.as_str(), certain || checked);
                 let seen = channel.cleanse(self.key, &candidate.kit, of, archive, self.scratch);
-                let (word, unnamed) = seen.map_err(|other| {
+                let seen = seen.map_err(|other| {
                     waits(format!(
                         "its archive can still lie in {}: {other}{besides}",
                         channel.source
                     ))
                 })?;
-                gone = gone.or(word);
-                left.extend(unnamed.map(|n| format!("release {n} in {}", channel.source)));
+                gone = gone.or(seen);
             }
         }
-        let (word, mut why) = match verdict {
-            Err(told) => gone.map_or(told, refused),
-            shipped => {
-                files::remove(&note).map_err(waits)?;
-                return shipped;
-            }
+        files::remove(&note).map_err(waits)?;
+        verdict.map_err(|told| gone.map_or(told, refused))
+    }
+
+    fn leaves(
+        &self,
+        name: &str,
+        candidate: &Candidate,
+        verdict: Verdict,
+    ) -> (Verdict, BTreeMap<String, u64>) {
+        let why = match verdict {
+            Err((Word::Refused, why)) => why,
+            other => return (other, BTreeMap::new()),
         };
-        if left.is_empty() {
-            files::remove(&note).map_err(waits)?;
-        } else if word == Word::Refused {
-            why += &format!(
-                ". Its archive stays as {}, which no head names. `withdraw` takes it out",
-                left.join(" and ")
-            );
+        match self.left(name, candidate) {
+            Ok(left) => (Err(refused(why + &stays(&left))), left),
+            Err(other) => {
+                let doubt = "whether a killed pass left a release of it is not known";
+                let why = format!("{doubt}: {other}. Besides, {why}");
+                (Err(waits(why)), BTreeMap::new())
+            }
         }
-        Err((word, why))
+    }
+
+    fn left(&self, name: &str, candidate: &Candidate) -> Res<BTreeMap<String, u64>> {
+        let Candidate { kit, digest, .. } = candidate;
+        let mut left = BTreeMap::new();
+        if channel::admits(kit, &candidate.contract, &candidate.checks).is_err() {
+            return Ok(left);
+        }
+        for channel in self.channels {
+            let (head, _) = head::current(channel, self.key, self.scratch)?;
+            let row = head.as_ref().and_then(|head| head.kits.get(kit));
+            let given = row.and_then(|row| row.last().0).unwrap_or_default();
+            let past = channel.beyond(kit, given, self.scratch)?;
+            let twins = channel.twins(kit, digest, past, self.scratch)?;
+            let own = twins.iter().find(|twin| {
+                let of = twin.candidate.as_ref();
+                of.is_some_and(|of| of.name == name)
+            });
+            let own = match own {
+                Some(own) => Some(own.release.generation),
+                None => self.own(channel, name, candidate, given)?.0,
+            };
+            let Some(own) = own else { continue };
+            if self.keeps(channel, head.as_ref(), candidate, own)? {
+                left.insert(channel.source.clone(), own);
+            }
+        }
+        Ok(left)
+    }
+
+    fn keeps(
+        &self,
+        channel: &Channel,
+        head: Option<&Head>,
+        candidate: &Candidate,
+        release: u64,
+    ) -> Res<bool> {
+        let Candidate { kit, digest, .. } = candidate;
+        let names = head.and_then(|head| Some(head.kits.get(kit)?.names()));
+        let mut names = names.unwrap_or_default().into_iter();
+        if names.any(|(n, tree)| n == release || tree.as_ref() == Some(digest)) {
+            return Ok(false);
+        }
+        let parcel = channel.parcel(kit, &format!("releases/{release}"), self.scratch)?;
+        Ok(parcel.is_some_and(|(parcel, _)| parcel.withdrawn.is_none()))
+    }
+
+    fn look_again(&self, dir: &Path, last: &mut Outcome) -> Res<()> {
+        if last.left.is_empty() {
+            return Ok(());
+        }
+        let candidate = files::read(&dir.join(CANDIDATE))?;
+        let mut left = last.left.clone();
+        left.retain(|source, release| {
+            let mut all = self.channels.iter().zip(&self.seen);
+            let seen = all.find(|(channel, _)| channel.source == *source);
+            let Some((channel, Ok(seen))) = seen else {
+                return true;
+            };
+            let keeps = self.keeps(channel, seen.head.as_ref(), &candidate, *release);
+            keeps.unwrap_or(true)
+        });
+        if left == last.left {
+            return Ok(());
+        }
+        let told = last.why.strip_suffix(&stays(&last.left));
+        last.why = told.unwrap_or(&last.why).to_owned() + &stays(&left);
+        last.left = left;
+        files::save(&dir.join(OUTCOME), last)
     }
 
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at
@@ -1000,6 +1100,18 @@ enum Place<'a> {
     /// The number of its release there, that of the last one, and a later word there that keeps it out of the other channels.
     Shipped(u64, u64, Option<String>),
     Left(Left<'a>),
+}
+
+fn stays(left: &BTreeMap<String, u64>) -> String {
+    let all = left
+        .iter()
+        .map(|(source, n)| format!("release {n} in {source}"));
+    match all.collect::<Vec<_>>().join(" and ").as_str() {
+        "" => String::new(),
+        all => {
+            format!(". Its archive stays as {all}, which no head names. `withdraw` takes it out")
+        }
+    }
 }
 
 fn partly(releases: &BTreeMap<String, u64>, why: String) -> String {

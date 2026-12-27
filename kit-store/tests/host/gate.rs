@@ -743,6 +743,7 @@ fn a_release_that_no_head_named_is_not_called_shipped() {
         "refused",
         "a pass that was cut off made release 2 of it",
     );
+    ended(&place, "refused", "Its archive stays as release 2 in /");
 }
 
 /// Rejects a gate that takes a missing word of a host for a yes.
@@ -977,6 +978,8 @@ fn a_candidate_of_two_channels_follows_what_became_of_it_in_the_first() {
                 "refused",
                 "it was shipped in one channel, and release 2 was stopped at",
             );
+            let why = outcome(&place)["why"].clone();
+            assert!(!why.as_str().unwrap().contains("no head names"), "{why}");
             assert!(!second());
             continue;
         }
@@ -2252,63 +2255,89 @@ fn a_check_that_gives_no_answer_makes_the_candidate_wait() {
     ended(&place, "shipped", "");
 }
 
-/// `gate` removes the idle directory of an absent PID from `TMPDIR`. `gate` retains young directories, directories with a young file,
-/// directories for live PIDs, symlinks, and entries whose names fall outside the `kit-store-<canonical decimal PID>` format.
+/// The first `tar` outlives `gate` and writes `late` to the saved archive path after the second `tar` creates its archive or the loop
+/// reaches 300000 iterations.
 #[test]
-fn the_directory_of_a_killed_pass_goes_at_the_next_one() {
-    let (fleet, _) = owed::five_pages();
-    let made = |name: &str| {
-        let path = fleet.host.dir.join(name);
-        fs::create_dir_all(path.join("candidate/tree")).unwrap();
-        fs::write(path.join("candidate/tree/PAGE.md"), "a").unwrap();
-        path
-    };
-    // Linux limits `pid_max` to 4194304.
-    let dead = made("kit-store-4194305");
-    fs::set_permissions(dead.join("candidate"), Permissions::from_mode(0o500)).unwrap();
-    let [young, written] = ["kit-store-4194306", "kit-store-4194307"].map(made);
-    let live = made(&format!("kit-store-{}", std::process::id()));
-    let near = ["go-4194305", "4194305.x", "04194305", "+4194305", ""];
-    let near = near.map(|name| made(&format!("kit-store-{name}")));
-    let (away, link) = (made("away"), fleet.host.dir.join("kit-store-4194308"));
-    std::os::unix::fs::symlink(&away, &link).unwrap();
-    let old = [&dead, &written, &live, &away, &link]
-        .into_iter()
-        .chain(&near);
-    let mut find = Command::new("find");
-    find.args(old)
-        .args(["-exec", "touch", "-h", "-d", "2 hours ago", "{}", "+"]);
-    assert!(find.status().unwrap().success());
-    fs::write(written.join("candidate/tree/PAGE.md"), "b").unwrap();
-    fleet.gate();
-    assert!(!dead.exists());
-    for kept in [&young, &written, &live, &away, &link]
-        .into_iter()
-        .chain(&near)
-    {
-        assert!(kept.join("candidate/tree/PAGE.md").exists(), "{kept:?}");
-    }
-}
-
-/// If `gate` cannot list `TMPDIR`, it reports the directory in stderr, exits with a failure and still ships the candidate.
-#[test]
-fn a_temporary_directory_that_does_not_list_is_a_fault_and_stops_no_pass() {
+fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
     let (fleet, _) = owed::five_pages();
     let place = fleet.hand_page(&fleet.draft("a", "a"));
-    let shut = fleet.host.dir.join("shut");
-    fs::create_dir(&shut).unwrap();
-    fs::set_permissions(&shut, Permissions::from_mode(0o300)).unwrap();
-    let set = |command: &mut Command| {
-        command.env("TMPDIR", &shut);
-    };
-    let out = fleet.gate_with(set, &[]);
-    fs::set_permissions(&shut, Permissions::from_mode(0o700)).unwrap();
-    assert!(!out.status.success(), "{out:?}");
-    assert!(
-        text(&out.stderr).contains("/shut: Permission denied"),
-        "{out:?}"
+    let [first, second, written, mode, inbox] =
+        ["tar-1", "tar-2", "written", "mode", "inbox"].map(|name| fleet.host.path(name));
+    let tar = format!(
+        "PATH=${{PATH#*:}}\n\
+         [ \"$1\" = --zstd ] || exec tar \"$@\"\n\
+         for archive in \"$@\"; do case $archive in */.pass/*.sent) break ;; esac; done\n\
+         if [ -e {first} ]; then\n\
+         tar \"$@\" || exit; : > {second}\n\
+         n=0; until [ -e {written} ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 0; fi\n\
+         : > {first}; stat -c %a {inbox}/.pass > {mode}; kill -9 $PPID; n=0\n\
+         until [ -e {second} ] || [ $n = 300000 ]; do n=$((n + 1)); echo > \"${{archive%/*}}/late-$n\"; done 2>/dev/null\n\
+         echo late > \"$archive\"; : > {written}"
     );
+    script(&fleet.host.dir.join("slow-bin/tar"), &tar);
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", fleet.host.path("slow-bin"));
+    let set = |command: &mut Command| {
+        command.env("PATH", &path);
+    };
+    assert_eq!(fleet.gate_with(set, &[]).status.signal(), Some(9));
+    assert_eq!(fs::read_to_string(mode).unwrap().trim(), "700");
+    assert!(Path::new(&inbox).join(".pass").exists());
+    let out = fleet.gate_with(set, &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(Path::new(&written).exists());
     ended(&place, "shipped", "");
+    let names = |dir: &str| {
+        let all = fs::read_dir(dir).unwrap();
+        let names = all.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    let own = place.file_name().unwrap().to_str().unwrap();
+    assert_eq!(names(&inbox), [".lock", own]);
+    let shared = names(fleet.host.dir.to_str().unwrap());
+    assert!(!shared.iter().any(|name| name.starts_with("kit-store-")));
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "a");
+}
+
+#[test]
+fn a_link_in_the_place_of_the_pass_is_not_followed() {
+    let (fleet, _) = owed::five_pages();
+    let place = fleet.hand_page(&fleet.draft("a", "a"));
+    let away = fleet.host.dir.join("away");
+    fs::create_dir(&away).unwrap();
+    fs::write(away.join("mine"), "mine").unwrap();
+    fs::set_permissions(&away, Permissions::from_mode(0o755)).unwrap();
+    let link = fleet.host.dir.join("inbox/.pass");
+    std::os::unix::fs::symlink(&away, &link).unwrap();
+    fleet.gate();
+    ended(&place, "shipped", "");
+    assert!(link.symlink_metadata().is_err());
+    let names = fs::read_dir(&away).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(names, ["mine"]);
+    let mode = away.metadata().unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+    std::os::unix::fs::symlink(&away, &link).unwrap();
+    let inbox = link.parent().unwrap();
+    fs::set_permissions(inbox, Permissions::from_mode(0o500)).unwrap();
+    let out = fleet.gate_with(|_| {}, &[]);
+    fs::set_permissions(inbox, Permissions::from_mode(0o700)).unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(fs::read_dir(&away).unwrap().count(), 1);
+}
+
+#[test]
+fn a_kit_with_a_name_that_is_too_long_is_refused() {
+    let (fleet, _) = owed::five_pages();
+    let place = fleet.hand_page(&fleet.draft("a", "a"));
+    change(&place.join("candidate.json"), |own| {
+        own["kit"] = "k".repeat(300).into()
+    });
+    fleet.gate();
+    ended(&place, "refused", "has more than 96 letters");
 }
 
 /// `gate` requires `--check` with `--within`.
@@ -2533,72 +2562,91 @@ fn the_archive_of_a_tree_that_the_check_refused_leaves_the_channel() {
     assert_eq!(count(&fleet, "archives"), 1);
 }
 
-/// In the unraced round, the refusal identifies release 1 so `withdraw` can remove the archive left by the killed `gate` pass. In the
-/// raced round, `ship` runs during the refusal.
+/// If `gate` dies after writing a release but before updating the head, subsequent frozen passes retain their baseline AWS call
+/// count. The refusal names the archived release until `withdraw` removes its archive.
 #[test]
 fn a_refusal_names_the_release_that_a_killed_pass_left() {
-    for raced in [false, true] {
-        let (fleet, root) = limits::bucket(1000);
-        let report = json!({"host": "h1", "at": ago(1), "lines": [], "key": "none", "frozen": null,
-            "campaigns": [{"subscription": {"campaign": "one", "kit": "tool"}}]});
-        fs::write(root.join("made/channel/hosts/h1.json"), report.to_string()).unwrap();
-        let [inbox, channel, key, race, log] =
-            ["inbox", "channel.json", "key", "s3/race", "raced"].map(|name| fleet.host.path(name));
-        assert!(fleet.cloud(&["sign", &channel, &key]).status.success());
-        let tree = fleet.tool("a");
-        script(&Path::new(&tree).join(".kit/checks/says"), "exit 0");
-        let place = fleet.hand_in("tool", &tree, "says", &[]);
-        let own = place.join("tree");
-        let ship = format!(
-            "{PROGRAM} ship {channel} {key} tool v1 {} says",
-            own.display()
-        );
-        let bin = fleet.host.dir.join("bin");
-        fs::rename(bin.join("aws"), bin.join("real")).unwrap();
-        script(
-            &bin.join("aws"),
-            &format!(
-                "\"${{0%/*}}/real\" \"$@\"; end=$?\n\
-                 once() {{ [ -e \"$MADE_S3/$1\" ] && rm \"$MADE_S3/$1\"; }}\n\
-                 case \"$*\" in\n\
-                 *put-object*releases/*) once kill && kill -9 $PPID ;;\n\
-                 *get-object*tool/latest.json*) once race && {ship} > {log} 2>&1 ;;\n\
-                 esac\nexit $end"
-            ),
-        );
-        let mark = if raced {
-            format!(": > {race}\n")
-        } else {
-            String::new()
-        };
-        let check = fleet.checker(&format!(
-            "[ $n -gt 2 ] || exit 0\n[ $n -gt 3 ] || exit 2\n{mark}echo it may not ship; exit 1"
-        ));
-        let gate = || fleet.cloud(&["gate", &inbox, &channel, &key, "--check", &check]);
-        fs::write(root.join("kill"), "").unwrap();
-        assert_eq!(gate().status.signal(), Some(9));
-        assert!(!place.join("outcome.json").exists());
+    let (fleet, root) = limits::bucket(1000);
+    let report = json!({"host": "h1", "at": ago(1), "lines": [], "key": "none", "frozen": null,
+        "campaigns": [{"subscription": {"campaign": "one", "kit": "tool"}}]});
+    fs::write(root.join("made/channel/hosts/h1.json"), report.to_string()).unwrap();
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+    let publish = |words: &[&str]| {
+        let out = fleet.cloud(&[&[words[0], &channel, &key], &words[1..]].concat());
+        assert!(out.status.success(), "{out:?}");
+    };
+    publish(&["sign"]);
+    let tree = fleet.tool("a");
+    script(&Path::new(&tree).join(".kit/checks/says"), "exit 0");
+    let place = fleet.hand_in("tool", &tree, "says", &[]);
+    let bin = fleet.host.dir.join("bin");
+    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+    script(
+        &bin.join("aws"),
+        "echo \"$*\" >> \"$MADE_S3/calls\"\n\"${0%/*}/real\" \"$@\"; end=$?\n\
+         case \"$*\" in *put-object*releases/*)\n\
+         [ ! -e \"$MADE_S3/kill\" ] || { rm \"$MADE_S3/kill\"; kill -9 $PPID; } ;; esac\nexit $end",
+    );
+    let check = fleet.checker("[ $n -gt 2 ] || exit 0\necho it may not ship; exit 1");
+    let gate = || fleet.cloud(&["gate", &inbox, &channel, &key, "--check", &check]);
+    let calls = || {
+        fs::write(root.join("calls"), "").unwrap();
         gate();
-        ended(&place, "waits", "ended with exit status: 2");
+        ended(&place, "waits", "it is frozen");
+        let calls = fs::read_to_string(root.join("calls")).unwrap();
+        calls.lines().count()
+    };
+    publish(&["freeze", "a bad week"]);
+    calls();
+    let before = calls();
+    publish(&["lift"]);
+    fs::write(root.join("kill"), "").unwrap();
+    assert_eq!(gate().status.signal(), Some(9));
+    publish(&["freeze", "a bad week"]);
+    calls();
+    assert_eq!(calls(), before);
+    publish(&["lift"]);
+    let archives = || {
+        let dir = root.join("made/channel/tool/archives");
+        fs::read_dir(dir).unwrap().count()
+    };
+    for _ in 0..2 {
         gate();
         ended(&place, "refused", "it may not ship");
-        let archives = || {
-            let dir = root.join("made/channel/tool/archives");
-            fs::read_dir(dir).unwrap().count()
-        };
-        assert_eq!(archives(), 1);
-        if raced {
-            let why = outcome(&place)["why"].clone();
-            let log = fs::read_to_string(log).unwrap();
-            assert!(log.contains("tool release 2 on trial"), "{log}");
-            assert!(!why.as_str().unwrap().contains("no head names"), "{why}");
-            continue;
-        }
         let left = "Its archive stays as release 1 in s3://made/channel, which no head names";
         ended(&place, "refused", left);
-        let out = fleet.cloud(&["withdraw", &channel, &key, "tool", "1", "it may not ship"]);
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(archives(), 0);
+    }
+    assert_eq!(archives(), 1);
+    publish(&["withdraw", "tool", "1", "it may not ship"]);
+    assert_eq!(archives(), 0);
+    gate();
+    let outcome = outcome(&place);
+    let why = outcome["why"].as_str().unwrap();
+    assert!(why.ends_with("it may not ship"), "{outcome}");
+}
+
+/// Withdrawal advice applies only to an archived release that names the candidate.
+#[test]
+fn a_release_that_is_not_of_the_candidate_gets_no_advice() {
+    let (fleet, first) = owed::five_pages();
+    fleet.ship_draft(&fleet.draft("later", "later"), &["--urgent", "a cure"]);
+    let before = heads(&fleet);
+    let tree = fleet.draft("a", "a");
+    fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
+    for (bytes, file) in before {
+        fs::write(file, bytes).unwrap();
+    }
+    for tree in [&first, &tree] {
+        let place = fleet.hand_page(tree);
+        let _ = fs::remove_file(fleet.host.dir.join("asked"));
+        let check = fleet.checker("[ $n != 1 ] || exit 0\n[ $n != 2 ] || exit 2\nexit 1");
+        fleet.gate_by(&check, &[]);
+        ended(&place, "waits", "ended with exit status: 2");
+        assert!(!place.join("sent").exists());
+        fleet.gate_by(&check, &[]);
+        ended(&place, "refused", "may-ship refuses it");
+        let why = outcome(&place)["why"].clone();
+        assert!(!why.as_str().unwrap().contains("no head names"), "{why}");
     }
 }
 
@@ -2631,14 +2679,15 @@ fn a_freeze_and_an_advance_do_not_wait_for_a_check() {
     assert_eq!(count(&fleet, "releases"), 1);
 }
 
-/// The restored heads and `sent` marker simulate a `gate` pass interrupted after writing release 2. The refusal must identify that
-/// release. A `hand-in` of the same tree ships once the check exits with status 0.
+/// The restored heads simulate a `gate` pass interrupted after writing release 2. `gate` waits until it identifies release 2. The
+/// refusal then retains the release advice across channel or release read failures and drops it once a head names the same tree.
 #[test]
 fn an_approved_tree_that_a_killed_pass_left_ships_by_a_call() {
     let (fleet, _) = owed::five_pages();
-    let [rule, expected] = ["rule", "expected"].map(|name| fleet.host.path(name));
+    let [rule, expected, channel, away] =
+        ["rule", "expected", "channel", "away"].map(|name| fleet.host.path(name));
     let check = fleet.checker(&format!(
-        "[ ! -e {rule} ] || {{ echo it may not ship; exit 1; }}"
+        "[ -e {rule} ] || exit 0\n[ $n != 3 ] || mv {channel} {away}\necho it may not ship; exit 1"
     ));
     let (tree, day) = (fleet.draft("a", "a"), "2026-12-25T00:00Z");
     fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
@@ -2656,11 +2705,26 @@ fn an_approved_tree_that_a_killed_pass_left_ships_by_a_call() {
     let mut copy = Command::new("cp");
     let copied = copy.args(["-a", &tree]).arg(place.join("tree")).status();
     assert!(copied.unwrap().success());
-    let release = body(&fleet.host.dir.join("channel/page/releases/2.json"));
-    fs::write(place.join("sent"), release["archive"].as_str().unwrap()).unwrap();
     fs::write(&rule, "").unwrap();
     gate();
-    ended(&place, "refused", "Its archive stays as release 2 in /");
+    ended(
+        &place,
+        "waits",
+        "whether a killed pass left a release of it",
+    );
+    fs::rename(&away, &channel).unwrap();
+    let advised = || {
+        gate();
+        ended(&place, "refused", "Its archive stays as release 2 in /");
+    };
+    advised();
+    fs::rename(&channel, &away).unwrap();
+    advised();
+    fs::rename(&away, &channel).unwrap();
+    let release = fleet.host.dir.join("channel/page/releases/2.json");
+    fs::set_permissions(&release, Permissions::from_mode(0o000)).unwrap();
+    advised();
+    fs::set_permissions(&release, Permissions::from_mode(0o600)).unwrap();
     fs::remove_file(rule).unwrap();
     let second = fleet.hand_page(&tree);
     gate();
@@ -2668,6 +2732,8 @@ fn an_approved_tree_that_a_killed_pass_left_ships_by_a_call() {
     assert_eq!(count(&fleet, "releases"), 3);
     let out = gate();
     assert!(out.status.success(), "{out:?}");
+    let why = outcome(&place)["why"].clone();
+    assert!(why.as_str().unwrap().ends_with("it may not ship"), "{why}");
 }
 
 /// The restored heads simulate a pass interrupted after writing release 2 in the first channel. The gate retries the approved tree

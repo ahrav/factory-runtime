@@ -29,11 +29,10 @@ use files::{At, Res};
 use host::{Config, Top};
 use pass::State;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
-use std::fs::Metadata;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -161,51 +160,14 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     Ok(ExitCode::from(u8::from(!state.faults.is_empty())))
 }
 
-const PLACE: &str = "kit-store-";
-const IDLE: Duration = Duration::from_secs(3600);
-
 /// A directory of this process alone below the shared temporary one. A name that stands is refused.
 fn work() -> Res<PathBuf> {
-    let place = std::env::temp_dir().join(format!("{PLACE}{}", std::process::id()));
+    let place = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&place)
         .at(place.display())?;
     Ok(place)
-}
-
-/// `idle` treats a failed metadata lookup as idle and skips directory-listing errors. For each entry with metadata, it requires a
-/// modification time more than `IDLE` ago. It tests symlinks using their own modification times.
-fn idle(path: &Path) -> bool {
-    let Ok(seen) = path.symlink_metadata() else {
-        return true;
-    };
-    let age = seen.modified().ok().and_then(|at| at.elapsed().ok());
-    let below = || std::fs::read_dir(path).into_iter().flatten().flatten();
-    age.is_some_and(|age| age > IDLE)
-        && (!seen.is_dir() || below().all(|entry| idle(&entry.path())))
-}
-
-/// `sweep` attempts to remove idle directories in `all` owned by the process's real UID when their names consist of `PLACE`
-/// followed by a canonical decimal `u32` and `/proc/<number>` is absent.
-fn sweep(all: &Path, faults: &mut Vec<String>) -> Res<()> {
-    let login = rustix::process::getuid().as_raw();
-    for entry in std::fs::read_dir(all).at(all.display())? {
-        let path = entry.at(all.display())?.path();
-        let name = path.file_name().and_then(OsStr::to_str);
-        let Some(pid) = name.and_then(|name| name.strip_prefix(PLACE)) else {
-            continue;
-        };
-        let number = pid.parse::<u32>().is_ok_and(|n| n.to_string() == pid);
-        if !number || files::stands(&Path::new("/proc").join(pid)) {
-            continue;
-        }
-        let own = |seen: Metadata| seen.is_dir() && seen.uid() == login;
-        if path.symlink_metadata().is_ok_and(own) && idle(&path) {
-            faults.extend(files::remove(&path).err());
-        }
-    }
-    Ok(())
 }
 
 fn channels(files: &str) -> Res<Vec<Channel>> {
@@ -349,13 +311,8 @@ fn gate(words: &[&str]) -> Res<ExitCode> {
     let check = check.transpose()?;
     let channels = channels(files)?;
     let (inbox, key) = (Path::new(inbox), Path::new(key));
-    let mut swept = Vec::new();
-    let read = sweep(&std::env::temp_dir(), &mut swept);
-    swept.extend(read.err());
-    let (said, faults) =
-        within(|scratch| gate::pass(inbox, &channels, key, expected, check.as_ref(), scratch))?;
-    swept.extend(faults);
-    each((said, swept))?;
+    let check = check.as_ref();
+    each(gate::pass(inbox, &channels, key, expected, check)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
