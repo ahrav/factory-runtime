@@ -31,8 +31,6 @@ const AGAIN: Duration = Duration::from_secs(3600);
 /// A longer wait is a fault of the pass, so that its caller learns of it. A freeze is somebody's word and is none.
 const LONG: Duration = Duration::from_secs(3600);
 const FROZEN: &str = "it is frozen";
-/// The record of a release has 64 KiB, and its checks take a part of that.
-const WORDS: usize = 8192;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Candidate {
@@ -100,12 +98,12 @@ fn name_of(kit: &str, at: &str, digest: &str) -> String {
 /// Lays a copy of TREE in INBOX as a candidate. It stands there whole or not at all.
 pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathBuf> {
     channel::admits(&candidate.kit, &candidate.contract, &candidate.checks)?;
-    let words = candidate.from.len() + candidate.holds.iter().map(String::len).sum::<usize>();
-    if words > WORDS {
-        return Err(format!(
-            "hand-in: FROM and the DIRs have {words} bytes, and a release takes {WORDS}"
-        ));
-    }
+    channel::fits(
+        &candidate.kit,
+        &candidate.contract,
+        &candidate.checks,
+        (&candidate.from, &candidate.holds),
+    )?;
     files::directory(inbox)?;
     // A home can be a link, and a digest takes no path through one.
     let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
@@ -209,29 +207,6 @@ impl Approvals {
     }
 }
 
-/// Each kit whose last approval is one of two trees. Neither ships, and a person has to say which one it is.
-fn ties(trees: &BTreeSet<(String, String, String)>) -> Vec<String> {
-    let mut kits = BTreeMap::<_, Vec<_>>::new();
-    for (kit, digest, at) in trees.iter().filter(|(_, digest, _)| !digest.is_empty()) {
-        kits.entry(kit).or_default().push((at, digest));
-    }
-    kits.retain(|_, all| {
-        let last = all.iter().map(|(at, _)| *at).max();
-        let open = all
-            .iter()
-            .filter(|(at, _)| at.is_empty() || Some(*at) == last);
-        open.map(|(_, digest)| *digest)
-            .collect::<BTreeSet<_>>()
-            .len()
-            > 1
-    });
-    let kits = kits.into_keys();
-    kits.map(|kit| {
-        format!("{kit}: two lines approve two trees, and none is the later one, so neither ships")
-    })
-    .collect()
-}
-
 /// One pass over INBOX. The first value has a line for each candidate that is not finished, and the second each input that did
 /// not read and each wait that lasts too long.
 pub fn pass(
@@ -275,7 +250,14 @@ pub fn pass(
             continue;
         }
         let name = name.into_owned();
-        let last = files::optional::<Outcome>(&dir.join(OUTCOME)).unwrap_or(None);
+        let last = match files::optional::<Outcome>(&dir.join(OUTCOME)) {
+            Ok(last) => last,
+            Err(why) => {
+                // It can be the last word on this candidate.
+                faults.push(why);
+                continue;
+            }
+        };
         if let Some(last) = last.as_ref().filter(|last| last.outcome != Word::Waits) {
             let done = match older(&last.since, STAYS) {
                 true => files::remove(&dir),
@@ -374,7 +356,6 @@ impl Gate<'_> {
             ))
         });
         let trees: BTreeSet<_> = trees.collect();
-        faults.extend(ties(&trees));
         let approvals = Approvals {
             trees,
             unread: listed.faults.first().cloned(),
@@ -392,6 +373,16 @@ impl Gate<'_> {
                 faults.push(why);
             }
         }
+        let tied = owed
+            .rows
+            .iter()
+            .filter(|line| line.why.contains(owed::RIVAL));
+        let tied: BTreeSet<_> = tied.filter_map(|line| line.kit.as_ref()).collect();
+        faults.extend(tied.into_iter().map(|kit| {
+            format!(
+                "{kit}: two lines approve two trees, and none is the later one, so neither ships"
+            )
+        }));
         // A candidate that waits with the same tree is the one that ships it.
         let entries = fs::read_dir(inbox).into_iter().flatten().flatten();
         let open = entries.filter_map(|entry| {
@@ -455,7 +446,7 @@ impl Gate<'_> {
         let digest = bundle::digest(&real).at(tree.display())?;
         let place = inbox.join(name_of(kit, &at, &digest));
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
-        let old = files::optional::<Outcome>(&place.join(OUTCOME)).unwrap_or(None);
+        let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
         match old {
             Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
             Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
@@ -583,9 +574,13 @@ impl Gate<'_> {
         if let Some(why) = stopped {
             return Err(refused(format!("it was shipped in one channel, and {why}")));
         }
-        let approvals = self.approved.as_ref().filter(|_| candidate.owed);
-        if let Some(why) = approvals.and_then(|all| all.against(candidate)) {
-            return Err(why);
+        if candidate.owed {
+            let all = self.approved.as_ref().ok_or_else(|| {
+                waits("this pass has no file of expected campaigns, so its approval is not known")
+            })?;
+            if let Some(why) = all.against(candidate) {
+                return Err(why);
+            }
         }
         if let Some(ahead) = ahead {
             return Err(waits(format!("{ahead} of the same kit is ahead of it")));
@@ -846,7 +841,10 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         let joins = joins.map(|row| &row["subscription"]);
         for join in joins.filter(|join| join["kit"] == kit) {
             let campaign = join["campaign"].as_str().unwrap_or_default();
-            if told(campaign, "the record of its files does not read") {
+            let mut rows = report["directories"].as_array().into_iter().flatten();
+            let row = rows.any(|row| row["kit"] == kit && row["campaign"] == campaign);
+            // The word can be on another kit of the campaign, and this one has its row then.
+            if !row && told(campaign, "the record of its files does not read") {
                 return Err(unknown(&format!(
                     "the record of the files of {campaign} at {host} does not read"
                 )));
