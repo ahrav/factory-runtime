@@ -200,6 +200,9 @@ struct Moved {
     at: String,
     /// No release was laid in it since.
     new: bool,
+    /// The files of the former directory that a lay had changed. What they were ahead of the kit went with the move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    former: Vec<String>,
 }
 
 /// The paths that the store may open in the campaign's directory: those of the join's list and those that a lay brought.
@@ -275,6 +278,11 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
     let others = others(top, join)?;
     let (mut files, mut left_out) = (Tree::new(), Tree::new());
 
+    let former = held
+        .was
+        .iter()
+        .filter(|(path, was)| held.files.get(*path) != Some(*was));
+    let former = former.map(|(path, _)| path.clone()).collect();
     for (path, entry) in held.files.into_iter().chain(held.left_out) {
         if !open.holds(&path) {
             continue;
@@ -299,6 +307,7 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
             to: to.to_owned(),
             at: rfc3339(SystemTime::now()),
             new: true,
+            former,
         }),
         files,
         left_out,
@@ -721,7 +730,7 @@ fn walk(root: &Path, below: &str, found: &mut BTreeMap<String, Entry>) -> Res<()
 }
 
 /// The path of each file of the tree ROOT in BELOW. It opens none of them.
-fn paths(root: &Path, below: &str, found: &mut Vec<String>) -> Res<()> {
+pub fn paths(root: &Path, below: &str, found: &mut Vec<String>) -> Res<()> {
     let dir = root.join(below);
     for entry in fs::read_dir(&dir).at(dir.display())? {
         let entry = entry.at(dir.display())?;
@@ -2143,18 +2152,21 @@ fn withheld(dir: &Path, path: &str) -> bool {
 }
 
 /// Copies the former bytes of each file of the campaign that reads otherwise now below TO, and none of a file that the campaign
-/// has off its list, had taken out, or closed. The answer says how many.
-pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<usize> {
+/// has off its list, had taken out, or closed. The answer says how many, and which of those had another text that is lost here.
+pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)> {
     let (places, Some(dir)) = (places(top, join), &join.tree) else {
-        return Ok(0);
+        return Ok((0, Vec::new()));
     };
     undo(dir, &places)?;
     let held = files::optional::<Record>(&places.record)?.unwrap_or_default();
     let open = Open::of(join, &held);
     let changed = changes(dir, &held, &open);
-    let mut copied = 0;
-    let was = held.was.iter();
-    for (path, was) in was.filter(|(path, _)| open.holds(path) && !withheld(dir, path)) {
+    let (mut copied, mut lost) = (0, Vec::new());
+    for (path, was) in &held.was {
+        if !open.holds(path) || withheld(dir, path) {
+            lost.extend((held.files.get(path) != Some(was)).then(|| path.clone()));
+            continue;
+        }
         let same = !changed.contains_key(path) && held.files.get(path) == Some(was);
         if let Some((copy, _)) = places.former(path, was)?.filter(|_| !same) {
             let to = to.join(path);
@@ -2163,7 +2175,7 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<usize> {
             copied += 1;
         }
     }
-    Ok(copied)
+    Ok((copied, lost))
 }
 
 /// Forgets the lay. The files stay as they are and are the campaign's own from then on. The answer names what a closed
@@ -2182,6 +2194,112 @@ pub fn forget(top: &Top, join: &Join) -> Res<Vec<String>> {
     Ok(left)
 }
 
+/// A list with more names than this is not reported.
+pub const MARKED: usize = 4000;
+
+/// Eight digits of the sum of PATH stand for it in a report, which every reader of the channel reads.
+fn mark(path: &str) -> String {
+    let sum = sha256(path.as_bytes()).map(|(_, sum)| sum);
+    sum.unwrap_or_default().chars().take(8).collect()
+}
+
+/// The paths that the store may open, for the publisher: `all` for a join without a list, the marks in one text otherwise.
+fn opens(join: &Join, held: &Record) -> serde_json::Value {
+    let marks = |paths: &BTreeSet<&String>| paths.iter().map(|path| mark(path)).collect::<String>();
+    let but = held.forgotten.iter().collect::<BTreeSet<_>>();
+    let Some(listed) = &join.listed else {
+        return match but.len() {
+            0 => "all".into(),
+            1..=MARKED => serde_json::json!({ "but": marks(&but) }),
+            _ => serde_json::Value::Null,
+        };
+    };
+    let open: BTreeSet<_> = listed
+        .union(&held.brought)
+        .filter(|path| !but.contains(path))
+        .collect();
+    match open.len() {
+        ..=MARKED => serde_json::json!({ "only": marks(&open) }),
+        _ => serde_json::Value::Null,
+    }
+}
+
+/// Where a report is long, a line keeps this many bytes and a list this many names.
+const LINE: usize = 4096;
+const NAMES: usize = 100;
+
+/// Cuts long lines and lists of REPORT, with the count of each list in `cut`. The host's own `status` has them whole.
+fn shorten(report: &mut serde_json::Value) {
+    for line in report["lines"].as_array_mut().into_iter().flatten() {
+        if let Some(text) = line.as_str().filter(|text| text.len() > LINE) {
+            let end = (0..=LINE).rev().find(|at| text.is_char_boundary(*at));
+            *line = format!(
+                "{} ... `status` at the host has the rest",
+                &text[..end.unwrap_or(0)]
+            )
+            .into();
+        }
+    }
+    for row in report["directories"].as_array_mut().into_iter().flatten() {
+        for list in ["changed", "left_out"] {
+            let count = row[list].as_array().map_or(0, Vec::len);
+            if count > NAMES {
+                row["cut"][list] = count.into();
+                row[list]
+                    .as_array_mut()
+                    .into_iter()
+                    .for_each(|list| list.truncate(NAMES));
+            }
+        }
+    }
+}
+
+/// How many names the list NAME of ROW had at the host.
+pub fn count(row: &serde_json::Value, name: &str) -> usize {
+    let cut = row["cut"][name].as_u64().map(|count| count as usize);
+    cut.unwrap_or_else(|| row[name].as_array().map_or(0, Vec::len))
+}
+
+/// Shortens REPORT and leaves marks out of it where the whole would take more than LIMIT bytes.
+pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    let marks: Vec<_> = rows.map(|row| row["opens"].take()).collect();
+    // The time of the report comes later, and each row has a few bytes of form.
+    let form = 4096 + 256 * marks.len();
+    let length = |report: &serde_json::Value| {
+        let text = serde_json::to_vec_pretty(report).at("report")?;
+        Ok::<_, String>(text.len() + form)
+    };
+    let mut taken = length(report)?;
+    if taken > limit as usize {
+        shorten(report);
+        taken = length(report)?;
+    }
+    let mut left = (limit as usize).saturating_sub(taken);
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    for (row, marks) in rows.zip(marks) {
+        if let Some(rest) = left.checked_sub(marks.to_string().len()) {
+            left = rest;
+            row["opens"] = marks;
+        }
+    }
+    Ok(())
+}
+
+/// Whether OPENS, as a report has it, holds PATH.
+pub fn opens_to(opens: &serde_json::Value, path: &str) -> bool {
+    let mark = mark(path);
+    let holds = |marks: &serde_json::Value| {
+        let marks = marks.as_str().unwrap_or_default().as_bytes();
+        marks.chunks(8).any(|of| of == mark.as_bytes())
+    };
+    match (opens["only"].is_string(), opens["but"].is_string()) {
+        (true, _) => holds(&opens["only"]),
+        (_, true) => !holds(&opens["but"]),
+        _ => opens == "all",
+    }
+}
+
 /// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.
 pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     join.tree.as_ref()?;
@@ -2191,10 +2309,12 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     // Null says that the list does not read.
     let left = left(&places(top, join)).ok();
     let open = join.listed.as_ref().map(|list| list.len());
+    let opens = opens(join, &held);
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
-        "refusal": held.refusal, "left": left, "open": open, "let_go": held.let_go,
+        "refusal": held.refusal, "left": left, "open": open,
+        "opens": opens, "let_go": held.let_go,
         "left_out": held.left_out.keys().collect::<Vec<_>>()}),
     )
 }
@@ -2230,6 +2350,12 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             moved.at,
             held.files.len()
         );
+        if !moved.former.is_empty() {
+            said += &format!(
+                " as they read now. What these were ahead of the kit is gone: {}",
+                moved.former.join(", ")
+            );
+        }
     }
     if !held.left_out.is_empty() {
         let names: Vec<_> = held.left_out.keys().cloned().collect();

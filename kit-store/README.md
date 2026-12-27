@@ -227,6 +227,74 @@ back either. Its `status` says "the channel's head: unknown field `frozen`". It 
 would refuse a head with `--rest` as well, so `ship` refuses that word until every host has a build that knows it. The 60
 minutes stay out of the head until then, and while a report does not read.
 
+## Ship with no hand
+
+`gate` ships what others hand in. It runs on a timer beside `advance`, with the key, and asks nobody.
+
+```sh
+kit-store hand-in INBOX editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"   # a helper, with no key
+kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED                                                   # the timer
+```
+
+Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
+`TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
+since when and why:
+
+| `outcome` | What it says | What comes next |
+|---|---|---|
+| `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
+| `waits` | the kit is frozen, the head has no room, a report or a channel does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
+| `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
+
+The gate refuses a candidate for one of these reasons:
+
+- its tree has another digest than at the `hand-in`;
+- it leaves out a check of the last release, or names a new one without a program for it in `.kit/checks/`;
+- `--stages` names a host that has not reported, or begins at more than one;
+- a release of the kit was stopped behind the `hand-in`, or the last one was shipped by hand or handed in behind it;
+- one of its files is the private key;
+- a release with the same tree was withdrawn behind the `hand-in`. Its archive then leaves the channel again;
+- it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
+  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
+
+The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before.
+
+The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
+holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
+gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
+ships it once.
+
+With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
+last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
+no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
+that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
+that waits with the same tree is the one that ships it. A tree that
+the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
+
+An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
+each finished candidate behind 30 days. A timer such as this one runs it:
+
+```ini
+# kit-gate.service
+[Service]
+Type=oneshot
+ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv
+
+# kit-gate.timer
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=1min
+[Install]
+WantedBy=timers.target
+```
+
+**Turn it on** with `systemctl --user enable --now kit-gate.timer`. Look at `systemctl --user status kit-gate.service` behind the
+first pass, and at `outcome.json` of each candidate.
+
+**Turn it off** with `systemctl --user disable --now kit-gate.timer`, and end a pass that is at work with `systemctl --user stop
+kit-gate.service`. From then on no candidate ships. Each one stays in the inbox, and the next pass goes on with it. A release that
+is on trial goes on through its stages by `advance`, so take it back with `stop`. Everything is shipped by hand then, as before.
+
 ## An urgent fix
 
 ```sh
@@ -268,12 +336,12 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 
 1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
 2. `kit-store key NEW-KEY` makes the new key.
-3. Stop the timer of `advance`.
+3. Stop the timers of `advance` and `gate`, and wait until no pass of theirs is at work.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
    both sign. The call signs the head and each release that a host takes now with the new key, and writes the new public key
    into `CHANNEL.json`. Behind that it signs the earlier releases of each kit, with which a host that joins late compares its
    files. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
-5. Start the timer again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
+5. Start the timers again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
 6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
    host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
 
@@ -290,7 +358,8 @@ oversight and no lie.
 The thief can sign a change of the key too, so nothing in the channel helps. Until step 5 has reached a host, that host
 takes what the thief signs.
 
-1. Stop the timer of `advance`, and take the thief's access to the channel away where you can.
+1. Stop the timers of `advance` and `gate`, and take the thief's access to the channel away where you can. Move each
+   candidate out of the gate's inbox. The call of step 3 signs no earlier release, so a withdrawal from before it counts no more.
 2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
 3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
    from the publisher's own copy of the head, which lies beside `KEY`. It signs no earlier release, so a host that joins late
@@ -373,7 +442,8 @@ stood there: a stop leaves what that release brought, and `status` names it. A s
 between has lost the former bytes too. A stop never waits for a file that the stopped release lacks: the one that stands there
 stays. `leave` and `remove` keep every file. Where one of the campaign's reads otherwise than ahead of the kit, its former text goes to the directory
 `former` of the archive that `leave` makes, and the call names it. No text of a file goes there that is off the campaign's list,
-that `forget-paths` took out, or that is closed to others, itself or by a directory above it below the join's `tree`.
+that `forget-paths` took out, or that is closed to others, itself or by a directory above it below the join's `tree`. The
+call names each such file whose former text goes.
 
 **To take files out without a release,** such as those that the campaign's rules withhold, name them in a file, one path
 below the join's `tree` on each line:
@@ -394,7 +464,8 @@ nothing reads, with every check green. `tree_from` names a program of the join t
 - **A new answer counts once two passes in a row were given it.** Until then nothing is laid in either directory, and `status` says so.
 - **The store takes the new directory in as it stands and writes no file there.** A file that reads as the release has it is the
   release's. Each other one is left out, and `status` names all of them. A closed file is not opened.
-- **The former directory is let go** with each of its files. `kit-store changed` copies the open files that were left out for the
+- **The former directory is let go** with each of its files as it reads then. What a file was ahead of the kit goes where a lay had
+  changed it, and `status` names each such file. `kit-store changed` copies the open files that were left out for the
   publisher, and no revision takes one, since it can be an earlier form of the kit's own. What the campaign's last revision took
   out of the kit stays out.
 - **A release on trial waits** while the campaign goes over, and for as long as one of its files is left out.
@@ -492,7 +563,7 @@ starts with `#` is a comment.
 |---|---|
 | `current` | the campaign runs the approved tree. The reason names a later release that was stopped |
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
-| `waiting` | the campaign holds the lay for now, or a freeze holds the kit |
+| `waiting` | the campaign holds the lay for now, a freeze holds the kit, or files were left out as the campaign went to a new directory |
 | `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
 | `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already |
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
@@ -677,6 +748,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
+`kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.
 `kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
 under each.
 [The trust boundary](../docs/TRUST.md) says what a holder of the key or a writer of the channel can do.

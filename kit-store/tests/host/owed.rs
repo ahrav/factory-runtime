@@ -7,7 +7,7 @@ const DAY: &str = "2026-12-25T00:00Z";
 
 impl Fleet {
     /// The tree of a page with TEXT, which is not shipped yet.
-    fn draft(&self, name: &str, text: &str) -> String {
+    pub fn draft(&self, name: &str, text: &str) -> String {
         let tree = self.host.dir.join(name);
         fs::create_dir(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
@@ -15,14 +15,14 @@ impl Fleet {
         tree.to_str().unwrap().to_owned()
     }
 
-    fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
+    pub fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
         self.publish(
             "ship",
             &[&["page", "v1", tree, "reads"][..], stages].concat(),
         )
     }
 
-    fn expect(&self, rows: &[[&str; 6]]) {
+    pub fn expect(&self, rows: &[[&str; 6]]) {
         let rows: Vec<_> = rows.iter().map(|row| row.join("\t")).collect();
         fs::write(self.host.dir.join("expected"), rows.join("\n") + "\n").unwrap();
     }
@@ -37,7 +37,7 @@ impl Fleet {
             .unwrap()
     }
 
-    fn owed_says(&self, words: &[&str]) -> (Option<i32>, String) {
+    pub fn owed_says(&self, words: &[&str]) -> (Option<i32>, String) {
         let out = self.ask_owed(words);
         (out.status.code(), text(&[out.stdout, out.stderr].concat()))
     }
@@ -65,7 +65,7 @@ fn is(row: &Value, word: &str, why: &str) {
 }
 
 /// Hosts 1 to 5 with a page each, where release 1 stands.
-fn five_pages() -> (Fleet, String) {
+pub fn five_pages() -> (Fleet, String) {
     let fleet = pages(&[&["one"], &["two"], &["three"], &["four"], &["five"]]);
     let first = fleet.draft("first", "first");
     fleet.ship_draft(&first, &["--urgent", "the first", "--rest", "1"]);
@@ -567,6 +567,12 @@ fn a_campaign_is_current_only_where_it_runs_the_approved_files() {
         "unknown",
         "the record of its files does not read there",
     );
+    // The campaign went to a new directory, where one file reads otherwise.
+    let row = seen(&|report| {
+        let digest = report["campaigns"][0]["exercised_digest"].clone();
+        report["directories"] = json!([{"campaign": "c1", "kit": "tool", "release": 1, "digest": digest, "left_out": ["a"]}]);
+    });
+    is(&row, "waiting", "release 1 lacks 1 of its files");
     let own = |release: u64, text: &str| {
         let text = text.to_owned();
         move |report: &mut Value| {

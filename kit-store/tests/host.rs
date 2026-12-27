@@ -14,6 +14,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/gate.rs"]
+mod gate;
 #[path = "host/limits.rs"]
 mod limits;
 #[path = "host/owed.rs"]
@@ -14715,10 +14717,20 @@ fn a_stop_leads_to_no_release_whose_own_stop_the_head_can_have_lost() {
 /// A campaign whose kit stands in `kit.1` and whose program `live` names the directory. It holds release 2, which changed
 /// `a` and brought `new`, and release 1 ran there first.
 fn moving() -> Whole {
+    moving_from(&[])
+}
+
+/// The same, where the campaign had the files HAD ahead of the kit.
+fn moving_from(had: &[(&str, &str)]) -> Whole {
     let whole = Whole::new();
     whole.publish(&["sign"]);
     let (camp, names) = (whole.at(""), whole.host.path("names"));
     fs::create_dir_all(camp.join("kit.1")).unwrap();
+    for (path, body) in had {
+        let file = camp.join("kit.1").join(path);
+        fs::write(&file, body).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+    }
     fs::write(&names, camp.join("kit.1").to_str().unwrap()).unwrap();
     script(
         &whole.host.dir.join("live"),
@@ -14732,6 +14744,22 @@ fn moving() -> Whole {
     whole.host.pass();
     assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"]);
     whole
+}
+
+/// A lay had changed a file of the campaign's, and the campaign goes to a new directory. Rejects a store that drops the former text
+/// without a word.
+#[test]
+fn a_move_names_each_file_whose_former_text_goes() {
+    let whole = moving_from(&[("a", "1"), ("b", "1")]);
+    whole.fold("kit.2", &[]);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("as they read now. What these were ahead of the kit is gone: a\n")
+            || said.contains("ahead of the kit is gone: a. "),
+        "{said}"
+    );
+    assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"]);
 }
 
 impl Whole {

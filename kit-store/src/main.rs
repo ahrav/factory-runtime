@@ -8,6 +8,7 @@ mod diff;
 mod durable;
 mod earlier;
 mod files;
+mod gate;
 mod go;
 mod head;
 mod host;
@@ -56,6 +57,13 @@ At the publisher:
                                                  sign TREE and lay it in the channel; it holds each REVISION.
                                                  Where a head stands, it goes on trial at the first stage, which
                                                  is one host. --urgent sends it to every host at once and logs WHY
+  kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
+                 [--stages ...] [--uses N] [--rest MINUTES]
+                                                 lay a copy of TREE in INBOX for the gate; it needs no key
+  kit-store gate INBOX CHANNEL.json KEY [--expected FILE]
+                                                 ship each candidate that nothing holds, and write the outcome beside
+                                                 it; a timer calls this. It hands in the approved trees of FILE that
+                                                 are younger than the last release
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
@@ -181,14 +189,18 @@ fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
     Ok(words.drain(at..at + 2).next_back())
 }
 
+/// The number behind the option NAME, which is above zero.
+fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
+    let text = option(words, name)?;
+    let number = |text: &str| text.parse().map(NonZeroU64::get).at(name);
+    text.map(number).transpose()
+}
+
 fn ship(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let stages = option(&mut words, "--stages")?;
-    let uses = option(&mut words, "--uses")?;
-    let number = |text: &str, name| text.parse().map(NonZeroU64::get).at(name);
-    let uses = uses.map(|n| number(n, "--uses")).transpose()?;
-    let rest = option(&mut words, "--rest")?;
-    let rest = rest.map(|n| number(n, "--rest")).transpose()?;
+    let uses = count(&mut words, "--uses")?;
+    let rest = count(&mut words, "--rest")?;
     let urgent = option(&mut words, "--urgent")?;
     if urgent.is_some_and(|why| why.trim().is_empty()) {
         return Err("--urgent: it needs the reason".into());
@@ -200,7 +212,24 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         return usage();
     };
     let channels = channels(files)?;
-    let plan = within(|scratch| head::plan(&channels, kit, stages, urgent, uses, rest, scratch))?;
+    let asked = head::Wanted {
+        stages,
+        urgent,
+        uses,
+        rest,
+    };
+    let plan = within(|scratch| {
+        let look = |channel| head::look(channel, scratch);
+        let seen = channels.iter().map(look).collect::<Res<Vec<_>>>()?;
+        let all: Vec<_> = seen.iter().collect();
+        head::plan(
+            &channels.iter().collect::<Vec<_>>(),
+            &all,
+            kit,
+            &asked,
+            scratch,
+        )
+    })?;
     for channel in &channels {
         let wanted = Shipment {
             kit,
@@ -212,6 +241,10 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             tree: Path::new(tree),
             from: from.first().copied().unwrap_or(""),
             holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
+            candidate: None,
+            note: None,
+            beside: &[],
+            still: None,
         };
         let (release, word) =
             within(|scratch| channel.ship(Path::new(key), wanted, &plan, scratch))?;
@@ -220,6 +253,32 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             release.generation, release.digest
         ));
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn hand_in(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let stages = option(&mut words, "--stages")?.map(str::to_owned);
+    let uses = count(&mut words, "--uses")?;
+    let rest = count(&mut words, "--rest")?;
+    let [inbox, kit, contract, tree, checks, from @ ..] = &words[..] else {
+        return usage();
+    };
+    let candidate = gate::Candidate {
+        kit: (*kit).to_owned(),
+        contract: (*contract).to_owned(),
+        checks: checks.split(',').map(str::to_owned).collect(),
+        from: from.first().copied().unwrap_or("").to_owned(),
+        holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
+        stages,
+        uses,
+        rest,
+        digest: String::new(),
+        at: String::new(),
+        owed: false,
+    };
+    let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
+    say(&place.display().to_string());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -526,6 +585,19 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             return Ok(ExitCode::from(u8::from(!faults.is_empty())));
         }
         ["owed", rest @ ..] => return owed(rest),
+        ["hand-in", rest @ ..] => return hand_in(rest),
+        ["gate", inbox, files, key, rest @ ..] => {
+            let expected = match rest {
+                [] => None,
+                ["--expected", file] => Some(Path::new(file)),
+                _ => return usage(),
+            };
+            let channels = channels(files)?;
+            let (inbox, key) = (Path::new(inbox), Path::new(key));
+            each(within(|scratch| {
+                gate::pass(inbox, &channels, key, expected, scratch)
+            })?)?;
+        }
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),
     }

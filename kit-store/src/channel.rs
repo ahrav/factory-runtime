@@ -24,7 +24,7 @@ use std::time::SystemTime;
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
 pub const MAX_ENVELOPE: u64 = 64 * 1024;
 /// The length of a host's report.
-const MAX_REPORT: u64 = 256 * 1024;
+pub const MAX_REPORT: u64 = 256 * 1024;
 /// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
 const MOST: usize = 2000;
 /// The channel uses these names for entries alongside its kits.
@@ -63,9 +63,12 @@ pub struct Release {
 
 impl Release {
     pub fn same_shipment(&self, other: &Release) -> bool {
-        self.digest == other.digest
-            && self.contract == other.contract
-            && self.checks == other.checks
+        self.carries(&other.digest, &other.contract, &other.checks)
+    }
+
+    /// Whether this is a release of the tree DIGEST under the same words.
+    pub fn carries(&self, digest: &str, contract: &str, checks: &BTreeSet<String>) -> bool {
+        self.digest == digest && self.contract == contract && self.checks == *checks
     }
 }
 
@@ -89,8 +92,18 @@ pub struct Parcel {
     /// The publisher took the archive out of the channel, at this time and for this reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawn: Option<Withdrawn>,
+    /// The candidate that the gate shipped as this release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<Handed>,
     #[serde(flatten)]
     more: BTreeMap<String, Value>,
+}
+
+/// A candidate by its name in the inbox, and when it was handed in or approved.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Handed {
+    pub name: String,
+    pub at: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -585,29 +598,9 @@ impl Channel {
         plan: &Plan,
         scratch: &Path,
     ) -> Res<(Release, String)> {
-        let Shipment {
-            kit,
-            contract,
-            checks,
-            tree,
-            from,
-            holds,
-        } = wanted;
+        let (kit, tree) = (wanted.kit, wanted.tree);
         // What a host would refuse ends here, ahead of the channel.
-        for (value, what) in [(kit, "kit"), (contract, "contract")]
-            .into_iter()
-            .chain(checks.iter().map(|check| (check.as_str(), "check")))
-        {
-            check_id(what, value).at("ship")?;
-            if value.len() > 96 {
-                return Err(format!("ship: the {what} {value} has more than 96 letters"));
-            }
-        }
-        if PLACES.contains(&kit) {
-            return Err(format!(
-                "ship: the channel keeps its own objects under {kit}/, so the kit needs another name"
-            ));
-        }
+        admits(kit, wanted.contract, &wanted.checks)?;
         self.pair(key)?;
         let inside = fs::canonicalize(key).at(key.display())?;
         if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
@@ -616,9 +609,223 @@ impl Channel {
                 key.display()
             ));
         }
-        let _turn = turn(key)?;
         let tree = &fs::canonicalize(tree).at(tree.display())?;
+        let wanted = Shipment { tree, ..wanted };
+        if holds_key(tree, key)? {
+            return Err(format!(
+                "{}: a file of the tree is the private key",
+                tree.display()
+            ));
+        }
         let digest = bundle::digest(tree).at(tree.display())?;
+        let since = match wanted.candidate {
+            Some(of) => of.at.to_owned(),
+            None => rfc3339(SystemTime::now()),
+        };
+        let last = match self.enter(key, &wanted, &digest, None, plan, scratch)? {
+            Entered::Done(release, word) | Entered::Stood(release, word) => {
+                return Ok((release, word))
+            }
+            Entered::Send(last) => last,
+        };
+        let file = scratch.join(format!("{kit}.sent"));
+        pack(tree, &file)?;
+        let (_, archive) = sha256(File::open(&file).at("archive")?).at("archive")?;
+        if let Some(note) = wanted.note {
+            files::write(note, archive.as_bytes(), 0o600)?;
+        }
+        let shipped = self.send(
+            key,
+            &wanted,
+            (&digest, &since),
+            (&file, &archive),
+            last,
+            plan,
+            scratch,
+        );
+        // A pass of the gate ships many kits from one place.
+        files::remove(&file)?;
+        shipped.map_err(|why| {
+            if wanted.note.is_some() {
+                return why;
+            }
+            match self.cleanse(key, kit, (&digest, &since), (&archive, false), scratch) {
+                Ok(Some(word)) => format!("{kit}: {word}"),
+                Ok(None) => why,
+                Err(other) => format!("{why}. Its archive can still lie in the channel: {other}"),
+            }
+        })
+    }
+
+    /// Lays the archive in FILE and signs its release behind that. LAST is the last release so far.
+    #[allow(clippy::too_many_arguments)]
+    fn send(
+        &self,
+        key: &Path,
+        wanted: &Shipment<'_>,
+        (digest, since): (&str, &str),
+        (file, archive): (&Path, &str),
+        mut last: u64,
+        plan: &Plan,
+        scratch: &Path,
+    ) -> Res<(Release, String)> {
+        let kit = wanted.kit;
+        let bytes = file.metadata().at("archive")?.len();
+        // A `withdraw` can take the archive away ahead of the signature, so it goes up again then.
+        for _ in 0..3 {
+            let (known, word) = self.known(kit, (digest, since), last, scratch)?;
+            if let Some(word) = word {
+                return Err(format!("{kit}: {word}"));
+            }
+            let name = format!("{kit}/archives/{archive}.tar.zst");
+            self.put(file, &name, When::Always)?;
+            let sent = Sent {
+                archive: archive.to_owned(),
+                bytes,
+                known,
+                since: since.to_owned(),
+            };
+            match self.enter(key, wanted, digest, Some(sent), plan, scratch)? {
+                Entered::Done(release, word) => return Ok((release, word)),
+                Entered::Stood(release, word) => {
+                    // Another call shipped the tree meanwhile. Its archive can differ in a mode, and then nothing reads this one.
+                    let _ = self.cleanse(key, kit, (digest, since), (archive, false), scratch);
+                    return Ok((release, word));
+                }
+                Entered::Send(now) => last = now,
+            }
+        }
+        Err(format!(
+            "{kit}: the archive of this tree went from the channel again and again"
+        ))
+    }
+
+    /// Each of the releases OF that has the tree DIGEST.
+    fn twins(
+        &self,
+        kit: &str,
+        digest: &str,
+        of: impl IntoIterator<Item = u64>,
+        scratch: &Path,
+    ) -> Res<Vec<Parcel>> {
+        let of: Vec<_> = of.into_iter().collect();
+        let one = |n: &u64| {
+            let name = format!("{kit}/releases/{n}.json");
+            // No host takes a record that the present key has not signed.
+            let seen = self.seen::<Parcel>(&name, &name, scratch)?;
+            let parcel = seen.and_then(|(parcel, _)| parcel.ok());
+            Ok(parcel.filter(|parcel| parcel.release.digest == digest))
+        };
+        let mut twins = Vec::new();
+        for read in eight(&of, one) {
+            twins.extend(read?);
+        }
+        Ok(twins)
+    }
+
+    /// Lays the publisher's copy of the head where the channel does not show it.
+    pub fn show(&self, key: &Path, scratch: &Path) -> Res<()> {
+        let _turn = turn(key)?;
+        let (head, over) = head::current(self, key, scratch)?;
+        match head.filter(|head| !head::shows(self, head, scratch)) {
+            Some(mut head) => head::sign(self, key, &mut head, over, scratch),
+            None => Ok(()),
+        }
+    }
+
+    /// The numbers behind LAST that have a release. A call that was cut off ahead of the head leaves one.
+    pub fn beyond(&self, kit: &str, last: u64, scratch: &Path) -> Res<Vec<u64>> {
+        let mut past = Vec::new();
+        for n in last + 1.. {
+            let name = format!("{kit}/releases/{n}.json");
+            if matches!(self.version(&name, scratch)?, When::Absent) {
+                break;
+            }
+            past.push(n);
+        }
+        Ok(past)
+    }
+
+    /// The releases that have the tree DIGEST, where LAST is the last one, and the word of a `withdraw` from SINCE on.
+    pub fn known(
+        &self,
+        kit: &str,
+        (digest, since): (&str, &str),
+        last: u64,
+        scratch: &Path,
+    ) -> Res<(Known<'_>, Option<String>)> {
+        let past = self.beyond(kit, last, scratch)?;
+        let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
+        let word = withdrawn(&twins, since);
+        let twins = twins.iter().map(|twin| twin.release.generation).collect();
+        Ok((
+            Known {
+                channel: self,
+                last,
+                twins,
+            },
+            word,
+        ))
+    }
+
+    /// Takes ARCHIVE of the tree DIGEST out of the channel, which a call that failed can have laid there, where no release has it
+    /// in use. The answer is the word of a `withdraw` from SINCE on, and then each archive of that tree is gone. CERTAIN says
+    /// that a delete which fails is an error, also without such a word here.
+    pub fn cleanse(
+        &self,
+        key: &Path,
+        kit: &str,
+        (digest, since): (&str, &str),
+        (archive, certain): (&str, bool),
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        let (head, _) = head::current(self, key, scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
+        let latest = self.seen::<Parcel>(&format!("{kit}/latest.json"), kit, scratch)?;
+        let latest = latest.and_then(|(parcel, _)| Some(parcel.ok()?.release.generation));
+        let last = row
+            .and_then(|row| row.last().0)
+            .max(latest)
+            .unwrap_or_default();
+        let mut own = self.twins(kit, digest, 1..=last, scratch)?;
+        // The reads above take long and hold up no `stop`. What can have changed since is read again.
+        let _turn = turn(key)?;
+        // A change of the key signs each release anew, and this key then finds none in use.
+        crate::rotate::stands(self, scratch)?;
+        let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
+        again.extend(self.beyond(kit, last, scratch)?);
+        own = self.twins(kit, digest, again, scratch)?;
+        let word = withdrawn(&own, since);
+        let used: BTreeSet<_> = (own.iter())
+            .filter(|twin| twin.withdrawn.is_none())
+            .map(|twin| twin.archive.as_str())
+            .collect();
+        let named = own.iter().filter(|_| word.is_some());
+        let named = named.map(|twin| twin.archive.as_str()).chain([archive]);
+        for sum in named.collect::<BTreeSet<_>>().difference(&used) {
+            let gone = self.purge(&format!("{kit}/archives/{sum}.tar.zst"));
+            // Without a withdrawal it is an object that nothing reads.
+            if word.is_some() || certain {
+                gone?;
+            }
+        }
+        Ok(word)
+    }
+
+    /// Ships the tree of WANTED with its archive SENT. Without an archive the answer asks for it. A stop, a freeze and an `advance`
+    /// have their turn meanwhile, so each call reads the head again.
+    fn enter(
+        &self,
+        key: &Path,
+        wanted: &Shipment<'_>,
+        digest: &str,
+        sent: Option<Sent<'_>>,
+        plan: &Plan,
+        scratch: &Path,
+    ) -> Res<Entered> {
+        let (kit, contract, checks) = (wanted.kit, wanted.contract, &wanted.checks);
+        let holds = &wanted.holds;
+        let _turn = turn(key)?;
         let (mut head, over) = head::current(self, key, scratch)?;
         // Where the head names the kit, its newest release is of no concern here.
         let latest = match head.as_ref().is_some_and(|h| h.kits.contains_key(kit)) {
@@ -655,6 +862,13 @@ impl Channel {
             Some(n) => read(n)?,
             None => latest,
         };
+        if let Some(why) = wanted.candidate.and_then(|of| {
+            overtaken(row.as_deref(), newest.as_ref(), of, |last| {
+                last.carries(digest, contract, checks)
+            })
+        }) {
+            return Err(format!("{kit}: {why}"));
+        }
         let first = given.filter(|_| row.as_ref().is_some_and(|row| row.stands.is_none()));
         let trap = first.map_or(String::new(), |n| {
             let trials = row.iter().flat_map(|row| row.trials());
@@ -681,8 +895,7 @@ impl Channel {
             let some = staged.as_ref();
             let some = some.is_some_and(|staged| !staged.hosts.contains(ALL));
             let widens = plan.urgent.is_some() && some;
-            let same = last.digest == digest && last.contract == contract && last.checks == checks;
-            let same = same && parcel.withdrawn.is_none();
+            let same = last.carries(digest, contract, checks) && parcel.withdrawn.is_none();
             if same && !widens && holds.is_subset(&parcel.holds) {
                 let word = match &staged {
                     Some(staged) => format!("already on trial at {}", head::names(&staged.hosts)),
@@ -696,11 +909,11 @@ impl Channel {
                     }
                     head::sign(self, key, head, over, scratch)?;
                 }
-                return Ok((last.clone(), word));
+                return Ok(Entered::Stood(last.clone(), word));
             }
         }
         if let Some(last) = &last {
-            if let Some(lost) = last.checks.difference(&checks).next() {
+            if let Some(lost) = last.checks.difference(checks).next() {
                 return Err(format!(
                     "{kit}: release {} has the check {lost}, and each later one must keep it",
                     last.generation
@@ -712,18 +925,16 @@ impl Channel {
             contract: contract.to_owned(),
             // A host counts upward alone, also where the channel has lost the last one.
             generation: last.map(|l| l.generation).max(given).map_or(1, |n| n + 1),
-            digest,
+            digest: digest.to_owned(),
             ready_at: rfc3339(SystemTime::now()),
-            checks,
+            checks: checks.clone(),
             more: BTreeMap::new(),
         };
         // Every host would refuse what its store does not take, and a later release keeps these checks. A host
         // counts in larger numbers than the channel.
         let mut widest = release.clone();
         widest.generation = u64::MAX;
-        deployment::admits(&serde_json::to_vec(&widest).at(kit)?).map_err(|_| {
-            format!("{kit}: no store takes this description; name fewer or shorter checks")
-        })?;
+        admitted(&widest)?;
         let staged = |release: &Release| {
             let (hosts, then) = plan.stages.split_first()?;
             Some(Staged {
@@ -739,25 +950,48 @@ impl Channel {
             full.kits.entry(kit.to_owned()).or_default().enter(staged);
             head::room(&full).at(kit)?;
         }
-        let archive = scratch.join(format!("{kit}.archive"));
-        pack(tree, &archive)?;
-        let (_, sum) = sha256(File::open(&archive).at("archive")?).at("archive")?;
-        let bytes = archive.metadata().at("archive")?.len();
-        self.put(
-            &archive,
-            &format!("{kit}/archives/{sum}.tar.zst"),
-            When::Always,
-        )?;
-        fs::remove_file(&archive).at("archive")?;
+        let last = release.generation - 1;
+        let Some(sent) = sent else {
+            return Ok(Entered::Send(last));
+        };
+        // One turn covers each channel of the key, so no other call of the publisher comes between this and the signature.
+        if let Some(word) = sent.known.word(kit, (digest, &sent.since), scratch)? {
+            return Err(format!("{kit}: {word}"));
+        }
+        for known in wanted
+            .beside
+            .iter()
+            .filter(|known| known.channel.source != self.source)
+        {
+            if let Some(why) = known.against(key, wanted, (digest, &sent.since), scratch)? {
+                return Err(format!("{kit}: {why}"));
+            }
+        }
+        if let Some(why) = wanted.still.and_then(|still| still()) {
+            return Err(format!("{kit}: {why}"));
+        }
+        if sent.known.last != last {
+            return Err(format!(
+                "{kit}: release {last} was shipped while this one went up. Ship it again where it is still the right one"
+            ));
+        }
+        let archive = format!("{kit}/archives/{}.tar.zst", sent.archive);
+        if matches!(self.version(&archive, scratch)?, When::Absent) {
+            return Ok(Entered::Send(last));
+        }
         let mut parcel = Parcel {
             release,
-            archive: sum,
-            bytes,
+            archive: sent.archive,
+            bytes: sent.bytes,
             source: self.source.clone(),
-            from: from.to_owned(),
+            from: wanted.from.to_owned(),
             urgent: plan.urgent.clone(),
-            holds,
+            holds: holds.clone(),
             withdrawn: None,
+            candidate: wanted.candidate.map(|of| Handed {
+                name: of.name.to_owned(),
+                at: of.at.to_owned(),
+            }),
             more: BTreeMap::new(),
         };
         let file = self.number(key, &mut parcel, scratch)?;
@@ -769,12 +1003,12 @@ impl Channel {
             let word = format!("on trial at {}{trap}", head::names(&staged.hosts));
             head.kits.entry(kit.to_owned()).or_default().enter(staged);
             head::sign(self, key, head, over, scratch)?;
-            return Ok((release, word));
+            return Ok(Entered::Done(release, word));
         }
         let taken = self.put(&file, &format!("{kit}/latest.json"), when)?;
         // Read back what the hosts read, so a wrong key ends here and not on every host.
         match self.newest(kit, scratch)? {
-            Some(seen) if seen.release == release => Ok((release, "shipped".into())),
+            Some(seen) if seen.release == release => Ok(Entered::Done(release, "shipped".into())),
             _ if !taken => Err(format!(
                 "{kit}: another call changed the newest release meanwhile. Ship this one again"
             )),
@@ -1082,20 +1316,29 @@ impl Channel {
             }
             files::read(&file).map_err(|why| format!("{object}: {why}"))
         };
-        let mut all = Vec::new();
-        for some in names.chunks(8) {
-            all.extend(std::thread::scope(|scope| {
-                let started: Vec<_> = some.iter().map(|name| scope.spawn(|| one(name))).collect();
-                let ended = |_| Err("a report was not read to its end".to_owned());
-                let read = started
-                    .into_iter()
-                    .map(|one| one.join().unwrap_or_else(ended));
-                read.collect::<Vec<_>>()
-            }));
-        }
         // One report that does not read hides no other.
-        Ok(all)
+        Ok(eight(&names, one))
     }
+}
+
+/// Reads each of ALL by ONE, eight at a time, and keeps their order.
+fn eight<T: Sync, U: Send>(all: &[T], one: impl Fn(&T) -> Res<U> + Sync) -> Vec<Res<U>> {
+    let one = &one;
+    let mut read = Vec::new();
+    for some in all.chunks(8) {
+        read.extend(std::thread::scope(|scope| {
+            let started: Vec<_> = some
+                .iter()
+                .map(|each| scope.spawn(move || one(each)))
+                .collect();
+            let ended = |_| Err("an object was not read to its end".to_owned());
+            let read = started
+                .into_iter()
+                .map(|one| one.join().unwrap_or_else(ended));
+            read.collect::<Vec<_>>()
+        }));
+    }
+    read
 }
 
 fn entries(dir: &Path, channel: &Path) -> Res<impl Iterator<Item = Res<fs::DirEntry>>> {
@@ -1114,4 +1357,228 @@ pub struct Shipment<'a> {
     pub tree: &'a Path,
     pub from: &'a str,
     pub holds: BTreeSet<String>,
+    pub candidate: Option<Candidate<'a>>,
+    /// Where the sum of the archive is noted ahead of its upload. The caller then calls `cleanse` behind a fault.
+    pub note: Option<&'a Path>,
+    /// The other channels that the same tree goes to. A `withdraw` in one of them counts here too.
+    pub beside: &'a [Known<'a>],
+    /// Why the tree is not to ship any more, asked ahead of the signature.
+    pub still: Option<&'a dyn Fn() -> Option<String>>,
+}
+
+/// A tree that the gate ships. AT is when it was handed in or approved.
+#[derive(Clone, Copy)]
+pub struct Candidate<'a> {
+    pub name: &'a str,
+    pub at: &'a str,
+}
+
+/// The releases TWINS of one tree in CHANNEL, where LAST was the last one.
+pub struct Known<'a> {
+    channel: &'a Channel,
+    last: u64,
+    twins: Vec<u64>,
+}
+
+impl Known<'_> {
+    /// The word of a `withdraw` from SINCE on, by a second look at these and at each later release.
+    fn word(
+        &self,
+        kit: &str,
+        (digest, since): (&str, &str),
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        let past = self.channel.beyond(kit, self.last, scratch)?;
+        let of: BTreeSet<_> = self.twins.iter().copied().chain(past).collect();
+        Ok(withdrawn(
+            &self.channel.twins(kit, digest, of, scratch)?,
+            since,
+        ))
+    }
+
+    /// Why the candidate of WANTED is not to go to any channel now: a withdrawal, a stop, a later release or a freeze in this one.
+    fn against(
+        &self,
+        key: &Path,
+        wanted: &Shipment<'_>,
+        (digest, since): (&str, &str),
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        let kit = wanted.kit;
+        if let Some(word) = self.word(kit, (digest, since), scratch)? {
+            return Ok(Some(word));
+        }
+        let (head, _) = head::current(self.channel, key, scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
+        let newest = match row.and_then(|row| row.last().0) {
+            Some(n) => self
+                .channel
+                .parcel(kit, &format!("releases/{n}"), scratch)?,
+            None => self.channel.parcel(kit, "latest", scratch)?,
+        };
+        let newest = newest.map(|(parcel, _)| parcel);
+        let same = |last: &Release| last.carries(digest, wanted.contract, &wanted.checks);
+        let later = wanted
+            .candidate
+            .and_then(|of| overtaken(row, newest.as_ref(), of, same));
+        let frozen = || head.as_ref().and_then(|head| head.refusal(kit));
+        let why = later.or_else(frozen);
+        Ok(why.map(|why| format!("{}: {why}", self.channel.source)))
+    }
+}
+
+/// An archive that went up, and what the channel had of its tree then.
+struct Sent<'a> {
+    archive: String,
+    bytes: u64,
+    known: Known<'a>,
+    since: String,
+}
+
+/// The word on one of TWINS that was withdrawn from SINCE on.
+fn withdrawn(twins: &[Parcel], since: &str) -> Option<String> {
+    let mut words = twins.iter().filter_map(|twin| {
+        let gone = twin
+            .withdrawn
+            .as_ref()
+            .filter(|gone| gone.at.as_str() >= since)?;
+        let n = twin.release.generation;
+        Some(format!(
+            "release {n} has this tree and was withdrawn at {}: {}",
+            gone.at, gone.why
+        ))
+    });
+    words.next_back()
+}
+
+enum Entered {
+    Done(Release, String),
+    /// The release has the tree already.
+    Stood(Release, String),
+    /// The archive has to go up. The number is that of the last release.
+    Send(u64),
+}
+
+/// Whether a file of TREE is the private KEY.
+pub fn holds_key(tree: &Path, key: &Path) -> Res<bool> {
+    holds(tree, &fs::read(key).at(key.display())?).at(tree.display())
+}
+
+/// Whether a file of TREE has these BYTES.
+fn holds(tree: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    for entry in fs::read_dir(tree)? {
+        let entry = entry?;
+        let (path, kind) = (entry.path(), entry.metadata()?);
+        let same = kind.is_file() && kind.len() == bytes.len() as u64 && fs::read(&path)? == bytes;
+        if same || kind.is_dir() && holds(&path, bytes)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Refuses a description that no store takes. A later release keeps its checks.
+fn admitted(release: &Release) -> Res<()> {
+    let kit = &release.kit;
+    deployment::admits(&serde_json::to_vec(release).at(kit)?).map_err(|_| {
+        format!("{kit}: no store takes this description; name fewer or shorter checks")
+    })
+}
+
+/// Why the candidate OF is behind the times: a stop of its kit came later, or a release by hand or of a later candidate. NEWEST is
+/// the last release that a host was given.
+pub fn overtaken(
+    row: Option<&head::Row>,
+    newest: Option<&Parcel>,
+    of: Candidate<'_>,
+    same: impl Fn(&Release) -> bool,
+) -> Option<String> {
+    let stop = row.and_then(|row| row.halts().find(|stop| stop.at.as_str() >= of.at));
+    if let Some(stop) = stop {
+        return Some(format!(
+            "release {} was stopped at {}, behind this candidate of {}: {}",
+            stop.of, stop.at, of.at, stop.why
+        ));
+    }
+    let last = newest?;
+    let n = last.release.generation;
+    match &last.candidate {
+        // The same release by hand is no other word, and the candidate can still lack another channel.
+        None if same(&last.release) => None,
+        None if last.release.ready_at.as_str() >= of.at => Some(format!(
+            "release {n} was shipped by hand at {}, behind this candidate of {}",
+            last.release.ready_at, of.at
+        )),
+        Some(other) if other.name != of.name && other.at.as_str() >= of.at => Some(format!(
+            "release {n} is the candidate {} of {}, which is not earlier than this one of {}",
+            other.name, other.at, of.at
+        )),
+        _ => None,
+    }
+}
+
+/// Refuses a release whose record would be longer than a signed one can be, with a withdrawal in it.
+pub fn fits(
+    kit: &str,
+    contract: &str,
+    checks: &BTreeSet<String>,
+    (from, holds): (&str, &BTreeSet<String>),
+) -> Res<()> {
+    let at = rfc3339(SystemTime::now());
+    let widest = Parcel {
+        release: widest(kit, contract, checks),
+        archive: "0".repeat(64),
+        bytes: u64::MAX,
+        source: "0".repeat(1024),
+        from: from.to_owned(),
+        urgent: None,
+        holds: holds.clone(),
+        withdrawn: Some(Withdrawn {
+            at: at.clone(),
+            why: "\u{1}".repeat(500),
+        }),
+        candidate: Some(Handed {
+            name: "0".repeat(256),
+            at,
+        }),
+        more: BTreeMap::new(),
+    };
+    match Channel::sealed_length(&widest)? > MAX_ENVELOPE {
+        true => Err(format!(
+            "{kit}: FROM, the DIRs and the checks are too long for the record of a release"
+        )),
+        false => Ok(()),
+    }
+}
+
+/// Refuses a name or a description that no host takes.
+pub fn admits(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Res<()> {
+    for (value, what) in [(kit, "kit"), (contract, "contract")]
+        .into_iter()
+        .chain(checks.iter().map(|check| (check.as_str(), "check")))
+    {
+        check_id(what, value).at("ship")?;
+        if value.len() > 96 {
+            return Err(format!("ship: the {what} {value} has more than 96 letters"));
+        }
+    }
+    if PLACES.contains(&kit) {
+        return Err(format!(
+            "ship: the channel keeps its own objects under {kit}/, so the kit needs another name"
+        ));
+    }
+    admitted(&widest(kit, contract, checks))
+}
+
+/// A host counts in larger numbers than the channel.
+fn widest(kit: &str, contract: &str, checks: &BTreeSet<String>) -> Release {
+    Release {
+        kit: kit.to_owned(),
+        contract: contract.to_owned(),
+        generation: u64::MAX,
+        digest: "0".repeat(64),
+        ready_at: rfc3339(SystemTime::now()),
+        checks: checks.clone(),
+        more: BTreeMap::new(),
+    }
 }

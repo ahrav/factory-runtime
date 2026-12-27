@@ -24,7 +24,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.12";
+pub const VERSION: &str = "0.3.13";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -706,7 +706,13 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         said.extend(crate::lay::stays(top, join));
         said.extend(crate::go::stays(join));
         if let Some(to) = kept.as_ref().map(|kept| kept.join("former")) {
-            let copied = crate::lay::hand_back(top, join, &to)?;
+            let (copied, lost) = crate::lay::hand_back(top, join, &to)?;
+            said.extend((!lost.is_empty()).then(|| {
+                format!(
+                    "{campaign}: the store keeps no former text of these, which the campaign closed or has off its list: {}",
+                    lost.join(", ")
+                )
+            }));
             said.extend((copied > 0).then(|| {
                 format!(
                     "{campaign}: {copied} files of its own read otherwise than ahead of the kit. Their former text lies in {}",
