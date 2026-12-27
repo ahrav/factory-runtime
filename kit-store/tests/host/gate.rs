@@ -1789,6 +1789,38 @@ fn a_withdrawal_in_the_second_channel_counts_during_the_upload_to_the_first() {
     assert_eq!(releases.count(), 2);
 }
 
+/// An earlier release is on trial in the second channel, and a person stops it while the archive for the first goes up. Rejects a gate
+/// that then ships in the first, and one that takes a missing word on the open files for a yes.
+#[test]
+fn a_stop_in_the_second_channel_counts_during_the_upload_to_the_first() {
+    let (fleet, files) = two_channels();
+    let [other, inbox, key] = ["other.json", "inbox", "key"].map(|name| fleet.host.path(name));
+    let trial = fleet.tool("trial");
+    fleet.host.ok(&[
+        "ship", &other, &key, "tool", "v1", &trial, "says", "--stages", "h2",
+    ]);
+    let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
+    fleet.slowly(&["gate", &inbox, &files, &key], || {
+        fleet
+            .host
+            .ok(&["stop", &other, &key, "tool", "2", "it loses a word"]);
+    });
+    fleet.host.ok(&["gate", &inbox, &files, &key]);
+    ended(&place, "refused", "release 2 was stopped at");
+    let releases = fs::read_dir(fleet.host.dir.join("channel/tool/releases")).unwrap();
+    assert_eq!(releases.count(), 1);
+
+    let (fleet, _) = owed::five_pages();
+    let report = fleet.host.dir.join("channel/hosts/h2.json");
+    assert_eq!(json_at(&report)["directories"][0]["opens"], "all");
+    change(&report, |report| {
+        report["directories"][0]["opens"] = Value::Null
+    });
+    let place = fleet.hand_page(&fleet.draft("a", "a"));
+    fleet.gate();
+    ended(&place, "refused", "does not report which files two opened");
+}
+
 /// A report has thousands of long names. Rejects a host whose report is then longer than a publisher reads, and an `owed` that counts
 /// the names which the report has left.
 #[test]

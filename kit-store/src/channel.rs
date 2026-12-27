@@ -888,10 +888,17 @@ impl Channel {
         let Some(sent) = sent else {
             return Ok(Entered::Send(last));
         };
-        // One turn covers each channel of the key, so no `withdraw` comes between this and the signature.
-        for known in [&sent.known].into_iter().chain(wanted.beside) {
-            if let Some(word) = known.word(kit, (digest, &sent.since), scratch)? {
-                return Err(format!("{kit}: {word}"));
+        // One turn covers each channel of the key, so no other call of the publisher comes between this and the signature.
+        if let Some(word) = sent.known.word(kit, (digest, &sent.since), scratch)? {
+            return Err(format!("{kit}: {word}"));
+        }
+        for known in wanted
+            .beside
+            .iter()
+            .filter(|known| known.channel.source != self.source)
+        {
+            if let Some(why) = known.against(key, wanted, (digest, &sent.since), scratch)? {
+                return Err(format!("{kit}: {why}"));
             }
         }
         if sent.known.last != last {
@@ -1316,6 +1323,36 @@ impl Known<'_> {
             &self.channel.twins(kit, digest, of, scratch)?,
             since,
         ))
+    }
+
+    /// Why the candidate of WANTED is not to go to any channel now: a withdrawal, a stop, a later release or a freeze in this one.
+    fn against(
+        &self,
+        key: &Path,
+        wanted: &Shipment<'_>,
+        (digest, since): (&str, &str),
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        let kit = wanted.kit;
+        if let Some(word) = self.word(kit, (digest, since), scratch)? {
+            return Ok(Some(word));
+        }
+        let (head, _) = head::current(self.channel, key, scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(kit));
+        let newest = match row.and_then(|row| row.last().0) {
+            Some(n) => self
+                .channel
+                .parcel(kit, &format!("releases/{n}"), scratch)?,
+            None => self.channel.parcel(kit, "latest", scratch)?,
+        };
+        let newest = newest.map(|(parcel, _)| parcel);
+        let same = |last: &Release| last.carries(digest, wanted.contract, &wanted.checks);
+        let later = wanted
+            .candidate
+            .and_then(|of| overtaken(row, newest.as_ref(), of, same));
+        let frozen = || head.as_ref().and_then(|head| head.refusal(kit));
+        let why = later.or_else(frozen);
+        Ok(why.map(|why| format!("{}: {why}", self.channel.source)))
     }
 }
 
