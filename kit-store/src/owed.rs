@@ -183,7 +183,9 @@ pub fn expected(file: &Path) -> (Vec<Expected>, Vec<String>) {
                 }
             }
             place if place.starts_with('/') => {
-                let read = || bundle::digest(Path::new(place)).at(place);
+                // A home can be a link, and a digest takes no path through one.
+                let real = || bundle::digest(&fs::canonicalize(place)?);
+                let read = || real().at(place);
                 match trees.entry(place.to_owned()).or_insert_with(read) {
                     Ok(digest) => Approved::Tree {
                         digest: digest.clone(),

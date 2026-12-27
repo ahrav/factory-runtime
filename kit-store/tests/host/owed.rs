@@ -750,6 +750,17 @@ fn a_store_whose_new_program_failed_in_use_does_not_run_it() {
     );
 }
 
+/// Rejects a list that cannot read an approved tree below a home that is a link.
+#[test]
+fn an_approved_tree_is_read_through_a_link() {
+    let (fleet, first) = five_pages();
+    let link = fleet.host.dir.join("home");
+    std::os::unix::fs::symlink(Path::new(&first).parent().unwrap(), &link).unwrap();
+    let place = link.join(Path::new(&first).file_name().unwrap());
+    fleet.expect(&[["h1", "one", DAY, "page", place.to_str().unwrap(), DAY]]);
+    is(&fleet.owed(true)["one"], "current", "release 1 stands");
+}
+
 /// Rejects `owed` for a first release that the file does not date.
 #[test]
 fn an_undated_tree_of_a_kit_without_a_release_is_not_owed() {
