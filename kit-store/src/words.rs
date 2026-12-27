@@ -81,7 +81,7 @@ pub fn pins(text: &str) -> Res<Vec<Pin>> {
             part.unwrap_or_else(|| other.to_owned())
         };
         // Spaces in the place of a tab would make one long path that no release changes.
-        if path.is_empty() || path.contains(char::is_whitespace) {
+        if path.is_empty() || !line.contains('\t') && path.contains(char::is_whitespace) {
             let line: String = line.chars().take(80).collect();
             return Err(format!(
                 "the row {line:?} of pins has no tab behind its path"
@@ -225,8 +225,8 @@ fn named(text: &str, goes: bool) -> Option<(String, Option<u64>)> {
         }
         _ => return None,
     };
-    // A longer one is no name of a kit, and the host's report has a bound.
-    (kit.len() <= 96).then(|| (kit.to_owned(), release))
+    // A longer one is no name of a kit, and the host's report has a bound. A `rest:` lets one release by, so it names its number.
+    (kit.len() <= 96 && (goes || release.is_some())).then(|| (kit.to_owned(), release))
 }
 
 struct Word {
@@ -280,10 +280,7 @@ impl Word {
         };
         let (read, mut lost) = self.names(start);
         let has = |kit: &str| kits.iter().any(|name| name.eq_ignore_ascii_case(kit));
-        // A `rest:` lets one release by, so it names its number.
-        let whole = |release: Option<u64>| self.kind == Kind::Harm || release.is_some();
-        let (read, other): (Vec<_>, Vec<_>) =
-            (read.into_iter()).partition(|(kit, release)| has(kit) && whole(*release));
+        let (read, other): (Vec<_>, Vec<_>) = read.into_iter().partition(|(kit, _)| has(kit));
         lost.extend(other.into_iter().map(|(kit, release)| match release {
             Some(release) => format!("{start}: {kit} {release}"),
             None => format!("{start}: {kit}"),
@@ -496,15 +493,26 @@ fn waits(
 
 /// The release that a campaign wants back.
 pub struct Ask {
-    /// The name of the file, and the kit with the number, so another edit of it asks for nothing new.
-    pub word: (String, String),
+    pub file: String,
+    /// The kit with the number, so another edit of the file asks for nothing new.
+    pub line: String,
+    pub at: SystemTime,
     /// The name of the file and its time.
     pub said: String,
     pub release: Option<u64>,
 }
 
-/// What the last harm that stands asks with a line `back: KIT N` or `back: KIT` for this kit, and the name of each file with a harm.
-pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
+/// What the files of a campaign with a harm ask for one kit.
+pub struct Asked {
+    /// The last one that stands and has a line `back: KIT N` or `back: KIT`.
+    pub last: Option<Ask>,
+    /// The name of each such file, also of one that a later word freed.
+    pub files: BTreeSet<String>,
+    /// The time of the last word that frees.
+    pub freed: Option<SystemTime>,
+}
+
+pub fn asks(top: &Top, join: &Join) -> Res<Asked> {
     let words = words(top, &join.campaign)?.unwrap_or_default();
     let ask = |word: &Word| {
         // The last line counts, so one that a person adds below another is read.
@@ -512,21 +520,23 @@ pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
         let (_, release) = all.rfind(|(kit, _)| kit.eq_ignore_ascii_case(&join.kit))?;
         let number = release.map_or(String::new(), |n| format!(" {n}"));
         Some(Ask {
-            word: (word.name.clone(), format!("{}{number}", join.kit)),
+            file: word.name.clone(),
+            line: format!("{}{number}", join.kit),
+            at: word.at,
             said: said(word),
             release,
         })
     };
-    let harms = || {
-        standing(&words)
-            .rev()
-            .filter(|word| word.kind == Kind::Harm)
-    };
-    // One that a later word frees can stand again, and what it asked was done.
+    let mut harms = standing(&words)
+        .rev()
+        .filter(|word| word.kind == Kind::Harm);
+    let last = harms.find_map(ask);
     let all = words.iter().filter(|word| word.kind == Kind::Harm);
-    let names = all.map(|word| word.name.clone()).collect();
-    let last = harms().find_map(ask);
-    Ok((last, names))
+    Ok(Asked {
+        last,
+        files: all.map(|word| word.name.clone()).collect(),
+        freed: freed(&words).map(|word| word.at),
+    })
 }
 
 /// The words of CAMPAIGN that its publisher has to know, and a sentence on each. KITS are those of the campaign at this host. None: the
@@ -565,7 +575,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
             }
             Kind::Past => "holds nothing, since its hour has passed".into(),
             Kind::Rest if named.is_empty() => "names no release, so it lets nothing by".into(),
-            Kind::Rest if !lost.is_empty() => "lets nothing by".into(),
+            Kind::Rest if !word.names("rest").1.is_empty() => "lets nothing by".into(),
             Kind::Rest => "lets a release by".into(),
             Kind::Harm if named.is_empty() => format!("{holds}, and asks for no release"),
             Kind::Harm => {

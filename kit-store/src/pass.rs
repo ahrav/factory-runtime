@@ -94,9 +94,10 @@ pub struct State {
     /// The last way back of each join by a word of the campaign or a hand at the host.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recalls: BTreeMap<String, Recall>,
-    /// The words of the campaign that asked for such a way back and were done, each with the name of its file and its line, while they stand.
+    /// The words of the campaign that asked for such a way back and were done, while their files are there: the name of the file, its line,
+    /// and when it was done.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub asked: BTreeMap<String, BTreeSet<(String, String)>>,
+    pub asked: BTreeMap<String, BTreeSet<(String, String, String)>>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -799,22 +800,34 @@ fn recalled(
     state: &mut State,
 ) -> (Option<Row>, Res<()>) {
     let part = part_of(join);
-    let asked = words::asks(top, join).and_then(|(ask, standing)| {
-        // A word that was done is known by the name of its file and its line for as long as that file stands.
+    let asked = words::asks(top, join).and_then(|asked| {
+        // A word that was done is known by the name of its file and its line for as long as that file is there. One that was written again
+        // behind a word that freed it asks anew.
         let done = state.asked.entry(part.clone()).or_default();
-        done.retain(|(file, _)| standing.contains(file));
-        let Some(ask) = ask.filter(|ask| !done.contains(&ask.word)) else {
+        done.retain(|(file, _, _)| asked.files.contains(file));
+        let Some(ask) = asked.last else {
             return Ok(());
         };
+        done.retain(|(file, line, at)| {
+            let freed = asked.freed.zip(parse_rfc3339(at));
+            let anew = freed.is_some_and(|(freed, at)| at < freed && freed < ask.at);
+            !(anew && *file == ask.file && *line == ask.line)
+        });
+        if done
+            .iter()
+            .any(|(file, line, _)| *file == ask.file && *line == ask.line)
+        {
+            return Ok(());
+        }
         let row =
             row.ok_or("the channel's head does not read, or it names no release of this kit")?;
         let last = recall((top, config, join), row, state, (&ask.said, ask.release))?;
         state.recalls.insert(part.clone(), last);
-        state
-            .asked
-            .entry(part.clone())
-            .or_default()
-            .insert(ask.word);
+        state.asked.entry(part.clone()).or_default().insert((
+            ask.file,
+            ask.line,
+            rfc3339(SystemTime::now()),
+        ));
         files::save(&top.at("state.json"), state)
     });
     let last = state.recalls.get(&part).zip(row);

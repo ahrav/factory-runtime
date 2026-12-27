@@ -1362,11 +1362,10 @@ pub fn lay(
         if as_stands {
             kept.insert(path.clone(), now);
         } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
-            if held
-                .own
-                .get(path)
-                .is_some_and(|before| back(before.as_ref(), to, now.as_ref()))
-            {
+            // A list that `renew` made of the others goes back with them.
+            let follows = matches!(own, Own::Back) && join.renewed.contains(path);
+            let mut before = held.own.get(path).filter(|_| !follows).into_iter();
+            if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
             }
             steps.push(Step {

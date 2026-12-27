@@ -549,7 +549,11 @@ fn a_row_of_pins_without_a_tab_holds_and_is_refused_at_the_join() {
         said.contains("of pins has no tab behind its path"),
         "{said}"
     );
-    fs::write(&pins, "meta/\tthe review\tit refuses\n").unwrap();
+    fs::write(
+        &pins,
+        "in put.csv\tthe look\tit ends\nmeta/\tthe review\tit refuses\n",
+    )
+    .unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1");
     assert!(
@@ -751,7 +755,12 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         let file = whole.say(name, body, 0);
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "1", "{name}: {said}");
-        assert!(said.contains(word), "{name}: {said}");
+        let its = format!("its file {name} of 20");
+        let mut lines = said.lines();
+        assert!(
+            lines.any(|line| line.contains(&its) && line.contains(word)),
+            "{name}: {said}"
+        );
         fs::remove_file(file).unwrap();
         whole.say("KIT-STORE-HOLD", "", 300);
     };
@@ -814,6 +823,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         "REST : camp two\n",
         "rest: camp 1 or 2\n",
         "rest: camp\n",
+        "rest: camp 2\nrest: camp\n",
         "# rest: camp 2\n",
         "rest camp 2\n",
     ] {
@@ -1176,7 +1186,15 @@ fn waits_for_its_moment(stands: bool) {
         "ready",
         &format!("[ ! -e {busy} ] || {{ echo a landing; exit 1; }}"),
     );
-    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    // No word of the campaign holds release 4 back where a hand asked for the way back.
+    match stands {
+        true => drop(
+            whole
+                .host
+                .top(&["go-back", "whole", "camp", "2", "it loses rows"], 0),
+        ),
+        false => drop(whole.say("KIT-STORE-HARM", "back: camp 2\n", 5)),
+    }
     whole.host.pass();
     whole.whole_of("4", &URGENT);
     if stands {
@@ -1196,4 +1214,64 @@ fn last_stands(whole: &Whole, n: u64) {
     assert_eq!(last["generation"], n);
     head["kits"]["camp"] = json!({ "stands": last });
     sign_at(&whole.host, "channel/head.json", &head);
+}
+
+/// The same file with the same line, written again behind a word that freed it. Rejects a store that takes it for the request that was done.
+#[test]
+fn a_harm_that_is_written_again_behind_a_free_asks_anew() {
+    let whole = three();
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 60);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.say("KIT-STORE-FREE", "", 0);
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    std::thread::sleep(Duration::from_millis(50));
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 0);
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "2", "{said}");
+    }
+    assert_eq!(whole.report()["recalls"]["whole/camp"]["from"], 4);
+}
+
+/// `SUMS` is a list that `renew` makes of the other files, and programs of the campaign hold its sum. Rejects a way back that calls the
+/// former list a loss of the campaign's change, and one that leaves a third list.
+#[test]
+fn a_way_back_brings_the_former_list_back_byte_for_byte() {
+    let whole = spoken();
+    let host = &whole.host;
+    whole.publish(&["sign", "camp"]);
+    script(&host.dir.join("renew"), "echo \"anew of $(cat a)\" > SUMS");
+    whole.renew(&[("renewed", json!(["SUMS"])), ("renew", "renew".into())]);
+    let ship = |a: &str| {
+        let files = [
+            LEAD,
+            TICK_1,
+            ("a", a),
+            ("b", "1"),
+            ("sub/c", "1"),
+            ("SUMS", a),
+        ];
+        whole.ship_on(&files, &URGENT);
+        host.pass();
+    };
+    ship("2");
+    fs::write(whole.at("b"), "mine").unwrap();
+    whole.revise();
+    host.pass();
+    let former = whole.read("SUMS");
+    ship("3");
+    assert_eq!(
+        [whole.read("a"), whole.read("b"), whole.read("SUMS")],
+        ["3", "mine", "anew of 3\n"]
+    );
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    let said = host.pass();
+    assert_eq!(
+        [whole.read("a"), whole.read("b"), whole.read("SUMS")],
+        ["2", "mine", &former],
+        "{said}"
+    );
 }
