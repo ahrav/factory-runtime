@@ -556,12 +556,30 @@ impl Channel {
             ));
         }
         let digest = bundle::digest(tree).at(tree.display())?;
+        let since = match wanted.candidate {
+            Some(of) => of.at.to_owned(),
+            None => rfc3339(SystemTime::now()),
+        };
         let mut sent = None;
         // A `withdraw` can take the archive away ahead of the signature, so it goes up again then.
         for _ in 0..3 {
             match self.enter(key, &wanted, &digest, sent.take(), plan, scratch)? {
                 Entered::Done(release, word) => return Ok((release, word)),
-                Entered::Send(given) => sent = Some((self.send(kit, tree, scratch)?, given)),
+                Entered::Withdrawn(word) => return self.gone(key, kit, &digest, &word, scratch),
+                Entered::Send(last) => {
+                    let (twins, word) = self.twins(kit, &digest, &since, 1..=last, scratch)?;
+                    if let Some(word) = word {
+                        return self.gone(key, kit, &digest, &word, scratch);
+                    }
+                    let (archive, bytes) = self.send(kit, tree, scratch)?;
+                    sent = Some(Sent {
+                        archive,
+                        bytes,
+                        last,
+                        twins,
+                        since: since.clone(),
+                    });
+                }
             }
         }
         Err(format!(
@@ -569,14 +587,66 @@ impl Channel {
         ))
     }
 
-    /// Ships the tree of WANTED with its archive SENT, which went up while the release beside it was the last one. Without an archive
-    /// the answer asks for it. A stop, a freeze and an `advance` have their turn meanwhile, so each call reads the head again.
+    /// Which of the releases OF have the tree DIGEST, and the word on one that was withdrawn from SINCE on.
+    pub fn twins(
+        &self,
+        kit: &str,
+        digest: &str,
+        since: &str,
+        of: impl Iterator<Item = u64>,
+        scratch: &Path,
+    ) -> Res<(Vec<u64>, Option<String>)> {
+        let (mut twins, mut word) = (Vec::new(), None);
+        for n in of {
+            let name = format!("{kit}/releases/{n}.json");
+            // No host takes a record that the present key has not signed.
+            let seen = self.seen::<Parcel>(&name, &name, scratch)?;
+            let Some((Ok(parcel), _)) = seen else {
+                continue;
+            };
+            if parcel.release.digest != digest {
+                continue;
+            }
+            twins.push(n);
+            if let Some(gone) = parcel.withdrawn.filter(|gone| gone.at.as_str() >= since) {
+                word = Some(format!(
+                    "release {n} has this tree and was withdrawn at {}: {}",
+                    gone.at, gone.why
+                ));
+            }
+        }
+        Ok((twins, word))
+    }
+
+    /// Ends a call for the tree DIGEST, which WORD withdrew. An archive that went up behind the withdrawal goes again, where no
+    /// release in use has it.
+    fn gone<T>(&self, key: &Path, kit: &str, digest: &str, word: &str, scratch: &Path) -> Res<T> {
+        let _turn = turn(key)?;
+        let (mut archives, mut used) = (BTreeSet::new(), false);
+        for n in 1.. {
+            let name = format!("{kit}/releases/{n}.json");
+            match self.seen::<Parcel>(&name, &name, scratch)? {
+                None => break,
+                Some((Ok(parcel), _)) if parcel.release.digest == digest => {
+                    used |= parcel.withdrawn.is_none();
+                    archives.insert(parcel.archive);
+                }
+                Some(_) => {}
+            }
+        }
+        for archive in archives.iter().filter(|_| !used) {
+            self.purge(&format!("{kit}/archives/{archive}.tar.zst"))?;
+        }
+        Err(format!("{kit}: {word}"))
+    }
+
+    /// Ships the tree of WANTED with its archive SENT. Without an archive the answer asks for it. A stop, a freeze and an `advance` have their turn meanwhile, so each call reads the head again.
     fn enter(
         &self,
         key: &Path,
         wanted: &Shipment<'_>,
         digest: &str,
-        sent: Option<((String, u64), u64)>,
+        sent: Option<Sent>,
         plan: &Plan,
         scratch: &Path,
     ) -> Res<Entered> {
@@ -707,23 +777,27 @@ impl Channel {
             full.kits.entry(kit.to_owned()).or_default().enter(staged);
             head::room(&full).at(kit)?;
         }
-        let last = given.unwrap_or_default();
-        let Some(((sum, bytes), before)) = sent else {
+        let last = release.generation - 1;
+        let Some(sent) = sent else {
             return Ok(Entered::Send(last));
         };
-        if before != last {
+        let twins = sent.twins.iter().copied();
+        if let (_, Some(word)) = self.twins(kit, digest, &sent.since, twins, scratch)? {
+            return Ok(Entered::Withdrawn(word));
+        }
+        if sent.last != last {
             return Err(format!(
                 "{kit}: release {last} was shipped while this one went up. Ship it again where it is still the right one"
             ));
         }
-        let archive = format!("{kit}/archives/{sum}.tar.zst");
+        let archive = format!("{kit}/archives/{}.tar.zst", sent.archive);
         if matches!(self.version(&archive, scratch)?, When::Absent) {
             return Ok(Entered::Send(last));
         }
         let mut parcel = Parcel {
             release,
-            archive: sum,
-            bytes,
+            archive: sent.archive,
+            bytes: sent.bytes,
             source: self.source.clone(),
             from: wanted.from.to_owned(),
             urgent: plan.urgent.clone(),
@@ -1109,12 +1183,25 @@ pub struct Shipment<'a> {
 pub struct Candidate<'a> {
     pub name: &'a str,
     pub at: &'a str,
+    pub digest: &'a str,
+}
+
+/// An archive that went up while LAST was the last release.
+struct Sent {
+    archive: String,
+    bytes: u64,
+    last: u64,
+    /// The releases that have its tree already. A `withdraw` of one from SINCE on is a word on this one too.
+    twins: Vec<u64>,
+    since: String,
 }
 
 enum Entered {
     Done(Release, String),
     /// The archive has to go up. The number is that of the last release.
     Send(u64),
+    /// A release with the same tree was withdrawn meanwhile.
+    Withdrawn(String),
 }
 
 /// Whether a file of TREE is the private KEY.
@@ -1160,6 +1247,8 @@ pub fn overtaken(
     let last = newest?;
     let n = last.release.generation;
     match &last.candidate {
+        // The same tree by hand is no other word, and the candidate can still lack another channel.
+        None if last.release.digest == of.digest => None,
         None if last.release.ready_at.as_str() >= of.at => Some(format!(
             "release {n} was shipped by hand at {}, behind this candidate of {}",
             last.release.ready_at, of.at

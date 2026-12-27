@@ -17,6 +17,9 @@ killed pass had shipped it.
 - **The later candidate wins.** Each release holds the time of its candidate, so an earlier one that lands late is refused.
 - **The gate looks for a stop at each pass,** also for a candidate that waits. The head forgets a stop once a later release stands,
   so a gate that was off for that whole time does not see it.
+- **A `withdraw` counts for each release of that tree that was handed in or begun before it.** The word can mean a secret in the
+  tree, so the archive goes from the channel again where the upload had brought it back.
+- **An owed tree waits for the time of its approval.** A clock can be ahead, and a release by hand would then read as an earlier one.
 - **`ship --urgent` has no way through the gate.** It passes over the stages, and its log names a person's reason.
 - **The turn of the key is held for the signature alone.** `ship` held it for the whole upload, so a stop
   waited for that. Behind the upload it reads the head again. It signs nothing where another release came meanwhile, and sends the
