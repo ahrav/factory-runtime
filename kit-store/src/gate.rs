@@ -110,6 +110,9 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
     // A home can be a link, and a digest takes no path through one.
     let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
     let tree = &fs::canonicalize(tree).at(tree.display())?;
+    if inbox.starts_with(tree) {
+        return Err(format!("{}: the inbox lies in the tree", inbox.display()));
+    }
     candidate.digest = bundle::digest(tree).at(tree.display())?;
     let new = inbox.join(format!(".hand-in.new-{}", std::process::id()));
     files::remove(&new)?;
@@ -220,7 +223,8 @@ pub fn pass(
             };
             faults.extend(done.err());
             let own = || {
-                files::read::<Candidate>(&dir.join(CANDIDATE)).is_ok_and(|own| gate.approves(&own))
+                files::read::<Candidate>(&dir.join(CANDIDATE))
+                    .is_ok_and(|own| gate.approves(&own) && !gate.runs(&own))
             };
             if last.outcome == Word::Refused && own() {
                 // Nobody handed this tree in, so nobody reads its outcome.
@@ -413,6 +417,24 @@ impl Gate<'_> {
         candidate.owed && all.any(|all| all.trees.contains(&own))
     }
 
+    /// Whether the tree of CANDIDATE stands or is on trial in each channel that has its kit.
+    fn runs(&self, candidate: &Candidate) -> bool {
+        let heads = self
+            .seen
+            .iter()
+            .flatten()
+            .filter_map(|seen| seen.head.as_ref());
+        let mut rows = heads
+            .filter_map(|head| head.kits.get(&candidate.kit))
+            .peekable();
+        let runs = |row: &head::Row| {
+            let trials = row.trials().map(|staged| &staged.release);
+            let mut named = trials.chain(&row.stands);
+            named.any(|named| named.digest == candidate.digest)
+        };
+        rows.peek().is_some() && rows.all(runs)
+    }
+
     /// The channels of KIT. One that did not answer can be one of them.
     fn chosen(&self, kit: &str) -> Result<Vec<(&Channel, &Seen)>, (Word, String)> {
         let mut all = Vec::new();
@@ -462,8 +484,7 @@ impl Gate<'_> {
         }
         let own = (kit.clone(), candidate.digest.clone(), candidate.at.clone());
         let approvals = self.approved.as_ref().filter(|_| candidate.owed);
-        if let Some(all) = approvals.filter(|all| !all.trees.contains(&own) && releases.is_empty())
-        {
+        if let Some(all) = approvals.filter(|all| !all.trees.contains(&own)) {
             return Err(match &all.unread {
                 Some(why) => waits(format!("no line approves it, and one does not read: {why}")),
                 None => {
@@ -541,8 +562,10 @@ impl Gate<'_> {
     /// time of the candidate on refuses it, and that waits until no archive of the tree is left.
     fn cleanse(&self, dir: &Path, candidate: &Candidate, word: Word, why: String) -> Verdict {
         let note = dir.join(SENT);
-        let Ok(archive) = fs::read_to_string(&note) else {
-            return Err((word, why));
+        let archive = match fs::read_to_string(&note) {
+            Ok(archive) => archive,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err((word, why)),
+            Err(e) => return Err(waits(format!("{why}. {}: {e}", note.display()))),
         };
         let of = (candidate.digest.as_str(), candidate.at.as_str());
         let mut gone = None;
@@ -581,23 +604,6 @@ impl Gate<'_> {
         let row = head.kits.get(kit);
         let given = row.and_then(|row| row.last().0).unwrap_or_default();
         let (own, last) = self.own(channel, name, candidate, given).map_err(waits)?;
-        let shown = shown.kits.get(kit).and_then(|row| row.last().0);
-        if let Some(own) = own {
-            let named = row.is_some_and(|row| row.names().iter().any(|(n, _)| *n == own));
-            if own < given && !named {
-                return Err(refused(format!(
-                    "a pass that was cut off made release {own} of it, and release {given} came ahead of the head's word on \
-                     that. Hand it in again where it is still the right one"
-                )));
-            }
-            if own < given || shown >= Some(own) {
-                let mut stops = row.into_iter().flat_map(|row| row.halts());
-                let stop = stops.find(|stop| stop.of == own);
-                let stop =
-                    stop.map(|stop| format!("release {own} was stopped there: {}", stop.why));
-                return Ok(Place::Shipped(own, stop));
-            }
-        }
         let last = match row {
             Some(_) => last,
             None => channel.newest(kit, self.scratch).map_err(waits)?,
@@ -610,7 +616,21 @@ impl Gate<'_> {
             ..
         } = candidate;
         let same = |last: &channel::Release| last.carries(digest, contract, checks);
-        if let Some(why) = overtaken(row, last.as_ref(), of, same) {
+        let later = overtaken(row, last.as_ref(), of, same);
+        let shown = shown.kits.get(kit).and_then(|row| row.last().0);
+        if let Some(own) = own {
+            let named = row.is_some_and(|row| row.names().iter().any(|(n, _)| *n == own));
+            if own < given && !named {
+                return Err(refused(format!(
+                    "a pass that was cut off made release {own} of it. That can have gone out, and release {given} is the later one now. \
+                     Hand it in again only where its tree is to follow release {given}"
+                )));
+            }
+            if own < given || shown >= Some(own) {
+                return Ok(Place::Shipped(own, later));
+            }
+        }
+        if let Some(why) = later {
             return Err(refused(format!(
                 "{why}. Hand it in again where it is still the right one"
             )));
@@ -656,7 +676,7 @@ impl Gate<'_> {
 }
 
 enum Place<'a> {
-    /// The number of its release there, and the stop of that release.
+    /// The number of its release there, and a later word there that keeps it out of the other channels.
     Shipped(u64, Option<String>),
     Left(Left<'a>),
 }

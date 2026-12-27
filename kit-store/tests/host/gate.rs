@@ -942,7 +942,7 @@ fn a_candidate_of_two_channels_follows_what_became_of_it_in_the_first() {
             ended(
                 &place,
                 "refused",
-                "it was shipped in one channel, and release 2 was stopped there",
+                "it was shipped in one channel, and release 2 was stopped at",
             );
             assert!(!second());
             continue;
@@ -1065,6 +1065,70 @@ fn an_owed_tree_goes_by_the_file_and_its_refusal_is_told() {
         text(&out.stderr).contains("the approved tree was refused at"),
         "{out:?}"
     );
+}
+
+/// A pass ended between two channels. Behind it the file takes the approval back, or a person ships another tree in the first
+/// channel. Rejects a gate that goes on to the second one, and a `hand-in` whose inbox lies in the tree.
+#[test]
+fn a_later_word_ends_a_candidate_between_two_channels() {
+    for revoked in [true, false] {
+        let (fleet, files) = two_channels();
+        let [channel, inbox, key, expected] =
+            ["channel.json", "inbox", "key", "expected"].map(|name| fleet.host.path(name));
+        let (tree, other) = (fleet.tool("two"), fleet.host.dir.join("other"));
+        let day = "2026-12-25T00:00Z";
+        let rows = |tree: &str, at: &str| {
+            fleet.expect(&[
+                ["h1", "c1", day, "tool", tree, at],
+                ["h2", "c2", day, "tool", tree, at],
+            ]);
+        };
+        rows(&tree, &just_now());
+        // The second channel takes no release for now.
+        fs::set_permissions(other.join("tool/releases"), Permissions::from_mode(0o500)).unwrap();
+        let gate = || {
+            let words = ["gate", &inbox, &files, &key, "--expected", &expected];
+            fleet.host.command().args(words).output().unwrap()
+        };
+        let out = gate();
+        assert!(text(&out.stdout).contains(": waits: "), "{out:?}");
+        fs::set_permissions(other.join("tool/releases"), Permissions::from_mode(0o700)).unwrap();
+        let place = fs::read_dir(&inbox)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path());
+        let place = place.into_iter().find(|path| path.is_dir()).unwrap();
+        let why = if revoked {
+            rows("-", "-");
+            "does not approve this tree any more"
+        } else {
+            let rush = fleet.tool("rush");
+            fleet.host.ok(&[
+                "ship", &channel, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
+            ]);
+            "it was shipped in one channel, and release 3 was shipped by hand"
+        };
+        gate();
+        ended(&place, "refused", why);
+        assert_eq!(
+            fs::read_dir(other.join("tool/releases")).unwrap().count(),
+            1
+        );
+        let within = Path::new(&tree).join("inbox");
+        let words = [
+            "hand-in",
+            within.to_str().unwrap(),
+            "tool",
+            "v1",
+            &tree,
+            "says",
+        ];
+        let out = fleet.host.command().args(words).output().unwrap();
+        assert!(
+            text(&out.stderr).contains("the inbox lies in the tree"),
+            "{out:?}"
+        );
+    }
 }
 
 /// A `withdraw` says that a tree shall not be in the channel. Rejects a release that brings the tree back behind that word, by the
@@ -1213,6 +1277,12 @@ fn no_archive_of_a_withdrawn_tree_stays_behind_an_upload() {
         fleet.gate();
         fs::set_permissions(&archives, Permissions::from_mode(0o755)).unwrap();
         ended(&place, "waits", "Its archive can still lie in");
+        fs::remove_file(place.join("sent")).unwrap();
+        fs::create_dir(place.join("sent")).unwrap();
+        fleet.gate();
+        ended(&place, "waits", "/sent: ");
+        fs::remove_dir(place.join("sent")).unwrap();
+        fs::write(place.join("sent"), "0".repeat(64)).unwrap();
         fleet.gate();
         ended(
             &place,
@@ -1298,6 +1368,10 @@ fn the_word_on_an_approved_tree_reaches_the_timer_where_a_person_is_needed() {
         text(&out.stderr).contains("the approved tree was refused at"),
         "{out:?}"
     );
+    // A person ships that tree, so nobody is needed any more.
+    fleet.ship_draft(&tree, &["--urgent", "it is right"]);
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
     let last = just_now();
     fleet.expect(&[
         ["h1", "one", day, "page", &tree, &last],
@@ -1309,4 +1383,21 @@ fn the_word_on_an_approved_tree_reaches_the_timer_where_a_person_is_needed() {
         "{out:?}"
     );
     assert!(!text(&out.stdout).contains("shipped"), "{out:?}");
+}
+
+/// A planned change of the key ends while an archive goes up. Rejects a call that then finds no release by the old key and deletes
+/// the archive of the one that stands.
+#[test]
+fn a_failed_ship_deletes_nothing_behind_a_change_of_the_key() {
+    let (fleet, first) = owed::five_pages();
+    let [channel, key, next] = ["channel.json", "key", "next"].map(|name| fleet.host.path(name));
+    fleet.host.ok(&["key", &next]);
+    let words = [
+        "ship", &channel, &key, "page", "v2", &first, "reads", "--stages", "h1 / *",
+    ];
+    let out = fleet.slowly(&words, || {
+        fleet.host.ok(&["rotate", &channel, &key, &next]);
+    });
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(count(&fleet, "archives"), 1);
 }

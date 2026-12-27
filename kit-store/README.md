@@ -324,7 +324,7 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 
 1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
 2. `kit-store key NEW-KEY` makes the new key.
-3. Stop the timers of `advance` and `gate`.
+3. Stop the timers of `advance` and `gate`, and wait until no pass of theirs is at work.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
    both sign. The call signs the head and each release that a host takes now with the new key, and writes the new public key
    into `CHANNEL.json`. Behind that it signs the earlier releases of each kit, with which a host that joins late compares its
