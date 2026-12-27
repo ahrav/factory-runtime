@@ -241,7 +241,7 @@ The gate refuses a candidate for one of these reasons:
 - `--stages` names a host that has not reported, or begins at more than one;
 - a release of the kit was stopped behind the `hand-in`, or the last one was shipped by hand or handed in behind it;
 - one of its files is the private key;
-- a release with the same tree was withdrawn behind the `hand-in`;
+- a release with the same tree was withdrawn behind the `hand-in`. Its archive then leaves the channel again;
 - it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
   short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
 
@@ -255,7 +255,8 @@ ships it once.
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
 no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`. An owed tree
-that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A tree that
+that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
+that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
@@ -274,6 +275,13 @@ OnUnitInactiveSec=1min
 [Install]
 WantedBy=timers.target
 ```
+
+**Turn it on** with `systemctl --user enable --now kit-gate.timer`. Look at `systemctl --user status kit-gate.service` behind the
+first pass, and at `outcome.json` of each candidate.
+
+**Turn it off** with `systemctl --user disable --now kit-gate.timer`, and end a pass that is at work with `systemctl --user stop
+kit-gate.service`. From then on no candidate ships. Each one stays in the inbox, and the next pass goes on with it. A release that
+is on trial goes on through its stages by `advance`, so take it back with `stop`. Everything is shipped by hand then, as before.
 
 ## An urgent fix
 
@@ -338,7 +346,8 @@ oversight and no lie.
 The thief can sign a change of the key too, so nothing in the channel helps. Until step 5 has reached a host, that host
 takes what the thief signs.
 
-1. Stop the timers of `advance` and `gate`, and take the thief's access to the channel away where you can.
+1. Stop the timers of `advance` and `gate`, and take the thief's access to the channel away where you can. Move each
+   candidate out of the gate's inbox. The call of step 3 signs no earlier release, so a withdrawal from before it counts no more.
 2. `kit-store key NEW-KEY`, on a machine that the thief does not reach.
 3. `kit-store rotate CHANNEL.json KEY NEW-KEY --stolen`. It signs the channel anew and vouches for nothing. It goes on
    from the publisher's own copy of the head, which lies beside `KEY`. It signs no earlier release, so a host that joins late

@@ -2,8 +2,8 @@
 # Two releases with no hand: rehearse-gate.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made hosts is a store with
 # its own timer under this login's systemd. Two more timers are the publisher: one runs `gate` and one runs `advance`. The script
 # hands a tree in, kills the first pass of the gate, and then only reads until the release stands. It then approves a second tree
-# in the file of expected campaigns and reads until that one stands too. It takes about
-# half an hour, since a host counts one use in each minute. It touches no store and no unit but its own.
+# in the file of expected campaigns and reads until that one stands too. It turns the gate off and on again at the end. All of it
+# takes about half an hour, since a host counts one use in each minute. It touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-gate-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
@@ -78,4 +78,13 @@ awk -F'\t' -v OFS='\t' -v tree="$second" -v at="$approved" '{ $5 = tree; $6 = at
 say "the file of expected campaigns approves a second tree"
 "$program" owed "$expected" "$channel" | tail -n 1; stands 2 second; "$program" owed "$expected" "$channel" | tail -n 1
 [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ]; say "the channel has two releases, one for each tree"
+
+s stop "$name-gate.timer" "$name-gate.service"
+place=$("$program" hand-in "$inbox" made v1 "$(tree third)" says rehearsal --stages 'host-1 / *' --uses 1)
+sleep 30; [ ! -e "$place/outcome.json" ]; [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ]
+say "the gate is off: a third tree waits in the inbox for 30 s, and no release comes"
+s start "$name-gate.timer"
+for _ in $(seq 300); do [ ! -e "$place/outcome.json" ] || break; sleep 0.2; done
+jq -e '.outcome == "shipped" and (.releases | to_entries[0].value) == 3' "$place/outcome.json" > /dev/null
+say "the gate is on again, and that tree is on trial as release 3"
 for n in $hosts; do "$base-$n/program" --top "$base-$n" remove > /dev/null; done; say "the stores are removed"
