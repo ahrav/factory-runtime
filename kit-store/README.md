@@ -498,7 +498,7 @@ and a `REST` with a date to come. Each other name with `KIT-STORE-` holds nothin
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
 A line that reads otherwise, that names no kit of the campaign, or that has a denial in it does nothing, and `status` names it. A `REST` with
-one line that does not read lets nothing by. A `FREE` or `REST` whose name puts it off, such as `KIT-STORE-FREE-not-yet` or
+one line that does not read lets nothing by, and such a `back:` line takes back the ones ahead of it. A `FREE` or `REST` whose name puts it off, such as `KIT-STORE-FREE-not-yet` or
 `-FREE-after-14-00`, holds each lay.
 
 A file `hold-lay`, `hold-lay.md` or `hold-lay-...` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC

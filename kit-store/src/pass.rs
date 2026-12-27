@@ -887,7 +887,9 @@ fn leaves(
     {
         return Ok(Leaves::Soon);
     }
-    if join.tree.is_none() || !row.stops_at(runs) {
+    // The same for one that has passed its checks and waits for its lay.
+    let back = back && runs > base;
+    if join.tree.is_none() || !(back || row.stops_at(runs)) {
         return Ok(Leaves::None);
     }
     let seen = observed(top, &key_of(join))?;

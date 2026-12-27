@@ -903,6 +903,9 @@ fn the_line_of_a_harm_is_read_in_each_spelling() {
         whole.host.pass()
     };
     assert!(said("back to camp 2\n").contains("and asks for no release"));
+    let now = said("back: camp 2\nback: camp 1, not yet\n");
+    assert_eq!(whole.read("a"), "3", "{now}");
+    assert!(now.contains("and asks for no release"), "{now}");
     let now = said("back: camp 3\n");
     assert!(now.contains("release 3 is the one that runs here"), "{now}");
     for line in [
@@ -949,11 +952,7 @@ fn a_way_back_that_a_later_hold_keeps_comes_behind_it() {
             assert_eq!(whole.read("a"), "3");
         }
         if stands {
-            let mut head = body(&whole.host.dir.join("channel/head.json"));
-            let last = head["kits"]["camp"]["staged"]["release"].take();
-            assert_eq!(last["generation"], 5);
-            head["kits"]["camp"] = json!({ "stands": last });
-            sign_at(&whole.host, "channel/head.json", &head);
+            last_stands(&whole, 5);
             whole.host.pass();
         }
         fs::remove_file(hold).unwrap();
@@ -1058,6 +1057,13 @@ fn each_word_that_stands_is_done_once_and_a_leave_ends_it() {
     let whole = three();
     let harm = whole.say("KIT-STORE-HARM-1", "back: camp\n", 9);
     whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    let free = whole.say("KIT-STORE-FREE", "", 7);
+    whole.host.pass();
+    fs::remove_file(free).unwrap();
+    whole.host.pass();
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
     let later = whole.say("KIT-STORE-HARM-2", "back: camp 1\n", 5);
     whole.host.pass();
     assert_eq!(whole.read("a"), "1");
@@ -1157,6 +1163,12 @@ fn a_freeze_lets_a_way_back_by_that_leads_to_a_release_which_never_ran_here() {
 /// the later one alone then.
 #[test]
 fn a_way_back_that_waits_for_its_moment_comes_ahead_of_a_later_release() {
+    for stands in [false, true] {
+        waits_for_its_moment(stands);
+    }
+}
+
+fn waits_for_its_moment(stands: bool) {
     let whole = three();
     let busy = whole.host.path("busy");
     fs::write(&busy, "").unwrap();
@@ -1167,10 +1179,21 @@ fn a_way_back_that_waits_for_its_moment_comes_ahead_of_a_later_release() {
     whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
     whole.host.pass();
     whole.whole_of("4", &URGENT);
+    if stands {
+        last_stands(&whole, 4);
+    }
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");
     fs::remove_file(&busy).unwrap();
-    whole.host.pass();
     let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "2", "{said}");
+    assert_eq!(whole.read("a"), "2", "{stands}: {said}");
+}
+
+/// The newest release N has passed its trial everywhere.
+fn last_stands(whole: &Whole, n: u64) {
+    let mut head = body(&whole.host.dir.join("channel/head.json"));
+    let last = head["kits"]["camp"]["staged"]["release"].take();
+    assert_eq!(last["generation"], n);
+    head["kits"]["camp"] = json!({ "stands": last });
+    sign_at(&whole.host, "channel/head.json", &head);
 }

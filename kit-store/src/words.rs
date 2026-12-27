@@ -244,20 +244,28 @@ impl Word {
         let open =
             |meta: &Metadata| meta.permissions().mode() & 0o004 != 0 && meta.len() <= LONGEST;
         let file = regular(CWD, &self.path).ok().filter(|_| open(&self.meta))?;
-        let file = Some(file).filter(|file| file.metadata().is_ok_and(|meta| open(&meta)))?;
+        let file = Some(file).filter(|file| {
+            // The time of the word and its text belong to one write.
+            let same = |meta: &Metadata| meta.modified().is_ok_and(|at| at == self.at);
+            file.metadata().is_ok_and(|meta| open(&meta) && same(&meta))
+        })?;
         let mut text = Vec::new();
         file.take(LONGEST).read_to_end(&mut text).ok()?;
         Some(String::from_utf8_lossy(&text).into_owned())
     }
 
-    /// What each line `START: KIT N` of this file names, and each such line that does not read.
+    /// What each line `START: KIT N` of this file names, and each such line that does not read. One that does not read can be meant to take
+    /// back the lines ahead of it, so they count no more.
     fn names(&self, start: &str) -> (Vec<(String, Option<u64>)>, Vec<String>) {
         let (mut read, mut lost) = (Vec::new(), Vec::new());
         for line in self.text().unwrap_or_default().lines() {
             match behind(line, start).map(|text| named(text, start == "back")) {
                 None => {}
                 Some(Some(found)) => read.push(found),
-                Some(None) => lost.push(line.trim().chars().take(120).collect()),
+                Some(None) => {
+                    read.clear();
+                    lost.push(cut(line.trim(), 120));
+                }
             }
         }
         (read, lost)
@@ -495,7 +503,7 @@ pub struct Ask {
     pub release: Option<u64>,
 }
 
-/// What the last harm that stands asks with a line `back: KIT N` or `back: KIT` for this kit, and the name of each harm that stands.
+/// What the last harm that stands asks with a line `back: KIT N` or `back: KIT` for this kit, and the name of each file with a harm.
 pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
     let words = words(top, &join.campaign)?.unwrap_or_default();
     let ask = |word: &Word| {
@@ -514,7 +522,9 @@ pub fn asks(top: &Top, join: &Join) -> Res<(Option<Ask>, BTreeSet<String>)> {
             .rev()
             .filter(|word| word.kind == Kind::Harm)
     };
-    let names = harms().map(|word| word.name.clone()).collect();
+    // One that a later word frees can stand again, and what it asked was done.
+    let all = words.iter().filter(|word| word.kind == Kind::Harm);
+    let names = all.map(|word| word.name.clone()).collect();
     let last = harms().find_map(ask);
     Ok((last, names))
 }
