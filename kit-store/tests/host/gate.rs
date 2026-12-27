@@ -1789,6 +1789,24 @@ fn a_withdrawal_in_the_second_channel_counts_during_the_upload_to_the_first() {
     assert_eq!(releases.count(), 2);
 }
 
+/// The second channel is frozen while the archive for the first goes up. Rejects a gate that then ships in the first.
+#[test]
+fn a_freeze_in_the_second_channel_counts_during_the_upload_to_the_first() {
+    let (fleet, files) = two_channels();
+    let [other, inbox, key] = ["other.json", "inbox", "key"].map(|name| fleet.host.path(name));
+    let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
+    fleet.slowly(&["gate", &inbox, &files, &key], || {
+        fleet.host.ok(&["freeze", &other, &key, "a bad week"]);
+    });
+    ended(&place, "waits", "frozen since");
+    assert_eq!(
+        fs::read_dir(fleet.host.dir.join("channel/tool/releases"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
 /// An earlier release is on trial in the second channel, and a person stops it while the archive for the first goes up. Rejects a gate
 /// that then ships in the first, and one that takes a missing word on the open files for a yes.
 #[test]
@@ -1916,4 +1934,110 @@ fn an_upload_that_another_release_overtook_leaves_no_archive() {
         (count(&fleet, "archives"), count(&fleet, "releases")),
         (2, 2)
     );
+}
+
+/// The approval names a path, and the tree there changes, goes, or gives way to another behind a link while the archive goes up.
+/// Rejects a gate that looks at the file of expected campaigns alone.
+#[test]
+fn an_approved_path_with_another_tree_after_the_upload_does_not_ship() {
+    let day = "2026-12-25T00:00Z";
+    for change in ["edit", "remove", "link"] {
+        let (fleet, _) = owed::five_pages();
+        let [inbox, channel, key, expected, named] =
+            ["inbox", "channel.json", "key", "expected", "named"].map(|name| fleet.host.path(name));
+        let (tree, other) = (fleet.draft("a", "a"), fleet.draft("b", "b"));
+        std::os::unix::fs::symlink(&tree, &named).unwrap();
+        fleet.expect(&[["h1", "one", day, "page", &named, &just_now()]]);
+        let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+        fleet.slowly(&words, || match change {
+            "edit" => fs::write(Path::new(&tree).join("more"), "more").unwrap(),
+            "remove" => fs::remove_file(&named).unwrap(),
+            _ => {
+                fs::remove_file(&named).unwrap();
+                std::os::unix::fs::symlink(&other, &named).unwrap();
+            }
+        });
+        assert_eq!(count(&fleet, "releases"), 1, "{change}");
+    }
+}
+
+/// Lays an archive that no release has into the channel, as a pass of the gate that ended ahead of the signature leaves it.
+fn left_behind(fleet: &Fleet, kit: &str, place: &Path) -> PathBuf {
+    let sum = "ab".repeat(32);
+    let archive = format!("channel/{kit}/archives/{sum}.tar.zst");
+    let archive = fleet.host.dir.join(archive);
+    fs::write(&archive, "an archive").unwrap();
+    fs::write(place.join("sent"), sum).unwrap();
+    archive
+}
+
+/// The gate was ended between the upload and the signature, and a person shipped the tree by hand then. Rejects a gate that calls the
+/// candidate shipped and leaves its archive, which no `withdraw` finds.
+#[test]
+fn a_candidate_that_a_person_shipped_leaves_no_archive_of_its_own() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let place = fleet.hand_page(&tree);
+    let archive = left_behind(&fleet, "page", &place);
+    fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
+    fleet.gate();
+    ended(&place, "shipped", "");
+    assert!(!archive.exists());
+    assert_eq!(count(&fleet, "archives"), 2);
+}
+
+/// The tree is withdrawn in the second channel, and the first does not delete for a while. Rejects a gate that is done with the
+/// candidate while an archive of the tree is still there.
+#[test]
+fn an_archive_of_a_tree_that_another_channel_withdrew_goes_before_the_candidate_ends() {
+    let (fleet, files) = two_channels();
+    let [other, inbox, key] = ["other.json", "inbox", "key"].map(|name| fleet.host.path(name));
+    let rush = fleet.tool("rush");
+    fleet.host.ok(&[
+        "ship", &files, &key, "tool", "v1", &rush, "says", "--urgent", "a cure",
+    ]);
+    let place = fleet.hand_in("tool", &fleet.tool("one"), "says", &["--stages", "h1 / *"]);
+    let archive = left_behind(&fleet, "tool", &place);
+    let secret = ["withdraw", &other, &key, "tool", "1", "it held a secret"];
+    fleet.host.ok(&secret);
+    let archives = archive.parent().unwrap();
+    fs::set_permissions(archives, Permissions::from_mode(0o500)).unwrap();
+    let gate = || {
+        fleet
+            .host
+            .command()
+            .args(["gate", &inbox, &files, &key])
+            .output()
+            .unwrap()
+    };
+    drop(gate());
+    ended(&place, "waits", "its archive can still lie in");
+    fs::set_permissions(archives, Permissions::from_mode(0o700)).unwrap();
+    drop(gate());
+    ended(
+        &place,
+        "refused",
+        "release 1 has this tree and was withdrawn at",
+    );
+    assert!(!archive.exists());
+}
+
+/// An earlier line approves another tree of the kit, and that one changes during the upload. Rejects a gate that holds the later tree
+/// back for it.
+#[test]
+fn a_tree_of_an_earlier_approval_holds_the_later_one_back_by_no_change() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let [inbox, channel, key, expected] =
+        ["inbox", "channel.json", "key", "expected"].map(|name| fleet.host.path(name));
+    let (first, second) = (fleet.draft("a", "a"), fleet.draft("b", "b"));
+    fleet.expect(&[
+        ["h1", "one", day, "page", &first, "2026-12-26T00:00Z"],
+        ["h2", "two", day, "page", &second, &just_now()],
+    ]);
+    let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+    fleet.slowly(&words, || {
+        fs::write(Path::new(&first).join("more"), "more").unwrap()
+    });
+    assert_eq!(count(&fleet, "releases"), 2);
 }
