@@ -748,6 +748,13 @@ fn a_store_whose_new_program_failed_in_use_does_not_run_it() {
         "unknown",
         "the store runs another program",
     );
+    // A campaign can have the same kit, and the store's own program says nothing about it.
+    change(&report, |report| {
+        report["campaigns"][0]["subscription"]["campaign"] = "one".into();
+        report["lines"] = json!(["one kit-store: runs release 1, the newest"]);
+    });
+    fleet.expect(&[["h1", "one", DAY, "kit-store", "-", "-"]]);
+    is(&fleet.owed(true)["one"], "current", "release 1 stands");
 }
 
 /// Rejects a list that cannot read an approved tree below a home that is a link.

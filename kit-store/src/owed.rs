@@ -612,7 +612,8 @@ impl Look<'_> {
             }
             // A build can pass its checks and fail its first pass. The program before it runs then.
             let runs = &join.report["program"];
-            if kit == SELF && holds.is_some_and(|(_, digest)| *runs != digest) {
+            let own = kit == SELF && row.campaign == HOST;
+            if own && holds.is_some_and(|(_, digest)| *runs != digest) {
                 let fault = &join.report["faults"]["own program"];
                 if let Some(why) = fault[1].as_str() {
                     return word(State::Failed, fault[0].as_str(), why);
