@@ -8,8 +8,8 @@ the tag `temporal-part`.
 - The job `checks` of `.github/workflows/checks.yml` runs every check of the README on arm64, whatever the
   change. `main` runs the same job on amd64 as well.
 - A merge queue lands such a head every five minutes by `.github/merge.sh`. A pull request that should wait is a
-  draft. A change of `.github/` is landed by its author with the same command, since it can change what a green
-  check means.
+  draft. [A hold on a merge](463-a-hold-on-a-merge.md) says how another session holds one, and what ends it. A
+  change of `.github/` is landed by its author with the same command, since it can change what a green check means.
 - `merge.sh` reads every check of the exact head right ahead of the merge and hands the code host that commit.
   A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
 - No merge waits for the owner's word or act, a change of `AGENTS.md`, of a decision or of a workflow
