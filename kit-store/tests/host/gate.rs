@@ -2549,3 +2549,135 @@ fn the_check_is_asked_for_each_channel_of_a_candidate() {
     };
     assert_eq!((releases("channel"), releases("other")), (2, 1));
 }
+
+/// The candidates of the inbox.
+fn candidates(fleet: &Fleet) -> Vec<PathBuf> {
+    let entries = fs::read_dir(fleet.host.dir.join("inbox")).unwrap();
+    let entries = entries.map(|entry| entry.unwrap().path());
+    entries.filter(|path| path.is_dir()).collect()
+}
+
+/// The path of an approved digest is gone, and then another tree stands there. Rejects a gate that hands that tree in, one whose pass
+/// succeeds, and a fault that leaves out the path or a digest.
+#[test]
+fn a_path_with_another_tree_than_its_digest_hands_nothing_in() {
+    let (fleet, _) = owed::five_pages();
+    let [tree, other] = ["a", "b"].map(|name| fleet.draft(name, name));
+    let [own, wrong] = [&tree, &other].map(|tree| fleet.digest(tree));
+    let [expected, path] = ["expected", "named"].map(|name| fleet.host.path(name));
+    let (approved, day) = (format!("{own}:{path}"), "2026-12-25T00:00Z");
+    fleet.expect(&[["h1", "one", day, "page", &approved, &just_now()]]);
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let fails = |why: &str| {
+        let out = gate();
+        assert!(!out.status.success(), "{out:?}");
+        let fault = format!("page: its approved tree {own} is not shipped: {path}: {why}");
+        assert!(text(&out.stderr).contains(&fault), "{out:?}");
+        assert!(candidates(&fleet).is_empty());
+    };
+    fails("No such file");
+    fs::rename(&other, &path).unwrap();
+    fails(&format!("it holds the tree {wrong}"));
+    assert_eq!(count(&fleet, "releases"), 1);
+    fs::rename(&path, &other).unwrap();
+    fs::rename(&tree, &path).unwrap();
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(count(&fleet, "releases"), 2);
+}
+
+/// Five rows approve one tree: by its digest alone, by a path that is gone, by one with another tree, by both forms of the good path,
+/// whose hosts are silent. Rejects a gate that stops at the first path, and one that reads the paths of owed rows alone.
+#[test]
+fn one_good_path_of_an_approved_tree_is_enough() {
+    let (fleet, _) = owed::five_pages();
+    let [other, tree] = ["b", "c"].map(|name| fleet.draft(name, name));
+    let digest = fleet.digest(&tree);
+    let now = just_now();
+    let [gone, other, good] =
+        [&fleet.host.path("a"), &other, &tree].map(|path| format!("{digest}:{path}"));
+    let day = "2026-12-25T00:00Z";
+    fleet.expect(&[
+        ["h1", "one", day, "page", &digest, &now],
+        ["h2", "two", day, "page", &gone, &now],
+        ["h3", "three", day, "page", &other, &now],
+        ["h4", "four", day, "page", &good, &now],
+        ["h5", "five", day, "page", &tree, &now],
+    ]);
+    for host in ["h4", "h5"] {
+        let report = format!("channel/hosts/{host}.json");
+        change(&fleet.host.dir.join(report), |report| {
+            report["at"] = ago(60).into()
+        });
+    }
+    let out = fleet.gate_with(|_| {}, &["--expected", &fleet.host.path("expected")]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(count(&fleet, "releases"), 2);
+}
+
+/// The path of an approved digest gets another tree during the upload, or its row approves another digest. Rejects a gate that reads the
+/// path again, and one that ships after the approval has changed.
+#[test]
+fn a_digest_stays_approved_whatever_comes_to_its_path_during_the_upload() {
+    let day = "2026-12-25T00:00Z";
+    for replaced in [false, true] {
+        let (fleet, _) = owed::five_pages();
+        let [inbox, channel, key, expected] =
+            ["inbox", "channel.json", "key", "expected"].map(|name| fleet.host.path(name));
+        let [tree, other] = ["a", "b"].map(|name| fleet.draft(name, name));
+        let [own, next] = [&tree, &other].map(|tree| format!("{}:{tree}", fleet.digest(tree)));
+        let now = just_now();
+        let approve = |approved: &str| fleet.expect(&[["h1", "one", day, "page", approved, &now]]);
+        approve(&own);
+        let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+        fleet.slowly(&words, || match replaced {
+            true => approve(&next),
+            false => fs::write(Path::new(&tree).join("more"), "more").unwrap(),
+        });
+        let releases = if replaced { 1 } else { 2 };
+        assert_eq!(count(&fleet, "releases"), releases);
+    }
+}
+
+/// The path of an approval is gone after the hand-in. Rejects a gate that reads it for a candidate that waits or was refused within
+/// the hour, and one that drops the refused candidate before it has the tree again.
+#[test]
+fn the_path_of_an_approved_digest_is_read_at_the_hand_in_alone() {
+    let (fleet, _) = owed::five_pages();
+    let [rule, expected, away] = ["rule", "expected", "away"].map(|name| fleet.host.path(name));
+    let (tree, day) = (fleet.draft("a", "a"), "2026-12-25T00:00Z");
+    let approved = format!("{}:{tree}", fleet.digest(&tree));
+    fleet.expect(&[["h1", "one", day, "page", &approved, &just_now()]]);
+    let check = fleet.checker(&format!(
+        "[ ! -e {rule} ] || {{ echo it may not ship; exit 1; }}"
+    ));
+    let gate = || {
+        let out = fleet.gate_by(&check, &["--expected", &expected]);
+        (out.status.success(), text(&out.stderr))
+    };
+    fleet.publish("freeze", &["a bad week"]);
+    assert_eq!(gate(), (true, String::new()));
+    let [place] = &candidates(&fleet)[..] else {
+        panic!("one candidate");
+    };
+    fs::rename(&tree, &away).unwrap();
+    assert_eq!(gate(), (true, String::new()));
+    ended(place, "waits", "it is frozen");
+    fs::write(&rule, "").unwrap();
+    fleet.publish("lift", &[]);
+    gate();
+    ended(place, "refused", "it may not ship");
+    let (good, said) = gate();
+    assert!(!good && !said.contains("is not shipped"), "{said}");
+    change(&place.join("outcome.json"), |outcome| {
+        outcome["since"] = ago(61).into()
+    });
+    let (good, said) = gate();
+    assert!(!good && said.contains("is not shipped"), "{said}");
+    ended(place, "refused", "it may not ship");
+    assert!(place.join("tree").exists());
+    fs::remove_file(&rule).unwrap();
+    fs::rename(&away, &tree).unwrap();
+    assert_eq!(gate(), (true, String::new()));
+    ended(place, "shipped", "");
+}

@@ -15,6 +15,15 @@ impl Fleet {
         tree.to_str().unwrap().to_owned()
     }
 
+    /// `hand-in` records `tree`'s digest in the separate `aside` inbox.
+    pub fn digest(&self, tree: &str) -> String {
+        let aside = self.host.path("aside");
+        let words = ["hand-in", &aside, "page", "v1", tree, "reads"];
+        let place = self.host.ok(&words);
+        let candidate = json_at(&Path::new(place.trim()).join("candidate.json"));
+        candidate["digest"].as_str().unwrap().to_owned()
+    }
+
     pub fn ship_draft(&self, tree: &str, stages: &[&str]) -> String {
         self.publish(
             "ship",
@@ -789,4 +798,102 @@ fn an_undated_tree_of_a_kit_without_a_release_is_not_owed() {
     };
     is(&owed("-"), "unknown", "does not date the approved tree");
     is(&owed(&ago(1)), "owed", "no release of this kit was shipped");
+}
+
+/// Rejects a list that reads the tree at the path of an approved digest, one that cuts a path at its colon, and one that takes an
+/// upper-case digest for another tree.
+#[test]
+fn a_digest_with_a_path_is_judged_by_the_digest_alone() {
+    let (fleet, first) = five_pages();
+    let [second, other] = ["a tree: the second", "other"].map(|name| fleet.draft(name, name));
+    let [old, new] = [&first, &second].map(|tree| fleet.digest(tree));
+    let gone = fleet.host.path("gone");
+    let now = ago(-1);
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &format!("{old}:{gone}"), DAY],
+        [
+            "h2",
+            "two",
+            DAY,
+            "page",
+            &format!("{}:{other}", old.to_uppercase()),
+            DAY,
+        ],
+        ["h3", "three", DAY, "page", &format!("{new}:{second}"), &now],
+        ["h4", "four", DAY, "page", &format!("{new}:{gone}"), &now],
+        ["h5", "five", DAY, "page", &format!("{new}:{other}"), &now],
+    ]);
+    let rows = fleet.owed(true);
+    for name in ["one", "two"] {
+        is(&rows[name], "current", "release 1 stands");
+    }
+    for name in ["three", "four", "five"] {
+        is(&rows[name], "owed", "the approved tree is not shipped");
+    }
+    assert_eq!(
+        (&rows["three"]["approved"], &rows["three"]["tree"]),
+        (&json!(new), &json!(second))
+    );
+}
+
+/// Rejects a list that takes a relative path or a part of a digest for an approval, and an answer that leaves open which of the two is
+/// wrong.
+#[test]
+fn a_half_written_approval_is_a_fault_that_names_the_wrong_half() {
+    let (fleet, first) = five_pages();
+    let digest = fleet.digest(&first);
+    let short = &digest[1..];
+    for (approved, why) in [
+        (
+            format!("{digest}:trees/first"),
+            "has no absolute path behind its digest",
+        ),
+        (
+            format!("{digest}:"),
+            "has no absolute path behind its digest",
+        ),
+        (
+            format!("{short}:{first}"),
+            "has no digest of 64 hexadecimal characters ahead of its colon",
+        ),
+        (
+            short.to_owned(),
+            "is no digest of a tree and no absolute path",
+        ),
+    ] {
+        fleet.expect(&[["h1", "one", DAY, "page", &approved, DAY]]);
+        let (status, said) = fleet.owed_says(&[]);
+        assert_eq!(status, Some(1), "{said}");
+        let fault = format!("line 1: {approved:?} {why}");
+        assert!(said.contains(&fault), "{said}");
+        assert!(said.contains("unknown: one page at h1"), "{said}");
+    }
+}
+
+/// Rejects a list that takes two forms of one approved tree for rivals, one that makes a doubled line of them unknown, and one that
+/// drops the path of the second line.
+#[test]
+fn one_tree_in_three_forms_has_no_rival() {
+    let (fleet, _) = five_pages();
+    let tree = fleet.draft("second", "second");
+    let digest = fleet.digest(&tree);
+    let both = format!("{digest}:{tree}");
+    let now = ago(-1);
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &digest, &now],
+        ["h2", "two", DAY, "page", &tree, &now],
+        ["h3", "three", DAY, "page", &both, &now],
+    ]);
+    for row in fleet.owed(true).values() {
+        is(row, "owed", "the approved tree is not shipped");
+    }
+    for (first, second) in [(&digest, &both), (&both, &digest)] {
+        fleet.expect(&[
+            ["h1", "one", DAY, "page", first, &now],
+            ["h1", "one", DAY, "page", second, &now],
+        ]);
+        let row = &fleet.owed(false)["one"];
+        is(row, "owed", "the approved tree is not shipped");
+        assert_eq!(row["tree"], tree);
+    }
 }

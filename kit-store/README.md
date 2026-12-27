@@ -279,7 +279,9 @@ ship. It holds one such copy at a time, and `TMPDIR` needs room for that and for
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
-no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
+no path, the gate names the kit and hands none in. Where a line has both, the gate reads the path as it hands the tree in. If another
+tree stands there, or the path does not read, it tries the other paths that the file has for this digest. If none has the tree, it
+hands none in, and the pass fails with the kit, the approved digest, and each path with the digest or the error found there. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
 that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
@@ -682,9 +684,14 @@ starts with `#` is a comment.
 | `CAMPAIGN` | the name in its join |
 | `SINCE` | when the store was to have it, such as `2026-12-26T20:45Z` |
 | `KIT` | `-` for a campaign whose kit has no name yet |
-| `APPROVED` | the absolute path of the approved tree or its digest. `-` approves the newest release that no stop took back |
+| `APPROVED` | the approved tree: `DIGEST:/absolute/path`, its digest alone or its absolute path alone. `-` approves the newest release that no stop took back |
 | `APPROVED_AT` | when that tree was approved |
 | when and why it ended | left out while the campaign runs |
+
+A program that writes this file should write `DIGEST:/absolute/path`. It approves the exact tree that was read, and names the place
+where the gate finds it. `owed` compares by the digest and leaves the path unread. A path alone approves what stands there at each
+look, and each look reads the whole tree. A digest alone gives the gate no tree to hand in. For a line with a path alone,
+`owed --json` gives the digest in `approved`.
 
 | State | What it says |
 |---|---|
