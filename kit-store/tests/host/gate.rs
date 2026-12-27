@@ -45,6 +45,15 @@ impl Fleet {
 
     /// Ships TREE of KIT by hand and does ACT while its archive goes up. Gives the call's error.
     fn ship_slowly(&self, kit: &str, tree: &str, more: &[&str], act: impl FnOnce()) -> String {
+        let [channel, key] = ["channel.json", "key"].map(|name| self.host.path(name));
+        let words = ["ship", &channel, &key, kit, "v1", tree, "reads"];
+        let out = self.slowly(&[&words[..], more].concat(), act);
+        assert!(!out.status.success(), "{out:?}");
+        text(&out.stderr)
+    }
+
+    /// Runs the call WORDS and does ACT while its archive goes up.
+    fn slowly(&self, words: &[&str], act: impl FnOnce()) -> Output {
         let up = self.host.dir.join("up");
         let tar = format!(
             "[ \"$1\" != --zstd ] || {{ : > {}; sleep 3; }}\nPATH=${{PATH#*:}} exec tar \"$@\"",
@@ -56,25 +65,16 @@ impl Fleet {
             self.host.path("slow-bin"),
             std::env::var("PATH").unwrap()
         );
-        let [channel, key] = ["channel.json", "key"].map(|name| self.host.path(name));
-        let words = ["ship", &channel, &key, kit, "v1", tree, "reads"];
         std::thread::scope(|scope| {
             let call = scope.spawn(|| {
                 let mut command = self.host.command();
-                command
-                    .env("PATH", &path)
-                    .args(words)
-                    .args(more)
-                    .output()
-                    .unwrap()
+                command.env("PATH", &path).args(words).output().unwrap()
             });
             while !up.exists() {
                 std::thread::sleep(Duration::from_millis(10));
             }
             act();
-            let out = call.join().unwrap();
-            assert!(!out.status.success(), "{out:?}");
-            text(&out.stderr)
+            call.join().unwrap()
         })
     }
 
@@ -1061,7 +1061,10 @@ fn an_owed_tree_goes_by_the_file_and_its_refusal_is_told() {
     assert!(text(&gate().stdout).contains("the private key"));
     let out = gate();
     assert!(!out.status.success(), "{out:?}");
-    assert!(text(&out.stderr).contains("it was refused at"), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("the approved tree was refused at"),
+        "{out:?}"
+    );
 }
 
 /// A `withdraw` says that a tree shall not be in the channel. Rejects a release that brings the tree back behind that word, by the
@@ -1162,4 +1165,148 @@ fn a_kit_that_the_head_does_not_name_yet_keeps_its_checks() {
     let words = ["hand-in", &inbox, "tool", "v1", &tree, "says", &long];
     let out = fleet.host.command().args(words).output().unwrap();
     assert!(text(&out.stderr).contains("have 9000 bytes"), "{out:?}");
+}
+
+fn count(fleet: &Fleet, name: &str) -> usize {
+    let dir = fleet.host.dir.join("channel/page").join(name);
+    fs::read_dir(dir).unwrap().count()
+}
+
+/// A `withdraw` comes while the gate or a hand sends the same tree, once behind a freeze. The mode of a directory gives the gate's
+/// archive a sum of its own. Rejects a channel that still has an archive of that tree, also where the first delete is denied.
+#[test]
+fn no_archive_of_a_withdrawn_tree_stays_behind_an_upload() {
+    for freeze in [false, true] {
+        let (fleet, first) = owed::five_pages();
+        fleet.ship_draft(&fleet.draft("second", "second"), &["--urgent", "a cure"]);
+        let place = fleet.hand_page(&first);
+        fs::set_permissions(place.join("tree"), Permissions::from_mode(0o711)).unwrap();
+        let [inbox, channel, key] =
+            ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+        let archives = fleet.host.dir.join("channel/page/archives");
+        fleet.slowly(&["gate", &inbox, &channel, &key], || {
+            if freeze {
+                fleet.publish("freeze", &["a bad week"]);
+            }
+            fleet.publish("withdraw", &["page", "1", "it held a secret"]);
+        });
+        ended(
+            &place,
+            "refused",
+            "release 1 has this tree and was withdrawn at",
+        );
+        assert_eq!(
+            (count(&fleet, "archives"), count(&fleet, "releases")),
+            (1, 2)
+        );
+        assert!(!place.join("sent").exists());
+
+        // The pass ended with the archive in the channel, and the delete is denied at first.
+        let place = fleet.hand_page(&fleet.draft("third", "third"));
+        fs::write(place.join("sent"), "0".repeat(64)).unwrap();
+        let digest = json_at(&place.join("candidate.json"))["digest"].clone();
+        let mut second = body(&fleet.host.dir.join("channel/page/releases/2.json"));
+        second["release"]["digest"] = digest;
+        second["withdrawn"] = json!({"at": ago(-1), "why": "a secret"});
+        sign_at(&fleet.host, "channel/page/releases/2.json", &second);
+        fs::set_permissions(&archives, Permissions::from_mode(0o500)).unwrap();
+        fleet.gate();
+        fs::set_permissions(&archives, Permissions::from_mode(0o755)).unwrap();
+        ended(&place, "waits", "Its archive can still lie in");
+        fleet.gate();
+        ended(
+            &place,
+            "refused",
+            "release 2 has this tree and was withdrawn at",
+        );
+        assert_eq!(count(&fleet, "archives"), 0);
+    }
+}
+
+/// Release 1 was withdrawn, and a person shipped its tree again on purpose. Rejects a refusal of an older candidate that takes the
+/// archive from the release in use, also behind a gap in the numbers.
+#[test]
+fn a_refused_candidate_leaves_the_archive_of_a_release_in_use() {
+    let (fleet, first) = owed::five_pages();
+    fleet.ship_draft(&fleet.draft("second", "second"), &["--urgent", "a cure"]);
+    let place = fleet.hand_page(&first);
+    change(&place.join("candidate.json"), |own| {
+        own["contract"] = "v2".into()
+    });
+    fs::write(place.join("sent"), "0".repeat(64)).unwrap();
+    fleet.publish("withdraw", &["page", "1", "a wrong word"]);
+    fleet.ship_draft(&first, &["--urgent", "it was right"]);
+    fs::remove_file(fleet.host.dir.join("channel/page/releases/2.json")).unwrap();
+    fleet.gate();
+    ended(&place, "refused", "was withdrawn at");
+    assert_eq!(count(&fleet, "archives"), 2);
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "first");
+}
+
+/// A person ships the tree of a waiting candidate under another contract. Rejects a gate that puts the candidate over it.
+#[test]
+fn a_later_release_by_hand_of_the_same_tree_under_other_words_stands() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let place = fleet.hand_page(&tree);
+    let [channel, key] = ["channel.json", "key"].map(|name| fleet.host.path(name));
+    fleet.host.ok(&[
+        "ship",
+        &channel,
+        &key,
+        "page",
+        "v2",
+        &tree,
+        "reads",
+        "--urgent",
+        "a new contract",
+    ]);
+    fleet.gate();
+    ended(&place, "refused", "release 2 was shipped by hand");
+}
+
+/// Rejects a gate that is silent about a refused tree which the file still approves, one that asks for the path of a tree whose
+/// candidate waits already, and one that takes the first of two words of a doubled line.
+#[test]
+fn the_word_on_an_approved_tree_reaches_the_timer_where_a_person_is_needed() {
+    let (fleet, first) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let tree = fleet.draft("a", "a");
+    let place = fleet.hand_page(&tree);
+    let digest = json_at(&place.join("candidate.json"))["digest"].clone();
+    fleet.publish("freeze", &["a bad week"]);
+    let now = just_now();
+    fleet.expect(&[["h1", "one", day, "page", digest.as_str().unwrap(), &now]]);
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
+    ended(&place, "waits", "it is frozen");
+    fs::remove_dir_all(&place).unwrap();
+    fleet.expect(&[["h1", "one", day, "page", &tree, &now]]);
+    assert!(gate().status.success());
+    fleet.publish("lift", &[]);
+    fleet.ship_draft(&fleet.draft("b", "b"), &["--urgent", "a cure"]);
+    fleet.publish("stop", &["page", "2", "it loses a word"]);
+    for _ in 0..3 {
+        gate();
+    }
+    let out = gate();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("the approved tree was refused at"),
+        "{out:?}"
+    );
+    let last = just_now();
+    fleet.expect(&[
+        ["h1", "one", day, "page", &tree, &last],
+        ["h1", "one", day, "page", &first, &last],
+    ]);
+    let out = gate();
+    assert!(
+        text(&out.stderr).contains("one has this kit twice at h1"),
+        "{out:?}"
+    );
+    assert!(!text(&out.stdout).contains("shipped"), "{out:?}");
 }

@@ -18,7 +18,9 @@ killed pass had shipped it.
 - **The gate looks for a stop at each pass,** also for a candidate that waits. The head forgets a stop once a later release stands,
   so a gate that was off for that whole time does not see it.
 - **A `withdraw` counts for each release of that tree that was handed in or begun before it.** The word can mean a secret in the
-  tree, so the archive goes from the channel again where the upload had brought it back.
+  tree, so its archive leaves the channel again. The gate notes the sum of an archive ahead of the upload, and a candidate waits
+  until the archive of a withdrawn tree is gone. A release of that tree that a person shipped on purpose later keeps its archive.
+- **The gate is turned on and off by its timer.** Off, it leaves each candidate in the inbox, and `advance` goes on alone.
 - **An owed tree waits for the time of its approval.** A clock can be ahead, and a release by hand would then read as an earlier one.
 - **`ship --urgent` has no way through the gate.** It passes over the stages, and its log names a person's reason.
 - **The turn of the key is held for the signature alone.** `ship` held it for the whole upload, so a stop
