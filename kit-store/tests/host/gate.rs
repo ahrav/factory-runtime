@@ -19,7 +19,7 @@ impl Fleet {
     }
 
     /// Hands TREE in and gives its place in the inbox.
-    fn hand_in(&self, kit: &str, tree: &str, checks: &str, stages: &[&str]) -> PathBuf {
+    pub fn hand_in(&self, kit: &str, tree: &str, checks: &str, stages: &[&str]) -> PathBuf {
         let inbox = self.host.path("inbox");
         let words = ["hand-in", &inbox, kit, "v1", tree, checks, "a made cure"];
         PathBuf::from(self.host.ok(&[&words[..], stages].concat()).trim())

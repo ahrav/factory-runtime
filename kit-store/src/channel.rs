@@ -121,6 +121,9 @@ pub struct Withdrawn {
 struct Envelope {
     body: String,
     signature: String,
+    /// The public key of the signer. Nothing signs this name, so it counts only where the signature is by that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -429,19 +432,33 @@ impl Channel {
     }
 
     fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
-        let signature = signature(&self.pair(key)?, &body);
-        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        let mut envelope = Envelope {
+            signature: signature(&self.pair(key)?, &body),
+            body,
+            key: Some(self.key.clone()),
+        };
+        let mut sealed = serde_json::to_vec(&envelope).at("description")?;
+        if sealed.len() as u64 > MAX_ENVELOPE {
+            // The text has the room ahead of the name.
+            envelope.key = None;
+            sealed = serde_json::to_vec(&envelope).at("description")?;
+        }
         if sealed.len() as u64 > MAX_ENVELOPE {
             return Err("its description is too long to ship; name fewer revisions".into());
         }
         files::write(to, &sealed, 0o600)
     }
 
-    /// The bytes that VALUE takes in the channel once it is signed.
+    /// The bytes that VALUE takes in the channel once it is signed, where the name of the key gives way.
     pub fn sealed_length(value: &impl Serialize) -> Res<u64> {
         let body = serde_json::to_string(value).at("description")?;
         let signature = "0".repeat(128);
-        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        let envelope = Envelope {
+            body,
+            signature,
+            key: None,
+        };
+        let sealed = serde_json::to_vec(&envelope).at("description")?;
         Ok(sealed.len() as u64)
     }
 
@@ -479,6 +496,18 @@ impl Channel {
             return Err(format!("{what} is not signed by the publisher"));
         }
         serde_json::from_str(&envelope.body).at(what)
+    }
+
+    /// Another key than this channel's that signed the text which the last read of the object NAME left in SCRATCH, for this channel.
+    pub fn other_signer(&self, name: &str, scratch: &Path) -> Option<String> {
+        let envelope: Envelope = files::read(&scratch.join(name.replace('/', "."))).ok()?;
+        let by = |key: &str| verifies(key, &envelope.body, &envelope.signature);
+        let key = envelope
+            .key
+            .as_ref()
+            .filter(|key| !by(&self.key) && by(key))?;
+        let body: Value = serde_json::from_str(&envelope.body).ok()?;
+        (body["source"] == *self.source).then(|| key.clone())
     }
 
     /// The newest release of KIT, its signature checked. SCRATCH holds the download.
@@ -831,7 +860,7 @@ impl Channel {
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
         // A change of the key signs each release anew, and this key then finds none in use.
-        crate::rotate::stands(self, scratch)?;
+        head::current(self, key, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         again.extend(self.beyond(kit, last, scratch)?);
         own = self.twins(kit, digest, again, scratch)?;
@@ -1104,13 +1133,13 @@ impl Channel {
     ) -> Res<Option<String>> {
         // A second call can find all that it would sign done, and it still deletes.
         self.pair(key)?;
+        // The publisher's own copy of the head can be a later one than the channel shows.
+        let (head, _) = head::current(self, key, scratch)?;
         let object = format!("releases/{release}");
         let Some((parcel, version)) = self.parcel(kit, &object, scratch)? else {
             return Ok(None);
         };
         let latest = self.parcel(kit, "latest", scratch)?;
-        // The publisher's own copy of the head can be a later one than the channel shows.
-        let (head, _) = head::current(self, key, scratch)?;
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         let archive_of = |named: &Named| self.numbered(kit, named, scratch).map(|p| p.archive);
         for staged in row.iter().flat_map(|row| row.trials()) {

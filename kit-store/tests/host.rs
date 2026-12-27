@@ -10671,7 +10671,8 @@ fn a_change_of_the_key_killed_between_any_two_writes_is_finished_by_the_same_cal
                     json_at(&path)["body"].as_str().unwrap(),
                     &[("signature", "next")],
                 );
-                let by_new: Value = serde_json::from_str(&by_new).unwrap();
+                let mut by_new: Value = serde_json::from_str(&by_new).unwrap();
+                by_new["key"] = new.as_str().into();
                 assert_eq!(json_at(&path), by_new, "{side} {n}: {name}");
             }
             let row = &body(&objects.join("channel/head.json"))["kits"]["tool"];

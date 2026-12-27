@@ -18,3 +18,38 @@ may not read or enter. The refusal names the first five entries, their number an
 - **Mode bits decide.** An access list that opens a closed file to some login does not count.
 
 **What would change it:** a store whose lays keep the mode of each file.
+
+## 2026-12-27: The head of another publisher stops each call that signs
+
+**Decision:** each signed object names the public key of its signer in its envelope. A call that would sign a head or a release ends with a
+fault ahead of any write where the channel shows a head by another key. `rotate` notes beside the new key which keys it replaced, and a
+head by one of those gives way as before.
+
+- **The signature shows whose head it is.** The name lies outside the signed text, so it counts only where the signature verifies by that
+  key and the text is for this channel. A write that was cut off, changed bytes and a false name prove nothing. The publisher's own copy
+  repairs them, so `stop` and `freeze` go through.
+- **The note tells the two publishers apart.** The channel holds nothing that leads from a lost key to the new one. A serial is no proof:
+  the lost machine counts on for each `freeze` whose write failed, so its copy can have the greater one. The clocks of two machines are
+  none either. The machine that ran `rotate` knows the old key, so the call writes `KEY.before.*` ahead of its first signature. A planned
+  change hands the earlier notes on.
+- **The check stands in `head::current`,** which each of these calls reads ahead of its first write. `ship` and `gate` look at the head
+  earlier and give the same fault. The delete of an archive behind a failed upload asks again under the turn of the key. Without that a
+  recovery at that moment cost the archive of the release in use.
+- **`rotate` keeps its rules.** It is a call by hand that is meant to change the key.
+
+**What the name costs with older builds:** the builds 0.3.0, 0.3.13 and the one ahead of this were tried as host and as publisher. They
+skip the name and take the head. What they sign has no name. It takes 73 bytes, and a text that fills the limit goes without it, so no
+head and no release grows too long.
+
+**What remains:**
+
+- A head by another key without a name gives way as before. An earlier build signed it, or the head was within 73 bytes of the limit.
+- A lost machine with an earlier build has no such check. It fights with the new one until its timers stop.
+- A writer of the channel can make a key and sign a head with it. `stop` and `freeze` then fail until a person removes `head.json`. No
+  rule in the channel tells that head from the one behind a `rotate --lost`, so the call asks a person.
+- A new key that an earlier build put in place has no note, and neither has one that was moved without its files. A head by the old key then
+  stops it, with the same way on.
+- Two machines with one key are not told apart.
+- `rotate` by hand on the machine that came back still goes on from its own copy.
+
+**What would change it:** a signing service that holds the one key.

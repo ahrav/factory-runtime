@@ -621,17 +621,50 @@ fn over(shown: &Option<(Res<Head>, String)>) -> When {
     version.map_or(When::Absent, When::Still)
 }
 
+/// The file beside KEY that holds WORD for CHANNEL.
+fn beside(channel: &Channel, key: &Path, word: &str) -> Res<PathBuf> {
+    let name = key.file_name().unwrap_or_default().to_string_lossy();
+    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
+    Ok(key.with_file_name(format!("{name}.{word}.{sum}")))
+}
+
+/// The keys in whose place `rotate` put KEY. A record that does not read names none.
+fn before(channel: &Channel, key: &Path) -> BTreeSet<String> {
+    let keys = beside(channel, key, "before").and_then(|file| files::optional(&file));
+    keys.ok().flatten().unwrap_or_default()
+}
+
+/// Notes that KEY takes the place of OLD, whose file is OLD_KEY where it is not lost, and of each key ahead of that. A head by one of them
+/// can come back, and the publisher's own copy then lies over it.
+pub fn takes_over(channel: &Channel, key: &Path, old: &str, old_key: Option<&Path>) -> Res<()> {
+    let mut keys = before(channel, key);
+    keys.insert(old.to_owned());
+    keys.extend(old_key.into_iter().flat_map(|key| before(channel, key)));
+    files::save(&beside(channel, key, "before")?, &keys)
+}
+
+/// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace.
+fn theirs(channel: &Channel, key: &Path, scratch: &Path) -> Option<String> {
+    let other = channel.other_signer(HEAD, scratch)?;
+    if before(channel, key).contains(&other) {
+        return None;
+    }
+    let [other, own] = [&other, &channel.key].map(|key| crate::rotate::short(key));
+    Some(format!(
+        "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
+         under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first. \
+         Where nobody changed the key, remove {HEAD} from the channel and run this call again"
+    ))
+}
+
 // If a channel writer restores an older head, the publisher uses its saved head as the signing baseline.
 // Several channels can share the second name, so a head under it counts where its source is this channel.
 fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
     let name = key.file_name().unwrap_or_default().to_string_lossy();
     let shared: String = channel.source.chars().map(plain).collect();
-    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
-    Ok(
-        [format!("{name}.head.{sum}"), format!("{name}.head{shared}")]
-            .map(|name| key.with_file_name(name)),
-    )
+    let shared = key.with_file_name(format!("{name}.head{shared}"));
+    Ok([beside(channel, key, "head")?, shared])
 }
 
 /// The last head that the publisher signed for CHANNEL.
@@ -657,6 +690,10 @@ fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
     let shown = shown(channel, scratch)?;
     crate::rotate::stands(channel, scratch)?;
+    // Garbage gives way to the publisher's own copy, and the head of another publisher does not.
+    if matches!(shown, Some((Err(_), _))) {
+        theirs(channel, key, scratch).map_or(Ok(()), Err)?;
+    }
     let own = saved(channel, key)?;
     let when = over(&shown);
     let shown = match shown {
@@ -1075,6 +1112,11 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
         parcels: BTreeMap::new(),
         removed,
     })
+}
+
+/// The same for a call that holds KEY, which learns what to do about the head of another publisher.
+pub fn look_with(channel: &Channel, key: &Path, scratch: &Path) -> Res<Seen> {
+    look(channel, scratch).map_err(|why| theirs(channel, key, scratch).unwrap_or(why))
 }
 
 /// `look_at_all` reads the parcels of each kit that a channel shows on trial. `judge` compares the shipments of two channels by them.

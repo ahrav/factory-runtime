@@ -273,7 +273,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         rest,
     };
     let plan = within(|scratch| {
-        let look = |channel| head::look(channel, scratch);
+        let look = |channel| head::look_with(channel, Path::new(key), scratch);
         let seen = channels.iter().map(look).collect::<Res<Vec<_>>>()?;
         let all: Vec<_> = seen.iter().collect();
         head::plan(

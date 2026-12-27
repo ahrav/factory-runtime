@@ -401,6 +401,7 @@ fn change(
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
+    head::takes_over(&way.new, wanted.new, &way.old.key, wanted.key)?;
     let (mut head, over) = match checked {
         Some(checked) => checked,
         None => {

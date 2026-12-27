@@ -203,7 +203,8 @@ host: that goes by the rules of the cleanup.
 
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
-last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
+last head beside its key and goes on from that, in `KEY.head.*`. A change of the key adds `KEY.before.*`, which names the keys that this
+one replaced. Keep these files together. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
@@ -380,6 +381,17 @@ Some releases still reach every host at once with no entry:
 
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
 
+**One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
+`ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
+person at that machine does one of these:
+
+- Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
+- Where such a `rotate` was cut off, run it again first.
+- Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
+  the copy beside the key.
+
+A head by a key that `rotate` replaced gives way to the present publisher's next call, and so does a `head.json` that does not read.
+
 ### On a plan, through the channel
 
 1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
@@ -446,7 +458,9 @@ still shows the last head that the key signed. It names each release that stands
 5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
 6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
 7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.
-8. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
+8. Where the lost machine comes back, stop its timers. Its calls end with a fault and write nothing. An earlier build there has no such
+   rule: each of its `advance` lays the old head over the new one, and the next `advance` with `NEW-KEY` lays the new one again.
+9. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
    and start the timer of `gate`. A helper hands a candidate in again only where it had not shipped. `candidate` in each
    `releases/N.json` of the kit names what has. A stopped one that is handed in again ships as a new release.
 

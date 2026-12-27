@@ -532,3 +532,248 @@ fn two_files_of_one_channel_get_the_new_key_in_one_call() {
         json_at(Path::new(&twin))["key"]
     );
 }
+
+/// The files of the lost machine in a directory of their own, from which it comes back.
+fn keep_machine(fleet: &Fleet) -> PathBuf {
+    let old = fleet.host.dir.join("old");
+    fs::create_dir(&old).unwrap();
+    for file in fs::read_dir(&fleet.host.dir).unwrap().flatten() {
+        let name = file.file_name().into_string().unwrap();
+        if name == "key" || name.starts_with("key.") || name == "channel.json" {
+            fs::copy(file.path(), old.join(name)).unwrap();
+        }
+    }
+    old
+}
+
+/// Each file below DIR with its bytes.
+fn files_in(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut all = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => all.extend(files_in(&path)),
+            false => all.push((path.clone(), fs::read(path).unwrap())),
+        }
+    }
+    all.sort();
+    all
+}
+
+#[track_caller]
+fn names_both_keys(said: &str, own: &str, other: &str) {
+    assert!(
+        said.contains(&format!(
+            "the key {} signed the channel's head",
+            &other[..12]
+        )) && said.contains(&format!("this call has the key {}", &own[..12]))
+            && said.contains("stop the timers of this publisher")
+            && said.contains("remove head.json from the channel"),
+        "{said}"
+    );
+}
+
+/// The lost machine comes back with its key, its copy of the head and its timers. Rejects each call there that writes over what the
+/// present publisher signed, one that writes anything at all, and a fault that does not say whose head it is and what to do.
+#[test]
+fn a_publisher_that_comes_back_behind_its_loss_signs_nothing() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    let own = fleet.old_key();
+    let old = keep_machine(&fleet);
+    lose(&fleet);
+    let next = make(&fleet, "next");
+    assert!(lost(&fleet, "next", &[]).status.success());
+    fleet.by("next", "freeze", &["a bad week"]);
+    let place = fleet.hand_in("tool", &fleet.tool("late"), "says", &[]);
+    let all = || (files_in(&fleet.host.dir.join("channel")), files_in(&old));
+    let before = all();
+    let [channel, key, inbox] = [
+        old.join("channel.json"),
+        old.join("key"),
+        fleet.host.dir.join("inbox"),
+    ]
+    .map(|path| path.to_str().unwrap().to_owned());
+    let tree = fleet.tool("rush");
+    let ship = ["tool", "v1", &tree, "says"];
+    for (word, more) in [
+        ("advance", &[][..]),
+        ("sign", &[]),
+        ("stop", &["tool", "2", "a doubt"]),
+        ("stop", &["tool", "a doubt"]),
+        ("freeze", &["a doubt"]),
+        ("lift", &[]),
+        ("withdraw", &["tool", "1", "a doubt"]),
+        ("ship", &[&ship[..], &["--stages", "h1 / *"]].concat()),
+        ("ship", &[&ship[..], &["--urgent", "a rush"]].concat()),
+        ("gate", &[]),
+    ] {
+        let inbox: Vec<_> = (word == "gate")
+            .then_some(inbox.as_str())
+            .into_iter()
+            .collect();
+        let words = [&[word][..], &inbox, &[&channel, &key], more].concat();
+        let out = fleet.host.command().args(&words).output().unwrap();
+        assert!(!out.status.success(), "{word}: {out:?}");
+        names_both_keys(&text(&out.stderr), &own, &next);
+        assert!(all() == before, "{word} wrote");
+    }
+    let outcome = json_at(&place.join("outcome.json"));
+    assert_eq!(outcome["outcome"], "waits");
+    names_both_keys(outcome["why"].as_str().unwrap(), &own, &next);
+    let out = fleet.on(1, &["setup", &fleet.host.path("channel.json")]);
+    assert!(out.status.success(), "{out:?}");
+    let said = fleet.pass(1);
+    assert!(
+        said.contains("frozen since") && !said.contains("fault"),
+        "{said}"
+    );
+}
+
+/// A head by a key that `rotate` replaced lies in the channel again. Rejects a rule that holds up a call of the present publisher for it,
+/// behind each kind of change and behind a second one.
+#[test]
+fn the_head_of_a_replaced_key_gives_way_to_each_call_of_the_present_one() {
+    for more in [&["--lost"][..], &["--stolen"], &[]] {
+        let fleet = Fleet::new();
+        fleet.ship(2, "h1 / *");
+        let head = fleet.host.dir.join("channel/head.json");
+        let old = fs::read(&head).unwrap();
+        make(&fleet, "next");
+        let out = match more {
+            ["--lost"] => {
+                lose(&fleet);
+                lost(&fleet, "next", &[])
+            }
+            more => fleet.try_rotate("key", "next", more),
+        };
+        assert!(out.status.success(), "{more:?}: {out:?}");
+        let goes_over = |key: &str, word: &str, words: &[&str]| {
+            fs::write(&head, &old).unwrap();
+            fleet.by(key, word, words);
+            assert!(signed_by(&fleet, key, &head), "{more:?}: {key} {word}");
+        };
+        goes_over("next", "freeze", &["a bad week"]);
+        goes_over("next", "lift", &[]);
+        goes_over("next", "stop", &["tool", "2", "it loses rows"]);
+        goes_over("next", "advance", &[]);
+        goes_over("next", "sign", &[]);
+        fleet.rotate("next", "third", &[]);
+        goes_over("third", "freeze", &["a bad week"]);
+    }
+}
+
+/// Nobody vouches for these heads: a write that was cut off, changed bytes, and a name of a key that did not sign. Rejects a rule that
+/// takes one of them for the head of another publisher, so that a stop or a freeze fails.
+#[test]
+fn a_head_that_no_other_publisher_signed_holds_up_no_stop_and_no_freeze() {
+    let fleet = Fleet::new();
+    let other = make(&fleet, "other");
+    let head = fleet.host.dir.join("channel/head.json");
+    let (good, whole) = (fs::read(&head).unwrap(), body(&head));
+    let with = |name: &str, value: Value| {
+        let mut changed = whole.clone();
+        changed[name] = value;
+        changed.to_string()
+    };
+    let named = |body: &str, by: &str, key: Value| {
+        let mut words: Value =
+            serde_json::from_str(&sealed(&fleet.host, body, &[("signature", by)])).unwrap();
+        words["key"] = key;
+        words.to_string().into_bytes()
+    };
+    let far = with("serial", 99.into());
+    let mut unsigned: Value = serde_json::from_slice(&named(&far, "other", json!(other))).unwrap();
+    unsigned["signature"] = "00".repeat(64).into();
+    let bad = [
+        Vec::new(),
+        b"{".to_vec(),
+        good[..good.len() / 2].to_vec(),
+        String::from_utf8(good)
+            .unwrap()
+            .replace("tool", "tooi")
+            .into(),
+        unsigned.to_string().into_bytes(),
+        // The signature of the lost bytes is of this key, and the name is of another one.
+        named(&with("source", "/elsewhere".into()), "key", json!(other)),
+        // Another publisher signed it for a channel of his own.
+        named(&with("source", "/elsewhere".into()), "other", json!(other)),
+        named(&far, "other", json!("no key")),
+        // This publisher signed it himself, and it does not read.
+        named(&with("kits", 5.into()), "key", json!(fleet.old_key())),
+        // A build ahead of the names signed it, and nothing in it says who that was.
+        sealed(&fleet.host, &far, &[("signature", "other")]).into_bytes(),
+    ];
+    for (n, bad) in bad.iter().enumerate() {
+        for (word, words, frozen) in [("freeze", &["a bad week"][..], true), ("lift", &[], false)] {
+            fs::write(&head, bad).unwrap();
+            let out = fleet.call(word, words);
+            assert!(out.status.success(), "{n}: {word}: {out:?}");
+            assert!(signed_by(&fleet, "key", &head), "{n}: {word}");
+            assert_eq!(body(&head)["frozen"].is_object(), frozen, "{n}: {word}");
+        }
+    }
+    fleet.ship(2, "h1 / *");
+    fs::write(&head, &bad[4]).unwrap();
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    // The same text with the signature of the key that it names is the head of another publisher, and the cure of the fault works.
+    fs::write(&head, named(&far, "other", json!(other))).unwrap();
+    let out = fleet.call("advance", &[]);
+    names_both_keys(&text(&out.stderr), &fleet.old_key(), &other);
+    fs::remove_file(&head).unwrap();
+    fleet.advance();
+    assert!(signed_by(&fleet, "key", &head));
+    assert_eq!(body(&head)["kits"]["tool"]["back"]["of"], 2);
+}
+
+/// The recovery ends while a pass of the old machine clears up an upload. Rejects a pass that then finds no release by its own key and
+/// deletes the archive of the one that stands.
+#[test]
+fn a_recovery_during_a_pass_of_the_old_machine_costs_no_archive() {
+    let (fleet, root) = limits::bucket(1000);
+    let [channel, key, next, inbox] =
+        ["channel.json", "key", "next", "inbox"].map(|name| fleet.host.path(name));
+    let ok = |words: &[&str]| {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{out:?}");
+    };
+    let tree = fleet.tool("one");
+    ok(&["ship", &channel, &key, "tool", "v1", &tree, "says"]);
+    ok(&["sign", &channel, &key, "tool"]);
+    let copy = |from: &Path, to: &Path| {
+        let done = Command::new("cp").arg("-a").arg(from).arg(to).status();
+        assert!(done.unwrap().success());
+    };
+    let (live, kept, named) = (
+        root.join("made/channel"),
+        root.join("kept"),
+        root.join("named"),
+    );
+    copy(&live, &kept);
+    copy(Path::new(&channel), &named);
+    ok(&["key", &next]);
+    ok(&["rotate", &channel, &next, "--lost"]);
+    fs::rename(&live, root.join("next")).unwrap();
+    copy(&kept, &live);
+    copy(&named, Path::new(&channel));
+    let archives = fs::read_dir(live.join("tool/archives")).unwrap().flatten();
+    let archive = archives.map(|entry| entry.path()).next().unwrap();
+    let sum = archive.file_name().unwrap().to_str().unwrap();
+    // The gate refuses this one, which has a check without a program, and then looks at the archive of its earlier upload.
+    let place = fleet.hand_in("tool", &tree, "says,more", &[]);
+    fs::write(place.join("sent"), sum.strip_suffix(".tar.zst").unwrap()).unwrap();
+    let real = fleet.host.dir.join("bin/aws");
+    fs::rename(&real, fleet.host.dir.join("bin/aws-made")).unwrap();
+    let swap = "case \"$*\" in *get-object*tool/latest.json*)\n\
+         [ ! -d \"$MADE_S3/next\" ] || { cp -a \"$MADE_S3/next/.\" \"$MADE_S3/made/channel/\"; rm -r \"$MADE_S3/next\"; } ;; esac\n\
+         exec aws-made \"$@\"";
+    script(&real, swap);
+    fleet.cloud(&["gate", &inbox, &channel, &key]);
+    assert!(!root.join("next").exists());
+    assert!(archive.exists());
+    let why = json_at(&place.join("outcome.json"))["why"].clone();
+    assert!(
+        why.as_str().unwrap().contains("signed the channel's head"),
+        "{why}"
+    );
+}

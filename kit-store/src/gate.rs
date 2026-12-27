@@ -302,7 +302,7 @@ pub fn pass(
     }
     clear(inbox)?;
     let seen: Vec<_> = (channels.iter())
-        .map(|channel| head::look(channel, scratch).at(&channel.source))
+        .map(|channel| head::look_with(channel, key, scratch).at(&channel.source))
         .collect();
     faults.extend(seen.iter().filter_map(|seen| seen.as_ref().err().cloned()));
     for (channel, seen) in channels.iter().zip(&seen) {
