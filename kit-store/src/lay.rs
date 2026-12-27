@@ -1481,7 +1481,8 @@ pub fn lay(
         if let (true, Some(from)) = (keeps && !held.made.contains(&step.path), &step.from) {
             files::directory(&places.was)?;
             let copy = places.was_of(&step.path, &from.0)?;
-            files::write(&copy, &bytes, step.mode.unwrap_or(0o600))?;
+            // The copy carries the permissions of the file, and the store has to read it again.
+            files::write(&copy, &bytes, step.mode.unwrap_or(0o600) | 0o400)?;
         }
     }
     let mut journal = Journal {
@@ -1675,7 +1676,8 @@ pub fn lay(
 /// The permissions that a file gets back with its former bytes: those that it HAD, unless the campaign has changed who may
 /// read or write it since. A lay changes the bits of a program alone.
 fn first_mode(had: Option<u32>, now: Option<u32>) -> Option<u32> {
-    let others = |mode: u32| mode & 0o666;
+    // The copy always has the read permission of its owner.
+    let others = |mode: u32| (mode | 0o400) & 0o666;
     had.filter(|had| now.is_some_and(|now| others(now) == others(*had)))
 }
 
