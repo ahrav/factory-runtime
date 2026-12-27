@@ -1244,6 +1244,19 @@ fn a_program_that_holds_an_old_sum_holds_the_lay_and_is_named() {
     whole.say("KIT-STORE-REST-3.md", "rest: camp 3\n", 0);
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");
+    // A join with other places gets a look of its own at once.
+    script(&tool, &format!("[ {} = \"$now\" ]", &sha256_of("3")[..16]));
+    whole.next("4");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    whole.renew(&[("search", json!({"places": [run], "closed": ["order.sh"]}))]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+    whole.renew(&[("search", json!({"places": [run]}))]);
+    whole.next("3");
+    script(&tool, "echo nothing");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
     // The sum of an empty file stands in many programs and means none of the kit.
     script(&tool, &format!("[ {} = \"$now\" ]", &sha256_of("")[..16]));
     for b in ["", "2"] {
@@ -1272,6 +1285,37 @@ fn a_program_that_holds_an_old_sum_holds_the_lay_and_is_named() {
     assert_eq!(whole.read("b"), "3");
     whole.host.pass();
     assert_eq!(whole.read("b"), "4");
+}
+
+/// Rejects a store that lays under a hold which the campaign wrote while the store looked for its programs, where the join has no `ready`.
+#[test]
+fn a_hold_that_is_written_during_a_look_holds_the_lay() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
+    // Enough to read for a while.
+    let line = "0123456789abcdef-".repeat(60_000);
+    for n in 0..60 {
+        script(&run.join(format!("tool-{n}.sh")), &line);
+    }
+    whole.renew(&[("search", json!({"places": [run]}))]);
+    whole.next("2");
+    let mut pass = whole.host.command();
+    pass.args(["--no-units", "--top", &whole.host.path("store"), "pass"]);
+    let mut pass = pass.stderr(Stdio::null()).spawn().unwrap();
+    let open = PathBuf::from(format!("/proc/{}/fd", pass.id()));
+    let looks = || {
+        let files = fs::read_dir(&open).into_iter().flatten().flatten();
+        let mut files = files.filter_map(|file| fs::read_link(file.path()).ok());
+        files.any(|file| file.starts_with(&run))
+    };
+    while !looks() {
+        assert!(pass.try_wait().unwrap().is_none(), "no look was seen");
+    }
+    whole.say("KIT-STORE-HOLD-a-set.md", "", 0);
+    pass.wait().unwrap();
+    assert_eq!(whole.read("a"), "1");
 }
 
 /// Rejects a store whose page on a waiting release does not name what its lay would end, one that asks at each pass, and one whose lay

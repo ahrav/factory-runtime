@@ -6,9 +6,9 @@
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
-use crate::host::{Config, Top, SELF};
+use crate::host::{numbers, Config, Top, SELF};
 use crate::late;
-use crate::pass::older;
+use crate::pass::{older, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Trial, Verdict};
 use serde::{Deserialize, Serialize};
@@ -1339,15 +1339,14 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 .filter(|trial| trial.kit == kit && Some(trial.release) == release)
                 .collect();
             // Several campaigns of one host can have the kit, and a failure of one of them counts whatever the others say.
-            let fails = |trial: &&&Trial| trial.verdict == Verdict::Failed && !too_slow(trial);
+            let late = |trial: &&&Trial| too_slow(report, trial);
+            let fails = |trial: &&&Trial| trial.verdict == Verdict::Failed && !late(trial);
             if let Some(trial) = trials.iter().find(fails) {
                 return Stage::Failed(format!("{host}: {}", trial.why));
             }
-            if let Some(trial) = trials.iter().find(|trial| too_slow(trial)) {
-                slow.push(format!("{host}: {}", trial.why));
-                continue;
-            }
-            passed += usize::from(trials.iter().any(|t| t.verdict == Verdict::Passed));
+            let late = trials.iter().find(late);
+            passed +=
+                usize::from(trials.iter().any(|t| t.verdict == Verdict::Passed) && late.is_none());
             let open = trials.iter().find(|t| t.verdict == Verdict::Waits);
             if !reads {
                 waits.push(format!(
@@ -1362,6 +1361,9 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 waits.push(format!("{host}: no word on this release yet"));
             } else if let Some(trial) = open {
                 waits.push(format!("{host}: {}", trial.why));
+            } else if let Some(trial) = late {
+                // The word of a slow host counts as each other word does: from a fresh report in which every join reads.
+                slow.push(format!("{host}: {}", trial.why));
             }
         }
     }
@@ -1380,10 +1382,26 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     }
 }
 
-/// Whether the checks of a release ran out of time at a host. A store ahead of 0.3.20 calls that a failure at once.
-fn too_slow(trial: &Trial) -> bool {
-    let past = "the verifier ran past its limit of ";
-    trial.verdict == Verdict::Slow || trial.verdict == Verdict::Failed && trial.why.contains(past)
+/// Whether the checks of a release ran out of time at the host of REPORT. A store ahead of 0.3.20 calls that a failure at once. Its trial has
+/// the last 400 signs of the reason, and its row of the campaign has the reason whole. The reason begins with what the store itself says;
+/// what the checks said comes behind it, and says nothing here.
+fn too_slow(report: &Value, trial: &Trial) -> bool {
+    let knows = |version: &str| numbers(version) >= [0, 3, 20];
+    if trial.verdict != Verdict::Failed || report["version"].as_str().is_some_and(knows) {
+        return trial.verdict == Verdict::Slow;
+    }
+    let of = |row: &&Value| {
+        let generation = row["failure"]["generation"].as_u64();
+        row["subscription"]["kit"] == *trial.kit
+            && generation.is_some_and(|generation| generation / STEP == trial.release)
+    };
+    let rows = report["campaigns"].as_array().into_iter().flatten();
+    let whole = rows
+        .filter(of)
+        .filter_map(|row| row["failure"]["why"].as_str());
+    let mut whole = whole.filter(|why| why.replace('\n', " | ").contains(&trial.why));
+    let why = whole.next().unwrap_or(&trial.why);
+    why.starts_with("kit exercise failed: the verifier ran past its limit of ")
 }
 
 pub fn names(hosts: &BTreeSet<String>) -> String {

@@ -6,7 +6,7 @@ use crate::lay::regular;
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -157,6 +157,8 @@ fn fits(form: &str, name: &str) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub sums: BTreeMap<String, String>,
+    /// Where the look went. A join that is set up with other places gets a look of its own.
+    pub search: Option<Search>,
     pub at: String,
     /// Each hit: the program with its line, and the file of the kit.
     pub hits: Vec<(String, String)>,
@@ -212,6 +214,7 @@ pub fn look(
     let found = look.found;
     Found {
         sums,
+        search: Some(search.clone()),
         at: now,
         ..found
     }
@@ -231,15 +234,24 @@ impl Look<'_> {
             path.symlink_metadata()
                 .map(|meta| meta.permissions().mode())
         };
-        // What others may not list and enter stays closed, with all that lies in it.
+        // What others may not list and enter stays closed, with all that lies in it. A place of the join that is closed so was not looked at.
         if !mode(dir).is_ok_and(|mode| open(mode, 0o005)) {
+            self.found.cut |= dir == self.place.1;
             return;
         }
-        for entry in dir.read_dir().into_iter().flatten().flatten() {
-            if Instant::now() > self.until {
-                self.found.cut = true;
+        let entries = match dir.read_dir() {
+            Ok(entries) => entries,
+            // One that is gone by now holds no program.
+            Err(error) => {
+                self.found.cut |= error.kind() != ErrorKind::NotFound;
                 return;
             }
+        };
+        for entry in entries {
+            let (Ok(entry), false) = (entry, Instant::now() > self.until) else {
+                self.found.cut = true;
+                return;
+            };
             let (path, name) = (entry.path(), entry.file_name());
             let name = name.to_string_lossy();
             let kind = entry.file_type().ok();
@@ -416,13 +428,13 @@ mod tests {
             places: vec![root.join("absent")],
             closed: Vec::new(),
         };
-        let shut = Search {
-            places: vec![root.join("held")],
+        let [shut, file, private] = ["held", "tools/set", "private"].map(|place| Search {
+            places: vec![root.join(place)],
             closed: Vec::new(),
-        };
-        for place in [gone, shut] {
+        });
+        for place in [gone, shut, file, private] {
             let found = look(&place, sums.clone(), &kit, String::new());
-            assert!(found.cut && found.hits.is_empty());
+            assert!(found.cut && found.hits.is_empty(), "{place:?}");
         }
         // The place itself can be the first part of a closed name, by the name that the join gives it or by the one behind a link.
         let link = root.join("var");

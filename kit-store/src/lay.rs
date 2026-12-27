@@ -1568,7 +1568,7 @@ pub fn lay(
         let (why, looked) = holders(top, join, number / STEP, old.collect(), &kit)?;
         // The look can take its time, and the moment that `ready` found can be over.
         let why = match why.is_none() && looked {
-            true => ready()?,
+            true => ready()?.or_else(said),
             false => why,
         };
         if let Some(why) = why {
@@ -1803,7 +1803,8 @@ fn holders(
     }
     let file = top.checks(&join.campaign, &join.kit).join("searched");
     let last = files::optional::<search::Found>(&file).unwrap_or_default();
-    let last = last.filter(|last| last.sums == sums && !older(&last.at, search::STANDS));
+    let same = |last: &search::Found| last.sums == sums && last.search.as_ref() == Some(search);
+    let last = last.filter(|last| same(last) && !older(&last.at, search::STANDS));
     let looked = last.is_none();
     let found = last.unwrap_or_else(|| search::look(search, sums, kit, rfc3339(SystemTime::now())));
     if looked {

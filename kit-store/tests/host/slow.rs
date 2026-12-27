@@ -115,23 +115,97 @@ fn a_host_whose_checks_run_out_of_time_twice_holds_up_only_itself() {
     assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);
 }
 
+/// Puts the failure WHY into the report of h2, as a store of VERSION writes it: the trial has its last 400 signs in one line.
+fn failure_of(fleet: &Fleet, version: &str, why: &str) {
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        report["version"] = version.into();
+        report["campaigns"][0]["failure"]["why"] = why.into();
+        let long = why.chars().count().saturating_sub(400);
+        let last = why.chars().skip(long).collect::<String>();
+        let trials = report["trials"].as_array_mut().unwrap();
+        let trial = trials.iter_mut().max_by_key(|t| t["release"].as_u64());
+        let trial = trial.unwrap();
+        trial["verdict"] = "failed".into();
+        trial["why"] = last.replace('\n', " | ").into();
+    });
+}
+
 /// The first release with this rule is itself checked by stores that call the first such end a failure. Rejects a publisher that takes
-/// their word for one on the release.
+/// their word for one on the release, also where a long output leaves only its end in the trial.
 #[test]
 fn the_word_of_an_earlier_store_on_a_check_out_of_time_holds_up_only_its_host() {
-    let (fleet, _) = two_times_slow();
-    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
-        for trial in report["trials"].as_array_mut().unwrap() {
-            trial["verdict"] = "failed".into();
-            trial["why"] = "kit exercise failed: the verifier ran past its limit of 45.0 seconds and was stopped".into();
-        }
-    });
-    let said = fleet.advance();
-    assert!(
-        said.contains("release 2 goes on without h2: kit exercise"),
-        "{said}"
+    let past =
+        "kit exercise failed: the verifier ran past its limit of 45.0 seconds and was stopped";
+    let long = format!("{past}; its last output:\n{}", "one more case\n".repeat(60));
+    for why in [past, &long] {
+        let (fleet, _) = two_times_slow();
+        failure_of(&fleet, "0.3.19", why);
+        let said = fleet.advance();
+        assert!(said.contains("release 2 goes on without h2: "), "{said}");
+        assert!(!said.contains("is stopped"), "{said}");
+    }
+}
+
+/// Rejects a publisher that takes a failed check for a slow one since its output speaks of a limit, and one that reads the word of a store
+/// which tells the two apart as an earlier one's.
+#[test]
+fn a_failed_check_that_prints_the_words_of_a_limit_stops_the_release() {
+    let past = "the verifier ran past its limit of 45.0 seconds and was stopped";
+    let quoted = format!(
+        "kit exercise failed: the verifier ended with exit status: 1; its last output:\n{past}"
     );
-    assert!(!said.contains("is stopped"), "{said}");
+    let long = format!("{quoted}\n{}", "one more case\n".repeat(60));
+    let own = format!("kit exercise failed: {past}");
+    for (version, why) in [
+        ("0.3.19", &quoted),
+        ("0.3.19", &long),
+        ("0.3.20", &quoted),
+        ("0.3.20", &own),
+    ] {
+        let (fleet, _) = two_times_slow();
+        failure_of(&fleet, version, why);
+        let said = fleet.advance();
+        assert!(
+            said.contains("release 2 is stopped: h2: "),
+            "{version}: {said}"
+        );
+    }
+}
+
+/// Rejects a publisher that passes over a host with a slow campaign while another campaign there is unknown or has yet to say its word, and
+/// one that takes the word of a slow host from an old report.
+#[test]
+fn a_slow_host_counts_as_one_only_where_its_report_is_fresh_and_whole() {
+    let (fleet, _) = two_times_slow();
+    let file = fleet.host.dir.join("channel/hosts/h2.json");
+    let whole = fs::read(&file).unwrap();
+    type Change = fn(&mut Value);
+    let cases: [(&str, Change); 3] = [
+        ("the record of a join does not read", |report| {
+            report["faults"]["joins"] = json!(["2026-12-27T10:00:00.000Z", "cut"]);
+        }),
+        ("no report since", |report| {
+            report["at"] = "2026-12-27T10:00:00.000Z".into();
+        }),
+        ("its files wait", |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let last = trials.iter().max_by_key(|trial| trial["release"].as_u64());
+            let mut other = last.unwrap().clone();
+            other["verdict"] = "waits".into();
+            other["why"] = "its files wait: a set is at work".into();
+            trials.push(other);
+        }),
+    ];
+    for (why, form) in cases {
+        change(&file, form);
+        let said = fleet.advance();
+        assert!(!said.contains("goes on without"), "{why}: {said}");
+        assert!(!said.contains("is stopped"), "{why}: {said}");
+        assert!(said.contains(why), "{why}: {said}");
+        fs::write(&file, &whole).unwrap();
+    }
+    let said = fleet.advance();
+    assert!(said.contains("release 2 goes on without h2: "), "{said}");
 }
 
 /// Two campaigns of one host have the kit. Rejects a publisher that hears the slow one and passes over the failure of the other.
