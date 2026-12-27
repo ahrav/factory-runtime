@@ -3,7 +3,7 @@
 //! a time behind the last of these. Where one record does not read, nothing goes.
 
 use super::start::{free, lease};
-use super::{attempts, optional, publications, selection, trusted, Desired, Subscription};
+use super::{attempts, optional, publications, selection, trusted, Desired, Release, Subscription};
 use crate::durable::staging;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde::Serialize;
@@ -25,6 +25,8 @@ const DEBRIS_AGE: Duration = Duration::from_secs(24 * 3600);
 #[derive(Debug, Default, Serialize)]
 pub struct Cleaned {
     pub removed: Vec<String>,
+    /// The releases that a record or the caller names, each with its reason.
+    pub needed: BTreeMap<String, String>,
     /// The releases that no record names and that stay, each with its reason.
     pub kept: BTreeMap<String, String>,
 }
@@ -60,10 +62,13 @@ fn names(dir: &Path) -> io::Result<Vec<String>> {
         .collect()
 }
 
-// Every digest that a record of the store names. The cleanup relies on the whole of this set,
+// Every digest that a record of the store names, with what it is there. The cleanup relies on the whole of this set,
 // so one record that does not read is an error for all.
-fn named(root: &Path) -> io::Result<BTreeSet<String>> {
-    let mut found = BTreeSet::new();
+fn named(root: &Path) -> io::Result<BTreeMap<String, &'static str>> {
+    let mut found = BTreeMap::new();
+    let mut add = |release: Option<Release>, why| {
+        release.map(|release| *found.entry(release.digest).or_insert(why))
+    };
     for campaign in names(&root.join("subscriptions"))? {
         for kit in names(&root.join("subscriptions").join(&campaign))? {
             let key = Subscription {
@@ -83,14 +88,11 @@ fn named(root: &Path) -> io::Result<BTreeSet<String>> {
             }
             let local = selection(&dir).map_err(blamed)?;
             let target = optional::<Desired>(&dir.join("desired.json")).map_err(blamed)?;
-            let releases = [
-                local.installed,
-                local.active,
-                local.previous,
-                local.exercised,
-                target.map(|t| t.release),
-            ];
-            found.extend(releases.into_iter().flatten().map(|r| r.digest));
+            add(local.active, "it is in use");
+            add(local.exercised, "it is in use");
+            add(target.map(|t| t.release), "it came last");
+            add(local.installed, "it came last");
+            add(local.previous, "it was in use ahead of the present one");
         }
     }
     for name in names(root)? {
@@ -102,8 +104,7 @@ fn named(root: &Path) -> io::Result<BTreeSet<String>> {
         };
         let record = publications(root, kit)
             .map_err(|error| Error::new(error.kind(), format!("{name}: {error}")))?;
-        let releases = record.distributed.into_iter();
-        found.extend(releases.map(|r| r.digest));
+        add(record.distributed, "it came last");
     }
     Ok(found)
 }
@@ -228,9 +229,9 @@ pub struct Keep {
 
 /// Removes each release that no record, no job and no process needs and that nothing has needed
 /// for `keep.after`. The newest `keep.newest` of those stay as well, and beyond `keep.most` of them the
-/// oldest go ahead of their time. `also` holds digests that the caller needs. The caller runs one cleanup
-/// at a time.
-pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cleaned> {
+/// oldest go ahead of their time. `also` holds digests that the caller needs, each with the reason. The caller runs one
+/// cleanup at a time.
+pub fn clean(root: &Path, also: &BTreeMap<String, String>, keep: Keep) -> io::Result<Cleaned> {
     trusted(root, false)?;
     let mut done = Cleaned::default();
     let trash = root.join(TRASH);
@@ -250,8 +251,10 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
         }
         remove_tree(&trash.join(name))?;
     }
-    let mut needed = named(root)?;
-    needed.extend(also.iter().cloned());
+    let mut needed = also.clone();
+    for (digest, why) in named(root)? {
+        needed.entry(digest).or_insert_with(|| why.into());
+    }
     let mut copies: Vec<(PathBuf, String)> = Vec::new();
     for digest in names(&root.join("releases"))? {
         copies.push((PathBuf::from("releases"), digest));
@@ -267,7 +270,7 @@ pub fn clean(root: &Path, also: &BTreeSet<String>, keep: Keep) -> io::Result<Cle
 // The look at each listed copy, and the removals. A name can be gone since its listing.
 fn looked(
     root: &Path,
-    needed: &BTreeSet<String>,
+    needed: &BTreeMap<String, String>,
     copies: Vec<(PathBuf, String)>,
     keep: Keep,
     mut done: Cleaned,
@@ -292,7 +295,11 @@ fn looked(
                 remove_tree(&root.join(&place).join(&digest))?;
                 done.removed.push(shown);
             }
-        } else if needed.contains(&digest) {
+        } else if let Some(why) = needed.get(&digest) {
+            // The publisher's copy of a release that is installed here has the same reason.
+            if place == Path::new("releases") || !root.join("releases").join(&digest).is_dir() {
+                done.needed.insert(shown, why.clone());
+            }
             let left = root.join("leases").join(format!("{mark}.left"));
             match fs::remove_file(left) {
                 Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -396,7 +403,7 @@ mod tests {
             newest: 0,
             most: 0,
         };
-        let (none, done) = (BTreeSet::new(), Cleaned::default());
+        let (none, done) = (BTreeMap::new(), Cleaned::default());
         let done = looked(&root, &none, listed.collect(), keep, done).unwrap();
         assert_eq!(done.removed.len(), 1);
         assert!(!copies[1].exists());

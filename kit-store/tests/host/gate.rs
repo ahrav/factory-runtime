@@ -1856,3 +1856,64 @@ fn a_report_with_thousands_of_names_stays_readable() {
     let (_, said) = fleet.owed_says(&[]);
     assert!(said.contains("lacks 4000 of its files"), "{said}");
 }
+
+/// The approval is taken back while the archive goes up. Rejects a gate that goes by the file as it was at the start of the pass.
+#[test]
+fn an_approval_that_is_taken_back_during_the_upload_counts() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let [inbox, channel, key, expected] =
+        ["inbox", "channel.json", "key", "expected"].map(|name| fleet.host.path(name));
+    let tree = fleet.draft("a", "a");
+    fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
+    let words = ["gate", &inbox, &channel, &key, "--expected", &expected];
+    fleet.slowly(&words, || {
+        fleet.expect(&[["h1", "one", day, "page", "-", "-"]])
+    });
+    assert_eq!(count(&fleet, "releases"), 1);
+    fleet.host.ok(&words);
+    let places = fs::read_dir(&inbox).unwrap().flatten();
+    let place = places
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    ended(&place, "refused", "does not approve this tree any more");
+}
+
+/// The outcome of a candidate that waits does not read for a moment. Rejects a gate that lets a later one of its kit go ahead.
+#[test]
+fn a_candidate_whose_outcome_does_not_read_keeps_its_place() {
+    let (fleet, _) = owed::five_pages();
+    fleet.publish("freeze", &["a bad week"]);
+    let [first, second] = ["a", "b"].map(|name| fleet.hand_page(&fleet.draft(name, name)));
+    fleet.gate();
+    fleet.publish("lift", &[]);
+    let outcome = first.join("outcome.json");
+    fs::set_permissions(&outcome, Permissions::from_mode(0o000)).unwrap();
+    assert!(!fleet.gate_with(|_| {}, &[]).status.success());
+    assert_eq!(count(&fleet, "releases"), 1);
+    fs::set_permissions(&outcome, Permissions::from_mode(0o600)).unwrap();
+    fleet.gate();
+    ended(&first, "shipped", "");
+    ended(&second, "shipped", "");
+}
+
+/// A person ships the tree while the gate sends its own copy, whose archive differs by the mode of a directory. Rejects a gate that
+/// leaves an archive in the channel which no release has.
+#[test]
+fn an_upload_that_another_release_overtook_leaves_no_archive() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let place = fleet.hand_page(&tree);
+    fs::set_permissions(place.join("tree"), Permissions::from_mode(0o711)).unwrap();
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+    let out = fleet.slowly(&["gate", &inbox, &channel, &key], || {
+        fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
+    });
+    assert!(out.status.success(), "{out:?}");
+    ended(&place, "shipped", "");
+    assert_eq!(
+        (count(&fleet, "archives"), count(&fleet, "releases")),
+        (2, 2)
+    );
+}

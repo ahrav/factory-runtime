@@ -154,11 +154,17 @@ fn clear(inbox: &Path) -> Res<()> {
 }
 
 struct Gate<'a> {
+    /// The file of expected campaigns.
+    expected: Option<&'a Path>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
     scratch: &'a Path,
     approved: Option<Approvals>,
+}
+
+fn version(file: &Path) -> Option<String> {
+    Some(files::version(&file.metadata().ok()?))
 }
 
 /// What the file of expected campaigns approves.
@@ -170,9 +176,33 @@ struct Approvals {
     unread: Option<String>,
     /// That line names no kit for certain, so it can approve a tree of any kit.
     lost: bool,
+    /// What the file was as it was read.
+    version: Option<String>,
 }
 
 impl Approvals {
+    fn of(file: &Path) -> (Approvals, owed::Listed) {
+        let version = version(file);
+        let listed = owed::expected(file);
+        let rows = listed.rows.iter().filter(|row| !row.ended);
+        let trees = rows.filter_map(|row| {
+            let digest = match &row.approved {
+                Approved::Tree { digest, .. } => digest.clone(),
+                Approved::Unread => String::new(),
+                Approved::Newest => return None,
+            };
+            let at = row.approved_at.map(rfc3339).unwrap_or_default();
+            Some((row.kit.clone()?, digest, at))
+        });
+        let approvals = Approvals {
+            trees: trees.collect(),
+            unread: listed.faults.first().cloned(),
+            lost: listed.lost,
+            version,
+        };
+        (approvals, listed)
+    }
+
     /// Why the owed tree CANDIDATE is not to ship by this file. The rule is that of `owed`, which picks none of two approved trees.
     fn against(&self, candidate: &Candidate) -> Option<(Word, String)> {
         if let Some(why) = self.unread.as_ref().filter(|_| self.lost) {
@@ -233,6 +263,7 @@ pub fn pass(
         .collect();
     faults.extend(seen.iter().filter_map(|seen| seen.as_ref().err().cloned()));
     let mut gate = Gate {
+        expected,
         channels,
         seen,
         key,
@@ -250,15 +281,13 @@ pub fn pass(
             continue;
         }
         let name = name.into_owned();
-        let last = match files::optional::<Outcome>(&dir.join(OUTCOME)) {
-            Ok(last) => last,
-            Err(why) => {
-                // It can be the last word on this candidate.
-                faults.push(why);
-                continue;
-            }
-        };
-        if let Some(last) = last.as_ref().filter(|last| last.outcome != Word::Waits) {
+        let last = files::optional::<Outcome>(&dir.join(OUTCOME));
+        if let Some(last) = last
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .filter(|last| last.outcome != Word::Waits)
+        {
             let done = match older(&last.since, STAYS) {
                 true => files::remove(&dir),
                 false if last.outcome == Word::Shipped => files::remove(&dir.join(TREE)),
@@ -286,6 +315,15 @@ pub fn pass(
     open.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     let mut held = BTreeMap::new();
     for (_, name, dir, candidate, last) in open {
+        let last = match last {
+            Ok(last) => last,
+            Err(why) => {
+                // It can be the last word on this candidate, or that it waits. The later ones of its kit stay behind it.
+                faults.push(why);
+                held.entry(candidate.kit).or_insert(name);
+                continue;
+            }
+        };
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
@@ -341,26 +379,8 @@ struct Left<'a> {
 impl Gate<'_> {
     /// Hands in each approved tree of FILE that is younger than the last release of its kit. The answer is what FILE approves.
     fn owed(&self, inbox: &Path, file: &Path, faults: &mut Vec<String>) -> Approvals {
-        let listed = owed::expected(file);
+        let (approvals, listed) = Approvals::of(file);
         let rows = listed.rows.iter().filter(|row| !row.ended);
-        let trees = rows.clone().filter_map(|row| {
-            let digest = match &row.approved {
-                Approved::Tree { digest, .. } => digest.clone(),
-                Approved::Unread => String::new(),
-                Approved::Newest => return None,
-            };
-            Some((
-                row.kit.clone()?,
-                digest,
-                row.approved_at.map(rfc3339).unwrap_or_default(),
-            ))
-        });
-        let trees: BTreeSet<_> = trees.collect();
-        let approvals = Approvals {
-            trees,
-            unread: listed.faults.first().cloned(),
-            lost: listed.lost,
-        };
         if listed.lost {
             // The lost line can approve another tree of any kit.
             faults.extend(listed.faults);
@@ -645,6 +665,17 @@ impl Gate<'_> {
             rest: candidate.rest,
         };
         let plan = head::plan(&channels, &seen, kit, &wanted, self.scratch).map_err(refused)?;
+        // The file can change while an archive goes up. To read it takes as long as to read each tree in it, and a `stop` would wait.
+        let still = || {
+            let (file, all) = self
+                .expected
+                .zip(self.approved.as_ref())
+                .filter(|_| candidate.owed)?;
+            let same = all.version.is_some() && version(file) == all.version;
+            (!same).then(|| {
+                "the file of expected campaigns changed, and the next pass reads it".to_owned()
+            })
+        };
         for Left { channel, .. } in left {
             let wanted = Shipment {
                 kit,
@@ -659,6 +690,7 @@ impl Gate<'_> {
                 }),
                 note: Some(&dir.join(SENT)),
                 beside: &beside,
+                still: Some(&still),
             };
             // What the calls above can tell is settled, so a fault here can pass: the channel, the head's room, or a
             // word that came meanwhile.
@@ -864,14 +896,14 @@ fn opened(seen: &[&Seen], kit: &str, tree: &Path) -> Result<(), (Word, String)> 
         for row in rows.filter(|row| row["kit"] == kit) {
             let campaign = row["campaign"].as_str().unwrap_or_default();
             let forgot = told(campaign, "`forget-paths` took out");
-            // A build from 0.3.12 on says `all` for a join without a list. Where it says nothing, its marks had no room.
+            // A build from 0.3.13 on says `all` for a join without a list. Where it says nothing, its marks had no room.
             let shut: Vec<_> = match row.get("opens") {
                 None if row["open"].is_null() && !forgot => continue,
                 None | Some(Value::Null) => {
                     let version = report["version"].as_str().unwrap_or("an earlier build");
                     return Err(refused(format!(
                         "the store of {host} does not report which files {campaign} opened. It runs {version}, and \
-                         0.3.12 reports them for lists of up to {} files at a host",
+                         0.3.13 reports them for lists of up to {} files at a host",
                         lay::MARKED
                     )));
                 }

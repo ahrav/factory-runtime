@@ -15,6 +15,7 @@ use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -733,6 +734,10 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
             fs::copy(&from, kept.join(name)).at(from.display())?;
         }
     }
+    if let Some(kept) = kept.filter(|kept| kept.is_dir()) {
+        let me = top.path().display().to_string();
+        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
+    }
     if !laid.links.is_empty() {
         files::write(&top.store(campaign, kit).join(LINKED), b"", 0o600)?;
     }
@@ -794,11 +799,71 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     } else {
         NOTHING
     };
-    let cleaned = crate::deployment::clean(&store, &BTreeSet::new(), keep).at(store.display())?;
+    let cleaned = crate::deployment::clean(&store, &BTreeMap::new(), keep).at(store.display())?;
     if cleaned.kept.is_empty() {
         files::remove(&store)?;
     }
     Ok(cleaned.kept)
+}
+
+/// What each `leave` kept in a directory of its own below the records of the store, beside the name of that store.
+const RECORDS: [&str; 3] = ["uses.jsonl", "uses.1.jsonl", "selection.json"];
+const OWNER: &str = "of";
+
+/// Removes the records that each `leave` of this store kept below DIR. Another store with the same last name has its own there. The
+/// answer names what stays: what is the campaigns', which is the former text of a file of theirs or a program that changed by hand,
+/// and the records of an earlier build, which name no store.
+fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
+    let entries = |dir: &Path| -> Res<Vec<PathBuf>> {
+        let all = match fs::read_dir(dir) {
+            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            all => all.at(dir.display())?,
+        };
+        let all = all.map(|entry| Ok(entry.at(dir.display())?.path()));
+        let mut all = all.collect::<Res<Vec<_>>>()?;
+        all.sort();
+        Ok(all)
+    };
+    let me = top.path().display().to_string();
+    let (mut stays, mut unknown) = (Vec::new(), 0);
+    for left in entries(dir)?.into_iter().filter(|left| left.is_dir()) {
+        match fs::read_to_string(left.join(OWNER)) {
+            Ok(of) if of == me => {}
+            Ok(_) => continue,
+            Err(_) => {
+                unknown += usize::from(RECORDS.iter().any(|name| left.join(name).exists()));
+                continue;
+            }
+        }
+        for name in RECORDS.iter().chain([&OWNER]) {
+            files::remove(&left.join(name))?;
+        }
+        // A directory with something else in it stays.
+        if fs::remove_dir(&left).is_err() {
+            stays.extend(entries(&left)?);
+        }
+    }
+    let _ = fs::remove_dir(dir);
+    let stays: Vec<_> = stays
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    let mut said = Vec::new();
+    said.extend((!stays.is_empty()).then(|| {
+        format!(
+            "the campaigns' own files from ahead of the kit stay in {}. The store reads them no more, so move or delete them \
+             as you like",
+            stays.join(" and in ")
+        )
+    }));
+    said.extend((unknown > 0).then(|| {
+        format!(
+            "{unknown} records of a build before 0.3.12 stay in {}. They do not say which store they are of, so delete them by \
+             hand where no other store on this host needs them",
+            dir.display()
+        )
+    }));
+    Ok(said)
 }
 
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
@@ -811,7 +876,8 @@ pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
             continue;
         };
         if !files::stands(&top.laid(campaign, kit)) {
-            kept.extend(retire(top, campaign, kit, linked)?);
+            let left = retire(top, campaign, kit, linked)?.into_iter();
+            kept.extend(left.map(|(tree, why)| (format!("{campaign}/{kit} {tree}"), why)));
         }
     }
     Ok(kept)
@@ -1017,11 +1083,16 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         let why = format!(
-            "every campaign starts its own programs again, and the directory stays for now: {}. \
-             Run remove again when those jobs have ended",
+            "every campaign starts its own programs again, and the directory {} stays for now: {}. A job reads its \
+             programs from there until it ends, and `remove` ends no job. Run remove again when those jobs have ended",
+            top.path().display(),
             kept.join("; ")
         );
         return Ok((said, Some(why)));
+    }
+    // Ahead of the store's own directory, whose settings name this one.
+    if let Some(records) = &config.archive {
+        said.extend(end_records(top, records)?);
     }
     for name in OWN {
         files::remove(&top.at(name))?;
