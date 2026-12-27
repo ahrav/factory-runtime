@@ -32,6 +32,19 @@ fn make(fleet: &Fleet, next: &str) -> String {
         .to_owned()
 }
 
+/// Release 2 stands everywhere, and the head names no release 1.
+fn stands_alone(fleet: &Fleet) {
+    fleet.ship(2, "*");
+    let mut head = body(&fleet.host.dir.join("channel/head.json"));
+    let row = &mut head["kits"]["tool"];
+    let release = row["staged"]["release"].clone();
+    *row = json!({"stands": release});
+    head["serial"] = 9.into();
+    sign_head(&fleet.host, &head);
+    fleet.publish("freeze", &["a day"]);
+    fleet.publish("lift", &[]);
+}
+
 /// Release 2 is stopped, release 3 is on trial at one host, and another kit is frozen. Rejects a recovery that ends one of these,
 /// and one after which a host takes a word of the lost key.
 #[test]
@@ -210,7 +223,8 @@ fn a_recovery_without_the_last_head_counts_on_from_what_the_hosts_have_seen() {
 #[test]
 fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
     let fleet = Fleet::new();
-    fleet.ship(2, "h1 / *");
+    stands_alone(&fleet);
+    fleet.ship(4, "h1 / *");
     let channel = fleet.host.dir.join("channel.json");
     let named = fs::read(&channel).unwrap();
     lose(&fleet);
@@ -224,9 +238,9 @@ fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
     assert_eq!(fs::read(&channel).unwrap(), named);
     let ways = [Permissions::from_mode(0o000), Permissions::from_mode(0o600)];
     for (way, whole) in ways.into_iter().zip([false, true]) {
-        fs::write(&channel, &named).unwrap();
         fs::set_permissions(&first, way).unwrap();
         let out = lost(&fleet, "next", &[]);
+        assert_eq!(fs::read(&channel).unwrap() == named, !whole);
         assert_eq!(out.status.success(), whole, "{out:?}");
         assert_eq!(
             text(&out.stderr).contains("the change is not whole"),
@@ -241,7 +255,7 @@ fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
         (body, hex)
     };
     let pair = Ed25519KeyPair::from_pkcs8(&fs::read(fleet.host.dir.join("next")).unwrap()).unwrap();
-    for object in ["tool/releases/1.json", "tool/releases/2.json", "head.json"] {
+    for object in ["tool/releases/1.json", "tool/releases/3.json", "head.json"] {
         let (body, hex) = signed(object);
         let own: String = pair
             .sign(body.as_bytes())
@@ -252,5 +266,74 @@ fn a_release_that_was_not_signed_anew_is_told_and_comes_with_the_same_call() {
         assert_eq!(own, hex, "{object}");
     }
     assert_eq!(fleet.old_key(), next);
-    fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
+    fleet.by("next", "stop", &["tool", "3", "it loses rows"]);
+}
+
+/// A person goes on from an older head, then finds the later one and brings it back. Rejects a recovery that goes by its own copy of
+/// the older head and ends the freeze.
+#[test]
+fn a_later_head_that_comes_back_counts_ahead_of_the_copy_of_an_earlier_call() {
+    let fleet = Fleet::new();
+    let [head, channel] =
+        ["channel/head.json", "channel.json"].map(|name| fleet.host.dir.join(name));
+    let (old, named) = (fs::read(&head).unwrap(), fs::read(&channel).unwrap());
+    fleet.publish("freeze", &["a bad week"]);
+    let state = fleet.host.dir.join("store-3/state.json");
+    change(&state, |state| state["reported"][0] = ago(11).into());
+    fleet.pass(3);
+    let later = fs::read(&head).unwrap();
+    lose(&fleet);
+    make(&fleet, "next");
+    fs::write(&head, old).unwrap();
+    let out = lost(&fleet, "next", &["--gone", "h3"]);
+    assert!(out.status.success(), "{out:?}");
+    fs::write(&head, later).unwrap();
+    fs::write(&channel, named).unwrap();
+    let out = lost(&fleet, "next", &[]);
+    assert!(
+        out.status.success() && text(&out.stdout).contains("it stays frozen"),
+        "{out:?}"
+    );
+    assert!(body(&head)["frozen"].is_object());
+}
+
+/// Release 1 has the signature of neither key, as after an earlier `--stolen`. Rejects a recovery that never ends well then, and one
+/// that is silent on it.
+#[test]
+fn a_release_that_neither_key_signed_is_named_and_holds_nothing() {
+    let fleet = Fleet::new();
+    stands_alone(&fleet);
+    let first = fleet.host.dir.join("channel/tool/releases/1.json");
+    let mut words = json_at(&first);
+    words["signature"] = "00".repeat(64).into();
+    fs::write(&first, words.to_string()).unwrap();
+    lose(&fleet);
+    let next = make(&fleet, "next");
+    let out = lost(&fleet, "next", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(text(&out.stdout).contains("and 1 not: "), "{out:?}");
+    assert_eq!(fleet.old_key(), next);
+}
+
+/// The channel's file comes from a host that missed a planned change of the key. Rejects an error that does not say where the present
+/// key is.
+#[test]
+fn a_channel_file_from_before_a_change_of_the_key_is_told_apart() {
+    let fleet = Fleet::new();
+    let channel = fleet.host.dir.join("channel.json");
+    let named = fs::read(&channel).unwrap();
+    fleet.round();
+    let second = make(&fleet, "second");
+    let words = ["channel.json", "key", "second"].map(|name| fleet.host.path(name));
+    fleet.host.ok(&["rotate", &words[0], &words[1], &words[2]]);
+    fs::write(&channel, &named).unwrap();
+    make(&fleet, "next");
+    let out = lost(&fleet, "next", &[]);
+    let said = text(&out.stderr);
+    assert!(
+        !out.status.success()
+            && said.contains(&format!("leads from this key to {}", &second[..12])),
+        "{said}"
+    );
+    assert_eq!(fs::read(&channel).unwrap(), named);
 }

@@ -239,8 +239,14 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         holds
             .push("it has left the new key once already. Make another with `kit-store key`".into());
     }
+    let mut leads = String::new();
     if let Some((Ok(next), _)) = look(&way.old, scratch)? {
         let other = short(&next);
+        if next != way.new.key && wanted.key.is_none() {
+            leads = format!(
+                ". The channel leads from this key to {other}, so take the channel's file from a host that is on that one"
+            );
+        }
         if next != way.new.key && wanted.outside() {
             notes.push(format!(
                 "it leads each host that still has the old key to {other}, by an object that the old key signed"
@@ -283,7 +289,8 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
         }
     }
     let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
-    let (head, _) = head::handed(old, new, wanted.stolen, least, scratch)?;
+    let (head, _) =
+        head::handed(old, new, wanted.stolen, least, scratch).map_err(|why| why + &leads)?;
     if wanted.key.is_none() {
         holds.extend(behind(way, wanted, &seen_by, scratch)?);
     }
@@ -406,6 +413,15 @@ fn change(
         }
         match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
             Ok(newest) => past.push((kit, newest)),
+            Err(why)
+                if wanted.key.is_none()
+                    && row.is_none()
+                    && foreign(way, kit, "latest", scratch) =>
+            {
+                said.push(format!(
+                    "{why}. The head does not name the kit, so it stays as it is"
+                ));
+            }
             Err(why) => faults.push(why),
         }
     }
@@ -432,24 +448,26 @@ fn change(
         }
     }
     // The file goes last. Without the old key it alone tells the same call where to go on.
+    if wanted.key.is_none() && !faults.is_empty() {
+        faults.push(format!(
+            "the change is not whole, and {} still names the old key. Run the same call again. Where the fault stays, put the new \
+             public key {} into that file to go on without what the fault names",
+            way.file.display(),
+            way.new.key
+        ));
+        return Ok((said, faults));
+    }
     if way.named.key != way.new.key {
         let mode = way.file.metadata().at(way.file.display())?.permissions();
         let text = serde_json::to_vec_pretty(&way.new).at("channel")?;
         files::write(&way.file, &text, mode.mode() & 0o777)?;
     }
     said.push(format!("{} names the new key", way.file.display()));
-    if wanted.key.is_none() && !faults.is_empty() {
-        faults.push(format!(
-            "the change is not whole. Put the old public key {} back into {}, and run the same call again",
-            way.old.key,
-            way.file.display()
-        ));
-    }
     Ok((said, faults))
 }
 
 // Signs each release of KIT ahead of NEWEST anew, with which a host that joins late compares its files. One that neither
-// key signed stays as it is and is named. The second value is the first of those.
+// key signed stays as it is and is named. The second value is the first that another call can still sign.
 fn history(
     way: &Way,
     key: &Path,
@@ -457,26 +475,40 @@ fn history(
     newest: u64,
     scratch: &Path,
 ) -> (Option<String>, Option<String>) {
-    let (mut signed, mut left) = (0, Vec::new());
+    let (mut signed, mut left, mut open) = (0, Vec::new(), None);
     // A call that was cut off can have left one behind the newest, and a `withdraw` can have marked it.
     let past = way.new.beyond(kit, newest, scratch).unwrap_or_else(|why| {
+        open = Some(why.clone());
         left.push(why);
         Vec::new()
     });
     for n in (1..newest).chain(past) {
-        match sign(way, key, kit, &format!("releases/{n}"), None, scratch) {
+        let object = format!("releases/{n}");
+        match sign(way, key, kit, &object, None, scratch) {
             Ok(parcel) => signed += u64::from(parcel.is_some()),
-            Err(why) => left.push(why),
+            Err(why) => {
+                if open.is_none() && !foreign(way, kit, &object, scratch) {
+                    open = Some(why.clone());
+                }
+                left.push(why);
+            }
         }
     }
     let said = format!("{kit}: {signed} earlier releases are under the new key");
-    let first = left.first().cloned();
-    let line = match &first {
+    let line = match left.first() {
         None if signed == 0 => None,
         None => Some(said),
         Some(why) => Some(format!("{said}, and {} not: {why}", left.len())),
     };
-    (line, first)
+    (line, open)
+}
+
+// Whether the channel gives OBJECT of KIT and neither key signed it as that. No later call can sign it either.
+fn foreign(way: &Way, kit: &str, object: &str, scratch: &Path) -> bool {
+    let name = format!("{kit}/{object}.json");
+    let answers = way.old.seen::<Parcel>(&name, &name, scratch).is_ok();
+    let by = |channel: &Channel| channel.parcel(kit, object, scratch).is_ok();
+    answers && !by(&way.old) && !by(&way.new)
 }
 
 fn lay(channel: &Channel, file: &Path, name: &str, when: When) -> Res<()> {

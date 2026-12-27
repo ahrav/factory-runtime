@@ -338,9 +338,8 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 2. `kit-store key NEW-KEY` makes the new key.
 3. Stop the timers of `advance` and `gate`, and wait until no pass of theirs is at work.
 4. `kit-store rotate CHANNEL.json KEY NEW-KEY`. The old key vouches for the new one in `keys/OLD-PUBLIC-KEY.json`, which
-   both sign. The call signs the head and each release that a host takes now with the new key, and writes the new public key
-   into `CHANNEL.json`. Behind that it signs the earlier releases of each kit, with which a host that joins late compares its
-   files. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
+   both sign. The call signs the head and each release that a host takes now with the new key. Behind that it signs the earlier releases
+   of each kit, with which a host that joins late compares its files, and writes the new public key into `CHANNEL.json` last. It lists the kits of the channel, so the publisher has to have that right. Where it was killed, or a channel did not answer, run the same call again.
 5. Start the timers again with `NEW-KEY`, and give each other copy of `CHANNEL.json` the new public key.
 6. `kit-store fleet CHANNEL.json` says for each host whether it is on the present key. Keep the old key file until every
    host is. The program never deletes it. Then destroy it with its copies, and leave the object in `keys/` where it is.
@@ -383,26 +382,28 @@ still shows the last head that the key signed. It names each release that stands
 
 1. Go to another machine with the right to write in the channel and to log in to each host. Take a checkout of this repository
    there. Build the program with `cargo build --release --locked -p kit-store` on one host of each processor. Lay the results in
-   one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`.
-2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on any host prints the channel's file, which holds no secret. Save it
+   one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`. Put the one for
+   this machine on its `PATH` as `kit-store`.
+2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on a host that is on the present key prints the channel's file, which holds no secret. Save it
    as `CHANNEL.json`, and a second time as `OLD.json`: `fleet OLD.json` still reads the log of urgent releases that the old key signed.
 3. `kit-store key NEW-KEY`.
 4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
    shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
    the bucket's earlier versions, or name the host in `--gone`. A report that does not read holds the call in the same way.
-   Where the call ends with a fault, copy `OLD.json` over `CHANNEL.json` and run the same call again, since it has not signed each
-   release.
+   Where the call ends with a fault, `CHANNEL.json` still names the old key. Run the same call again, and it signs what is left.
 5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
 6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
 7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.
 8. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
-   have the helpers hand their candidates in again, and start the timer of `gate`.
+   and start the timer of `gate`. A helper hands a candidate in again only where it had not shipped. `candidate` in each
+   `releases/N.json` of the kit names what has. A stopped one that is handed in again ships as a new release.
 
 [The decision](../docs/decisions/462-a-lost-publishing-machine.md) lists what the channel cannot bring back.
 
 `kit-store/rehearse-loss.sh PROGRAM` takes five made hosts through this. In five runs it took 7 to 17 s
-from the loss to the new key on each host, and 20 to 31 s to a first new release that stands on all five. A `setup` took up to
+from the loss to the new key on each host, and 20 to 31 s to a first new release that stands on all five. On a busy host a run took
+44 s and 60 s. A `setup` took up to
 3 s. A real fleet adds the time of its ssh, of its stages and of a build of the program.
 
 If the machine can be in other hands, its holder can still sign for each host that step 6 has not reached. Take its rights to the
