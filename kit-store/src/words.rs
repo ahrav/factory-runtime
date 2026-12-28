@@ -60,6 +60,10 @@ const LONGEST: u64 = 64 * 1024;
 
 const DAY: u64 = 24 * 3600;
 
+const HOLD_LASTS: Duration = Duration::from_secs(DAY);
+const HOLD_LASTS_AT_MOST: Duration = Duration::from_secs(7 * DAY);
+const OWNER_STOP: &str = "OWNER-STOP";
+
 /// A file of the kit whose sum a program of the campaign holds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pin {
@@ -374,6 +378,7 @@ struct Word {
     by: Option<(PathBuf, PathBuf)>,
     /// Whether the store knows its name by a listing alone. Then others have to be able to list its directory up to the read.
     listed: bool,
+    since: SystemTime,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
     meta: Metadata,
@@ -402,6 +407,7 @@ impl Word {
             from: from.to_owned(),
             by: None,
             listed: false,
+            since: SystemTime::UNIX_EPOCH,
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
                 _ => None,
@@ -506,12 +512,64 @@ impl Word {
         (read, lost)
     }
 
-    /// The end of a hold for some hours. None: neither its name nor a line gives one that reads.
-    fn until(&self) -> Option<SystemTime> {
+    fn hour(&self) -> Option<SystemTime> {
         if let Some(end) = ends(&plain(&self.name)) {
             return end.at(self.at);
         }
         end_of(&self.hold()?)?.at(self.at)
+    }
+
+    fn came(&self) -> SystemTime {
+        let part = |part: i64| u64::try_from(part).unwrap_or_default();
+        let (seconds, nanos) = (part(self.meta.ctime()), part(self.meta.ctime_nsec()));
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_nanos(nanos)
+    }
+
+    fn bound(&self) -> Option<SystemTime> {
+        match Kind::of(&self.name) {
+            Some(Kind::Harm) => return None,
+            Some(Kind::Hold | Kind::Unread) if plain(&self.name).contains(OWNER_STOP) => {
+                return None
+            }
+            _ => {}
+        }
+        let wrote = self.at.min(self.came());
+        let from = wrote.max(self.since);
+        let lines = self.text().unwrap_or_default().lines();
+        let line = lines.filter_map(|line| behind(line, UNTIL)).next_back();
+        let end = line.and_then(|line| {
+            let line = line.to_ascii_uppercase();
+            let line = line.trim_start_matches([' ', '\t', '*', '`', '"', '\'']);
+            End::of(line, ":")?.at(wrote)
+        });
+        Some(end.map_or(from + HOLD_LASTS, |end| end.min(from + HOLD_LASTS_AT_MOST)))
+    }
+
+    fn until(&self) -> Option<SystemTime> {
+        match self.hour().filter(|_| self.timed()) {
+            None => self.bound(),
+            // What the text adds to the name is not known, such as a later end.
+            Some(hour) if self.text().is_none() => Some(self.bound()?.max(hour)),
+            hour => hour,
+        }
+    }
+
+    fn stands(&self) -> String {
+        let Some(end) = self.until() else {
+            return match Kind::of(&self.name) {
+                Some(Kind::Harm) => String::new(),
+                _ => " and has no hour, since the owner ended this campaign".into(),
+            };
+        };
+        let line = match self.text() {
+            Some(_) => ", or with a line `until: YYYY-MM-DDTHH:MMZ` at most 7 days ahead",
+            None => "",
+        };
+        let end = rfc3339(end);
+        format!(
+            " until {}Z, then it ends by itself; write the file again to renew it{line}",
+            &end[..16]
+        )
     }
 
     /// The last line `hold-lay: ...` of the file, from behind the colon on. An earlier one does not count for one that does not read.
@@ -547,29 +605,26 @@ impl Word {
             .collect()
     }
 
-    /// Whether the file holds each lay for some hours, by its name.
     fn timed(&self) -> bool {
-        hours(&self.name) || ends(&plain(&self.name)).is_some()
+        let named = hours(&self.name) || ends(&plain(&self.name)).is_some();
+        named || self.by.is_none() && self.hold().is_some()
     }
 
     /// What the file says now, where its text or its date has a part in that.
     fn now(&self) -> Option<Kind> {
-        if self.timed() {
-            return match self.until() {
-                None => Some(Kind::Unread),
-                // What the text adds to the name is not known, such as a later end.
-                Some(_) if self.text().is_none() => Some(Kind::Unread),
-                Some(end) if end > SystemTime::now() => Some(Kind::Hold),
-                Some(_) => Some(Kind::Past),
-            };
-        }
         // A date to come would free each hold of the time until then.
         let early = self.at > SystemTime::now() + Duration::from_secs(5);
-        // One that nobody can read lets nothing by and frees nothing, and it can be meant as the other word.
-        Some(match self.kind {
+        let kind = match self.kind {
+            _ if self.timed() => match self.hour().and(self.text()) {
+                Some(_) => Kind::Hold,
+                None => Kind::Unread,
+            },
+            // One that nobody can read lets nothing by and frees nothing, and it can be meant as the other word.
             Kind::Free | Kind::Rest if early || self.text().is_none() => Kind::Unread,
             kind => kind,
-        })
+        };
+        let past = kind.holds() && self.until().is_some_and(|end| end <= SystemTime::now());
+        Some(if past { Kind::Past } else { kind })
     }
 }
 
@@ -657,7 +712,11 @@ pub fn means(name: &str, path: &str) -> bool {
 /// programs `ready` of the joins ask this through `kit-store holds`, so one reader takes each such word. A file whose text the store does not
 /// get, since its mode closes it, it is too long or somebody writes it now, can hold such a line, so it holds. Without CHANGES a word that names
 /// its files holds each release.
-pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>> {
+pub fn holding(
+    places: &[&Path],
+    changes: Option<Changes>,
+    since: SystemTime,
+) -> Res<Option<String>> {
     let (mut found, mut held) = (Vec::new(), Vec::new());
     for place in places {
         let name = place.as_os_str().as_bytes();
@@ -676,7 +735,15 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
         let named = match look(&from, place) {
             Stands::Gone => continue,
             Stands::Shut(why) => {
-                held.push((None, format!("{why}{SHUT}")));
+                let own = !directory && why.starts_with(&format!("{} ", place.display()));
+                let word = match own {
+                    true => Word::of(&from, place, Some(Kind::Hold))?,
+                    false => None,
+                };
+                match word.filter(|word| !word.meta.is_dir()) {
+                    Some(word) => found.push(word),
+                    None => held.push((None, format!("{why}{SHUT}"))),
+                }
                 continue;
             }
             Stands::There(named) => named,
@@ -711,54 +778,72 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
         }
     }
     for word in found {
+        let word = Word { since, ..word };
         let own = Kind::of(&word.name).is_some_and(Kind::holds);
+        let end = word.until();
+        if end.is_some_and(|end| end <= SystemTime::now()) {
+            continue;
+        }
+        let holds = format!("{} holds each lay{}", cut(&word.name, 200), word.stands());
         if let Some(why) = word.shut.as_ref().filter(|_| !word.meta.is_dir()) {
-            held.push((None, format!("{why}{SHUT}")));
+            held.push((end, format!("{why}{SHUT}. {holds}")));
             continue;
         }
         if !word.meta.is_dir() && word.text().is_none() {
-            held.push((None, format!("{}: {UNSEEN}", word.path.display())));
+            let path = word.path.display();
+            held.push((end, format!("{path}: {UNSEEN}. {holds}")));
             continue;
         }
         // A file of another name says it by its line alone, such as the record of a run in `var/timed`.
         if !own && word.hold().is_none() {
             continue;
         }
-        let kind = match (word.timed() || word.hold().is_some(), word.until()) {
-            (false, _) => word.kind,
-            (true, None) => Kind::Unread,
-            (true, Some(end)) if end > SystemTime::now() => Kind::Hold,
-            (true, Some(_)) => Kind::Past,
+        let Some(kind) = word.now().filter(|kind| kind.holds()) else {
+            continue;
         };
         let files = word.files();
         let spares = |changes: Changes| !files.iter().any(|name| changes(name));
-        if kind == Kind::Past || !files.is_empty() && changes.is_some_and(spares) {
+        if !files.is_empty() && changes.is_some_and(spares) {
             continue;
         }
-        held.push((word.until(), sentence(&word, kind)));
+        held.push((end, sentence(&word, kind)));
     }
     // The one that ends last says how long the wait is, and one without an end comes ahead of it.
     held.sort_by_key(|(end, _)| (end.is_none(), *end));
     Ok(held.pop().map(|(_, said)| said))
 }
 
+pub const NO_HOUR: &str = "its hour does not read";
+
 /// Why WORD holds a lay, for the last line of a `ready`: with `later` and the end ahead of it, where it has one.
 fn sentence(word: &Word, kind: Kind) -> String {
     let (name, said) = (cut(&word.name, 200), word.hold().unwrap_or_default());
     let said = cut(said.trim(), 200);
     match (kind, word.until()) {
-        (Kind::Hold, Some(end)) => {
+        (Kind::Hold, Some(end)) if word.timed() => {
             let end = rfc3339(end);
             format!("later {}Z hold-lay: {name} until {}Z: {said}", &end[..16], &end[..16])
                 .trim_end_matches([':', ' '])
                 .to_owned()
         }
         (Kind::Unread, _) => format!(
-            "keeps {name}: its hour does not read, so it holds each lay. It wants a line `hold-lay: WHY until HH:MM` in UTC, with a date \
-             ahead of the hour where it is a later day: {said}"
+            "keeps {name}: {NO_HOUR}, so it holds each lay{}. It wants a line `hold-lay: WHY until HH:MM` in UTC, with a date \
+             ahead of the hour where it is a later day: {said}",
+            word.stands()
         ),
-        _ => format!("keeps {name} holds each lay"),
+        _ => format!("keeps {name} holds each lay{}", word.stands()),
     }
+}
+
+/// `since` caps a valid RFC 3339 `holds_since` at the current time. A state read error or a missing or invalid field yields the current time.
+pub fn since(top: &Top) -> SystemTime {
+    let now = SystemTime::now();
+    let state = match files::optional::<Value>(&top.at("state.json")) {
+        Ok(None) => return SystemTime::UNIX_EPOCH,
+        state => state.ok().flatten(),
+    };
+    let since = state.and_then(|state| parse_rfc3339(state["holds_since"].as_str()?));
+    since.map_or(now, |since| since.min(now))
 }
 
 /// Why the words of a campaign are not known.
@@ -852,7 +937,7 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     let place = top.at("words");
     let own = place.parent().unwrap_or(&place).to_owned();
     let by = (own, place.join(campaign));
-    let mut found = Vec::new();
+    let (since, mut found) = (since(top), Vec::new());
     for name in all {
         let path = dir.join(name);
         let Some(mut word) = Word::of(&from, &path, None)? else {
@@ -860,6 +945,7 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
         };
         word.by = Some(by.clone());
         word.listed = true;
+        word.since = since;
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
@@ -945,19 +1031,26 @@ fn held(
     if rests || back && last.kind == Kind::Harm {
         return None;
     }
-    let ends = match last.until().filter(|_| last.timed()) {
-        Some(end) => format!("until {}. It ends by itself then, or sooner", rfc3339(end)),
-        None => ". It ends".into(),
+    let way = format!(
+        "with a file {FREE}-..., or for this release with a line `rest: {} {release}` in a file {REST}-...",
+        join.kit
+    );
+    let ends = match (last.until(), last.kind) {
+        (Some(end), Kind::Hold) if last.timed() => {
+            format!(
+                " until {}. It ends by itself then, or sooner {way}",
+                rfc3339(end)
+            )
+        }
+        (Some(_), _) => format!("{}. It ends sooner {way}", last.stands()),
+        (None, Kind::Harm) => format!(". It ends {way}"),
+        (None, _) => last.stands(),
     };
-    let ends = ends.trim_start();
-    let space = if ends.starts_with('.') { "" } else { " " };
     let shut = last.shut.as_ref();
     let shut = shut.map_or(String::new(), |why| format!(" ({why}, so nobody reads it)"));
     Some(format!(
-        "keeps the campaign's word: {}{shut} holds each lay{space}{ends} with a file {FREE}-..., or for this release with a line `rest: {} \
-         {release}` in a file {REST}-...",
-        said(last),
-        join.kit
+        "keeps the campaign's word: {}{shut} holds each lay{ends}",
+        said(last)
     ))
 }
 
@@ -1105,12 +1198,12 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
             "holds": word.kind.holds(),
             "harm": word.kind == Kind::Harm,
             "unread": word.kind == Kind::Unread,
-            "until": word.until().filter(|_| word.timed()).map(rfc3339),
+            "until": word.until().filter(|_| word.kind.holds() || word.kind == Kind::Past).map(rfc3339),
             "closed": word.text().is_none(),
             "back": back.collect::<Vec<_>>(),
             "lost": &lost[..lost.len().min(4)],
         });
-        let holds = "holds each lay of this campaign";
+        let holds = format!("holds each lay of this campaign{}", word.stands());
         let what = match word.kind {
             Kind::Unread if word.shut.is_some() => {
                 let why = word.shut.as_deref().unwrap_or_default();
@@ -1141,14 +1234,14 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
                 Some(end) => {
                     let (end, files) = (rfc3339(end), word.files());
                     match files.is_empty() {
-                        true => format!("{holds} until {end}"),
+                        true => format!("holds each lay of this campaign until {end}"),
                         false => format!(
                             "holds each lay that changes {} until {end}",
                             cut(&files.join(", "), 200)
                         ),
                     }
                 }
-                None => holds.into(),
+                None => holds,
             },
         };
         let lost = lost.first().map_or(String::new(), |line| {
@@ -1165,8 +1258,8 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
     // What a person has to read, and a line that lets nothing by.
     let new = |word: &&Word| {
         // A file can come with an older date, and its place there is new.
-        let came = u64::try_from(word.meta.ctime()).unwrap_or_default();
-        let came = SystemTime::UNIX_EPOCH + Duration::from_secs(came);
+        let ended = word.until().filter(|_| word.kind == Kind::Past);
+        let came = ended.map_or(word.came(), |ended| ended.max(word.came()));
         let calls = match word.kind {
             Kind::Rest => {
                 let (named, lost) = word.asked(kits);

@@ -112,6 +112,8 @@ pub struct State {
     /// entries of that join with release numbers below the one in use.
     #[serde(default)]
     pub urgent: BTreeMap<String, BTreeMap<u64, String>>,
+    #[serde(default)]
+    pub holds_since: String,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -1681,6 +1683,7 @@ pub fn pass(top: &Top) -> Res<()> {
     let _turn = top.turn()?;
     let mut config = top.config()?;
     let mut state = State::of(top);
+    state.holds_since = rfc3339(words::since(top));
     if !state.at.is_empty() {
         state.faults.remove("last state");
     }

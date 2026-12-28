@@ -39,7 +39,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use text::shown;
 
 const USAGE: &str = "usage:
@@ -626,7 +626,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 paths.any(|path| words::means(name, path)) || !lay::stands_here(name)
             };
             let changes: words::Changes = &changes;
-            let held = words::holding(&places, all.as_ref().map(|_| changes))?;
+            let since = given(top).map_or(SystemTime::UNIX_EPOCH, |top| words::since(&top));
+            let held = words::holding(&places, all.as_ref().map(|_| changes), since)?;
             if let Some(why) = &held {
                 say(why);
             }

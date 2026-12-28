@@ -130,6 +130,230 @@ fn a_hold_that_comes_while_a_test_runs_stops_the_lay_too() {
     assert!(said.contains("KIT-STORE-HOLD-late of 20"), "{said}");
 }
 
+const HOUR: u64 = 3600;
+
+fn minute_after(file: &Path, seconds: u64) -> String {
+    let wrote = file.metadata().unwrap().modified().unwrap();
+    let at = wrote + Duration::from_secs(seconds);
+    let at = at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let said = Command::new("date")
+        .args(["-u", "-d", &format!("@{at}"), "+%FT%H:%MZ"])
+        .output();
+    text(&said.unwrap().stdout).trim().to_owned()
+}
+
+#[test]
+fn a_hold_that_nobody_wrote_again_for_a_day_holds_no_lay() {
+    let whole = spoken();
+    for (n, name) in [
+        "KIT-STORE-HOLD",
+        "KIT-STORE-AT-ONCE-hold-a-doubt.md",
+        "KIT-STORE-PAUSE",
+        "KIT-STORE-FREE-not-yet",
+        "KIT-STORE-TIMED-UNTIL-noon",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let release = (n + 2).to_string();
+        let hold = whole.say(name, "", 25 * HOUR);
+        whole.next(&release);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), release, "{name}: {said}");
+        let ended = "holds nothing, since its hour has passed";
+        let its = format!("its file {name} of 20");
+        let mut lines = said.lines();
+        assert!(
+            lines.any(|line| line.contains(&its) && line.contains(ended)),
+            "{name}: {said}"
+        );
+        fs::remove_file(hold).unwrap();
+    }
+}
+
+#[test]
+fn a_hold_says_until_when_it_stands_and_a_new_write_renews_it() {
+    let whole = spoken();
+    whole.next("2");
+    for age in [23 * HOUR, 0] {
+        let hold = whole.say("KIT-STORE-HOLD", "", age);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{said}");
+        let end = minute_after(&hold, 24 * HOUR);
+        let renew =
+            format!("until {end}, then it ends by itself; write the file again to renew it");
+        let line = |start: &str| {
+            let line = said.lines().find(|line| line.contains(start));
+            line.unwrap_or_else(|| panic!("{start}: {said}"))
+        };
+        for line in [
+            line("keeps the campaign's word"),
+            line("whole: its file KIT-STORE-HOLD"),
+        ] {
+            assert!(line.contains(&renew), "{line}");
+            assert!(line.contains("with a line `until: "), "{line}");
+        }
+        let until = whole.words()[0]["until"].as_str().unwrap().to_owned();
+        assert_eq!(until[..16], end[..16], "{until}");
+    }
+}
+
+#[test]
+fn a_line_until_ends_a_hold_at_its_time_and_a_week_after_the_write_at_the_latest() {
+    let whole = spoken();
+    let day = 24 * HOUR;
+    let long = format!("until: TIME\n{}", "-".repeat(70_000));
+    for (n, (age, line, named, end)) in [
+        (30 * HOUR, "until: TIME\n", 3 * day, 3 * day),
+        (
+            30 * HOUR,
+            "A doubt.\n- **Until:** `TIME`\n",
+            3 * day,
+            3 * day,
+        ),
+        (HOUR, "`until: TIME`\n", 2 * HOUR, 2 * HOUR),
+        (3 * HOUR, "until: TIME\n", 2 * HOUR, 2 * HOUR),
+        (7 * day - HOUR, "until: TIME\n", 30 * day, 7 * day),
+        (7 * day + HOUR, "until: TIME\n", 30 * day, 7 * day),
+        (23 * HOUR, "until: the grade ends\n", 0, day),
+        (25 * HOUR, "until: the grade ends\n", 0, day),
+        (25 * HOUR, &long, 3 * day, day),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hold = whole.say("KIT-STORE-HOLD", "", age);
+        let line = line.replace("TIME", &minute_after(&hold, named));
+        let hold = whole.say("KIT-STORE-HOLD", &line, age);
+        let (before, release) = (whole.read("a"), (n + 2).to_string());
+        whole.next(&release);
+        let said = whole.host.pass();
+        let case = format!("{n}: {}", &line[..line.len().min(60)]);
+        let runs = if age < end { &before } else { &release };
+        assert_eq!(&whole.read("a"), runs, "{case}: {said}");
+        let until = format!("holds each lay until {},", minute_after(&hold, end));
+        assert_eq!(said.contains(&until), age < end, "{case}: {said}");
+    }
+}
+
+#[test]
+fn an_owner_stop_and_a_harm_stand_without_an_hour() {
+    let whole = spoken();
+    whole.next("2");
+    let ended = "has no hour, since the owner ended this campaign";
+    for (name, mode, says) in [
+        ("KIT-STORE-HOLD-owner-stop-20261228.md", 0o644, ended),
+        (
+            "KIT-STORE-HOLD-the-owner-stopped-this-campaign.md",
+            0o600,
+            ended,
+        ),
+        (
+            "KIT-STORE-HARM",
+            0o644,
+            "holds each lay. It ends with a file",
+        ),
+    ] {
+        let line = "until: 2026-12-01T00:00Z\n";
+        let word = whole.say(name, line, 30 * 24 * HOUR);
+        fs::set_permissions(&word, Permissions::from_mode(mode)).unwrap();
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{name}: {said}");
+        assert!(said.contains(says), "{name}: {said}");
+        fs::remove_file(word).unwrap();
+    }
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+}
+
+#[test]
+fn a_closed_hold_ends_a_day_after_its_write_and_nobody_opens_it() {
+    let whole = spoken();
+    whole.next("2");
+    for (age, runs) in [(23 * HOUR, "1"), (25 * HOUR, "2")] {
+        let hold = whole.say("KIT-STORE-HOLD", "until: 2099-01-01T00:00Z\n", age);
+        fs::set_permissions(&hold, Permissions::from_mode(0o600)).unwrap();
+        let mut said = String::new();
+        let opened = opened_in(&[&hold], || said = whole.host.pass());
+        assert_eq!(whole.read("a"), runs, "{said}");
+        assert!(scanned() || !opened, "the store opened it: {said}");
+        let until = format!("holds each lay until {},", minute_after(&hold, 24 * HOUR));
+        assert_eq!(said.contains(&until), runs == "1", "{said}");
+    }
+}
+
+#[test]
+fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
+    let whole = spoken();
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let state = state.as_object_mut().unwrap();
+        state.remove("holds_since").unwrap();
+    });
+    whole.say("KIT-STORE-HOLD", "", 34 * HOUR);
+    whole.next("2");
+    whole.host.pass();
+    let first = json_at(&state)["holds_since"].clone();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    assert_eq!(json_at(&state)["holds_since"], first);
+    change(&state, |state| {
+        state["holds_since"] = ago(24 * 60 + 1).trim().into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+#[test]
+fn a_hold_in_a_place_of_a_run_ends_as_one_of_the_campaign_does() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    directory(&run).unwrap();
+    fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
+    let holds = |name: &str, body: &str, mode: u32, age: u64| {
+        let file = whole.say(name, body, age);
+        fs::set_permissions(&file, Permissions::from_mode(mode)).unwrap();
+        let place = run.join(name);
+        fs::rename(&file, &place).unwrap();
+        let end = minute_after(&place, 24 * HOUR);
+        let mut out = None;
+        let opened = opened_in(&[&place], || {
+            let mut call = whole.host.command();
+            out = Some(call.arg("holds").arg(&place).output().unwrap());
+        });
+        assert!(mode == 0o644 || scanned() || !opened, "{name} was opened");
+        fs::remove_file(place).unwrap();
+        let out = out.unwrap();
+        let said = text(&out.stdout);
+        let until = said.contains(&format!("holds each lay until {end}, then it ends"));
+        (out.status.code().unwrap(), until, said)
+    };
+    for (name, body, mode) in [
+        ("hold-lay", "hold-lay: until I say so\n", 0o644),
+        ("KIT-STORE-HOLD", "", 0o644),
+        ("record", "run 7\n", 0o600),
+    ] {
+        let (status, until, said) = holds(name, body, mode, 23 * HOUR);
+        assert_eq!((status, until), (1, true), "{name}: {said}");
+        let (status, _, said) = holds(name, body, mode, 25 * HOUR);
+        assert_eq!(status, 0, "{name}: {said}");
+    }
+    for name in ["KIT-STORE-HOLD-owner-stop", "KIT-STORE-HARM"] {
+        let (status, until, said) = holds(name, "", 0o600, 30 * 24 * HOUR);
+        assert_eq!((status, until), (1, false), "{name}: {said}");
+    }
+    let units = whole.host.dir.join(".local/share/systemd");
+    fs::create_dir_all(&units).unwrap();
+    let store = whole.host.dir.join("store");
+    std::os::unix::fs::symlink(&store, units.join("kit-store")).unwrap();
+    assert_eq!(holds("record", "", 0o600, 25 * HOUR).0, 0);
+    change(&store.join("state.json"), |state| {
+        let state = state.as_object_mut().unwrap();
+        state.remove("holds_since").unwrap();
+    });
+    assert_eq!(holds("record", "", 0o600, 25 * HOUR).0, 1);
+}
+
 /// The publisher stops release 2, and the campaign has asked for that. Rejects a store that holds this way back up by the campaign's own word
 /// or by its pins.
 #[test]

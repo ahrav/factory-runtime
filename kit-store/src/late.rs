@@ -4,6 +4,7 @@
 use crate::head;
 use crate::pass::{older, PATIENCE, QUIET, STEP};
 use crate::waits::{self, Kind};
+use crate::words;
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -18,7 +19,11 @@ pub fn timed(why: &str) -> bool {
         let digits = [0, 1, 3, 4].iter().all(|n| at[*n].is_ascii_digit());
         digits && at[2] == b':'
     };
-    let holds = |line: &str| line.to_ascii_lowercase().contains("hold-lay");
+    let holds = |line: &str| {
+        line.to_ascii_lowercase().contains("hold-lay")
+            && !line.contains(words::NO_HOUR)
+            && !waits::unread(line)
+    };
     why.lines()
         .any(|line| holds(line) && line.as_bytes().windows(5).any(hour))
 }
