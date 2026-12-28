@@ -50,6 +50,7 @@ impl Login {
         login.program("checkout/rehearse-loss.sh", LOSS);
         login.program("checkout/rehearse-rotation.sh", "#!/bin/sh\n");
         login.program("checkout/on-host.sh", "#!/bin/sh\n");
+        login.program("checkout/two-roles.sh", "#!/bin/sh\n");
         login.program("bin/systemctl", SYSTEMCTL);
         login.program("bin/systemd", SYSTEMD);
         login.build("one");

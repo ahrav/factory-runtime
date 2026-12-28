@@ -51,8 +51,9 @@ the present key signed.
   changes them too is not found. This call is for a key that is lost and not stolen: a thief could have signed that head himself.
 - **A head by another key stops the publisher.** An envelope names the key of its signer. Nothing signs that name, so it counts only where the
   signature is by that key. A publisher that finds such a head writes nothing, since it can be the head of the one that replaced it. A
-  writer of the channel can make a key and lay a head by it, and each call of the publisher then ends with a fault until a person removes
-  `head.json`. A `stop` and a `freeze` go over it where the person names that key. Such a writer could hold each host on its present release before this rule as well.
+  writer of the channel can make a key and lay a head by it, and each call of the publisher then ends with a fault. `sign` with
+  `--over-head-of` that key lays the publisher's own head again, behind [the check by two roles](decisions/493-the-two-role-check.md). A `stop` and a
+  `freeze` go over it at once where the call names that key, and every kit is frozen until a `lift` behind the same check. Such a writer could hold each host on its present release before this rule as well.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host
   takes what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs
   from its own copy of the last head, and never on top of what the channel shows where that is older.
@@ -79,6 +80,11 @@ the present key signed.
   - A few ways to every host write no entry. The README lists them. The first release of a kit in a channel
     without a head is one of them.
   - The reason is open to every reader of the channel. Write no secret in it.
+- **The check by two roles is a record for honest agents too.** An object below `checks/` in the channel says which sessions looked at an act,
+  what each one ran and what that printed. The program takes the session from the environment of the harness. It refuses one session for both
+  roles, the session that asked, and one output for both. Whoever has the login can name another session, change a result by hand, or sign with
+  the key and no check. The harness keeps a file of each session of its own, so compare the two where it matters. An `advance`, a `gate` and a
+  deletion by the bucket's own tools ask for no check.
 - **Under a signed head a release reaches one host first.** The publisher names that host and the later stages. The
   release moves on where ordinary jobs at each host of its stage used it without a fault that the store saw, and
   it stops at the first one. The store reads how the job of a unit ended. Where a campaign's own program starts the

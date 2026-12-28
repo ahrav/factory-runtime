@@ -32,7 +32,7 @@ setup)
     esac
     s stop "$name.service" 2> /dev/null || true
     mkdir -p "$place" "$units"
-    install -m 755 "$here"/{drill,rehearse-loss,rehearse-rotation,on-host}.sh "$place"
+    install -m 755 "$here"/{drill,rehearse-loss,rehearse-rotation,on-host,two-roles}.sh "$place"
     cat > "$units/$name.service" << UNIT
 [Unit]
 Description=kit store: a drill of a lost publisher, with made hosts
