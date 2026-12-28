@@ -175,17 +175,12 @@ fn ended(top: &Top, joined: &[String]) -> Res<ExitCode> {
     // A pass of the timer can come at any moment. The lines and the status speak of one and the same pass.
     let state = State::of(top);
     status(top, &state, false)?;
+    // The name of a fault ends with its join, such as `channel for CAMPAIGN/KIT`. One of the store itself has no such word.
     let itself = format!("{}/{}", host::HOST, host::SELF);
-    let (laid, _) = top.joins()?;
-    let parts = laid
-        .iter()
-        .filter_map(|laid| Some(pass::part_of(laid.join.as_ref()?)));
-    let others: Vec<_> = parts
-        .filter(|part| *part != itself && !joined.contains(part))
-        .collect();
-    // A fault has the name of its join, by itself or behind other words, such as `channel for CAMPAIGN/KIT`.
-    let of = |name: &str, part: &String| name.split(' ').any(|word| word == part);
-    let elsewhere = |name: &String| others.iter().any(|part| of(name, part));
+    let elsewhere = |name: &String| {
+        let part = name.rsplit(' ').next().unwrap_or(name);
+        part.contains('/') && part != itself && !joined.iter().any(|own| own == part)
+    };
     let (besides, own): (Vec<_>, Vec<_>) =
         (state.faults.iter()).partition(|(name, _)| elsewhere(name));
     let told = |faults: &[(&String, &(String, String))]| {

@@ -6527,6 +6527,8 @@ fn a_campaign_whose_directory_is_gone_makes_no_revision_and_no_fault() {
         if all {
             fs::remove_dir_all(whole.at("ops")).unwrap();
         }
+        // Something else in the place of a file is no file of the release.
+        fs::create_dir(whole.at("LEAD.md")).unwrap();
         whole.look(false);
         let said = whole.look(true);
         assert!(!said.contains("contains no files"), "{said}");
@@ -14954,6 +14956,25 @@ fn a_move_names_each_file_whose_former_text_goes() {
         "{said}"
     );
     assert_eq!(whole.of("kit.1"), ["2", "1", "1", "2"]);
+}
+
+/// The campaign went to a directory where `a` read otherwise, and later removed each other file. Rejects a store that takes
+/// that for a directory without a file of the release.
+#[test]
+fn a_file_that_a_move_left_out_still_makes_a_revision() {
+    let whole = moving();
+    whole.renew(&[("revise_after_minutes", 30.into())]);
+    whole.fold("kit.2", &[]);
+    whole.host.pass();
+    let said = whole.host.pass();
+    let left_out = "Left out, as they read otherwise there: a, new";
+    assert!(said.contains(left_out), "{said}");
+    for path in ["LEAD.md", "ops/tick", "b", "c"] {
+        fs::remove_file(whole.at(&format!("kit.2/{path}"))).unwrap();
+    }
+    whole.look(false);
+    let said = whole.look(true);
+    assert!(said.contains("own revision 1"), "{said}");
 }
 
 impl Whole {
