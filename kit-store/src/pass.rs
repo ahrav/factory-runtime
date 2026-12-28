@@ -809,6 +809,7 @@ fn recalled(
 ) -> (Option<Row>, Res<()>) {
     let part = part_of(join);
     let asked = words::asks(top, join).and_then(|asked| {
+        let Some(asked) = asked else { return Ok(()) };
         // A word that was done is known by the name of its file and its line for as long as that file is there. One that was written again
         // behind a word that freed it asks anew.
         let done = state.asked.entry(part.clone()).or_default();

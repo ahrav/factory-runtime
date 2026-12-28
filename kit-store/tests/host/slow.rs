@@ -327,7 +327,7 @@ fn a_release_that_stands_in_one_channel_is_not_stopped_in_the_other_by_its_slow_
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
     let mut other = json_at(&host.dir.join("channel.json"));
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     other["source"] = host.path("other").into();
     fs::write(host.dir.join("other.json"), other.to_string()).unwrap();
     let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));
