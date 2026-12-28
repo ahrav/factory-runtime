@@ -245,8 +245,13 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
     let kept = fs::read_dir(top.store("made", "tool").join("releases"))
         .at("releases")?
         .count();
-    expect(kept < 4, "the cleanup removes a release that nothing needs")?;
     let state = State::of(&top);
+    // A process of this host that does not answer keeps each cleanup from its removals, and says nothing on this program.
+    let asleep = state.kept.values().any(|why| why == deployment::ASLEEP);
+    expect(
+        kept < 4 || asleep,
+        "the cleanup removes a release that nothing needs",
+    )?;
     expect(
         state.faults.is_empty(),
         &format!("no fault stands: {:?}", state.faults),

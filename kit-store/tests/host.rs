@@ -26,6 +26,8 @@ mod owed;
 mod proof;
 #[path = "host/reports.rs"]
 mod reports;
+#[path = "host/slow.rs"]
+mod slow;
 #[path = "host/words.rs"]
 mod words;
 
@@ -5068,11 +5070,15 @@ fn a_release_that_a_host_refuses_is_stopped_at_the_first_refusal() {
     }
     let said = host.pass();
     assert!(
-        said.contains("failed its trial here: its exercise has begun"),
+        said.contains("stays out of use here: its checks were cut 3 times in a row"),
+        "{said}"
+    );
+    let said = publish(&["advance"]);
+    assert!(
+        said.contains("is stopped: made-host: its checks were cut 3 times"),
         "{said}"
     );
     // What stands in the way of the campaign's own part holds the next one.
-    publish(&["stop", "tool", "it ends the pass"]);
     host.pass();
     host.ship("echo release good \"$@\"");
     host.pass();

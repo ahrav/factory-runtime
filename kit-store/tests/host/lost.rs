@@ -547,7 +547,7 @@ fn keep_machine(fleet: &Fleet) -> PathBuf {
 }
 
 /// Each file below DIR with its bytes.
-fn files_in(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub fn files_in(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut all = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

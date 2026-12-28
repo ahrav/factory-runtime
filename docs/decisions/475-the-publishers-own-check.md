@@ -4,10 +4,11 @@
 once ahead of the upload and once more behind the upload to each channel. Status 0 goes on, 1 refuses, and any other end waits. With
 a check or without one, each release is packed from a copy that the pass made for itself.
 
-- **What ships is what was looked at.** The pass copies each candidate that would ship from the inbox into its own scratch
-  directory. The check reads that copy, and the archive is packed from it. A change in the inbox reaches neither. `ship` compares the
-  digest of the copy with the one of the candidate, so a tree that changed during the copy waits, and so does one that the check
-  changed. Before, a change between the two reads of the gate shipped, and a change between the second read and `tar` gave an archive
+- **What ships is what was looked at.** The pass copies each candidate that would ship from its place into a directory of its
+  own. The check reads that copy, and the archive is packed from it. A change of the candidate reaches neither. `ship` compares
+  the digest of the copy with the one of the candidate, so a tree that changed during the copy waits. The gate takes that
+  digest again behind each call of the check that ends with 0, so a tree that the check changed waits too, in each channel.
+  Before, a change between the two reads of the gate shipped, and a change between the second read and `tar` gave an archive
   that each host refuses. The pass removes the copy behind each candidate, so it holds one at a time.
 - **There are two calls.** The first one keeps a forbidden file out of the channel, which every host reads. The second one counts
   a word that the publisher changed while a large archive went up. With one call that gap is as long as the upload. What is left
@@ -29,13 +30,16 @@ a check or without one, each release is packed from a copy that the pass made fo
   since the archive can hold the file that may not ship.
 - **An archive that a release has stays, and the refusal names that release.** A pass that was killed between a release and the head
   leaves a release that no head names. `sign` can still bring it into force, so the gate neither deletes its archive nor withdraws
-  it. A `withdraw` would also refuse the same approval for good. `why` says that `withdraw` takes the archive out, and a person
-  chooses. The note `sent` stays with the candidate until then, so a later refusal says it again. `owed` calls an approved tree
-  `unknown` while such a release lies behind the last one, so the gate does not try it again there. Behind a repair of the check a
-  `hand-in` by a call ships it.
-- **A pass clears up behind the killed ones.** With a time limit in the unit such kills are ordinary, and each one leaves its
-  directory with a copy of a tree in `TMPDIR`. The next pass removes it where its process is gone and nothing in it changed for an
-  hour. The hour covers a process that this host cannot see, such as one in a container with the same `TMPDIR`.
+  it. A `withdraw` would also refuse the same approval for good. So `why` names the release and says that `withdraw` takes the archive
+  out, and a person chooses. The text is written once, at the refusal, and tells what the gate found then. A channel that does not
+  answer changes no refusal, and the text says that this is not known. The gate finds the release by the name of the candidate in it.
+  A release without that name is another one's proper release and gets no advice. `owed` calls an approved tree `unknown` while such
+  a release lies behind the last one, so the gate does not try it again there. Behind a repair of the check a `hand-in` by a call
+  ships it.
+- **A pass works in `.pass` of its inbox.** The lock of the inbox is held for the whole pass, so what stands there is a killed
+  pass's, and the next one removes it. That needs no process number and no age, and it deletes nothing in a shared directory. A
+  command that outlives its killed gate can still write there, so each pass has a new directory below `.pass`. A name with a dot
+  ahead is no candidate, and no kit has one. The price is that the disk of the inbox holds the copy and its archive.
 - **The check gets `HOME`, `PATH`, `TMPDIR` and one directory.** The words and the variables of the gate can name the key. Under one
   login the check can still find it, as each program there can (docs/TRUST.md).
 - **An owed tree that the check refuses follows the rule for each refused owed tree.** The gate tries it again behind an hour, and

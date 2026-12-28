@@ -39,8 +39,35 @@ pub struct Expected {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Approved {
     Newest,
-    Tree { digest: String, at: Option<String> },
+    Tree {
+        digest: String,
+        at: Option<String>,
+        /// The digest is the one of what stands at the path. Otherwise the file has it.
+        read: bool,
+    },
     Unread,
+}
+
+impl Approved {
+    /// The tree that is approved, in whatever form the file names it. The empty one does not read.
+    pub fn digest(&self) -> Option<&str> {
+        match self {
+            Approved::Newest => None,
+            Approved::Tree { digest, .. } => Some(digest),
+            Approved::Unread => Some(""),
+        }
+    }
+
+    /// Whether two lines of one campaign approve one tree. Two paths can part later, and so can a digest
+    /// and what stands at its path, so they do not agree.
+    fn agrees(&self, other: &Approved) -> bool {
+        let place = |approved: &Approved| match approved {
+            Approved::Tree { at, read, .. } => at.clone().map(|at| (at, *read)),
+            _ => None,
+        };
+        let places = place(self).zip(place(other));
+        self.digest() == other.digest() && places.is_none_or(|(one, two)| one == two)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -199,12 +226,6 @@ pub fn expected(file: &Path) -> Listed {
             _ if ended => Approved::Newest,
             "-" => Approved::Newest,
             _ if ahead => Approved::Unread,
-            digest if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Approved::Tree {
-                    digest: digest.to_ascii_lowercase(),
-                    at: None,
-                }
-            }
             place if place.starts_with('/') => {
                 // A home can be a link, and a digest takes no path through one.
                 let real = || bundle::digest(&fs::canonicalize(place)?);
@@ -213,6 +234,7 @@ pub fn expected(file: &Path) -> Listed {
                     Ok(digest) => Approved::Tree {
                         digest: digest.clone(),
                         at: Some(place.to_owned()),
+                        read: true,
                     },
                     Err(why) => {
                         fault(format!("the approved tree does not read: {why}"));
@@ -221,10 +243,31 @@ pub fn expected(file: &Path) -> Listed {
                 }
             }
             other => {
-                fault(format!(
-                    "{other:?} is no digest of a tree and no absolute path"
-                ));
-                Approved::Unread
+                let (digest, place) = match other.split_once(':') {
+                    Some((digest, place)) => (digest, Some(place)),
+                    None => (other, None),
+                };
+                let whole = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+                let wrong = match place {
+                    None if !whole => Some("is no digest of a tree and no absolute path"),
+                    Some(_) if !whole => {
+                        Some("has no digest of 64 hexadecimal characters ahead of its colon")
+                    }
+                    Some(place) if !place.starts_with('/') => {
+                        Some("has no absolute path behind its digest")
+                    }
+                    _ => None,
+                };
+                if let Some(why) = wrong {
+                    fault(format!("{other:?} {why}"));
+                    Approved::Unread
+                } else {
+                    Approved::Tree {
+                        digest: digest.to_ascii_lowercase(),
+                        at: place.map(str::to_owned),
+                        read: false,
+                    }
+                }
             }
         };
         let row = Expected {
@@ -243,11 +286,16 @@ pub fn expected(file: &Path) -> Listed {
             Some(_) if row.ended => {}
             // Which of the two words counts is not known.
             Some(at)
-                if rows[at].approved != row.approved || rows[at].approved_at != row.approved_at =>
+                if !rows[at].approved.agrees(&row.approved)
+                    || rows[at].approved_at != row.approved_at =>
             {
                 rows[at].approved = Approved::Unread;
                 let both = rows[at].approved_at.zip(row.approved_at);
                 rows[at].approved_at = both.map(|(one, other)| one.max(other));
+            }
+            // Both approve one tree, so the path of the one that has a path stays.
+            Some(at) if matches!(rows[at].approved, Approved::Tree { at: None, .. }) => {
+                rows[at] = row;
             }
             Some(_) => {}
         }
@@ -877,7 +925,7 @@ pub fn owed(
         let (state, since, why) = word;
         let approved_at = row.approved_at.map(rfc3339);
         let (approved, tree) = match row.approved {
-            Approved::Tree { digest, at } => (Some(digest), at),
+            Approved::Tree { digest, at, .. } => (Some(digest), at),
             _ => (None, None),
         };
         Line {

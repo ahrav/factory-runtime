@@ -8,7 +8,7 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::late;
-use crate::pass::older;
+use crate::pass::{older, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::trial::{Trial, Verdict};
 use serde::{Deserialize, Serialize};
@@ -1287,7 +1287,8 @@ pub fn plan(
 }
 
 enum Stage {
-    Passed,
+    /// With a sentence on each host that stays behind, since the checks ran out of time there alone.
+    Passed(Vec<String>),
     Waits(Vec<String>),
     Failed(String),
 }
@@ -1307,7 +1308,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         .iter()
         .filter_map(|seen| seen.as_ref().err().cloned())
         .collect();
-    let mut found = false;
+    let (mut found, mut passed, mut slow) = (false, 0, Vec::new());
+    let mut stood = false;
     let own = staged.release.generation;
     let parcel = |n: usize, release: u64| {
         let seen = all[n].as_ref().ok()?;
@@ -1340,7 +1342,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 ));
             }
             if row.stands.as_ref().is_some_and(|s| same(s.generation)) {
-                found = true;
+                (found, stood) = (true, true);
                 for report in seen.reports.iter().flatten() {
                     absent.remove(host_of(report));
                 }
@@ -1379,9 +1381,15 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let trials: Vec<_> = (trials.iter())
                 .filter(|trial| trial.kit == kit && Some(trial.release) == release)
                 .collect();
-            if let Some(trial) = trials.iter().find(|t| t.verdict == Verdict::Failed) {
+            // Several campaigns of one host can have the kit, and a failure of one of them counts whatever the others say.
+            let late = |trial: &&&Trial| too_slow(report, trial);
+            let fails = |trial: &&&Trial| trial.verdict == Verdict::Failed && !late(trial);
+            if let Some(trial) = trials.iter().find(fails) {
                 return Stage::Failed(format!("{host}: {}", trial.why));
             }
+            let late = trials.iter().find(late);
+            passed +=
+                usize::from(trials.iter().any(|t| t.verdict == Verdict::Passed) && late.is_none());
             let open = trials.iter().find(|t| t.verdict == Verdict::Waits);
             if !reads {
                 waits.push(format!(
@@ -1396,6 +1404,9 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 waits.push(format!("{host}: no word on this release yet"));
             } else if let Some(trial) = open {
                 waits.push(format!("{host}: {}", trial.why));
+            } else if let Some(trial) = late {
+                // The word of a slow host counts as each other word does: from a fresh report in which every join reads.
+                slow.push(format!("{host}: {}", trial.why));
             }
         }
     }
@@ -1406,10 +1417,40 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     if !found && !settled && absent.is_empty() {
         waits.push(format!("no host with {kit} has reported"));
     }
-    if waits.is_empty() {
-        Stage::Passed
-    } else {
-        Stage::Waits(waits)
+    // A release that is slow for good is so at most hosts. It stops, and one that others run well goes on without the slow ones. Where it
+    // stands in another channel, the hosts of all of them have decided that, and those of the other one say no word on it any more.
+    match slow.first() {
+        _ if !waits.is_empty() => Stage::Waits(waits),
+        Some(why) if slow.len() > passed && !stood => Stage::Failed(why.clone()),
+        _ => Stage::Passed(slow),
+    }
+}
+
+/// Whether the checks of a release ran out of time at the host of REPORT. A store ahead of 0.3.20 calls that a failure at once. Its trial has
+/// the last 400 signs of the reason, and its row of the campaign has the reason whole. The reason begins with what the store itself says;
+/// what the checks said comes behind it, and says nothing here. A later store at that host keeps such a trial as the earlier one wrote it.
+fn too_slow(report: &Value, trial: &Trial) -> bool {
+    if trial.verdict != Verdict::Failed {
+        return trial.verdict == Verdict::Slow;
+    }
+    let of = |row: &&Value| {
+        let generation = row["failure"]["generation"].as_u64();
+        row["subscription"]["kit"] == *trial.kit
+            && generation.is_some_and(|generation| generation / STEP == trial.release)
+    };
+    let rows = report["campaigns"].as_array().into_iter().flatten();
+    let whole = rows
+        .filter(of)
+        .filter_map(|row| row["failure"]["why"].as_str());
+    let whole = whole.filter(|why| why.replace('\n', " | ").contains(&trial.why));
+    let whole: Vec<_> = whole.collect();
+    // The trial names no campaign. Where the rows of two of them end in its words, a true failure of one counts.
+    let late =
+        |why: &str| why.starts_with("kit exercise failed: the verifier ran past its limit of ");
+    // A shorter reason stands in the trial whole.
+    match whole.is_empty() || trial.why.chars().count() < 400 {
+        true => late(&trial.why),
+        false => whole.into_iter().all(late),
     }
 }
 
@@ -1479,13 +1520,19 @@ fn step(
                 }
                 Stage::Failed(why) => stop_row(channel, key, kit, &mut new, release, &why, scratch)
                     .map(|()| format!("is stopped: {why}")),
-                Stage::Passed => match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
-                    Some(frozen) => {
-                        said.push(format!("{name} waits: it is {}", frozen.sentence()));
-                        continue;
+                Stage::Passed(behind) => {
+                    match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
+                        Some(frozen) => {
+                            said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                            continue;
+                        }
+                        None => {
+                            let behind = behind.iter();
+                            said.extend(behind.map(|why| format!("{name} goes on without {why}")));
+                            go_on(channel, key, kit, &mut new, release, scratch)
+                        }
                     }
-                    None => go_on(channel, key, kit, &mut new, release, scratch),
-                },
+                }
             };
             match moved {
                 Ok(word) => {
@@ -1865,7 +1912,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
         let trials = kits.flat_map(|(kit, row)| row.trials().map(move |staged| (kit, staged)));
         let trials = trials.map(|(kit, staged)| {
             let (word, why) = match judge(&all, at, kit, staged) {
-                Stage::Passed => ("passed", Vec::new()),
+                Stage::Passed(behind) => ("passed", behind),
                 Stage::Failed(why) => ("failed", vec![why]),
                 Stage::Waits(waits) => ("waits", waits),
             };
@@ -1939,7 +1986,10 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 let then: Vec<_> = staged.then.iter().map(names).collect();
                 let judged = judge(&all, at, kit, staged);
                 let what = match &judged {
-                    Stage::Passed => "it has passed there and goes on".to_owned(),
+                    Stage::Passed(behind) => match behind.is_empty() {
+                        true => "it has passed there and goes on".to_owned(),
+                        false => format!("it goes on without {}", behind.join("; ")),
+                    },
                     Stage::Failed(why) => format!("it failed at {why}"),
                     Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
                 };
@@ -1960,7 +2010,7 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 let long = !then.is_empty() && older(&staged.since, late::LONG.max(rest));
                 let why = match judged {
                     Stage::Waits(waits) if !waits.iter().all(|why| late::timed(why)) => waits.join("; "),
-                    Stage::Passed => {
+                    Stage::Passed(_) => {
                         "it has passed there, and a freeze or an `advance` that does not run holds it".into()
                     }
                     _ => continue,

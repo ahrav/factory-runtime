@@ -13,6 +13,9 @@ use std::io::{self, Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 const TRASH: &str = "trash";
@@ -128,9 +131,52 @@ fn mentioned(text: &[u8], found: &mut BTreeSet<String>) {
     }
 }
 
+/// The words of a cleanup that a process kept from its look.
+pub const ASLEEP: &str = "a process does not answer, so nobody knows which release it reads";
+
+/// How long one process may keep the look at it waiting.
+const ANSWER: Duration = Duration::from_secs(3);
+
+/// The digests that a running process of this account refers to. None: one of them does not answer. Its command line, its environment and
+/// its mapped files stand in its own memory, and the kernel gives them only once it holds the lock on that. A process that changes a large
+/// part of its memory can keep it for a minute.
+fn running() -> io::Result<Option<BTreeSet<String>>> {
+    static ASLEEP_NOW: AtomicBool = AtomicBool::new(false);
+    answered(&ASLEEP_NOW, ANSWER, |next| look(next))
+}
+
+/// What LOOK finds, which calls its argument ahead of each process. None: one of them has kept it for longer than ANSWER. A second look in
+/// the same run would wait as long, so ASLEEP says so from then on. The thread that waits ends with this program.
+fn answered(
+    asleep: &AtomicBool,
+    answer: Duration,
+    look: impl FnOnce(&dyn Fn() -> bool) -> io::Result<BTreeSet<String>> + Send + 'static,
+) -> io::Result<Option<BTreeSet<String>>> {
+    if asleep.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let (tell, told) = mpsc::channel();
+    let looks = move || {
+        let each = tell.clone();
+        let found = look(&|| each.send(None).is_ok());
+        let _ = tell.send(Some(found));
+    };
+    thread::Builder::new().spawn(looks)?;
+    loop {
+        match told.recv_timeout(answer) {
+            Ok(None) => {}
+            Ok(Some(found)) => return found.map(Some),
+            Err(_) => {
+                asleep.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
+        }
+    }
+}
+
 /// The digests that a running process of this account refers to: by its program, its working
-/// directory, an open or mapped file, a word of its command line or its environment.
-fn running() -> io::Result<BTreeSet<String>> {
+/// directory, an open or mapped file, a word of its command line or its environment. NEXT is called ahead of each process, and false ends it.
+fn look(next: &dyn Fn() -> bool) -> io::Result<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     let own = rustix::process::getuid().as_raw();
     // This process can run from a release that its caller names in `also`.
@@ -143,6 +189,9 @@ fn running() -> io::Result<BTreeSet<String>> {
         if !numbered || process.ends_with(&me) || !process.metadata().is_ok_and(|m| m.uid() == own)
         {
             continue;
+        }
+        if !next() {
+            break;
         }
         // A process that ends during the read, or that hides a file, gives what it can.
         for link in ["exe", "cwd", "root"] {
@@ -232,6 +281,17 @@ pub struct Keep {
 /// oldest go ahead of their time. `also` holds digests that the caller needs, each with the reason. The caller runs one
 /// cleanup at a time.
 pub fn clean(root: &Path, also: &BTreeMap<String, String>, keep: Keep) -> io::Result<Cleaned> {
+    clean_by(root, also, keep, &running)
+}
+
+type Running<'a> = &'a dyn Fn() -> io::Result<Option<BTreeSet<String>>>;
+
+fn clean_by(
+    root: &Path,
+    also: &BTreeMap<String, String>,
+    keep: Keep,
+    running: Running,
+) -> io::Result<Cleaned> {
     trusted(root, false)?;
     let mut done = Cleaned::default();
     let trash = root.join(TRASH);
@@ -242,11 +302,16 @@ pub fn clean(root: &Path, also: &BTreeMap<String, String>, keep: Keep) -> io::Re
         let held = digests
             .iter()
             .any(|d| !matches!(free(root, d), Ok(Some(_))));
-        if held || !running()?.is_disjoint(&digests) {
-            done.kept.insert(
-                format!("trash/{name}"),
-                "a job still reads this replaced tree".into(),
-            );
+        let used = match held {
+            true => None,
+            false => running()?.map(|used| !used.is_disjoint(&digests)),
+        };
+        if used != Some(false) {
+            let why = match held || used.is_some() {
+                true => "a job still reads this replaced tree",
+                false => ASLEEP,
+            };
+            done.kept.insert(format!("trash/{name}"), why.into());
             continue;
         }
         remove_tree(&trash.join(name))?;
@@ -264,7 +329,7 @@ pub fn clean(root: &Path, also: &BTreeMap<String, String>, keep: Keep) -> io::Re
             copies.push((Path::new("registry").join(&kit), digest));
         }
     }
-    looked(root, &needed, copies, keep, done)
+    looked(root, &needed, copies, keep, done, running)
 }
 
 // The look at each listed copy, and the removals. A name can be gone since its listing.
@@ -274,6 +339,7 @@ fn looked(
     copies: Vec<(PathBuf, String)>,
     keep: Keep,
     mut done: Cleaned,
+    running: Running,
 ) -> io::Result<Cleaned> {
     let trash = root.join(TRASH);
     let mut due = Vec::new();
@@ -324,9 +390,16 @@ fn looked(
                 if in_use.is_none() {
                     in_use = Some(running()?);
                 }
-                let used = in_use.as_ref().is_some_and(|used| used.contains(&digest));
-                used.then_some("a process refers to it")
+                match in_use.iter().flatten().next() {
+                    None => Some(ASLEEP),
+                    Some(used) => used.contains(&digest).then_some("a process refers to it"),
+                }
             };
+            if why == Some(ASLEEP) {
+                // Nobody has seen it in use, so its time runs on.
+                done.kept.insert(shown, ASLEEP.into());
+                continue;
+            }
             if let Some(why) = why {
                 // Its time counts from the end of its last use.
                 lease(root, &format!("{mark}.left"))?.set_modified(SystemTime::now())?;
@@ -361,7 +434,7 @@ fn looked(
         fs::set_permissions(&path, Permissions::from_mode(0o700))?;
         fs::rename(&path, &aside)?;
         // A process that took the path between the first look and the rename gets it back.
-        if held.is_some() && running()?.contains(&digest) {
+        if held.is_some() && running()?.is_none_or(|used| used.contains(&digest)) {
             fs::rename(&aside, &path)?;
             fs::set_permissions(&path, Permissions::from_mode(0o500))?;
             done.kept.insert(shown, "a process refers to it".into());
@@ -404,9 +477,80 @@ mod tests {
             most: 0,
         };
         let (none, done) = (BTreeMap::new(), Cleaned::default());
-        let done = looked(&root, &none, listed.collect(), keep, done).unwrap();
+        let done = looked(&root, &none, listed.collect(), keep, done, &running).unwrap();
         assert_eq!(done.removed.len(), 1);
         assert!(!copies[1].exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Rejects a look at the processes of the host that waits for each of them without end, one that takes a slow host for such a process,
+    /// and one that waits once more in the same run.
+    #[test]
+    fn a_process_that_does_not_answer_ends_the_look() {
+        static ASLEEP_HERE: AtomicBool = AtomicBool::new(false);
+        let answer = Duration::from_millis(300);
+        let found = answered(&ASLEEP_HERE, answer, |next| {
+            for _ in 0..6 {
+                next();
+                thread::sleep(Duration::from_millis(100));
+            }
+            Ok(BTreeSet::from(["found".to_owned()]))
+        });
+        assert_eq!(found.unwrap().unwrap().len(), 1);
+        let begun = std::time::Instant::now();
+        for _ in 0..3 {
+            let found = answered(&ASLEEP_HERE, answer, |next| {
+                next();
+                thread::sleep(Duration::from_secs(20));
+                Ok(BTreeSet::new())
+            });
+            assert!(found.unwrap().is_none());
+        }
+        assert!(begun.elapsed() < 3 * answer);
+    }
+
+    /// Rejects a cleanup that removes a release as unneeded where it has not seen each process.
+    #[test]
+    fn a_cleanup_removes_nothing_that_an_unseen_process_can_read() {
+        let root = staging(&std::env::temp_dir().canonicalize().unwrap().join("clean")).unwrap();
+        for name in ["releases", "trash", "registry", "leases"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let tree = root.join("releases").join("7".repeat(64));
+        let left = root
+            .join("trash")
+            .join(format!("releases.{}", "8".repeat(64)));
+        for dir in [&tree, &left] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let keep = Keep {
+            after: Duration::ZERO,
+            newest: 0,
+            most: 0,
+        };
+        let none = BTreeMap::new();
+        let done = clean_by(&root, &none, keep, &|| Ok(None)).unwrap();
+        assert_eq!(done.kept.values().filter(|why| *why == ASLEEP).count(), 2);
+        assert!(tree.exists() && left.exists() && done.removed.is_empty());
+        // A process can take a path between the look and the rename, and then not answer.
+        let looks = std::cell::Cell::new(0);
+        let once = || {
+            looks.set(looks.get() + 1);
+            Ok((looks.get() == 1).then(BTreeSet::new))
+        };
+        clean_by(&root, &none, keep, &once).unwrap();
+        assert!(tree.exists());
+        fs::create_dir_all(&left).unwrap();
+        // A program that another test starts in this moment holds the lock of the first call until its own start.
+        for _ in 0..100 {
+            clean_by(&root, &none, keep, &|| Ok(Some(BTreeSet::new()))).unwrap();
+            if !tree.exists() && !left.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!((tree.exists(), left.exists()), (false, false));
         fs::remove_dir_all(root).unwrap();
     }
 }

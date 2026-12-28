@@ -17,6 +17,7 @@ mod lay;
 mod owed;
 mod pass;
 mod rotate;
+mod search;
 mod text;
 mod trial;
 mod units;
@@ -29,11 +30,10 @@ use files::{At, Res};
 use host::{Config, Top};
 use pass::State;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
-use std::fs::Metadata;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -51,6 +51,8 @@ On a campaign host:
   kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store forget-paths CAMPAIGN KIT FILE       open the paths in FILE no more, and lay and remove none of them
+  kit-store holds PLACE ...                      whether a file or directory PLACE has a word that holds each lay for some
+                                                 hours; the program `ready` of a join asks this. 1: it does, and why
   kit-store pass [TOP]                           one pass now
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
 At the publisher:
@@ -83,6 +85,7 @@ At the publisher:
                                                  force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
+  kit-store digest TREE                          the digest of TREE, as an approval and a release name it
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
                                                  EARLIER has and EXPECTED lost stays in the list
@@ -162,51 +165,14 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     Ok(ExitCode::from(u8::from(!state.faults.is_empty())))
 }
 
-const PLACE: &str = "kit-store-";
-const IDLE: Duration = Duration::from_secs(3600);
-
 /// A directory of this process alone below the shared temporary one. A name that stands is refused.
 fn work() -> Res<PathBuf> {
-    let place = std::env::temp_dir().join(format!("{PLACE}{}", std::process::id()));
+    let place = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&place)
         .at(place.display())?;
     Ok(place)
-}
-
-/// `idle` treats a failed metadata lookup as idle and skips directory-listing errors. For each entry with metadata, it requires a
-/// modification time more than `IDLE` ago. It tests symlinks using their own modification times.
-fn idle(path: &Path) -> bool {
-    let Ok(seen) = path.symlink_metadata() else {
-        return true;
-    };
-    let age = seen.modified().ok().and_then(|at| at.elapsed().ok());
-    let below = || std::fs::read_dir(path).into_iter().flatten().flatten();
-    age.is_some_and(|age| age > IDLE)
-        && (!seen.is_dir() || below().all(|entry| idle(&entry.path())))
-}
-
-/// `sweep` attempts to remove idle directories in `all` owned by the process's real UID when their names consist of `PLACE`
-/// followed by a canonical decimal `u32` and `/proc/<number>` is absent.
-fn sweep(all: &Path, faults: &mut Vec<String>) -> Res<()> {
-    let login = rustix::process::getuid().as_raw();
-    for entry in std::fs::read_dir(all).at(all.display())? {
-        let path = entry.at(all.display())?.path();
-        let name = path.file_name().and_then(OsStr::to_str);
-        let Some(pid) = name.and_then(|name| name.strip_prefix(PLACE)) else {
-            continue;
-        };
-        let number = pid.parse::<u32>().is_ok_and(|n| n.to_string() == pid);
-        if !number || files::stands(&Path::new("/proc").join(pid)) {
-            continue;
-        }
-        let own = |seen: Metadata| seen.is_dir() && seen.uid() == login;
-        if path.symlink_metadata().is_ok_and(own) && idle(&path) {
-            faults.extend(files::remove(&path).err());
-        }
-    }
-    Ok(())
 }
 
 fn channels(files: &str) -> Res<Vec<Channel>> {
@@ -359,13 +325,8 @@ fn gate(words: &[&str]) -> Res<ExitCode> {
     let check = check.transpose()?;
     let channels = channels(files)?;
     let (inbox, key) = (Path::new(inbox), Path::new(key));
-    let mut swept = Vec::new();
-    let read = sweep(&std::env::temp_dir(), &mut swept);
-    swept.extend(read.err());
-    let (said, faults) =
-        within(|scratch| gate::pass(inbox, &channels, key, expected, check.as_ref(), scratch))?;
-    swept.extend(faults);
-    each((said, swept))?;
+    let check = check.as_ref();
+    each(gate::pass(inbox, &channels, key, expected, check)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -613,6 +574,23 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["pass", rest @ ..] if rest.len() < 2 => {
             pass::pass(&given(rest.first().map(PathBuf::from).or(top))?)?;
         }
+        ["holds", places @ ..] if !places.is_empty() => {
+            let places: Vec<_> = places.iter().map(Path::new).collect();
+            // The store names the paths that the release changes in a file, for the program that it asks ahead of a lay.
+            let file = std::env::var_os("CHANGES").map(PathBuf::from);
+            let all = file.map(|file| std::fs::read_to_string(&file).at(file.display()));
+            let all = all.transpose()?;
+            let changes = |name: &str| {
+                let mut paths = all.iter().flat_map(|all| all.lines());
+                paths.any(|path| words::means(name, path)) || !lay::stands_here(name)
+            };
+            let changes: words::Changes = &changes;
+            let held = words::holding(&places, all.as_ref().map(|_| changes))?;
+            if let Some(why) = &held {
+                say(why);
+            }
+            return Ok(ExitCode::from(u8::from(held.is_some())));
+        }
         ["status", rest @ ..] => {
             let json = rest.contains(&"--json");
             let path = rest.iter().find(|word| **word != "--json");
@@ -700,6 +678,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             return Ok(ExitCode::from(u8::from(!faults.is_empty())));
         }
         ["owed", rest @ ..] => return owed(rest),
+        ["digest", tree] => {
+            let tree = std::fs::canonicalize(tree).at(tree)?;
+            say(&deployment::bundle::digest(&tree).at(tree.display())?);
+        }
         ["hand-in", rest @ ..] => return hand_in(rest),
         ["gate", rest @ ..] => return gate(rest),
         ["help" | "--help" | "-h"] => say(USAGE),

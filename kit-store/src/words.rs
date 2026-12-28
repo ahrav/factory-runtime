@@ -6,15 +6,16 @@
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top, HOST};
 use crate::lay::regular;
-use crate::text::rfc3339;
+use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const START: &str = "KIT-STORE-";
@@ -23,7 +24,11 @@ const FREE: &str = "KIT-STORE-FREE";
 const REST: &str = "KIT-STORE-REST";
 
 /// Beginnings of a name that is no word and can be meant as a hold.
-const STOPS: [&str; 4] = ["STOP", "WAIT", "PAUSE", "HALT"];
+const STOPS: [&str; 5] = ["STOP", "WAIT", "PAUSE", "HALT", "TIMED"];
+
+/// A file of this name holds each lay until the minute in it, as `KIT-STORE-TIMED-UNTIL-2026-12-28T02:00Z`, and ends by itself.
+const TIMED: &str = "TIMED";
+const UNTIL: &str = "UNTIL";
 
 /// Beginnings of a name that is no word and can be meant to let a lay go on.
 const FREES: [&str; 3] = ["FREE", "REST", "PIN"];
@@ -42,6 +47,12 @@ const LATER: [&str; 6] = ["at", "from", "later", "tomorrow", "don", "dont"];
 
 /// A file of this name holds each lay for some hours, by a line `hold-lay: WHY until HH:MM`.
 const HOLD_LAY: &str = "HOLD-LAY";
+
+/// A file with such a line can name the few files of the kit that its work reads. It then holds only a release that changes one.
+const HOLD_FILES: &str = "HOLD-FILES";
+
+/// An hour that lies so far ahead of the write of its line has passed, and is not meant for the next day.
+const BEHIND: Duration = Duration::from_secs(3600);
 
 /// The most of one file that is read. A longer one has no line for the store.
 const LONGEST: u64 = 64 * 1024;
@@ -82,7 +93,7 @@ pub fn pins(text: &str) -> Res<Vec<Pin>> {
         if path.is_empty() || line.matches('\t').count() < 2 && path.contains(char::is_whitespace) {
             let line: String = line.chars().take(80).collect();
             return Err(format!(
-                "the row {line:?} of pins has no tab behind its path"
+                "the row {line:?} of pins wants a tab behind its path, and one more behind the program where the path has a space"
             ));
         }
         Ok(Pin {
@@ -120,7 +131,7 @@ impl Kind {
             return Some(Kind::Hold);
         }
         let name = plain(name);
-        let short = name.strip_prefix("KITSTORE-");
+        let short = name.strip_prefix(SHORT);
         let all = name.strip_prefix(START).or(short)?;
         // A call for a person can speak of a free disk, so behind it a hold alone is a word.
         let call = all.strip_prefix(AT_ONCE);
@@ -133,14 +144,22 @@ impl Kind {
         let put_off = put_off
             .into_iter()
             .any(|word| DENIES.contains(&&*word) || LATER.contains(&&*word));
+        // An editor or a hand keeps a former word as `FREE.bak`, and nobody means that one now.
+        let copy = COPIES.iter().any(|end| rest.ends_with(end));
+        // `KIT-STORE-camp-HOLD` holds nothing, and its writer thinks that it does.
+        let last = rest
+            .rsplit('-')
+            .take(2)
+            .any(|word| ["HOLD", "HARM"].contains(&word));
         let starts = |all: &[&str]| all.iter().any(|start| word.starts_with(start));
         Some(match word {
             _ if starts(&["HARM"]) => Kind::Harm,
             _ if starts(&["HOLD"]) => Kind::Hold,
+            TIMED if ends(&name).is_some() => Kind::Hold,
             _ if starts(&STOPS) => Kind::Unread,
             _ if call.is_some() => Kind::Call,
             // `FREE-not-yet` and `REST-after-the-grade` put off what they say.
-            "FREE" | "REST" if put_off || short.is_some() => Kind::Unread,
+            "FREE" | "REST" if put_off || copy || short.is_some() => Kind::Unread,
             "FREE" => Kind::Free,
             "REST" => Kind::Rest,
             "PINS" => Kind::Pins,
@@ -149,7 +168,7 @@ impl Kind {
             _ => {
                 let whole = |more: &str| !more.starts_with(|c: char| c.is_ascii_alphanumeric());
                 let mut calls = CALLS.iter().filter_map(|call| rest.strip_prefix(call));
-                return calls.any(whole).then_some(Kind::Call);
+                return (last || calls.any(whole)).then_some(Kind::Call);
             }
         })
     }
@@ -169,6 +188,117 @@ fn hours(name: &str) -> bool {
     let name = plain(name);
     let more = name.strip_prefix(HOLD_LAY);
     more.is_some_and(|more| more.is_empty() || more.starts_with('-'))
+}
+
+/// The end that NAME of a file for a timed set gives in plain form, with the time of the file for a name that has no date. `TIMED` is the word
+/// of such a name, and one that has it further on keeps its own word.
+fn ends(name: &str) -> Option<End> {
+    let all = name.strip_prefix(START).or(name.strip_prefix(SHORT))?;
+    let all = all
+        .strip_prefix(AT_ONCE)
+        .unwrap_or(all)
+        .trim_start_matches('-');
+    let rest = all.strip_prefix(TIMED)?.strip_prefix('-')?;
+    let rest = rest.strip_prefix(UNTIL);
+    let rest = rest.or_else(|| Some(name.split_once(&format!("-{UNTIL}-"))?.1))?;
+    End::of(rest.trim_start_matches('-'), "-")
+}
+
+/// A minute in UTC, with its day or without one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct End {
+    /// Days since 1970.
+    day: Option<u64>,
+    /// Seconds of the day.
+    second: u64,
+}
+
+impl End {
+    /// `2026-12-28T02:00Z`, `20261228T0200Z`, `02:00 UTC`, `0200Z` and the like at the start of TEXT, where BETWEEN stands for a colon in a
+    /// name. In a name more words can follow, and in a line none.
+    fn of(text: &str, between: &str) -> Option<End> {
+        let digits = |text: &str, most: usize| {
+            let all = text.bytes().take(most);
+            all.take_while(u8::is_ascii_digit).count()
+        };
+        let take = |text: &mut &str, n: usize| {
+            let part = text.get(..n).filter(|part| digits(part, n) == n)?;
+            *text = &text[n..];
+            part.parse::<u64>().ok()
+        };
+        let mut rest = text;
+        // A date has a year of four digits, and then two parts or one of four digits.
+        let mut at = text;
+        let date = (|| {
+            let year = take(&mut at, 4)?;
+            let dash = at.strip_prefix('-');
+            at = dash.unwrap_or(at);
+            let month = take(&mut at, 2)?;
+            at = match dash {
+                Some(_) => at.strip_prefix('-')?,
+                None => at,
+            };
+            let day = take(&mut at, 2)?;
+            at = at.strip_prefix(['T', ' ', '-'])?;
+            // The reader of a whole time refuses a day that no month has.
+            let whole = format!("{year:04}-{month:02}-{day:02}T00:00:00.000Z");
+            let day = parse_rfc3339(&whole)?.duration_since(SystemTime::UNIX_EPOCH);
+            Some(day.ok()?.as_secs() / DAY)
+        })();
+        if date.is_some() {
+            rest = at.trim_start();
+        }
+        let hour = take(&mut rest, 2).filter(|hour| *hour < 24)?;
+        let part = rest.strip_prefix([':', '.']);
+        let part = part.or(rest.strip_prefix(between).filter(|_| between == "-"));
+        // Four digits alone read as a time in a name, where a colon is unusual.
+        if part.is_none() && between != "-" {
+            return None;
+        }
+        rest = part.unwrap_or(rest);
+        let minute = take(&mut rest, 2).filter(|minute| *minute < 60)?;
+        let zone = |text: &str| {
+            let more = text.trim_start_matches([' ', '-']);
+            let zone = more.strip_prefix("UTC").or(more.strip_prefix('Z'));
+            zone.map(str::len)
+        };
+        let seconds = (|| {
+            let mut at = rest.strip_prefix([':', '.', '-'])?;
+            take(&mut at, 2).filter(|second| *second < 60)?;
+            (at.is_empty() || zone(at).is_some()).then_some(at)
+        })();
+        rest = seconds.unwrap_or(rest);
+        let zone = zone(rest).map(|left| &rest[rest.len() - left..]);
+        let named = zone.is_some();
+        rest = zone.unwrap_or(rest);
+        let done = match between {
+            // More digits can be a part of the time that this reader does not know.
+            "-" if !named && digits(rest.trim_start_matches('-'), 1) > 0 => false,
+            "-" => !rest.starts_with(|c: char| c.is_ascii_alphanumeric()),
+            _ => rest
+                .trim_matches(['.', '`', '*', ' ', ')', '"', '\''])
+                .is_empty(),
+        };
+        done.then_some(End {
+            day: date,
+            second: hour * 3600 + minute * 60,
+        })
+    }
+
+    /// The minute itself, for a word that was written at WROTE: without a day it is the first such one from an hour ahead of that.
+    fn at(self, wrote: SystemTime) -> Option<SystemTime> {
+        let second =
+            |time: SystemTime| Some(time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs());
+        let day = match self.day {
+            Some(day) => day,
+            None => {
+                // Behind midnight that hour lies in the day before.
+                let from = second(wrote)?.checked_sub(BEHIND.as_secs())?;
+                from / DAY + u64::from(self.second <= from % DAY)
+            }
+        };
+        SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(day * DAY + self.second))
+    }
 }
 
 /// TEXT in capitals, with BETWEEN in the place of each run of spaces, dashes and low lines.
@@ -237,12 +367,41 @@ struct Word {
     at: SystemTime,
     path: PathBuf,
     meta: Metadata,
+    /// The text, from the one read of the file. None in it: the store does not get the text.
+    said: OnceCell<Option<String>>,
 }
 
 impl Word {
-    /// The text of an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the
-    /// open, so the open file is asked again.
-    fn text(&self) -> Option<String> {
+    /// The file at PATH. None: it is gone, or its name is no word and OTHER does not say what it is.
+    fn of(path: &Path, other: Option<Kind>) -> Res<Option<Word>> {
+        let name = path.file_name().unwrap_or_default();
+        let name = name.to_string_lossy().into_owned();
+        let Some(kind) = Kind::of(&name).or(other) else {
+            return Ok(None);
+        };
+        let meta = match path.symlink_metadata() {
+            // The campaign can take the file away in this moment.
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            meta => meta.at(path.display())?,
+        };
+        Ok(Some(Word {
+            kind,
+            name,
+            at: meta.modified().at(path.display())?,
+            path: path.to_owned(),
+            meta,
+            said: OnceCell::new(),
+        }))
+    }
+
+    /// The text of an open file. Each question on this word gets the same one, whatever the campaign writes meanwhile.
+    fn text(&self) -> Option<&str> {
+        self.said.get_or_init(|| self.read()).as_deref()
+    }
+
+    /// Reads an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the open, so
+    /// the open file is asked again.
+    fn read(&self) -> Option<String> {
         let open =
             |meta: &Metadata| meta.permissions().mode() & 0o004 != 0 && meta.len() <= LONGEST;
         let file = regular(CWD, &self.path).ok().filter(|_| open(&self.meta))?;
@@ -260,8 +419,22 @@ impl Word {
     /// back the lines ahead of it, so they count no more.
     fn names(&self, start: &str) -> (Vec<(String, Option<u64>)>, Vec<String>) {
         let (mut read, mut lost) = (Vec::new(), Vec::new());
-        for line in self.text().unwrap_or_default().lines() {
-            match behind(line, start).map(|text| named(text, start == "back")) {
+        let text = self.text().unwrap_or_default();
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let next = lines.peek().map_or("", |next| next.trim());
+            // The number, or all of it, can stand on the next line, where an editor broke this one.
+            let number = next.trim_end_matches(['.', ',', ';', '`', '*']);
+            let number = !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit());
+            let digits = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
+            let whole = |text: &str| {
+                let lacks = number && !text.split_whitespace().any(digits);
+                match lacks || text.trim().is_empty() {
+                    true => format!("{text} {next}"),
+                    false => text.to_owned(),
+                }
+            };
+            match behind(line, start).map(|text| named(&whole(text), start == "back")) {
                 None => {}
                 Some(Some(found)) => read.push(found),
                 Some(None) => {
@@ -290,46 +463,55 @@ impl Word {
         (read, lost)
     }
 
-    /// The end of a hold for some hours, in UTC: the first such hour behind the last write of the file. None: no line reads.
+    /// The end of a hold for some hours. None: neither its name nor a line gives one that reads.
     fn until(&self) -> Option<SystemTime> {
-        let hour = |line: &str| {
-            let line = folded(line, " ");
-            let (_, hour) = line.rsplit_once("UNTIL ")?;
-            let hour = hour.trim_end_matches(['.', '`', '*', ' ']);
-            let hour = hour.strip_suffix("UTC").unwrap_or(hour).trim_end();
-            let (hour, minute) = hour.strip_suffix('Z').unwrap_or(hour).split_once(':')?;
-            let read = |text: &str, most: u64| {
-                let number = text.parse::<u64>().ok().filter(|number| *number < most);
-                number.filter(|_| text.len() == 2)
-            };
-            Some(read(hour, 24)? * 3600 + read(minute, 60)? * 60)
-        };
-        // The last such line counts, so one that does not read is not passed over for an earlier one.
-        let text = self.text()?;
-        let last = text.lines().rev().find_map(|line| behind(line, HOLD_LAY))?;
-        let second = hour(last)?;
-        let wrote = self.at.duration_since(SystemTime::UNIX_EPOCH).ok()?;
-        let day = wrote.as_secs() - wrote.as_secs() % DAY;
-        let end = Duration::from_secs(day + second);
-        let end = if end <= wrote {
-            end + Duration::from_secs(DAY)
-        } else {
-            end
-        };
-        Some(SystemTime::UNIX_EPOCH + end)
+        if let Some(end) = ends(&plain(&self.name)) {
+            return end.at(self.at);
+        }
+        end_of(&self.hold()?)?.at(self.at)
     }
 
-    /// What the file says now, where its text or its date has a part in that. None: its hour has passed, or it is for `ready` alone.
-    fn now(&self) -> Option<Kind> {
-        if hours(&self.name) {
-            // Such a file can name the few files that it needs. `ready` knows what a release changes of them.
-            let text = self.text().unwrap_or_default();
-            if text
-                .lines()
-                .any(|line| behind(line, "hold-files").is_some())
-            {
-                return None;
+    /// The last line `hold-lay: ...` of the file, from behind the colon on. An earlier one does not count for one that does not read.
+    fn hold(&self) -> Option<String> {
+        let text = self.text()?;
+        let mut next = "";
+        for line in text.lines().rev() {
+            if let Some(last) = held_by(line) {
+                // An editor can have broken the line at its `until`. Any other line behind it is one of its own.
+                let both = format!("{last} {}", next.trim());
+                let until = |text: &str| text.trim().to_ascii_uppercase();
+                let at = until(last).ends_with(UNTIL) || until(next).starts_with(UNTIL);
+                let broken = at && end_of(last).is_none() && end_of(&both).is_some();
+                return Some(if broken { both } else { last.to_owned() });
             }
+            next = line;
+        }
+        None
+    }
+
+    /// The files of the kit that this file names, for a hold that needs no other. Empty: it holds each release.
+    fn files(&self) -> Vec<String> {
+        let text = self.text().unwrap_or_default();
+        let lines = text.lines().filter_map(|line| behind(line, HOLD_FILES));
+        let names = lines.flat_map(str::split_whitespace);
+        names
+            .map(|name| {
+                name.trim_matches(['`', ',', ';', '"'])
+                    .trim_start_matches("./")
+            })
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether the file holds each lay for some hours, by its name.
+    fn timed(&self) -> bool {
+        hours(&self.name) || ends(&plain(&self.name)).is_some()
+    }
+
+    /// What the file says now, where its text or its date has a part in that.
+    fn now(&self) -> Option<Kind> {
+        if self.timed() {
             return match self.until() {
                 None => Some(Kind::Unread),
                 Some(end) if end > SystemTime::now() => Some(Kind::Hold),
@@ -342,6 +524,125 @@ impl Word {
             Kind::Free | Kind::Rest if early => Kind::Unread,
             kind => kind,
         })
+    }
+}
+
+/// The end behind the last `until` of LINE.
+fn end_of(line: &str) -> Option<End> {
+    let line = line.to_ascii_uppercase();
+    let (_, end) = line.rsplit_once(UNTIL)?;
+    End::of(end.trim_start(), ":")
+}
+
+/// The other form of `START`, which can hold and never frees.
+const SHORT: &str = "KITSTORE-";
+
+/// Why a file in a place of such words holds without a line that the store has read.
+const UNSEEN: &str = "it is closed by its mode, longer than 64 KiB or in the middle of a write, so nobody can say whether it holds a lay. Give it \
+                      mode 644, or keep it in another directory";
+
+/// The ends of the name of a copy that a hand or an editor keeps.
+const COPIES: [&str; 5] = ["-BAK", "-ORIG", "-SAVE", "-SWP", "-OLD"];
+
+/// What stands behind `hold-lay:` in LINE. A program can write its own time ahead of it.
+fn held_by(line: &str) -> Option<&str> {
+    let mut rest = line;
+    loop {
+        if let Some(found) = behind(rest, HOLD_LAY) {
+            return Some(found);
+        }
+        let (first, more) = rest.trim_start().split_once(char::is_whitespace)?;
+        let time = first.starts_with(|c: char| c.is_ascii_digit() || c == '[');
+        let time = time
+            && first
+                .chars()
+                .all(|c| c.is_ascii_digit() || "-:.,TZ+/[]()".contains(c));
+        if !time && first != "UTC" {
+            return None;
+        }
+        rest = more;
+    }
+}
+
+/// Whether a release changes a file that such a line names. One that names nothing which stands counts as changed.
+pub type Changes<'a> = &'a dyn Fn(&str) -> bool;
+
+/// Whether the line `hold-files: NAME` means the file PATH: `bin/tool` also stands for `bin/tool.MACHINE`, and a directory for each file
+/// below it.
+pub fn means(name: &str, path: &str) -> bool {
+    let more = path.strip_prefix(name.trim_end_matches('/'));
+    more.is_some_and(|more| more.is_empty() || more.starts_with(['.', '/']))
+}
+
+/// Why no lay comes now by PLACES: files in which a campaign or a run of it says so for some hours, and directories of such files. The
+/// programs `ready` of the joins ask this through `kit-store holds`, so one reader takes each such word. A file whose text the store does not
+/// get, since its mode closes it, it is too long or somebody writes it now, can hold such a line, so it holds. Without CHANGES a word that names
+/// its files holds each release.
+pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>> {
+    let mut found = Vec::new();
+    for place in places {
+        let meta = match place.metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            meta => meta.at(place.display())?,
+        };
+        if !meta.is_dir() {
+            found.extend(Word::of(place, Some(Kind::Hold))?);
+            continue;
+        }
+        for entry in place.read_dir().at(place.display())? {
+            let path = entry.at(place.display())?.path();
+            // An editor writes its own file beside the one that it has open.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.starts_with('.') && !name.ends_with('~') {
+                found.extend(Word::of(&path, Some(Kind::Hold))?);
+            }
+        }
+    }
+    let mut held = Vec::new();
+    for word in found {
+        let own = Kind::of(&word.name).is_some_and(Kind::holds);
+        if !own && !word.meta.is_dir() && word.text().is_none() {
+            held.push((None, format!("{}: {UNSEEN}", cut(&word.name, 200))));
+            continue;
+        }
+        // A file of another name says it by its line alone, such as the record of a run in `var/timed`.
+        if !own && word.hold().is_none() {
+            continue;
+        }
+        let kind = match (word.timed() || word.hold().is_some(), word.until()) {
+            (false, _) => word.kind,
+            (true, None) => Kind::Unread,
+            (true, Some(end)) if end > SystemTime::now() => Kind::Hold,
+            (true, Some(_)) => Kind::Past,
+        };
+        let files = word.files();
+        let spares = |changes: Changes| !files.iter().any(|name| changes(name));
+        if kind == Kind::Past || !files.is_empty() && changes.is_some_and(spares) {
+            continue;
+        }
+        held.push((word.until(), sentence(&word, kind)));
+    }
+    // The one that ends last says how long the wait is, and one without an end comes ahead of it.
+    held.sort_by_key(|(end, _)| (end.is_none(), *end));
+    Ok(held.pop().map(|(_, said)| said))
+}
+
+/// Why WORD holds a lay, for the last line of a `ready`: with `later` and the end ahead of it, where it has one.
+fn sentence(word: &Word, kind: Kind) -> String {
+    let (name, said) = (cut(&word.name, 200), word.hold().unwrap_or_default());
+    let said = cut(said.trim(), 200);
+    match (kind, word.until()) {
+        (Kind::Hold, Some(end)) => {
+            let end = rfc3339(end);
+            format!("later {}Z hold-lay: {name} until {}Z: {said}", &end[..16], &end[..16])
+                .trim_end_matches([':', ' '])
+                .to_owned()
+        }
+        (Kind::Unread, _) => format!(
+            "keeps {name}: its hour does not read, so it holds each lay. It wants a line `hold-lay: WHY until HH:MM` in UTC, with a date \
+             ahead of the hour where it is a later day: {said}"
+        ),
+        _ => format!("keeps {name} holds each lay"),
     }
 }
 
@@ -362,22 +663,9 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
     };
     let mut found = Vec::new();
     for entry in all {
-        let entry = entry.at(dir.display())?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(kind) = Kind::of(&name) else {
+        let path = entry.at(dir.display())?.path();
+        let Some(mut word) = Word::of(&path, None)? else {
             continue;
-        };
-        let meta = match entry.metadata() {
-            // The campaign can take the file away in this moment.
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            meta => meta.at(entry.path().display())?,
-        };
-        let mut word = Word {
-            kind,
-            name,
-            at: meta.modified().at(dir.display())?,
-            path: entry.path(),
-            meta,
         };
         if let Some(kind) = word.now() {
             word.kind = kind;
@@ -412,7 +700,17 @@ fn said(word: &Word) -> String {
 pub fn holds(top: &Top, join: &Join, release: u64, back: bool) -> Option<String> {
     match words(top, &join.campaign) {
         Err(why) => Some(format!("the campaign's words do not read: {why}")),
-        Ok(words) => held(&words?, join, release, back),
+        // Nobody has compared the release yet, so a word that names its files waits for the look ahead of the lay.
+        Ok(words) => {
+            let later: Changes = &|_| false;
+            held(
+                &words?,
+                join,
+                release,
+                back,
+                join.tree.as_ref().map(|_| later),
+            )
+        }
     }
 }
 
@@ -426,18 +724,50 @@ fn rest<'a>(words: &'a [Word], join: &Join, release: u64) -> Option<&'a Word> {
     words.iter().rev().find(rests)
 }
 
-fn held(words: &[Word], join: &Join, release: u64, back: bool) -> Option<String> {
-    let last = standing(words).next_back()?;
+fn held(
+    words: &[Word],
+    join: &Join,
+    release: u64,
+    back: bool,
+    changes: Option<Changes>,
+) -> Option<String> {
+    let needs = |word: &&Word| {
+        let files = word.files();
+        !word.timed() || files.is_empty() || {
+            changes.is_none_or(|changes| files.iter().any(|name| changes(name)))
+        }
+    };
+    let last = standing(words).rfind(needs)?;
     let rests = rest(words, join, release).is_some_and(|rest| rest.at >= last.at);
     if rests || back && last.kind == Kind::Harm {
         return None;
     }
+    let ends = match last.until().filter(|_| last.timed()) {
+        Some(end) => format!("until {}. It ends by itself then, or sooner", rfc3339(end)),
+        None => ". It ends".into(),
+    };
+    let ends = ends.trim_start();
+    let space = if ends.starts_with('.') { "" } else { " " };
     Some(format!(
-        "keeps the campaign's word: {} holds each lay. It ends with a file {FREE}-..., or for this release with a line `rest: {} {release}` \
+        "keeps the campaign's word: {} holds each lay{space}{ends} with a file {FREE}-..., or for this release with a line `rest: {} {release}` \
          in a file {REST}-...",
         said(last),
         join.kit
     ))
+}
+
+/// Whether the campaign has said itself which files its programs hold the sum of. The join can say it, and a file `KIT-STORE-PINS`, also
+/// one without a row.
+pub fn pinned(top: &Top, join: &Join) -> bool {
+    let words = words(top, &join.campaign).ok().flatten();
+    let own = words.iter().flatten().any(|word| word.kind == Kind::Pins);
+    own || join.pinned.is_some()
+}
+
+/// The file in which the campaign lets RELEASE be laid now. A join's `ready` gets it, and reads no such file by itself.
+pub fn rested(top: &Top, join: &Join, release: u64) -> Option<PathBuf> {
+    let words = words(top, &join.campaign).ok()??;
+    rest(&words, join, release).map(|word| word.path.clone())
 }
 
 /// Why JOIN gets no lay that changes PATHS now: the campaign's word, or a program of the campaign that holds the sum of one of them.
@@ -446,9 +776,10 @@ pub fn keeps(
     join: &Join,
     (release, back): (u64, bool),
     paths: &[&str],
+    changes: Changes,
 ) -> Option<String> {
     let unread = |why| Some(format!("the campaign's words do not read: {why}"));
-    waits(top, join, (release, back), paths).unwrap_or_else(unread)
+    waits(top, join, (release, back), paths, changes).unwrap_or_else(unread)
 }
 
 fn waits(
@@ -456,9 +787,10 @@ fn waits(
     join: &Join,
     (release, back): (u64, bool),
     paths: &[&str],
+    changes: Changes,
 ) -> Res<Option<String>> {
     let words = words(top, &join.campaign)?.unwrap_or_default();
-    let why = held(&words, join, release, back);
+    let why = held(&words, join, release, back, Some(changes));
     if why.is_some() || back || rest(&words, join, release).is_some() {
         return Ok(why);
     }
@@ -467,7 +799,7 @@ fn waits(
         let text = word.text();
         let text =
             text.ok_or_else(|| format!("{}: it is closed, or longer than 64 KiB", word.name))?;
-        all.extend(pins(&text).map_err(|why| format!("{}: {why}", word.name))?);
+        all.extend(pins(text).map_err(|why| format!("{}: {why}", word.name))?);
     }
     let held = all.iter().filter_map(|pin| {
         let path = paths.iter().find(|path| pin.holds(path)).copied();
@@ -563,6 +895,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
             "holds": word.kind.holds(),
             "harm": word.kind == Kind::Harm,
             "unread": word.kind == Kind::Unread,
+            "until": word.until().filter(|_| word.timed()).map(rfc3339),
             "closed": word.text().is_none(),
             "back": back.collect::<Vec<_>>(),
             "lost": &lost[..lost.len().min(4)],
@@ -590,8 +923,17 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
                     all.collect::<Vec<_>>().join(", ")
                 )
             }
-            _ => match word.until().filter(|_| hours(&word.name)) {
-                Some(end) => format!("{holds} until {}", rfc3339(end)),
+            _ => match word.until().filter(|_| word.timed()) {
+                Some(end) => {
+                    let (end, files) = (rfc3339(end), word.files());
+                    match files.is_empty() {
+                        true => format!("{holds} until {end}"),
+                        false => format!(
+                            "holds each lay that changes {} until {end}",
+                            cut(&files.join(", "), 200)
+                        ),
+                    }
+                }
                 None => holds.into(),
             },
         };
@@ -642,4 +984,54 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
         }));
     }
     Some(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::durable::staging;
+    use std::fs;
+
+    /// Rejects a word that reads its file for each question. A campaign that writes the file between two of them would then get no answer to
+    /// the second, and its hold would count as a file without one.
+    #[test]
+    fn a_word_keeps_the_text_that_it_read_first() {
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        let file = staging(&base.join("word")).unwrap();
+        fs::write(&file, "hold-lay: a grade until 23:59\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let word = Word::of(&file, Some(Kind::Hold)).unwrap().unwrap();
+        assert!(word.text().is_some());
+        fs::write(&file, "").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(60);
+        let open = fs::File::options().append(true).open(&file).unwrap();
+        open.set_modified(later).unwrap();
+        assert_eq!(word.hold().as_deref(), Some(" a grade until 23:59"));
+        fs::remove_file(file).unwrap();
+    }
+
+    /// Rejects an hour that passed ahead of midnight and is taken for the next one behind it, so that its hold lasts a day more.
+    #[test]
+    fn an_hour_is_the_first_one_from_an_hour_ahead_of_its_word() {
+        let minute = |day: u64, hour: u64, minute: u64| (day * 24 + hour) * 60 + minute;
+        let time = |minutes: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(minutes * 60);
+        for (wrote, (hour, past), ends) in [
+            (minute(7, 0, 7), (23, 37), minute(6, 23, 37)),
+            (minute(7, 0, 7), (23, 7), minute(7, 23, 7)),
+            (minute(7, 0, 7), (0, 37), minute(7, 0, 37)),
+            (minute(7, 15, 0), (14, 30), minute(7, 14, 30)),
+            (minute(7, 15, 0), (14, 0), minute(8, 14, 0)),
+            (minute(7, 23, 50), (0, 20), minute(8, 0, 20)),
+        ] {
+            let end = End {
+                day: None,
+                second: minute(0, hour, past) * 60,
+            };
+            assert_eq!(
+                end.at(time(wrote)),
+                Some(time(ends)),
+                "{wrote} {hour}:{past}"
+            );
+        }
+    }
 }
