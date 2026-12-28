@@ -7,7 +7,9 @@ use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named};
 use crate::host::{Config, Top};
+use crate::looked;
 use crate::pass::QUIET;
+use crate::text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,8 +129,9 @@ pub struct Wanted<'a> {
     pub new: &'a Path,
     /// Nothing vouches for the old key, and what the channel shows by it counts for nothing.
     pub stolen: bool,
-    /// The hosts that the publisher goes on without.
+    /// The hosts that the publisher goes on without, which takes the two-role check, and the reason.
     pub gone: BTreeSet<String>,
+    pub why: &'a str,
 }
 
 impl Wanted<'_> {
@@ -210,6 +213,16 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     }
     if !held.is_empty() {
         return Err(format!("nothing is changed. {}", held.join("; ")));
+    }
+    if !wanted.gone.is_empty() {
+        let gone: Vec<_> = wanted.gone.iter().map(String::as_str).collect();
+        let [gone, why] = [&*gone.join(" "), wanted.why].map(text::shown);
+        let new = channel::public(&to);
+        let mut act = format!("rotate to the key {new}, without {gone}\nfor: {why}\n");
+        for way in &ways {
+            act += &format!("from {} in {}\n", way.old.key, way.named.source);
+        }
+        looked::takes(wanted.key.unwrap_or(wanted.new), &act)?;
     }
     let body = |way: &Way, from| {
         let named = Rotation {
@@ -369,7 +382,7 @@ fn behind(
     Ok((!later.is_empty()).then(|| {
         format!(
             "{what}, and {}. A stop or a freeze can be missing. Bring the later head back from an earlier version of \
-             head.json, or name each of these hosts in --gone to go on without it",
+             head.json, or name each of these hosts in --gone with the reason in --why. To go on without it takes the two-role check",
             later.join(", ")
         )
     }))
@@ -377,7 +390,7 @@ fn behind(
 
 // Why the host of REPORT would not follow the change of the key.
 fn waits(report: &Value) -> Option<String> {
-    let remedy = "or name it in --gone where it does not come back";
+    let remedy = "or name it in --gone where it does not come back, which takes the two-role check";
     if head::age(report).is_none_or(|age| age >= QUIET) {
         let at = report["at"].as_str().unwrap_or_default();
         return Some(format!("no report since {at}. Bring it back, {remedy}"));
@@ -437,6 +450,18 @@ fn change(
                  next ship"
             ));
             continue;
+        }
+        // The holder of a stolen key can have signed that word too.
+        if let Some(stands) = row
+            .and_then(|row| row.stands.as_ref())
+            .filter(|_| !wanted.stolen)
+        {
+            if let Err(why) = ahead(way, wanted.new, kit, stands, scratch) {
+                said.push(format!(
+                    "{why}. A `stop` of release {} finds no way back there",
+                    stands.generation
+                ));
+            }
         }
         match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
             Ok(newest) => past.push((kit, newest)),
@@ -577,6 +602,21 @@ fn again(
         newest(way, kit, stands, scratch)?;
     }
     Ok(most)
+}
+
+// Signs the word on what stood ahead of STANDS with the new key where the old one signed it. A `stop` of STANDS finds its way back by that.
+fn ahead(way: &Way, key: &Path, kit: &str, stands: &Named, scratch: &Path) -> Res<()> {
+    let name = head::ahead_at(kit, stands.generation);
+    let seen = |channel: &Channel| channel.signed::<Value>(&name, &name, scratch);
+    if seen(&way.new).is_ok() {
+        return Ok(());
+    }
+    let Some((_, version)) = seen(&way.old)? else {
+        return Ok(());
+    };
+    let file = scratch.join(name.replace("/", "."));
+    way.new.seal_again(key, &file)?;
+    lay(&way.new, &file, &name, When::Still(version))
 }
 
 // The release that stands is the newest one for a build that reads no head.

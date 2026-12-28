@@ -31,7 +31,8 @@ a check or without one, each release is packed from a copy that the pass made fo
 - **An archive that a release has stays, and the refusal names that release.** A pass that was killed between a release and the head
   leaves a release that no head names. `sign` can still bring it into force, so the gate neither deletes its archive nor withdraws
   it. A `withdraw` would also refuse the same approval for good. So `why` names the release and says that `withdraw` takes the archive
-  out, and a person chooses. The text is written once, at the refusal, and tells what the gate found then. A channel that does not
+  out. The keeper of the channel calls that: no host has the release, and its author can hand the tree in again. The
+  text is written once, at the refusal, and tells what the gate found then. A channel that does not
   answer changes no refusal, and the text says that this is not known. The gate finds the release by the name of the candidate in it.
   A release without that name is another one's proper release and gets no advice. `owed` calls an approved tree `unknown` while such
   a release lies behind the last one, so the gate does not try it again there. Behind a repair of the check a `hand-in` by a call

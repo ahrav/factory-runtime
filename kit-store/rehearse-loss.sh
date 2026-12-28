@@ -48,7 +48,8 @@ rest
 ship() { # KEY WORD: a release for every host, whose job writes WORD into its campaign's log
     t=$dir/tree-$2; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n' "$2" "$2" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$program" ship "$channel" "$dir/$1" "${kit:-made}" v1 "$t" says rehearsal "${@:3}"
+    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"
+    "$here/tests/two-roles.sh" "$program" ship "$channel" "$dir/$1" "${kit:-made}" v1 "$t" says rehearsal "${@:3}"
 }
 round() { for n in "$@"; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { # WHAT and a word for each host: prints what each host runs, and ends the script where one runs another

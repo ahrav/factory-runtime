@@ -8,8 +8,9 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::late;
+use crate::looked;
 use crate::pass::{older, PATIENCE, STEP};
-use crate::text::{parse_rfc3339, rfc3339};
+use crate::text::{self, parse_rfc3339, rfc3339};
 use crate::trial::{Trial, Verdict, STILL};
 use crate::waits::{self, Kind, Wait};
 use serde::{Deserialize, Serialize};
@@ -649,7 +650,7 @@ pub fn takes_over(channel: &Channel, key: &Path, old: &str, old_key: Option<&Pat
 }
 
 /// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace, and that
-/// is not PAST, which a person named.
+/// is not PAST, which a call by hand named.
 fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> Option<String> {
     let other = channel.other_signer(HEAD, scratch)?;
     let replaced = before(channel, key).contains(&other);
@@ -661,8 +662,8 @@ fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> 
         "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
          under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first, and \
          then repeat each `stop` and `freeze` that went ahead of its end. \
-         Where nobody changed the key, remove {HEAD} from the channel and run this call again. A `stop` or a `freeze` that cannot wait for \
-         that goes over the head with --over-head-of {other}"
+         Where nobody changed the key, `sign` with --over-head-of {other} --why WHY lays the head of this publisher again, behind the \
+         two-role check. A `stop` or a `freeze` waits for no check and goes over the head with --over-head-of {other}"
     ))
 }
 
@@ -926,12 +927,26 @@ pub fn room(head: &Head) -> Res<()> {
 }
 
 /// Signs each channel's head, the first one among them. Each of KITS that it does not name yet stands at
-/// its newest release from now on.
-pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) -> Res<Vec<String>> {
+/// its newest release from now on. PAST is a strange key whose head gives way, with the reason, and that takes the two-role check.
+pub fn begin(
+    channels: &[Channel],
+    (key, past): (&Path, Option<(&str, &str)>),
+    kits: &[&str],
+    scratch: &Path,
+) -> Res<Vec<String>> {
     let _turn = turn(key)?;
+    if let Some((past, why)) = past {
+        let [past, why] = [past, why].map(text::shown);
+        let mut act = format!("sign over the head by the key {past}\nfor: {why}\n");
+        for channel in channels {
+            act += &format!("in {} with the key {}\n", channel.source, channel.key);
+        }
+        looked::takes(key, &act)?;
+    }
+    let past = past.map(|(past, _)| past);
     let mut said = Vec::new();
     for channel in channels {
-        let (head, over) = current(channel, key, scratch)?;
+        let (head, over) = current_past(channel, key, past, scratch)?;
         let mut head = head.unwrap_or_default();
         for kit in kits
             .iter()
@@ -966,6 +981,8 @@ pub struct Plan {
     pub uses: u64,
     pub rest: Option<u64>,
     pub urgent: Option<String>,
+    /// The two-role check that an urgent release passed, and the tree that it was for.
+    pub check: Option<(String, String)>,
 }
 
 /// One channel as a call finds it.
@@ -1299,6 +1316,7 @@ pub fn plan(
     }
     let uses = uses.unwrap_or(if kit == SELF { PASSES } else { USES });
     Ok(Plan {
+        check: None,
         stages,
         uses,
         rest: rest.or(default),
@@ -1702,8 +1720,72 @@ fn go_on(
         let (of, at) = (back.of, rfc3339(SystemTime::now()));
         back.generation = again(channel, key, kit, &staged.release, of, at, scratch)?;
     }
+    if let Some(last) = row.stands.take() {
+        let ahead = Ahead {
+            source: channel.source.clone(),
+            kit: kit.to_owned(),
+            release,
+            ahead: last,
+        };
+        let file = scratch.join("ahead");
+        channel.seal(key, &ahead, &file)?;
+        channel.put(&file, &ahead_at(kit, release), When::Always)?;
+    }
     row.stands = Some(staged.release);
     Ok("stands".into())
+}
+
+/// What stood ahead of RELEASE. A `stop` of that one leads back to it.
+#[derive(Deserialize, Serialize)]
+struct Ahead {
+    source: String,
+    kit: String,
+    release: u64,
+    ahead: Named,
+}
+
+pub fn ahead_at(kit: &str, release: u64) -> String {
+    format!("{kit}/stood/{release}.json")
+}
+
+// The release that stood ahead of OF, which stands, takes its place. `latest.json` follows for a build that reads no head.
+fn stop_stands(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    row: &mut Row,
+    of: u64,
+    why: &str,
+    scratch: &Path,
+) -> Res<()> {
+    let object = ahead_at(kit, of);
+    let own =
+        |ahead: &Ahead| (&ahead.source, &*ahead.kit, ahead.release) == (&channel.source, kit, of);
+    let ahead = channel.signed::<Ahead>(&object, &object, scratch)?;
+    let ahead = ahead.map(|(ahead, _)| ahead).filter(own).ok_or_else(|| {
+        format!(
+            "{kit}: release {of} stands, and the channel has no word on what stood ahead of it. An earlier tree goes to each host by \
+             `ship --urgent`, behind the two-role check"
+        )
+    })?;
+    let ahead = ahead.ahead;
+    let back = channel.numbered(kit, &ahead, scratch)?;
+    let archive = format!("{kit}/archives/{}.tar.zst", back.archive);
+    if back.withdrawn.is_some() || channel.version(&archive, scratch)? == When::Absent {
+        return Err(format!(
+            "{kit}: release {} stood ahead of release {of}, and the channel has its tree no more",
+            ahead.generation
+        ));
+    }
+    let file = scratch.join(format!("{kit}.releases.{}.json", ahead.generation));
+    let latest = format!("{kit}/latest.json");
+    let over = channel.version(&latest, scratch)?;
+    if !channel.put(&file, &latest, over)? {
+        return Err("another call changed the newest release meanwhile. Run this one again".into());
+    }
+    row.stands = Some(ahead);
+    let all = BTreeSet::from([ALL.to_owned()]);
+    halt(channel, key, kit, row, (of, &all), why, scratch)
 }
 
 /// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
@@ -1838,8 +1920,8 @@ pub fn withdraw(
     Ok((said, faults))
 }
 
-/// Takes RELEASE of KIT back that is on trial, by the publisher's own word. He may leave its number out where it is the
-/// only one. Each channel counts by itself, so the number is that of any of them, and the others find the release by its
+/// Takes RELEASE of KIT back, which is on trial or stands, by the publisher's own word. He may leave its number out where it is the
+/// only one on trial. Each channel counts by itself, so the number is that of any of them, and the others find the release by its
 /// tree.
 pub fn stop(
     channels: &[Channel],
@@ -1859,8 +1941,11 @@ pub fn stop(
             .ok()
             .and_then(|(head, _)| head);
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
-        let staged = row.and_then(|row| row.trial(n));
-        trees.extend(staged.map(|staged| staged.release.digest.clone()));
+        let given = row.and_then(|row| match row.trial(n) {
+            None => row.stands.as_ref().filter(|stands| stands.generation == n),
+            Some(staged) => Some(&staged.release),
+        });
+        trees.extend(given.map(|given| given.digest.clone()));
         // A call ahead of this one can have stopped it in this channel and not in the others.
         if row.is_some_and(|row| row.halts().any(|stop| stop.of == n)) {
             let seen = channel.parcel(kit, &format!("releases/{n}"), scratch)?;
@@ -1873,13 +1958,13 @@ pub fn stop(
         ));
     }
     let which = |row: &Row| {
-        let staged = match release {
-            None => row.only()?,
-            Some(_) => row
-                .trials()
-                .find(|staged| trees.contains(&staged.release.digest)),
-        };
-        Ok(staged.map(|staged| staged.release.generation))
+        if release.is_none() {
+            return Ok(row.only()?.map(|staged| staged.release.generation));
+        }
+        let trials = row.trials().map(|staged| &staged.release);
+        let mut given = trials.chain(&row.stands);
+        let given = given.find(|given| trees.contains(&given.digest));
+        Ok(given.map(|given| given.generation))
     };
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
@@ -1889,8 +1974,12 @@ pub fn stop(
         }
     }
     if said.is_empty() && faults.is_empty() {
-        let which = release.map_or("no release".into(), |n| format!("no release {n}"));
-        return Err(format!("{which} of {kit} is on trial"));
+        return Err(match release {
+            None => {
+                format!("no release of {kit} is on trial. One that stands is stopped by its number")
+            }
+            Some(n) => format!("no release {n} of {kit} is on trial, and it does not stand"),
+        });
     }
     Ok((said, faults))
 }
@@ -1916,7 +2005,11 @@ fn stop_one(
         sign(channel, key, &mut head, over, scratch)?;
         return Ok(Some("is stopped".into()));
     };
-    stop_row(channel, key, kit, row, of, why, scratch)?;
+    let stood = row.stands_at() == of;
+    match stood {
+        true => stop_stands(channel, key, kit, row, of, why, scratch)?,
+        false => stop_row(channel, key, kit, row, of, why, scratch)?,
+    }
     let left: Vec<_> = (row.trials())
         .map(|staged| staged.release.generation.to_string())
         .collect();
@@ -1927,6 +2020,12 @@ fn stop_one(
             left.join(", release ")
         ),
     };
+    if stood {
+        word += &format!(
+            ". Each host goes back to release {}, which stood ahead of it",
+            row.stands_at()
+        );
+    }
     if row.stands.is_none() {
         word += ". No release of this kit has stood yet, so a host goes back to the one that it ran ahead of this one. \
                  Where it ran none, it keeps these files until the next release";
@@ -1949,9 +2048,22 @@ fn stop_row(
     why: &str,
     scratch: &Path,
 ) -> Res<()> {
-    let Some(staged) = row.end(of) else {
-        return Ok(());
-    };
+    match row.end(of) {
+        Some(staged) => halt(channel, key, kit, row, (of, &staged.hosts), why, scratch),
+        None => Ok(()),
+    }
+}
+
+// Notes the stop of OF, which HOSTS had, and signs what stands again behind it.
+fn halt(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    row: &mut Row,
+    (of, hosts): (u64, &BTreeSet<String>),
+    why: &str,
+    scratch: &Path,
+) -> Res<()> {
     let at = rfc3339(SystemTime::now());
     let generation = match &row.stands {
         Some(stands) => again(channel, key, kit, stands, of, at.clone(), scratch)?,
@@ -1959,8 +2071,8 @@ fn stop_row(
     };
     // An earlier release that ran at one of these hosts can be the cause.
     let beside = |other: &&Staged| {
-        let all = other.hosts.contains(ALL) || staged.hosts.contains(ALL);
-        other.release.generation < of && (all || !other.hosts.is_disjoint(&staged.hosts))
+        let all = other.hosts.contains(ALL) || hosts.contains(ALL);
+        other.release.generation < of && (all || !other.hosts.is_disjoint(hosts))
     };
     let beside = row.trials().rev().find(beside);
     let beside = beside.map(|other| other.release.generation);

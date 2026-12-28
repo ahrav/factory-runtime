@@ -537,6 +537,8 @@ fn a_change_of_the_key_costs_one_more_read_of_each_release() {
             &next,
             "--gone",
             "h1",
+            "--why",
+            "it is away",
         ],
     );
     let own = fs::read_dir(&fleet.host.dir).unwrap().flatten();

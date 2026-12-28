@@ -213,7 +213,7 @@ fn a_recovery_without_the_last_head_counts_on_from_what_the_hosts_have_seen() {
         }
         lose(&fleet);
         make(&fleet, "next");
-        let out = lost(&fleet, "next", &["--gone", "h3"]);
+        let out = lost(&fleet, "next", &["--gone", "h3", "--why", "it is away"]);
         assert!(out.status.success(), "{out:?}");
         assert!(body(&head)["serial"].as_u64().unwrap() > seen);
         if !shows {
@@ -284,7 +284,7 @@ fn a_later_head_that_comes_back_ends_no_stop_and_no_freeze_without_a_word() {
     lose(&fleet);
     make(&fleet, "next");
     fs::write(&head, old).unwrap();
-    let out = lost(&fleet, "next", &["--gone", "h3"]);
+    let out = lost(&fleet, "next", &["--gone", "h3", "--why", "it is away"]);
     assert!(out.status.success(), "{out:?}");
     fleet.by("next", "stop", &["tool", "2", "it loses rows"]);
     fs::write(&head, &later).unwrap();
@@ -458,7 +458,7 @@ fn a_channel_without_a_head_that_leads_to_another_key_holds_the_recovery() {
     // A host has seen a head in the second case, and a person goes on without it.
     let hosts = fleet.host.dir.join("channel/hosts");
     directory(&hosts).unwrap();
-    for more in [&[][..], &["--gone", "h1"]] {
+    for more in [&[][..], &["--gone", "h1", "--why", "it is away"]] {
         if !more.is_empty() {
             let report = json!({"host": "h1", "head": 4, "at": ago(0)});
             fs::write(hosts.join("h1.json"), report.to_string()).unwrap();
@@ -477,7 +477,11 @@ fn a_channel_without_a_head_that_leads_to_another_key_holds_the_recovery() {
         .unwrap()
         .flatten();
     keys.for_each(|key| fs::remove_file(key.path()).unwrap());
-    assert!(lost(&fleet, "next", &["--gone", "h1"]).status.success());
+    assert!(
+        lost(&fleet, "next", &["--gone", "h1", "--why", "it is away"])
+            .status
+            .success()
+    );
 }
 
 /// The channel has no head, and another call lays its first one ahead of each read of it in turn. Rejects a recovery that calls itself
@@ -568,7 +572,7 @@ fn names_both_keys(said: &str, own: &str, other: &str) {
             &other[..12]
         )) && said.contains(&format!("this call has the key {}", &own[..12]))
             && said.contains("stop the timers of this publisher")
-            && said.contains("remove head.json from the channel"),
+            && said.contains(&format!("`sign` with --over-head-of {}", &other[..12])),
         "{said}"
     );
 }
@@ -723,8 +727,7 @@ fn a_head_that_no_other_publisher_signed_holds_up_no_stop_and_no_freeze() {
     fs::write(&head, named(&far, "other", json!(other))).unwrap();
     let out = fleet.call("advance", &[]);
     names_both_keys(&text(&out.stderr), &fleet.old_key(), &other);
-    fs::remove_file(&head).unwrap();
-    fleet.advance();
+    fleet.publish("sign", &["--over-head-of", &other, "--why", "a test head"]);
     assert!(signed_by(&fleet, "key", &head));
     assert_eq!(body(&head)["kits"]["tool"]["back"]["of"], 2);
 }

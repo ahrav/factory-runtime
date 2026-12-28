@@ -1,7 +1,7 @@
 ## 2026-12-25: An urgent release goes to every host at once, and each use is logged ahead of it
 
 **Decision:** `ship --urgent "WHY"` puts a release on trial at every host at
-once. For a kit that more than one host has, any other release begins at
+once, behind [the two-role check](493-the-two-role-check.md) of its exact tree. For a kit that more than one host has, any other release begins at
 exactly one host, and `--stages "*"` is refused there. A failure at one host
 stops an urgent release like any other on trial.
 
@@ -19,7 +19,8 @@ the head or `--urgent`.
 
 **Reason:** the owner asks for one host, then a few, then all, and for a quick
 and logged way to every host. A way to every host that asks for no reason would
-be taken in its place. The file stays where no writer of the channel reaches it,
+be taken in its place. The check costs the road some minutes, and a `stop` waits
+for none, so the harm of a release ends ahead of its cure. The file stays where no writer of the channel reaches it,
 and the object is seen by everyone who reads the channel. A channel without a
 head keeps `--urgent` because a fleet of builds that read no head has no other
 way to its next build.

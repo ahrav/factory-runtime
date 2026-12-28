@@ -1120,7 +1120,8 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
                 format!("reads as no word of the store and can be meant as one, so it {holds}")
             }
             Kind::Call => {
-                "is no word of the store. It holds no lay, and a person has to read it".into()
+                "is no word of the store. It holds no lay, and the campaign's driver reads it"
+                    .into()
             }
             Kind::Past => "holds nothing, since its hour has passed".into(),
             Kind::Rest if named.is_empty() => "names no release, so it lets nothing by".into(),

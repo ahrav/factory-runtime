@@ -126,8 +126,8 @@ may not read or enter. They name the first five and say how many there are. The 
 stay. `chmod -R o+rX TREE` opens the rest and keeps the digest. A tree that was made at umask 077 needs that. `--open-closed-files` takes
 the tree as it is.
 
-To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
-it to every host at once. `stop` takes back one that is still on trial.
+To take a release back, `stop` it by its number, while it is on trial or once it stands. The earlier tree shipped again becomes
+the next generation, and `--urgent "WHY"` below takes it to every host at once.
 
 ## A release goes from host to host
 
@@ -138,7 +138,7 @@ names for each kit the release that stands, each one on trial and the hosts that
 kit-store sign CHANNEL.json KEY editor kit-store          # once: the head; each kit stands at its newest release
 kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"
 kit-store advance CHANNEL.json KEY                        # a timer calls this every five minutes
-kit-store stop CHANNEL.json KEY editor 4 "it loses rows"  # takes release 4, which is on trial, back by hand
+kit-store stop CHANNEL.json KEY editor 4 "it loses rows"  # takes release 4, which is on trial or stands, back by hand
 ```
 
 A release takes the first stage at once. `*` is every host with the kit. A kit that more than one host has
@@ -213,6 +213,18 @@ stands or is stopped by what its hosts say of it alone:
 `stop` needs the number of the release where more than one was shipped since the last one stood. With several channels it is
 the number in any of them, and the others find the release by its tree. A host with a build ahead of 0.3.8 reads the newest
 release on trial alone, and a stop leads it back to the release that stands.
+
+### Stop a release that stands
+
+A fault can show at real work alone, once the release has passed its last stage. `stop` with its number ends it then too, and it waits for
+nobody. Each host goes back to the release that stood ahead of it, with what the campaign changed since, and a new host gets that one. A
+`freeze` ends no such harm, since each host goes on with what it has. A host that never ran an earlier one waits for the `lift` where the
+channel is frozen, so stop first and freeze behind that.
+
+The publisher notes what stood ahead of a release in `KIT/stood/N.json` of the channel once release N stands. A second `stop` leads one
+release further back. Where the channel has no such word, `stop` changes nothing and says so: the release stood ahead of the build that
+writes the word, it is the first one of the kit, or a stolen key signed the word. An earlier tree then goes out by `ship --urgent`. The same
+holds where a `withdraw` took the archive of the earlier release.
 
 ```sh
 kit-store withdraw CHANNEL.json KEY editor 3 "it held a file of the campaign"
@@ -354,7 +366,8 @@ release has. A later look lists the releases of the kit and reads those that are
 further host adds the read of its report. The first pass without that file reads each release once, and so does the first one behind a change of the key. The file can be removed at any time.
 [The decision](../docs/decisions/475-the-cost-of-a-pass.md) has the numbers.
 
-An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
+An urgent release goes by hand, with `ship --urgent`, once [the two-role check](../docs/decisions/493-the-two-role-check.md) passed its
+tree. The gate removes the tree of a candidate that was shipped at once, and
 each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one
 ships nothing twice:
 
@@ -424,6 +437,8 @@ a candidate with this tree is in the inbox.
 kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --urgent "release 7 loses rows"
 ```
 
+**It goes through behind [the check by two roles](#the-check-by-two-roles).** So where release 7 does harm, `stop` it ahead of that.
+
 Every host takes this release at its next pass. Its own checks run first, as for any release. The release is then on
 trial at every host, and one failure at one host stops it: each host goes back to what it ran before. A tree that is on
 trial at some hosts goes to all of them by the same call, under a new number. On a channel without a head there is no
@@ -431,7 +446,7 @@ trial, so nothing takes the release back.
 
 Each use is logged ahead of the release, in two places. One is a line in `KEY.urgent.jsonl` beside the key. The other
 is a signed object below `urgent/` in the channel, and no later call writes over it. Both hold the time, the login and
-the host name of the publisher, the channel, the kit, the number and the digest of the release, and WHY. Where one of
+the host name of the publisher, the channel, the kit, the number and the digest of the release, WHY, and the two-role check that passed it. Where one of
 them cannot be written, `ship` ends and no host gets the release. With several channels in one call each of them has its
 own entry and release. A call that fails at the second channel leaves the first one's release in force. Every reader of
 the channel reads WHY, so it is no place for a secret.
@@ -451,18 +466,44 @@ Some releases still reach every host at once with no entry:
 - two hosts that report under one name, which count as one;
 - a release that an earlier build of the publisher's program sends, or one that it left on trial at `*`.
 
+## The check by two roles
+
+Three calls do what no later call can take back at once, so each goes through once two sessions that had no part in it have passed it:
+`ship --urgent`, `rotate --gone`, and `sign --over-head-of`. [The decision](../docs/decisions/493-the-two-role-check.md) has the rule for
+the roles. A `stop` and a `freeze` wait for no check.
+
+```sh
+kit-store ship ... --urgent "release 7 loses rows"         # 1. the author calls. It ends with status 1 and the sum ACT of the check
+kit-store looked KEY                                       # 2. the text of each act and what became of it
+kit-store looked KEY ACT proof passed OUTPUT               # 3. one session verifies the proof
+kit-store looked KEY ACT break passed OUTPUT               #    another one tries to break it. `failed` ends the act
+kit-store ship ... --urgent "release 7 loses rows"         # 4. the same call again goes through, by whichever session
+```
+
+- **The text of the act names all that it does:** the kit with its tree by the digest and the last stop of it, or the hosts that a rotation
+  goes on without, each channel, and WHY. Another text is another act with a check of its own. A result covers this text and nothing beyond it.
+- **OUTPUT is a file with what the session ran and what that printed,** up to 65,536 bytes. The program computes its SHA-256 and keeps both.
+- **The program takes the session from `PI_SESSION_ID`,** which the harness sets. A call over ssh passes it on. It refuses a result by the
+  session that asked, both results by one session, and the same output for both.
+- **A pass counts for 24 hours.** A `failed` has no end: correct what it found, and call again with the new tree or a WHY that names the
+  correction.
+- All of it stands in `KEY.checks.jsonl` beside the key, one line for each step, at mode 600. No call changes or removes a line, and the
+  file goes where the key goes. It holds the output as it was, so give none with a secret in it.
+- **A publishing machine with an earlier build asks for no check.** Give each one this build first.
+
 ## Change the publisher's key
 
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
 
 **One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
 `ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
-person at that machine does one of these:
+session at that machine does one of these:
 
 - Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
 - Where such a `rotate` was cut off, run it again first.
-- Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
-  the copy beside the key.
+- Where nobody changed the key, someone wrote that head into the channel. `sign CHANNEL.json KEY --over-head-of OTHER-KEY --why "WHY"` lays
+  the head of this publisher again from the copy beside the key, behind [the check by two roles](#the-check-by-two-roles). Then run the
+  call again.
 - **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
   goes over the head by that key and by no other. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
   is a mistake: the next `advance` of the present publisher lays his head again. Behind a `rotate` that was cut off, run `rotate` to its
@@ -486,7 +527,8 @@ Each host looks for a change at each pass. It saves the new key and refuses all 
 host that was away through two changes follows both. A freeze stays, and a release on trial stays on trial.
 
 `rotate` changes nothing while a report shows an earlier build, a host that cannot read `keys/`, or no word for 20 minutes.
-It names those hosts. `--gone "HOST HOST"` goes on without them. A host with this build still follows when it returns; one
+It names those hosts. `--gone "HOST HOST" --why "WHY"` goes on without them, behind
+[the check by two roles](#the-check-by-two-roles). A host with this build still follows when it returns; one
 with an earlier build needs `setup` with the new `CHANNEL.json`. The reports are unsigned, so this check finds an
 oversight and no lie.
 
@@ -528,7 +570,8 @@ still shows the last head that the key signed. It names each release that stands
 4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
    shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
-   the bucket's earlier versions, or name the host in `--gone`. A report that does not read holds the call in the same way.
+   the bucket's earlier versions, or name the host in `--gone` with the reason in `--why`, behind
+   [the check by two roles](#the-check-by-two-roles). A report that does not read holds the call in the same way.
    Where the call ends with a fault, `CHANNEL.json` still names the old key. Run the same call again, and it signs what is left.
    Where you find a later `head.json` behind a call with `--gone`, bring it back, copy `OLD.json` over `CHANNEL.json`, and run the
    call without `--gone`. Where that head says something else than the last one by `NEW-KEY`, the call changes nothing. It names each
@@ -568,7 +611,7 @@ new build is tried within a day. `setup PROGRAM` names another build. `setup` co
 
 **What a reader checks** is one date in one file: `good_until` in `~/.local/share/kit-drill/outcome.json` lies ahead. A drill that
 passed sets it two weeks ahead, and one that failed sets it to its own end. So a failed drill, two weeks without one that passed, a
-missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 needs a person:
+missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 is an item of the keeper of the channel:
 
 ```sh
 ssh HOST cat .local/share/kit-drill/outcome.json | jq -es '.[0].good_until > (now | todate)'
@@ -845,7 +888,7 @@ says who ends the wait:
 | `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
 | `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
 | `unknown` | nobody knows: no rule fits the reason, or it has more than one end | yes, for a look |
-| `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
+| `hand` | the agent role that holds the campaign: it joins two changes of one file, or repairs a fault. A word of the campaign that nobody can read holds until the campaign opens its own file | yes |
 
 The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
 in this order. A release that waits for time at one host and for a hand at another is `hand`.
@@ -924,7 +967,7 @@ prints the digest of a tree.
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
-The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for a person, and the others for time.
+The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for the agent role that holds the campaign, and the others for time.
 
 A campaign leaves the list by its last field alone. A `-` there counts as empty. `--before EARLIER` takes an earlier
 `EXPECTED`: a line that is in it and gone from the present file stays in the list as `unknown`. A line of the same campaign and
@@ -937,8 +980,9 @@ the process, the release and, where the campaign's own program started, the reas
 
 ### The campaign's go and the list of offers
 
-A campaign that decides itself when a release comes in has a `go` in its join. Each release then waits until the go file has
-one of these as a whole line:
+A campaign that decides itself when a release comes in has a `go` in its join. The agent that drives the campaign reads the offer and writes
+the go file, or a program of the campaign does. A go waits for no person: a condition that would need one stands in `ready`, which a
+program answers. Each release then waits until the go file has one of these as a whole line:
 
 | Line | Opens |
 |---|---|
@@ -977,7 +1021,7 @@ To put an offer into that list:
 6. Look with `kit-store offers CAMPAIGN` on the host a few minutes later, and write no letter of your own.
 7. A later release of the same kit takes the place of one that still waits. Where the later one is stopped, the earlier one
    is in the list again.
-8. `kit-store stop CHANNEL.json KEY KIT N WHY` takes the offer of release N, which is on trial, out of the list, or the
+8. `kit-store stop CHANNEL.json KEY KIT N WHY` takes the offer of release N out of the list, or the
    release back where it was laid.
 
 ### What a release changes

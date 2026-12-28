@@ -665,27 +665,14 @@ impl Channel {
         // What a host would refuse ends here, ahead of the channel.
         admits(kit, wanted.contract, &wanted.checks)?;
         self.pair(key)?;
-        let inside = fs::canonicalize(key).at(key.display())?;
-        if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
-            return Err(format!(
-                "{}: the private key lies in the tree",
-                key.display()
-            ));
-        }
         let tree = &fs::canonicalize(tree).at(tree.display())?;
         let wanted = Shipment { tree, ..wanted };
-        if holds_key(tree, key)? {
-            return Err(format!(
-                "{}: a file of the tree is the private key",
-                tree.display()
-            ));
-        }
-        let digest = bundle::digest(tree).at(tree.display())?;
-        if !wanted.open {
-            all_open(tree)?;
-        }
+        let digest = may_ship(tree, key, wanted.open)?;
         if wanted.candidate.is_some_and(|of| of.digest != digest) {
             return Err(format!("{kit}: its tree changed while it was checked"));
+        }
+        if plan.check.as_ref().is_some_and(|(_, tree)| *tree != digest) {
+            return Err(format!("{kit}: its tree changed behind the two-role check"));
         }
         let since = match wanted.candidate {
             Some(of) => of.at.to_owned(),
@@ -1153,7 +1140,11 @@ impl Channel {
         let file = self.number(key, &mut parcel, scratch)?;
         let release = parcel.release;
         if let Some(why) = &plan.urgent {
-            urgent::log(self, key, &release, why, scratch)?;
+            let (check, _) = plan
+                .check
+                .as_ref()
+                .ok_or("an urgent release takes the two-role check")?;
+            urgent::log(self, key, &release, (why, check), scratch)?;
         }
         if let (Some(head), Some(staged)) = (&mut head, staged(&release)) {
             let word = format!("on trial at {}{trap}", head::names(&staged.hosts));
@@ -1769,6 +1760,27 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
         }
     }
     Ok(())
+}
+
+/// The digest of TREE, a path without a link, where it holds neither the key nor, unless OPEN says so, an entry that is closed to other logins.
+pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
+    if fs::canonicalize(key).at(key.display())?.starts_with(tree) {
+        return Err(format!(
+            "{}: the private key lies in the tree",
+            key.display()
+        ));
+    }
+    if holds_key(tree, key)? {
+        return Err(format!(
+            "{}: a file of the tree is the private key",
+            tree.display()
+        ));
+    }
+    let digest = bundle::digest(tree).at(tree.display())?;
+    if !open {
+        all_open(tree)?;
+    }
+    Ok(digest)
 }
 
 /// Whether a file of TREE is the private KEY.

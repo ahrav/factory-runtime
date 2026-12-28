@@ -37,7 +37,8 @@ means and which ones need somebody.
   still waits for the stopped one.
 - **A hold without an end outlasts a later one with an hour.** The sentence names the later one, and the kind is `campaign`.
 - **A word that is closed to others is `hand`.** The campaign may have meant it to let the release by, so its driver can believe that nothing
-  waits for him. The rule goes by the sentences that name such a place. A go file has the same kind where its host says that nobody reads
+  waits for him. The campaign alone opens its file, and until then the word holds. The rule goes by the sentences that
+  name such a place. A go file has the same kind where its host says that nobody reads
   it. A store that reads a closed go file takes it for a go, and then nothing waits.
 - **The sentences stay as they are.** Programs read them today, and `advance` and `fleet` print the same text as before.
 - **A report that is too long gives up the kinds for each list of open files that then fits.** The gate needs those lists, and the publisher

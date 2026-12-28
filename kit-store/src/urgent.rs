@@ -23,6 +23,9 @@ struct Entry {
     release: u64,
     digest: String,
     why: String,
+    /// The two-role check that passed it. An earlier build had none.
+    #[serde(default)]
+    check: String,
 }
 
 fn stamp(at: &str) -> String {
@@ -53,7 +56,7 @@ fn login() -> Res<String> {
     }
 }
 
-fn append(path: &Path, entry: &Entry) -> Res<()> {
+pub fn append(path: &Path, entry: &impl Serialize) -> Res<()> {
     let mut file = File::options()
         .read(true)
         .append(true)
@@ -78,7 +81,13 @@ fn append(path: &Path, entry: &Entry) -> Res<()> {
     synced.at(dir.display())
 }
 
-pub fn log(channel: &Channel, key: &Path, release: &Release, why: &str, scratch: &Path) -> Res<()> {
+pub fn log(
+    channel: &Channel,
+    key: &Path,
+    release: &Release,
+    (why, check): (&str, &str),
+    scratch: &Path,
+) -> Res<()> {
     let write = || {
         let entry = Entry {
             at: rfc3339(SystemTime::now()),
@@ -89,6 +98,7 @@ pub fn log(channel: &Channel, key: &Path, release: &Release, why: &str, scratch:
             release: release.generation,
             digest: release.digest.clone(),
             why: why.to_owned(),
+            check: check.to_owned(),
         };
         let sealed = scratch.join("urgent");
         channel.seal(key, &entry, &sealed)?;

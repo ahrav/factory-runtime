@@ -30,8 +30,8 @@ its `good_until` with the present time.
 
 **What remains:**
 
-- The drill uses one machine, so it tries neither the ssh to each host nor the rights in the real channel. Decision 468 asks a person to
-  try both ahead of a loss.
+- The drill uses one machine, so it tries neither the ssh to each host nor the rights in the real channel. Decision 468 asks the keeper of the
+  channel to try both ahead of a loss, and a second role to read what they printed.
 - `setup` copies the scripts. A build whose commands changed on purpose fails the drill until `setup` runs again.
 - A rehearsal by hand still reloads the login's own systemd.
 

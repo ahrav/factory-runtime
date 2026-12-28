@@ -4,9 +4,11 @@
 # A good release goes from stage to stage. A bad one passes its checks, fails the first host's ordinary job, and is
 # taken back while the other four go on with the last good one. A freeze then holds the next release on every host,
 # also where someone puts the older head back or takes it away, until it is lifted. An urgent fix then reaches every
-# host at its next pass, and the log beside the key and the one in the channel name it. The script starts the passes
+# host at its next pass, and the log beside the key and the one in the channel name it. It stands then, and a stop takes
+# it back at every host. The script starts the passes
 # itself, one behind the other, so it takes about two minutes. It touches no store and no unit but its own.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
 program=$(readlink -f "$1") name=kit-stages-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
@@ -42,7 +44,8 @@ done
 ship() { # WORD BODY [OPTION ...]: a release whose job writes WORD into its campaign's log and then runs BODY
     t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n%s\n' "$1" "$1" "$2" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
+    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"
+    "$here/tests/two-roles.sh" "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
 }
 round() { for n in $hosts; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { for n in $hosts; do printf ' host-%s: %s' "$n" "$(tail -n 1 "$dir/ticks-$n")"; done; echo; }
@@ -85,5 +88,10 @@ why='the last release loses rows'
 ship fix '' --urgent "$why" --uses 3; round; sleep 3; say "an urgent fix reached every host at the next pass:"; runs; everywhere fix
 say "its line in the log beside the key:"; grep -F "\"why\":\"$why\"" "$key.urgent.jsonl"
 say "the fleet reads it from the channel:"; "$program" fleet "$dir/channel.json" | grep -F "urgent at" | grep -F "$why"
+last=$(jq -r ".body | fromjson | .kits.made.staged.release.generation" "$head")
+until_advance "release $last stands"
+"$program" stop "$dir/channel.json" "$key" made "$last" "it loses rows too" | sed "s/^/         /"
+round; sleep 3; say "a stop of the fix, which stood, leads each host to the release ahead of it:"; runs; ! everywhere fix
+stands=$(jq -r ".body | fromjson | .kits.made.stands.generation" "$head"); say "the channel names release $stands of $last"; [ "$stands" -lt "$last" ]
 for n in $hosts; do "$base-$n/program" --top "$base-$n" remove > /dev/null; done
 sleep 3; say "the stores are removed:"; runs

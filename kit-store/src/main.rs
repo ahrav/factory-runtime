@@ -14,6 +14,7 @@ mod head;
 mod host;
 mod late;
 mod lay;
+mod looked;
 mod modes;
 mod owed;
 mod pass;
@@ -67,6 +68,11 @@ At the publisher:
                                                  Where a head stands, it goes on trial at the first stage, which
                                                  is one host. --urgent sends it to every host at once and logs WHY.
                                                  --open-closed-files ships entries that are closed to other logins
+  kit-store looked KEY                           each act that asked for the check by two roles, and what became of it
+  kit-store looked KEY ACT proof|break passed|failed OUTPUT
+                                                 what this session found on ACT; OUTPUT has what it ran and what that
+                                                 printed. `ship --urgent`, `rotate --gone` and `sign --over-head-of
+                                                 OTHER-KEY --why WHY` go through once both roles have passed them
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
@@ -77,15 +83,15 @@ At the publisher:
                                                  candidate that would ship: 0 ships it, 1 refuses it with the words of
                                                  PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
-  kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
+  kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
                                                  `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
                                                  channel by a key that is not yours. The fault of the call names it
   kit-store lift CHANNEL.json KEY                end the freeze
-  kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
+  kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...' --why WHY] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
                                                  --stolen vouches for nothing, and `setup` brings each host the new key
-  kit-store rotate CHANNEL.json NEW-KEY --lost [--gone 'HOST ...']
+  kit-store rotate CHANNEL.json NEW-KEY --lost [--gone 'HOST ...' --why WHY]
                                                  the same where KEY is lost: the head in the channel says what is in
                                                  force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
@@ -240,7 +246,7 @@ fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
     Ok(words.drain(at..at + 2).next_back())
 }
 
-/// The key whose head in the channel gives way to a `stop` or a `freeze`.
+/// The key whose head in the channel gives way to a `stop` or a `freeze`, and to a `sign` behind the two-role check.
 const PAST: &str = "--over-head-of";
 
 /// Whether WORDS have the option NAME, which has no value. It is taken out.
@@ -254,6 +260,11 @@ fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
     let text = option(words, name)?;
     let number = |text: &str| text.parse().map(NonZeroU64::get).at(name);
     text.map(number).transpose()
+}
+
+/// The checks in one word, with commas between them.
+fn listed(checks: &str) -> BTreeSet<String> {
+    checks.split(',').map(str::to_owned).collect()
 }
 
 fn ship(words: &[&str]) -> Res<ExitCode> {
@@ -279,10 +290,28 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         uses,
         rest,
     };
-    let plan = within(|scratch| {
+    let mut stops = Vec::new();
+    let mut plan = within(|scratch| {
         let look = |channel| head::look_with(channel, Path::new(key), scratch);
         let seen = channels.iter().map(look).collect::<Res<Vec<_>>>()?;
         let all: Vec<_> = seen.iter().collect();
+        for (channel, head) in channels
+            .iter()
+            .zip(&all)
+            .filter_map(|(c, seen)| Some((c, seen.head.as_ref()?)))
+        {
+            if let Some(why) = head.refusal(kit).filter(|_| urgent.is_some()) {
+                return Err(format!("{kit}: {why}"));
+            }
+            // A stop of the tree behind the check asks for a new one.
+            let last = head
+                .kits
+                .get(*kit)
+                .and_then(|row| row.halts().map(|stop| stop.of).max());
+            stops.extend(
+                last.map(|of| format!("behind the stop of release {of} in {}", channel.source)),
+            );
+        }
         head::plan(
             &channels.iter().collect::<Vec<_>>(),
             &all,
@@ -291,14 +320,45 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             scratch,
         )
     })?;
+    if let Some(why) = urgent {
+        channel::admits(kit, contract, &listed(checks))?;
+        let tree = std::fs::canonicalize(tree).at(tree)?;
+        let digest = channel::may_ship(&tree, Path::new(key), open)?;
+        let [contract, checks, why] = [contract, checks, why].map(shown);
+        let mut act = format!(
+            "ship --urgent {kit}\nthe tree {digest}\nthe contract {contract}, the checks {checks}\nfor: {why}\n"
+        );
+        // Each of these changes what a host does with the release.
+        if let [from, holds @ ..] = from {
+            act += &format!(
+                "from {}, with the revisions {:?} in it\n",
+                shown(from),
+                holds
+            );
+        }
+        for (name, value) in [("uses", uses), ("minutes of rest", rest)] {
+            act += &value.map_or(String::new(), |value| {
+                format!("it stands behind {value} {name}\n")
+            });
+        }
+        act += match open {
+            true => "with its closed files open to each login\n",
+            false => "",
+        };
+        for channel in &channels {
+            act += &format!("to {}\n", channel.source);
+        }
+        for stop in &stops {
+            act += &format!("{stop}\n");
+        }
+        let _turn = channel::turn(Path::new(key))?;
+        plan.check = Some((looked::takes(Path::new(key), &act)?, digest));
+    }
     for channel in &channels {
         let wanted = Shipment {
             kit,
             contract,
-            checks: checks
-                .split(',')
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>(),
+            checks: listed(checks),
             tree: Path::new(tree),
             open,
             from: from.first().copied().unwrap_or(""),
@@ -331,7 +391,7 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     let candidate = gate::Candidate {
         kit: (*kit).to_owned(),
         contract: (*contract).to_owned(),
-        checks: checks.split(',').map(str::to_owned).collect(),
+        checks: listed(checks),
         from: from.first().copied().unwrap_or("").to_owned(),
         holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
         stages,
@@ -371,9 +431,36 @@ fn gate(words: &[&str]) -> Res<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Refuses the option NAME without the words of --why.
+fn reason(why: &str, name: &str) -> Res<()> {
+    match why.trim().is_empty() {
+        true => Err(format!("{name}: it needs the reason in --why")),
+        false => Ok(()),
+    }
+}
+
+fn sign(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let past = option(&mut words, PAST)?;
+    let why = option(&mut words, "--why")?.unwrap_or_default();
+    let [files, key, kits @ ..] = &words[..] else {
+        return usage();
+    };
+    let (channels, key) = (channels(files)?, Path::new(key));
+    if past.is_some() {
+        reason(why, PAST)?;
+    }
+    let past = past.map(|past| (past, why));
+    tell(&within(|scratch| {
+        head::begin(&channels, (key, past), kits, scratch)
+    })?);
+    Ok(ExitCode::SUCCESS)
+}
+
 fn rotate(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let gone = option(&mut words, "--gone")?.unwrap_or_default();
+    let why = option(&mut words, "--why")?.unwrap_or_default();
     let stolen = flag(&mut words, "--stolen");
     let lost = flag(&mut words, "--lost");
     let (files, key, new) = match words[..] {
@@ -387,7 +474,11 @@ fn rotate(words: &[&str]) -> Res<ExitCode> {
         new: Path::new(new),
         stolen,
         gone: gone.split_whitespace().map(str::to_owned).collect(),
+        why,
     };
+    if !wanted.gone.is_empty() {
+        reason(why, "--gone")?;
+    }
     each(within(|scratch| rotate::rotate(&wanted, scratch))?)?;
     Ok(ExitCode::SUCCESS)
 }
@@ -658,12 +749,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["key", file] => say(&channel::make_key(Path::new(file))?),
         ["ship", rest @ ..] => return ship(rest),
-        ["sign", files, key, kits @ ..] => {
-            let channels = channels(files)?;
-            tell(&within(|scratch| {
-                head::begin(&channels, Path::new(key), kits, scratch)
-            })?);
-        }
+        ["sign", rest @ ..] => return sign(rest),
         ["advance", files, key] => {
             let channels = channels(files)?;
             each(within(|scratch| {
@@ -734,6 +820,18 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["digest", tree] => {
             let tree = std::fs::canonicalize(tree).at(tree)?;
             say(&deployment::bundle::digest(&tree).at(tree.display())?);
+        }
+        ["looked", key] => tell(&looked::all(Path::new(key))?),
+        ["looked", key, act, role, word @ ("passed" | "failed"), output] => {
+            let role = looked::Role::named(role)?;
+            let passed = *word == "passed";
+            say(&looked::add_result(
+                Path::new(key),
+                act,
+                role,
+                passed,
+                Path::new(output),
+            )?);
         }
         ["hand-in", rest @ ..] => return hand_in(rest),
         ["gate", rest @ ..] => return gate(rest),
