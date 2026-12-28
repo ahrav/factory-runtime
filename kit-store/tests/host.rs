@@ -1939,23 +1939,69 @@ fn a_damaged_program_of_the_store_is_repaired_by_the_unit_behind_the_failed_pass
     assert!(run("program", "pass").unwrap().status.success());
 }
 
+/// `exec grep` makes `/proc/self/status` report the ignored-signal mask inherited by `grep`.
+const SIGNALS: &str =
+    "[ \"$1\" != probe ] || { echo release; exit; }\nexec grep '^SigIgn:' /proc/self/status";
+
+fn ignores_a_closed_pipe(said: &str) -> bool {
+    let bits = said.strip_prefix("SigIgn:").unwrap().trim();
+    // `0x1000` is the SIGPIPE bit in the `SigIgn:` mask.
+    u64::from_str_radix(bits, 16).unwrap() & 0x1000 != 0
+}
+
+fn meets_a_closed_pipe_as_its_caller_does(program: &str) {
+    for (caller, ignores) in [("\"$0\"", false), ("trap '' PIPE; \"$0\"", true)] {
+        let out = Command::new("sh").args(["-c", caller, program]).output();
+        let said = text(&out.unwrap().stdout);
+        assert_eq!(ignores_a_closed_pipe(&said), ignores, "{caller}: {said}");
+    }
+}
+
 #[test]
 fn a_program_meets_a_closed_pipe_as_its_caller_does() {
     let host = Host::new();
-    let body = "[ \"$1\" != probe ] || { echo release; exit; }\nwhile read -r name bits; do [ \"$name\" != SigIgn: ] || echo \"$bits\"; done </proc/$$/status";
-    let ignored = |script: &str| {
-        let out = Command::new("sh")
-            .args(["-c", script, &host.path("work/tool")])
-            .output();
-        let bits = text(&out.unwrap().stdout);
-        u64::from_str_radix(&bits, 16).unwrap() & 0x1000 != 0
-    };
-    script(&host.dir.join("work/tool.own"), body);
+    script(&host.dir.join("work/tool.own"), SIGNALS);
     for _ in 0..2 {
-        assert!(!ignored("\"$0\""));
-        assert!(ignored("trap '' PIPE; \"$0\""));
-        host.ship(body);
+        meets_a_closed_pipe_as_its_caller_does(&host.path("work/tool"));
+        host.ship(SIGNALS);
         host.pass();
+    }
+}
+
+/// An earlier build learns the setting from the launcher alone, and a host can go back to one. Rejects a launcher that never says it.
+#[test]
+fn the_launcher_tells_an_earlier_build_that_its_caller_ignores_a_closed_pipe() {
+    let host = Host::new();
+    host.ship(SIGNALS);
+    host.pass();
+    let program = host.dir.join("store/program");
+    fs::remove_file(&program).unwrap();
+    script(&program, "[ \"$1\" = version ] || echo \"$2\"");
+    let says = |caller: &str| {
+        let out = Command::new("sh")
+            .args(["-c", caller, &host.path("work/tool")])
+            .output();
+        text(&out.unwrap().stdout) == "--ignore-pipe"
+    };
+    // The kernel can rewrite the file between two reads of the shell, so a single start can miss the line.
+    assert!((0..10).any(|_| says("trap '' PIPE; \"$0\"")));
+    assert!(!(0..10).any(|_| says("\"$0\"")));
+}
+
+/// The launcher relies on `run` to preserve the inherited `SIGPIPE` disposition.
+#[test]
+fn the_store_sees_by_itself_whether_its_caller_ignores_a_closed_pipe() {
+    let host = Host::new();
+    let (store, own) = (host.path("store"), host.path("work/tool.own"));
+    script(Path::new(&own), SIGNALS);
+    host.ship(SIGNALS);
+    host.pass();
+    let launcher = host.dir.join("launcher");
+    // The release holds `bin/tool`. The campaign's own program starts in the place of `absent`.
+    for program in ["bin/tool", "absent"] {
+        let run = format!("exec {PROGRAM} run {store} made tool --else {own} {program}");
+        script(&launcher, &run);
+        meets_a_closed_pipe_as_its_caller_does(launcher.to_str().unwrap());
     }
 }
 
@@ -2488,10 +2534,8 @@ fn a_release_whose_program_cannot_start_falls_back_behind_a_closed_standard_erro
         assert_eq!(start(wrapper.to_str().unwrap()), "own x");
     }
     // The program that starts instead meets a closed pipe as its caller does.
-    let bits = "while read -r name bits; do [ \"$name\" != SigIgn: ] || echo \"$bits\"; done </proc/$$/status";
-    script(&host.dir.join("work/tool.own"), bits);
-    let bits = start(wrapper.to_str().unwrap());
-    assert_eq!(u64::from_str_radix(&bits, 16).unwrap() & 0x1000, 0);
+    script(&host.dir.join("work/tool.own"), SIGNALS);
+    assert!(!ignores_a_closed_pipe(&start(wrapper.to_str().unwrap())));
     assert!(store.join("releases").join(digest).exists());
 }
 
