@@ -643,17 +643,20 @@ pub fn takes_over(channel: &Channel, key: &Path, old: &str, old_key: Option<&Pat
     files::save(&beside(channel, key, "before")?, &keys)
 }
 
-/// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace.
-fn theirs(channel: &Channel, key: &Path, scratch: &Path) -> Option<String> {
+/// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace, and that
+/// is not PAST, which a person named.
+fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> Option<String> {
     let other = channel.other_signer(HEAD, scratch)?;
-    if before(channel, key).contains(&other) {
+    let replaced = before(channel, key).contains(&other);
+    let [other, own] = [&other, &channel.key].map(|key| crate::rotate::short(key));
+    if replaced || past.map(crate::rotate::short).as_ref() == Some(&other) {
         return None;
     }
-    let [other, own] = [&other, &channel.key].map(|key| crate::rotate::short(key));
     Some(format!(
         "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
          under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first. \
-         Where nobody changed the key, remove {HEAD} from the channel and run this call again"
+         Where nobody changed the key, remove {HEAD} from the channel and run this call again. A `stop` or a `freeze` that cannot wait for \
+         that goes over the head with --over-head-of {other}"
     ))
 }
 
@@ -688,11 +691,22 @@ fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
+    current_past(channel, key, None, scratch)
+}
+
+/// The same for a call by hand, to which a head by the key PAST gives way as well. No timer gets that word: it names the one key that a
+/// person has seen there, so it opens nothing for the head of a later publisher.
+fn current_past(
+    channel: &Channel,
+    key: &Path,
+    past: Option<&str>,
+    scratch: &Path,
+) -> Res<(Option<Head>, When)> {
     let shown = shown(channel, scratch)?;
     crate::rotate::stands(channel, scratch)?;
     // Garbage gives way to the publisher's own copy, and the head of another publisher does not.
     if matches!(shown, Some((Err(_), _))) {
-        theirs(channel, key, scratch).map_or(Ok(()), Err)?;
+        theirs(channel, key, past, scratch).map_or(Ok(()), Err)?;
     }
     let own = saved(channel, key)?;
     let when = over(&shown);
@@ -1116,7 +1130,7 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
 
 /// The same for a call that holds KEY, which learns what to do about the head of another publisher.
 pub fn look_with(channel: &Channel, key: &Path, scratch: &Path) -> Res<Seen> {
-    look(channel, scratch).map_err(|why| theirs(channel, key, scratch).unwrap_or(why))
+    look(channel, scratch).map_err(|why| theirs(channel, key, None, scratch).unwrap_or(why))
 }
 
 /// `look_at_all` reads the parcels of each kit that a channel shows on trial. `judge` compares the shipments of two channels by them.
@@ -1602,7 +1616,7 @@ fn go_on(
 /// that does not answer holds up no other. Its head stands beside the key, and the next `advance` lays it there.
 pub fn freeze(
     channels: &[Channel],
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
     scratch: &Path,
@@ -1610,7 +1624,7 @@ pub fn freeze(
     let _turn = turn(key)?;
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match freeze_one(channel, key, why, kits, scratch) {
+        match freeze_one(channel, (key, past), why, kits, scratch) {
             Ok(word) => said.push(format!("{}: {word}", channel.source)),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
@@ -1620,7 +1634,7 @@ pub fn freeze(
 
 fn freeze_one(
     channel: &Channel,
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
     scratch: &Path,
@@ -1628,7 +1642,10 @@ fn freeze_one(
     // If `shown` fails and `saved` supplies a head, the freeze path returns the read error only after saving the
     // updated head with `head.serial` incremented.
     let (head, over) = match shown(channel, scratch) {
-        Ok(_) => current(channel, key, scratch).map(|(head, over)| (head, Ok(over)))?,
+        Ok(_) => {
+            let (head, over) = current_past(channel, key, past, scratch)?;
+            (head, Ok(over))
+        }
         Err(why) => match saved(channel, key).and_then(known)? {
             None => return Err(why),
             head => (head, Err(why)),
@@ -1732,7 +1749,7 @@ pub fn withdraw(
 /// tree.
 pub fn stop(
     channels: &[Channel],
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     (kit, release): (&str, Option<u64>),
     why: &str,
     scratch: &Path,
@@ -1744,7 +1761,7 @@ pub fn stop(
         .flat_map(|n| channels.iter().map(move |c| (*n, c)))
     {
         // A channel that does not answer says so below.
-        let head = current(channel, key, scratch)
+        let head = current_past(channel, key, past, scratch)
             .ok()
             .and_then(|(head, _)| head);
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
@@ -1772,7 +1789,7 @@ pub fn stop(
     };
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match stop_one(channel, key, kit, which, why, scratch) {
+        match stop_one(channel, (key, past), kit, which, why, scratch) {
             Ok(word) => said.extend(word.map(|word| format!("{}: {kit} {word}", channel.source))),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
@@ -1786,13 +1803,13 @@ pub fn stop(
 
 fn stop_one(
     channel: &Channel,
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     kit: &str,
     which: impl Fn(&Row) -> Res<Option<u64>>,
     why: &str,
     scratch: &Path,
 ) -> Res<Option<String>> {
-    let (head, over) = current(channel, key, scratch)?;
+    let (head, over) = current_past(channel, key, past, scratch)?;
     let mut head = head.unwrap_or_default();
     let Some(row) = head.kits.get_mut(kit) else {
         return Ok(None);

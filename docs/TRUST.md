@@ -51,8 +51,8 @@ the present key signed.
   changes them too is not found. This call is for a key that is lost and not stolen: a thief could have signed that head himself.
 - **A head by another key stops the publisher.** An envelope names the key of its signer. Nothing signs that name, so it counts only where the
   signature is by that key. A publisher that finds such a head writes nothing, since it can be the head of the one that replaced it. A
-  writer of the channel can make a key and lay a head by it, and each call of the publisher then ends with a fault, a `stop` and a `freeze`
-  too, until a person removes `head.json`. Such a writer could hold each host on its present release before this rule as well.
+  writer of the channel can make a key and lay a head by it, and each call of the publisher then ends with a fault until a person removes
+  `head.json`. A `stop` and a `freeze` go over it where the person names that key. Such a writer could hold each host on its present release before this rule as well.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host
   takes what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs
   from its own copy of the last head, and never on top of what the channel shows where that is older.

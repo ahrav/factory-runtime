@@ -11,6 +11,8 @@ may not read or enter. The refusal names the first five entries, their number an
   mode is open, and the approval holds meanwhile, since the digest counts names, bytes and programs alone.
 - **The mode of `TREE` itself and of what lies above it does not count.** The call names that directory, which is the word that it leaves.
   `mktemp -d` makes it at 700, and most homes are closed.
+- **An approved tree that is tried again keeps its last try** while an entry of it is closed. Where the file has another path of the same
+  digest that is open, the gate takes that one.
 - **A tree made at umask 077 is refused.** Its modes look the same as marks. The cure is `chmod -R o+rX TREE`, which makes no file a
   program, so the digest stays.
 - **The modes are read behind the digest.** An entry that came during the `hand-in` is in the digest and is looked at, or it is in the
@@ -35,6 +37,12 @@ head by one of those gives way as before.
 - **The check stands in `head::current`,** which each of these calls reads ahead of its first write. `ship` and `gate` look at the head
   earlier and give the same fault. The delete of an archive behind a failed upload asks again under the turn of the key. Without that a
   recovery at that moment cost the archive of the release in use.
+- **A person can go over the head of one named key.** Somebody can sign a test head into the wrong channel, and then the call that
+  matters in an emergency fails. `stop` and `freeze` take `--over-head-of OTHER-KEY`, and the fault prints that word with the first
+  letters of the key, so one more call does it. The word names the key, since a plain flag can stand in a script or in a watch that
+  freezes by itself. On a machine that was replaced such a flag would write over each later publisher. The key of a head that does not
+  exist yet is known to nobody. `advance`, `gate`, `lift`, `sign`, `ship` and `withdraw` do not take the word, since each of them can
+  wait for a person.
 - **`rotate` keeps its rules.** It is a call by hand that is meant to change the key.
 
 **What the name costs with older builds:** the builds 0.3.0, 0.3.13 and the one ahead of this were tried as host and as publisher. They
@@ -45,8 +53,10 @@ head and no release grows too long.
 
 - A head by another key without a name gives way as before. An earlier build signed it, or the head was within 73 bytes of the limit.
 - A lost machine with an earlier build has no such check. It fights with the new one until its timers stop.
-- A writer of the channel can make a key and sign a head with it. `stop` and `freeze` then fail until a person removes `head.json`. No
-  rule in the channel tells that head from the one behind a `rotate --lost`, so the call asks a person.
+- A writer of the channel can make a key and sign a head with it. No rule in the channel tells that head from the one behind a
+  `rotate --lost`, so the calls ask a person. He could hold a freeze and a stop back from the hosts before this rule as well.
+- A person at a machine that was replaced can name the present key. Its timers then write until the next `advance` of the present publisher,
+  and stop again behind that.
 - A new key that an earlier build put in place has no note, and neither has one that was moved without its files. A head by the old key then
   stops it, with the same way on.
 - Two machines with one key are not told apart.

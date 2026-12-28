@@ -415,6 +415,9 @@ person at that machine does one of these:
 - Where such a `rotate` was cut off, run it again first.
 - Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
   the copy beside the key.
+- **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
+  goes over the head by that key and by no other. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
+  is a mistake: the next `advance` of the present publisher lays his head again.
 
 A head by a key that `rotate` replaced gives way to the present publisher's next call, and so does a `head.json` that does not read.
 

@@ -76,6 +76,8 @@ At the publisher:
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
+                                                 `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
+                                                 channel by a key that is not yours. The fault of the call names it
   kit-store lift CHANNEL.json KEY                end the freeze
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
@@ -201,6 +203,9 @@ fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
     }
     Ok(words.drain(at..at + 2).next_back())
 }
+
+/// The key whose head in the channel gives way to a `stop` or a `freeze`.
+const PAST: &str = "--over-head-of";
 
 /// Whether WORDS have the option NAME, which has no value. It is taken out.
 fn flag(words: &mut Vec<&str>, name: &str) -> bool {
@@ -628,27 +633,38 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 head::advance(&channels, Path::new(key), scratch)
             })?)?;
         }
-        ["freeze", files, key, why, kits @ ..] => {
-            let (channels, why) = (channels(files)?, Some(*why));
-            let key = Path::new(key);
+        ["freeze", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let [files, key, why, kits @ ..] = &words[..] else {
+                return usage();
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
             each(within(|scratch| {
-                head::freeze(&channels, key, why, kits, scratch)
+                head::freeze(&channels, key, Some(why), kits, scratch)
             })?)?;
         }
         ["lift", files, key] => {
             let channels = channels(files)?;
-            let key = Path::new(key);
+            let key = (Path::new(key), None);
             each(within(|scratch| {
                 head::freeze(&channels, key, None, &[], scratch)
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
-        ["stop", files, key, kit, release @ .., why] if release.len() < 2 => {
-            let channels = channels(files)?;
-            let release = release.first().map(|n| n.parse().at("RELEASE"));
-            let of = (*kit, release.transpose()?);
+        ["stop", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let (files, key, kit, release, why) = match words[..] {
+                [files, key, kit, why] => (files, key, kit, None, why),
+                [files, key, kit, release, why] => (files, key, kit, Some(release), why),
+                _ => return usage(),
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
+            let release = release.map(|n| n.parse().at("RELEASE"));
+            let of = (kit, release.transpose()?);
             each(within(|scratch| {
-                head::stop(&channels, Path::new(key), of, why, scratch)
+                head::stop(&channels, key, of, why, scratch)
             })?)?;
         }
         ["forget", files, key, host, why] => {

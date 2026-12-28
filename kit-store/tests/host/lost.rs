@@ -663,6 +663,14 @@ fn the_head_of_a_replaced_key_gives_way_to_each_call_of_the_present_one() {
     }
 }
 
+/// BODY as the key file BY signs it, under the name KEY.
+fn signed_as(fleet: &Fleet, body: &str, by: &str, key: Value) -> Vec<u8> {
+    let words = sealed(&fleet.host, body, &[("signature", by)]);
+    let mut words: Value = serde_json::from_str(&words).unwrap();
+    words["key"] = key;
+    words.to_string().into_bytes()
+}
+
 /// Nobody vouches for these heads: a write that was cut off, changed bytes, and a name of a key that did not sign. Rejects a rule that
 /// takes one of them for the head of another publisher, so that a stop or a freeze fails.
 #[test]
@@ -676,12 +684,7 @@ fn a_head_that_no_other_publisher_signed_holds_up_no_stop_and_no_freeze() {
         changed[name] = value;
         changed.to_string()
     };
-    let named = |body: &str, by: &str, key: Value| {
-        let mut words: Value =
-            serde_json::from_str(&sealed(&fleet.host, body, &[("signature", by)])).unwrap();
-        words["key"] = key;
-        words.to_string().into_bytes()
-    };
+    let named = |body: &str, by: &str, key: Value| signed_as(&fleet, body, by, key);
     let far = with("serial", 99.into());
     let mut unsigned: Value = serde_json::from_slice(&named(&far, "other", json!(other))).unwrap();
     unsigned["signature"] = "00".repeat(64).into();
@@ -724,6 +727,91 @@ fn a_head_that_no_other_publisher_signed_holds_up_no_stop_and_no_freeze() {
     fleet.advance();
     assert!(signed_by(&fleet, "key", &head));
     assert_eq!(body(&head)["kits"]["tool"]["back"]["of"], 2);
+}
+
+/// Somebody signs a head into the wrong channel, and a release has to stop now. Rejects a fault that names no way for that, a `stop` or a
+/// `freeze` that fails on it, one that goes over the head of a key that nobody named, and a timer that takes the word.
+#[test]
+fn a_stop_and_a_freeze_go_over_the_head_of_the_key_that_a_person_names() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    fleet.pass(1);
+    let head = fleet.host.dir.join("channel/head.json");
+    let [own, wrong, third] = [
+        fleet.old_key(),
+        make(&fleet, "wrong"),
+        make(&fleet, "third"),
+    ];
+    let mut test = body(&head);
+    (test["serial"], test["kits"]) = (99.into(), json!({}));
+    let test = signed_as(&fleet, &test.to_string(), "wrong", json!(wrong));
+    let lay = || fs::write(&head, &test).unwrap();
+    lay();
+    let said = text(&fleet.call("stop", &["tool", "2", "it loses rows"]).stderr);
+    names_both_keys(&said, &own, &wrong);
+    let words = said.split("goes over the head with ").nth(1).unwrap();
+    let words: Vec<_> = words.split_whitespace().collect();
+    fleet.publish(
+        "stop",
+        &[&["tool", "2", "it loses rows"][..], &words].concat(),
+    );
+    assert!(signed_by(&fleet, "key", &head));
+    assert_eq!(body(&head)["kits"]["tool"]["back"]["of"], 2);
+    lay();
+    fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week", "tool"]);
+    assert!(fleet.pass(1).contains("the channel is frozen since"));
+    assert_eq!(fleet.runs()[0], 1);
+    fleet.advance();
+    lay();
+    let kept = files_in(&fleet.host.dir.join("channel"));
+    let place = fleet.host.dir.join("inbox");
+    for (word, words) in [
+        ("freeze", &["a doubt", "--over-head-of", &third][..]),
+        ("freeze", &["a doubt", "--over-head-of", &wrong[..11]]),
+        ("stop", &["tool", "2", "a doubt", "--over-head-of", &own]),
+        ("advance", &["--over-head-of", &wrong]),
+        ("lift", &["--over-head-of", &wrong]),
+        ("sign", &["--over-head-of", &wrong]),
+        (
+            "withdraw",
+            &["tool", "1", "a doubt", "--over-head-of", &wrong],
+        ),
+    ] {
+        let out = fleet.call(word, words);
+        assert!(!out.status.success(), "{word}: {out:?}");
+    }
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+    let words = ["gate", &inbox, &channel, &key, "--over-head-of", &wrong];
+    let out = fleet.host.command().args(words).output().unwrap();
+    assert!(!out.status.success() && !place.exists(), "{out:?}");
+    assert!(files_in(&fleet.host.dir.join("channel")) == kept);
+}
+
+/// A script on the lost machine has the word from an earlier day, and then a person there names the present key by mistake. Rejects a
+/// word that opens the head of every key, and one that keeps the lost machine in its place behind that call.
+#[test]
+fn the_word_for_one_head_lets_no_replaced_machine_stay() {
+    let fleet = Fleet::new();
+    let old = keep_machine(&fleet);
+    lose(&fleet);
+    let wrong = make(&fleet, "wrong");
+    let next = make(&fleet, "next");
+    assert!(lost(&fleet, "next", &[]).status.success());
+    let head = fleet.host.dir.join("channel/head.json");
+    let at_old = |word: &str, words: &[&str]| {
+        let mut command = fleet.host.command();
+        let own = [old.join("channel.json"), old.join("key")];
+        command.arg(word).args(own).args(words).output().unwrap()
+    };
+    let out = at_old("freeze", &["a watch says so", "--over-head-of", &wrong]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(signed_by(&fleet, "next", &head));
+    let out = at_old("freeze", &["a mistake", "--over-head-of", &next]);
+    assert!(out.status.success(), "{out:?}");
+    fleet.by("next", "advance", &[]);
+    assert!(signed_by(&fleet, "next", &head) && body(&head)["frozen"].is_null());
+    assert!(!at_old("advance", &[]).status.success());
+    assert!(signed_by(&fleet, "next", &head));
 }
 
 /// The recovery ends while a pass of the old machine clears up an upload. Rejects a pass that then finds no release by its own key and
