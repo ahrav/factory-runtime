@@ -9,6 +9,7 @@ use crate::lay;
 use crate::owed::{self, Approved, State};
 use crate::pass::{copy, moment};
 use crate::text::rfc3339;
+use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -115,11 +116,17 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
     files::directory(inbox)?;
     // A home can be a link, and a digest takes no path through one.
     let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
-    let tree = &fs::canonicalize(tree).at(tree.display())?;
+    let given = tree.display().to_string();
+    let tree = &fs::canonicalize(tree).at(&given)?;
     if inbox.starts_with(tree) {
         return Err(format!("{}: the inbox lies in the tree", inbox.display()));
     }
-    candidate.digest = bundle::digest(tree).at(tree.display())?;
+    let digest = bundle::digest(tree).at(tree.display())?;
+    // `owe` approves a digest, and the path may hold a different tree.
+    if candidate.owed && digest != candidate.digest {
+        return Err(format!("{given}: it holds the tree {digest}"));
+    }
+    candidate.digest = digest;
     let new = inbox.join(format!(".hand-in.new-{}", std::process::id()));
     files::remove(&new)?;
     let laid = (|| {
@@ -133,17 +140,20 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
         }
         files::save(&new.join(CANDIDATE), &candidate)?;
         let place = inbox.join(name_of(&candidate.kit, &candidate.at, &candidate.digest));
-        if candidate.owed {
-            files::remove(&place)?;
-        }
-        if place.exists() {
+        if !candidate.owed && place.exists() {
             files::remove(&new)?;
             return Ok(place);
         }
         let dir = File::open(inbox).at(inbox.display())?;
         rustix::fs::syncfs(&dir).at(inbox.display())?;
-        fs::rename(&new, &place).at(place.display())?;
+        // An owed tree that is tried again changes places with its last try in one step, so a kill leaves a whole candidate.
+        let how = match candidate.owed && files::stands(&place) {
+            true => RenameFlags::EXCHANGE,
+            false => RenameFlags::empty(),
+        };
+        renameat_with(CWD, &new, CWD, &place, how).at(place.display())?;
         dir.sync_all().at(inbox.display())?;
+        files::remove(&new)?;
         Ok(place)
     })();
     if laid.is_err() {
@@ -199,7 +209,7 @@ struct Approvals {
     lost: bool,
     /// What the file was as it was read.
     version: Option<String>,
-    /// The kit, the path, the digest and the time of each tree that the file names by its path.
+    /// Each path-only tree approval record includes the kit, path, digest, and time.
     places: BTreeSet<(String, String, String, String)>,
 }
 
@@ -209,11 +219,7 @@ impl Approvals {
         let listed = owed::expected(file);
         let rows = listed.rows.iter().filter(|row| !row.ended);
         let trees = rows.filter_map(|row| {
-            let digest = match &row.approved {
-                Approved::Tree { digest, .. } => digest.clone(),
-                Approved::Unread => String::new(),
-                Approved::Newest => return None,
-            };
+            let digest = row.approved.digest()?.to_owned();
             let at = row.approved_at.map(rfc3339).unwrap_or_default();
             Some((row.kit.clone()?, digest, at))
         });
@@ -222,6 +228,7 @@ impl Approvals {
             Approved::Tree {
                 digest,
                 at: Some(place),
+                read: true,
             } => {
                 let at = row.approved_at.map(rfc3339).unwrap_or_default();
                 Some((row.kit.clone()?, place.clone(), digest.clone(), at))
@@ -505,11 +512,10 @@ impl Gate<'_> {
             }
         }
         for (kit, lines) in kits {
-            let of = lines.iter().find_map(|line| line.approved.as_ref());
-            if open
-                .iter()
-                .any(|own| own.kit == kit && Some(&own.digest) == of)
-            {
+            let Some(of) = lines.iter().find_map(|line| line.approved.as_ref()) else {
+                continue;
+            };
+            if open.iter().any(|own| own.kit == kit && own.digest == *of) {
                 continue;
             }
             // The first host has to have the kit, since each later stage waits for its word.
@@ -519,9 +525,26 @@ impl Gate<'_> {
                 row.kit.as_ref() == Some(&kit) && lines.iter().any(mine)
             });
             let first = first.map_or("", |row| row.host.as_str());
-            if let Err(why) = self.owe(inbox, &kit, &lines, first, &approvals) {
-                faults.push(format!("{kit}: its approved tree is not shipped: {why}"));
+            // A row with unknown state can supply the only path whose tree matches the approved digest.
+            let mine = rows.clone().filter(|row| row.kit.as_ref() == Some(&kit));
+            let trees = mine.filter_map(|row| match &row.approved {
+                Approved::Tree { digest, at, .. } if digest == of => at.as_ref(),
+                _ => None,
+            });
+            let trees: BTreeSet<_> = trees.collect();
+            let mut whys = BTreeSet::new();
+            if trees.is_empty() {
+                whys.insert("the file has its digest and no path".to_owned());
             }
+            let done = trees.into_iter().any(|tree| {
+                let owed = self.owe(inbox, (&kit, of, tree), &lines, first, &approvals);
+                owed.map_err(|why| whys.insert(why)).is_ok()
+            });
+            faults.extend(
+                whys.iter()
+                    .filter(|_| !done)
+                    .map(|why| format!("{kit}: its approved tree {of} is not shipped: {why}")),
+            );
         }
         approvals
     }
@@ -529,13 +552,12 @@ impl Gate<'_> {
     fn owe(
         &self,
         inbox: &Path,
-        kit: &str,
+        (kit, digest, tree): (&str, &str, &str),
         lines: &[owed::Line],
         first: &str,
         all: &Approvals,
     ) -> Res<()> {
-        let tree = lines.iter().find_map(|line| line.tree.as_ref());
-        let tree = Path::new(tree.ok_or("the file has its digest and no path")?);
+        let tree = Path::new(tree);
         let at = lines
             .iter()
             .filter_map(|line| line.approved_at.clone())
@@ -553,8 +575,6 @@ impl Gate<'_> {
         });
         let last =
             last.ok_or("no release of it was shipped, so hand the first one in by a call")??;
-        let real = fs::canonicalize(tree).at(tree.display())?;
-        let digest = bundle::digest(&real).at(tree.display())?;
         let candidate = Candidate {
             kit: kit.to_owned(),
             contract: last.0.release.contract,
@@ -564,7 +584,7 @@ impl Gate<'_> {
             stages: Some(format!("{first} / {}", head::ALL)),
             uses: None,
             rest: None,
-            digest,
+            digest: digest.to_owned(),
             at,
             owed: true,
         };
@@ -580,7 +600,7 @@ impl Gate<'_> {
         match old {
             Some(old) if old.outcome == Word::Shipped => {}
             Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {}
-            _ if place.exists() => return Ok(()),
+            _ if place.join(CANDIDATE).exists() => return Ok(()),
             _ => {}
         }
         hand_in(inbox, tree, candidate).map(|_| ())

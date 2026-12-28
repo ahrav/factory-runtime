@@ -84,6 +84,7 @@ At the publisher:
                                                  force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
+  kit-store digest TREE                          the digest of TREE, as an approval and a release name it
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
                                                  EARLIER has and EXPECTED lost stays in the list
@@ -670,6 +671,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             return Ok(ExitCode::from(u8::from(!faults.is_empty())));
         }
         ["owed", rest @ ..] => return owed(rest),
+        ["digest", tree] => {
+            let tree = std::fs::canonicalize(tree).at(tree)?;
+            say(&deployment::bundle::digest(&tree).at(tree.display())?);
+        }
         ["hand-in", rest @ ..] => return hand_in(rest),
         ["gate", rest @ ..] => return gate(rest),
         ["help" | "--help" | "-h"] => say(USAGE),

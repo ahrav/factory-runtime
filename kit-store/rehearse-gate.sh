@@ -78,7 +78,7 @@ for _ in $(seq 600); do [ ! -e "$dir/cut" ] || break; sleep 0.1; done
 s kill -s KILL "$name-gate.service"; say "the pass of the gate that ships it is killed"; [ ! -e "$place/outcome.json" ]
 stands 1 first; jq -e '.outcome == "shipped"' "$place/outcome.json" > /dev/null
 second=$(tree second); approved=$(date -u +%FT%H:%M:%S.999Z)
-awk -F'\t' -v OFS='\t' -v tree="$second" -v at="$approved" '{ $5 = tree; $6 = at; print }' "$expected" > "$dir/next"; mv "$dir/next" "$expected"
+awk -F'\t' -v OFS='\t' -v tree="$("$program" digest "$second"):$second" -v at="$approved" '{ $5 = tree; $6 = at; print }' "$expected" > "$dir/next"; mv "$dir/next" "$expected"
 say "the file of expected campaigns approves a second tree"
 "$program" owed "$expected" "$channel" | tail -n 1; stands 2 second; "$program" owed "$expected" "$channel" | tail -n 1
 [ "$(ls "$dir/channel/made/releases" | wc -l)" = 2 ]; say "the channel has two releases, one for each tree"
