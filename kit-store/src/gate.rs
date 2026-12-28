@@ -36,6 +36,8 @@ const STAYS: Duration = Duration::from_secs(30 * 24 * 3600);
 const AGAIN: Duration = Duration::from_secs(3600);
 /// A longer wait is a fault of the pass, so that its caller learns of it. A freeze is somebody's word and is none.
 const LONG: Duration = Duration::from_secs(3600);
+/// A candidate that lacks its join for so long is refused, so a wrong name fails the pass for a day at most.
+const UNJOINED: Duration = Duration::from_secs(24 * 3600);
 const FROZEN: &str = "it is frozen";
 /// `judge` prefixes `AHEAD` with the name of the earlier candidate held for the same kit.
 const AHEAD: &str = " of the same kit is ahead of it";
@@ -86,6 +88,9 @@ struct Outcome {
     /// When the gate last asked the check about this candidate, which still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<String>,
+    /// When a pass first found that this candidate lacks a join. It stays through another wait in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unjoined: Option<String>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -206,6 +211,8 @@ struct Gate<'a> {
     /// `unstarted` collects distinct reasons for check startup failures.
     unstarted: RefCell<BTreeSet<String>>,
     asked: Cell<bool>,
+    /// The candidate waits for a join. `locked` says for how long it may.
+    unjoined: Cell<bool>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
@@ -365,6 +372,7 @@ fn locked(
         check,
         unstarted: RefCell::default(),
         asked: Cell::default(),
+        unjoined: Cell::default(),
         channels,
         seen,
         key,
@@ -437,15 +445,32 @@ fn locked(
         };
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
+        gate.unjoined.set(false);
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
         faults.extend(files::remove(&scratch.join(COPY)).err());
+        let unjoined = gate.unjoined.get();
+        let first = last.as_ref().and_then(|last| last.unjoined.clone());
+        let first = first.or_else(|| unjoined.then(|| rfc3339(SystemTime::now())));
+        let verdict = verdict.map_err(|(word, why)| match &first {
+            Some(first) if unjoined && older(first, UNJOINED) => refused(format!(
+                "{why}. It has waited for that join since {first}. Hand it in again behind the join"
+            )),
+            Some(_) if unjoined => (
+                word,
+                format!(
+                    "{why}. Each pass looks again, and refuses it after a day without that join"
+                ),
+            ),
+            _ => (word, why),
+        });
         let verdict = gate.cleanse(&dir, &candidate, verdict);
         let verdict = verdict.map_err(|told| gate.advised(&name, &candidate, told));
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
         };
-        if outcome == Word::Waits {
+        // A wrong name can be what keeps this one, and a later candidate has the right one then.
+        if outcome == Word::Waits && !unjoined {
             held.entry(candidate.kit.clone()).or_insert(name.clone());
         }
         said.push(match outcome {
@@ -472,6 +497,7 @@ fn locked(
                 since,
                 releases,
                 asked: asked.then(|| rfc3339(SystemTime::now())),
+                unjoined: first.filter(|_| outcome == Word::Waits),
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -600,8 +626,7 @@ impl Gate<'_> {
             let object = format!("releases/{last}");
             Some(c.parcel(kit, &object, self.scratch).transpose()?.at(kit))
         });
-        let last =
-            last.ok_or("no release of it was shipped, so hand the first one in by a call")??;
+        let last = last.ok_or(owed::FIRST)??;
         let candidate = Candidate {
             kit: kit.to_owned(),
             contract: last.0.release.contract,
@@ -674,38 +699,63 @@ impl Gate<'_> {
             };
             never.map(|(_, why)| why.clone()).or_else(open)
         };
-        if all.len() > 1 {
-            let mut mine = Vec::new();
-            for (channel, seen) in all {
-                let named = match &seen.head {
-                    Some(head) => head.kits.contains_key(kit),
-                    // The channel can have lost its head.
-                    None => self.had(channel, kit).map_err(waits)?,
-                };
-                let mut reports = seen.reports.iter().flatten().chain(seen.before());
-                if named || reports.any(|report| seen.has(report, kit) == Some(true)) {
-                    mine.push((channel, seen));
-                } else if let Some(why) = unknown(seen) {
-                    return Err(waits(format!(
-                        "whether {} has this kit is not known: {why}",
-                        channel.source
-                    )));
-                }
+        let mut mine = Vec::new();
+        for (channel, seen) in all {
+            let named = seen
+                .head
+                .as_ref()
+                .is_some_and(|head| head.kits.contains_key(kit));
+            let mut reports = seen.reports.iter().flatten().chain(seen.before());
+            let has = named || reports.any(|report| seen.has(report, kit) == Some(true));
+            if has || self.had(channel, seen, kit).map_err(waits)? {
+                mine.push((channel, seen));
+            } else if let Some(why) = unknown(seen) {
+                return Err(waits(format!(
+                    "whether {} has this kit is not known: {why}",
+                    channel.source
+                )));
             }
-            all = mine;
         }
-        if all.is_empty() {
-            let why = "no head names this kit and no host has it, so the channel is not known. `sign` it in one";
-            return Err(refused(why));
+        if mine.is_empty() {
+            let all = self.channels.iter().map(|channel| channel.source.as_str());
+            return Err(self.lacks(format!(
+                "who takes this kit is not known: no head names it, and no host has reported a join of it in {}",
+                all.collect::<Vec<_>>().join(" or ")
+            )));
         }
-        Ok(all)
+        Ok(mine)
     }
 
-    /// Whether KIT is in CHANNEL, which shows no head.
-    fn had(&self, channel: &Channel, kit: &str) -> Res<bool> {
+    /// The first release of a kit waits for the join of the host that it begins at. A later stage meets its host when it gets there.
+    fn joined(&self, seen: &[&Seen], candidate: &Candidate) -> Result<(), (Word, String)> {
+        let has = |host: &str| {
+            seen.iter().any(|seen| {
+                let mut reports = seen.reports.iter().flatten().chain(seen.before());
+                reports
+                    .any(|r| head::host_of(r) == host && seen.has(r, &candidate.kit) == Some(true))
+            })
+        };
+        let stages = candidate.stages.as_deref().unwrap_or(head::ALL).split('/');
+        let mut first = stages.take(1).flat_map(str::split_whitespace);
+        match first.find(|host| *host != head::ALL && !has(host)) {
+            None => Ok(()),
+            Some(host) => Err(self.lacks(format!(
+                "whether {host} takes this kit is not known: --stages begins there, and it has reported no join of the kit"
+            ))),
+        }
+    }
+
+    fn lacks(&self, why: String) -> (Word, String) {
+        self.unjoined.set(true);
+        waits(why)
+    }
+
+    /// Whether KIT is in CHANNEL, whose shown head lacks it. A write that failed leaves the kit in the publisher's copy alone, and a channel
+    /// without a head can have lost it.
+    fn had(&self, channel: &Channel, seen: &Seen, kit: &str) -> Res<bool> {
         let (head, _) = head::current(channel, self.key, self.scratch)?;
         let named = head.is_some_and(|head| head.kits.contains_key(kit));
-        Ok(named || channel.newest(kit, self.scratch)?.is_some())
+        Ok(named || seen.head.is_none() && channel.newest(kit, self.scratch)?.is_some())
     }
 
     /// Ships CANDIDATE where nothing holds it, AHEAD being an earlier one of its kit that waits. A pass that was killed is done
@@ -752,6 +802,10 @@ impl Gate<'_> {
         if let Some(why) = left.iter().find_map(|place| place.frozen.clone()) {
             return Err(waits(why));
         }
+        let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
+        if releases.is_empty() && left.iter().all(|place| place.last.is_none()) {
+            self.joined(&seen, candidate)?;
+        }
         let tree = dir.join(TREE);
         let digest = bundle::digest(&tree).map_err(|why| {
             let bad = [
@@ -779,7 +833,6 @@ impl Gate<'_> {
         for place in &left {
             tested(&tree, candidate, place.last.as_deref()).map_err(refused)?;
         }
-        let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
         opened(&seen, kit, &tree)?;
         // A word in any channel counts for all of them, so each is asked ahead of the first release.
         let last = |place: &Left| {
@@ -794,6 +847,20 @@ impl Gate<'_> {
             let of = (candidate.digest.as_str(), candidate.at.as_str());
             let known = channel.known(self.key, kit, of, last, self.scratch);
             let (known, word) = known.map_err(waits)?;
+            // This one can have waited for its join while a call for a later tree was cut off ahead of the first head.
+            let of = channel::Candidate {
+                name,
+                at: &candidate.at,
+                digest: &candidate.digest,
+            };
+            let same = |r: &channel::Release| {
+                r.carries(&candidate.digest, &candidate.contract, &candidate.checks)
+            };
+            let later = known.later(kit, of, same, self.scratch);
+            if let Some(why) = later.map_err(waits)? {
+                let why = format!("{why}. Hand it in again where it is still the right one");
+                return Err(refused(partly(&releases, why)));
+            }
             beside.push(known);
             if let Some(why) = word {
                 return Err(refused(partly(&releases, why)));

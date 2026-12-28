@@ -24,6 +24,10 @@ const AHEAD: Duration = Duration::from_secs(300);
 /// What a row says where the file does not tell which of two trees comes next.
 pub const RIVAL: &str = "approves another tree of this kit, and not at an earlier time";
 
+/// The contract and the checks of a tree come from the last release. The first tree gets them from its helper.
+pub const FIRST: &str = "no release of this kit was shipped, so nothing here says its contract and its checks. Its helper knows them and \
+                         hands this first tree in with `hand-in`, which needs no key";
+
 const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
 
 #[derive(Clone, Debug)]
@@ -519,9 +523,17 @@ impl Look<'_> {
         let approved_at = row.approved_at.map(rfc3339);
         let Some(named) = head.kits.get(kit) else {
             let since = approved_at.as_deref().or(begun);
+            // A release in another channel says its contract and its checks, and the gate takes them from there.
+            let mut heads = self.seen.iter().flatten().flat_map(|seen| &seen.head);
+            let first = !heads.any(|head| head.kits.contains_key(kit));
             return alone(match self.unshipped(at, &head, row, kit) {
                 Some(why) => word(State::Unknown, since, why),
-                None => word(State::Owed, since, "no release of this kit was shipped"),
+                None if first => word(State::Owed, since, FIRST),
+                None => word(
+                    State::Owed,
+                    since,
+                    "no release of this kit was shipped in the channel of this host",
+                ),
             });
         };
         let target = match self.target(at, row, kit, named) {

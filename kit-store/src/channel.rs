@@ -897,7 +897,8 @@ impl Channel {
         scratch: &Path,
     ) -> Res<(Known<'_>, Option<String>)> {
         let past = self.beyond(kit, last, scratch)?;
-        let twins = self.twins(Some(key), kit, digest, (1..=last).chain(past), scratch)?;
+        let all = (1..=last).chain(past.iter().copied());
+        let twins = self.twins(Some(key), kit, digest, all, scratch)?;
         let word = withdrawn(&twins, since);
         let twins = twins.iter().map(|twin| twin.release.generation).collect();
         Ok((
@@ -905,6 +906,7 @@ impl Channel {
                 channel: self,
                 last,
                 twins,
+                past,
             },
             word,
         ))
@@ -1107,7 +1109,7 @@ impl Channel {
             return Ok(Entered::Send(last));
         };
         // One turn covers each channel of the key, so no other call of the publisher comes between this and the signature.
-        if let Some(word) = sent.known.word(kit, (digest, &sent.since), scratch)? {
+        if let Some(word) = sent.known.word(wanted, (digest, &sent.since), scratch)? {
             return Err(format!("{kit}: {word}"));
         }
         for known in wanted
@@ -1603,22 +1605,62 @@ pub struct Known<'a> {
     channel: &'a Channel,
     last: u64,
     twins: Vec<u64>,
+    /// The releases behind LAST. No head names them yet.
+    past: Vec<u64>,
 }
 
 impl Known<'_> {
-    /// The word of a `withdraw` from SINCE on, by a second look at these and at each later release.
+    /// Why the tree of WANTED is not to ship, by a second look at these and at each later release: the word of a `withdraw` from SINCE on, or
+    /// a first release of a later tree that was cut off meanwhile.
     fn word(
         &self,
-        kit: &str,
+        wanted: &Shipment<'_>,
         (digest, since): (&str, &str),
         scratch: &Path,
     ) -> Res<Option<String>> {
+        let kit = wanted.kit;
         let past = self.channel.beyond(kit, self.last, scratch)?;
-        let of: BTreeSet<_> = self.twins.iter().copied().chain(past).collect();
-        Ok(withdrawn(
-            &self.channel.twins(None, kit, digest, of, scratch)?,
-            since,
-        ))
+        let of: BTreeSet<_> = self.twins.iter().chain(&past).copied().collect();
+        let gone = withdrawn(&self.channel.twins(None, kit, digest, of, scratch)?, since);
+        match wanted.candidate.filter(|_| gone.is_none()) {
+            Some(of) => {
+                let same = |last: &Release| last.carries(digest, wanted.contract, &wanted.checks);
+                self.behind(&past, kit, of, same, scratch)
+            }
+            None => Ok(gone),
+        }
+    }
+
+    /// Why a candidate for the first release of KIT is behind the last release that lay there at this look.
+    pub fn later(
+        &self,
+        kit: &str,
+        of: Candidate<'_>,
+        same: impl Fn(&Release) -> bool,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        self.behind(&self.past, kit, of, same, scratch)
+    }
+
+    /// The same for the releases PAST, which no head names. A call that was cut off ahead of the head leaves one.
+    fn behind(
+        &self,
+        past: &[u64],
+        kit: &str,
+        of: Candidate<'_>,
+        same: impl Fn(&Release) -> bool,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        // The first release alone can wait for a join while a later tree passes it. Each other one goes by the head.
+        for n in past.iter().rev().filter(|_| self.last == 0) {
+            match self.channel.told(kit, &format!("releases/{n}"), scratch) {
+                Ok(Some((parcel, _))) => return Ok(overtaken(None, Some(&parcel), of, same)),
+                // No host takes a record that does not read, so it is nobody's word.
+                Ok(None) | Err(Miss::Release(_)) => {}
+                Err(miss) => return Err(miss.into()),
+            }
+        }
+        Ok(None)
     }
 
     /// Why the candidate of WANTED is not to go to any channel now: a withdrawal, a stop, a later release or a freeze in this one.
@@ -1630,7 +1672,7 @@ impl Known<'_> {
         scratch: &Path,
     ) -> Res<Option<String>> {
         let kit = wanted.kit;
-        if let Some(word) = self.word(kit, (digest, since), scratch)? {
+        if let Some(word) = self.word(wanted, (digest, since), scratch)? {
             return Ok(Some(word));
         }
         let (head, _) = head::current(self.channel, key, scratch)?;
