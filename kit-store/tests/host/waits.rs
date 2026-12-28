@@ -44,7 +44,25 @@ fn a_long_rest_is_time_for_as_long_as_the_publisher_asked() {
     fleet.host.waits(("page", 2), "time", "time", why);
 }
 
+/// Writes an empty word with mode 0644, whatever the umask is.
+fn empty(path: &Path) {
+    fs::write(path, "").unwrap();
+    fs::set_permissions(path, Permissions::from_mode(0o644)).unwrap();
+}
+
 impl Host {
+    /// Makes the directory of CAMPAIGN's words for STORE. `said` and that directory have mode 0755, whatever the umask is.
+    fn words_of(&self, store: &str, campaign: &str) -> PathBuf {
+        let said = self.dir.join("said");
+        let own = said.join(campaign);
+        fs::create_dir_all(&own).unwrap();
+        for dir in [&said, &own] {
+            fs::set_permissions(dir, Permissions::from_mode(0o755)).unwrap();
+        }
+        std::os::unix::fs::symlink(said, self.dir.join(store).join("words")).unwrap();
+        own
+    }
+
     fn faults_of_ours(&self) -> Vec<String> {
         let file = self.path("channel.json");
         let fleet = |more: &[&str]| {
@@ -398,6 +416,35 @@ fn a_new_directory_each_day_starts_no_new_day_for_the_count() {
 }
 
 #[test]
+fn a_release_that_passed_here_begins_its_count_anew() {
+    for to in ["kit.3", ""] {
+        let whole = restarted(5);
+        assert_eq!(whole.trial()["verdict"], "passed");
+        let uses = whole.host.dir.join("uses");
+        fs::write(&uses, "5").unwrap();
+        whole.test("used", &format!("cat {}", uses.display()));
+        whole.again();
+        assert_eq!(whole.trial()["verdict"], "passed");
+        fs::write(&uses, "0").unwrap();
+        let place = whole.at("kit.2");
+        match to {
+            "" => whole.points(""),
+            to => whole.fold(to, &[("a", "2"), ("new", "2")]),
+        }
+        whole.again();
+        match to {
+            "" => {
+                whole.reads("hand", "a fault since ");
+                whole.points(place.to_str().unwrap());
+            }
+            _ => whole.reads("time", "gone on to another directory"),
+        }
+        whole.again();
+        whole.reads("time", "0 of 5 uses since ");
+    }
+}
+
+#[test]
 fn a_release_begins_anew_behind_the_end_of_a_later_one() {
     let whole = signed();
     whole.next("2");
@@ -487,22 +534,22 @@ fn a_fault_once_a_day_starts_no_new_day_and_a_repair_behind_a_day_does() {
 fn a_chain_of_later_releases_calls_the_publisher_behind_three_days() {
     let (fleet, _) = owed::five_pages();
     let host = &fleet.host;
-    for name in ["second", "third"] {
-        let stages = ["--stages", "h1", "--rest", "60"];
+    for (name, rest) in [("second", "120"), ("third", "60")] {
+        let stages = ["--stages", "h1", "--rest", rest];
         fleet.ship_draft(&fleet.draft(name, name), &stages);
         fleet.pass(1);
     }
     let kinds = || [2, 3].map(|n| host.row("page", n)["kind"].clone());
     assert_eq!(kinds(), ["release", "time"]);
     // The later release has the time of its stage in the head, and the host has the start of the wait.
-    fleet.at_stage_for(72 * 60 + 50);
+    fleet.at_stage_for(73 * 60 + 50);
     assert_eq!(kinds(), ["release", "time"]);
-    fleet.at_stage_for(73 * 60 + 10);
+    fleet.at_stage_for(74 * 60 + 10);
     assert_eq!(kinds(), ["publisher", "time"]);
     fleet.at_stage_for(60);
     assert_eq!(kinds(), ["release", "time"]);
     let report = host.dir.join("channel/hosts/h1.json");
-    for (minutes, kind) in [(72 * 60 + 50, "release"), (73 * 60 + 10, "publisher")] {
+    for (minutes, kind) in [(73 * 60 + 50, "release"), (74 * 60 + 10, "publisher")] {
         change(&report, |report| {
             let trials = report["trials"].as_array_mut().unwrap();
             let second = trials.iter_mut().find(|trial| trial["release"] == 2);
@@ -510,22 +557,29 @@ fn a_chain_of_later_releases_calls_the_publisher_behind_three_days() {
         });
         assert_eq!(kinds(), [kind, "time"]);
     }
+    // A later release with a longer `--rest` has that time on top.
+    let stages = ["--stages", "h1", "--rest", "7200"];
+    fleet.ship_draft(&fleet.draft("fourth", "fourth"), &stages);
+    fleet.pass(1);
+    let kinds = || [2, 3, 4].map(|n| host.row("page", n)["kind"].clone());
+    fleet.at_stage_for(74 * 60);
+    assert_eq!(kinds(), ["release", "release", "time"]);
+    fleet.at_stage_for(8 * 24 * 60 + 10);
+    assert_eq!(kinds(), ["publisher", "publisher", "time"]);
 }
 
 #[test]
 fn a_hold_of_three_days_is_time_until_a_day_behind_its_end() {
     let until = |minutes: i64| format!("{}Z", &ago(-minutes)[..16]);
     let host = Host::new();
-    let made = host.dir.join("said/made");
-    fs::create_dir_all(&made).unwrap();
-    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
+    let made = host.words_of("store", "made");
     host.ship("echo release one");
     host.pass();
     let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
     host.ok(&["sign", &channel, &key, "tool"]);
     let days = 24 * 60;
     let hold = |minutes: i64| made.join(format!("KIT-STORE-TIMED-UNTIL-{}", until(minutes)));
-    fs::write(hold(2 * days), "").unwrap();
+    empty(&hold(2 * days));
     host.ship("echo release two");
     host.pass();
     let begun = |minutes: i64| {
@@ -651,20 +705,18 @@ fn a_host_has_the_kind_of_its_worst_campaign() {
 #[test]
 fn checks_that_nobody_starts_name_who_holds_them() {
     let host = Host::new();
-    fs::create_dir_all(host.dir.join("said/made")).unwrap();
-    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
+    let made = host.words_of("store", "made");
     host.ship("echo release one");
     host.pass();
     let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
     host.ok(&["sign", &channel, &key, "tool"]);
-    let hold = host.dir.join("said/made/KIT-STORE-HOLD");
-    fs::write(&hold, "").unwrap();
+    let hold = made.join("KIT-STORE-HOLD");
+    empty(&hold);
     host.ship("echo release two");
     host.pass();
     let why = "its checks have not ended";
     let first = host.waits(("tool", 2), "campaign", "unknown", why);
     std::thread::sleep(Duration::from_millis(5));
-    let made = host.dir.join("said/made");
     fs::set_permissions(&made, Permissions::from_mode(0o000)).unwrap();
     host.pass();
     fs::set_permissions(&made, Permissions::from_mode(0o755)).unwrap();
@@ -854,10 +906,7 @@ fn a_release_that_has_not_arrived_waits_for_who_repairs_the_join() {
 #[test]
 fn checks_that_ran_out_of_time_once_wait_for_the_word_that_stops_their_retry() {
     let fleet = slow::slow_hosts();
-    let said = fleet.host.dir.join("said/c1");
-    fs::create_dir_all(&said).unwrap();
-    let link = fleet.host.dir.join("store-1/words");
-    std::os::unix::fs::symlink(fleet.host.dir.join("said"), link).unwrap();
+    let said = fleet.host.words_of("store-1", "c1");
     fleet.ship(2, "h1 / *");
     slow::stuck(&fleet, 1);
     fleet.pass(1);
@@ -877,7 +926,7 @@ fn checks_that_ran_out_of_time_once_wait_for_the_word_that_stops_their_retry() {
         fleet.pass(1);
         is(kind);
     };
-    fs::write(said.join("KIT-STORE-HOLD"), "").unwrap();
+    empty(&said.join("KIT-STORE-HOLD"));
     now("campaign");
     fs::set_permissions(&said, Permissions::from_mode(0o000)).unwrap();
     now("hand");

@@ -1313,7 +1313,7 @@ enum Stage {
     Failed(String),
 }
 
-/// A release waiting on later releases at the same host becomes `Kind::Publisher` when the chain age exceeds `CHAIN + rest`.
+/// A release waiting on later releases at the same host becomes `Kind::Publisher` when the chain age exceeds `CHAIN` plus the longest `rest` among them.
 const CHAIN: Duration = Duration::from_secs(3 * 24 * 3600);
 
 fn rest_of(staged: &Staged) -> Duration {
@@ -1455,6 +1455,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let later = later.filter(|other| Some(other.release.generation) > release);
             let later: Vec<_> = later.filter(|other| other.lists(host)).collect();
             let oldest = later.iter().map(|other| other.since.as_str()).min();
+            let longest = later.iter().copied().chain([staged]).map(rest_of).max();
+            let chained = CHAIN.saturating_add(longest.unwrap_or_default());
             let later = later.iter().map(|other| (n, other.release.generation));
             let later: Vec<_> = later.collect();
             let kind = |trial: &Trial| {
@@ -1464,11 +1466,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                     Kind::Release if later.is_empty() && behind => Kind::Time,
                     // A release wait needs a later generation listing the host to remain `Kind::Release`.
                     Kind::Release if later.is_empty() => Kind::Unknown,
-                    Kind::Release
-                        if chain.is_none_or(|at| older(at, CHAIN.saturating_add(rest))) =>
-                    {
-                        Kind::Publisher
-                    }
+                    Kind::Release if chain.is_none_or(|at| older(at, chained)) => Kind::Publisher,
                     Kind::Campaign if late::shut_go(report, kit, number) => Kind::Hand,
                     kind => kind,
                 };

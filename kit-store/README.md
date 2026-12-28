@@ -760,9 +760,9 @@ in this order. A release that waits for time at one host and for a hand at anoth
 |---|---|
 | a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
 | a word of the campaign that stays, also behind a later one with an hour | `campaign` |
-| a word or a go file in a place that is closed to others | `hand` |
-| a count of uses that has stood still for 36 hours, also where the release began anew in between | `publisher` |
-| a later release that has been ahead for three days and the `--rest` of the one that waits | `publisher` |
+| a word in a place that is closed to others, or a go file of which the host says that nobody reads it | `hand` |
+| a count of uses that has not passed its highest value for 36 hours, also where the release began anew in between | `publisher` |
+| a later release that has been ahead for three days and the longest `--rest` among all of them | `publisher` |
 | a release that has passed and that no `advance` has moved for an hour, or for its `--rest` and ten minutes where that is longer | `publisher` |
 | a later release whose own kind calls somebody, at any of its hosts | the kind of that one |
 | any other `time` that has lasted a day, or 36 hours and the `--rest` for a release that was in use | `unknown` |

@@ -196,7 +196,7 @@ impl Look<'_> {
                 // The time and the uses without a fault begin anew behind this.
                 Err(mut short) => {
                     let first = trial.since.take().map(|since| (0, since));
-                    trial.moved = trial.moved.take().or(first);
+                    trial.moved = trial.moved.take().or(first).filter(|_| !passed);
                     trial.ended = BTreeSet::new();
                     if short.kind == Some(Kind::Time) {
                         let word = words::holds(self.top, join, release, false);
