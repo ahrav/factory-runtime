@@ -3499,6 +3499,11 @@ fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_waits_until_it_is_
     change(&state, |state| state["read_at"] = ago(20).into());
     whole.host.pass();
     assert!(scanned() || !opened());
+    // What is back already is the campaign's again, and no later pass takes it back once more.
+    fs::write(whole.at("LEAD.md"), "read two\n").unwrap();
+    change(&state, |state| state["read_at"] = ago(20).into());
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
     whole.test("after", "exit 3");
     whole.close("box", 0o755);
     let state = whole.host.dir.join("store/state.json");
@@ -3507,6 +3512,40 @@ fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_waits_until_it_is_
     let all = ["box/a", "box/tool", "box/new"].map(|path| whole.read(path));
     assert_eq!(all, ["1", "1", "absent"], "{said}");
     assert_eq!(whole.strays(), "");
+}
+
+/// The campaign closes a directory between the copies of a lay and their renames, as a kill there shows it. Rejects a store that calls this wait a
+/// failure of the release, which would stop it for every host.
+#[test]
+fn a_directory_that_is_closed_behind_a_lay_is_no_word_on_the_release() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("box/a", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let lays = whole.host.dir.join("store/lays");
+    let record = json_at(&lays.join("whole.camp.json"));
+    let from = record["files"]["box/a"].clone();
+    whole.ship(&[lead, tick, ("box/a", "2")]);
+    // Half of the lay of release 2: its file has its place, and the way back has the former one.
+    let mut to = from.clone();
+    to[0] = sum_of("2").into();
+    let step = json!({"path": "box/a", "from": from, "to": to, "mode": 0o644});
+    let journal = json!({"digest": "0123456789ab".repeat(6)[..64], "steps": [step]});
+    fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+    directory(lays.join("whole.camp.back/box")).unwrap();
+    fs::write(lays.join("whole.camp.back/box/a"), "1").unwrap();
+    fs::write(whole.at("box/a"), "2").unwrap();
+    whole.close("box", 0o700);
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for box/a"), "{said}");
+    assert!(!said.contains("failed its trial"), "{said}");
+    let said = whole.publish(&["advance"]);
+    assert!(!said.contains("is stopped"), "{said}");
+    whole.close("box", 0o755);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("box/a"), "2", "{said}");
+    assert!(said.contains("camp holds release 2"), "{said}");
 }
 
 /// Rejects a store that sums or replaces a file below a directory which the campaign closed to others since the lay, and one that such a

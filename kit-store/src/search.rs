@@ -297,7 +297,10 @@ impl Look<'_> {
                     let id = |of: &OwnedFd| fstat(of).map(|stat| (stat.st_dev, stat.st_ino));
                     id(&now).is_ok_and(|now| id(at) == Ok(now))
                 };
-                match (self.open)(dir).is_some_and(same) {
+                // By the name that the join gives the place, so that the way to a link in it is asked too.
+                let (given, real) = &self.place;
+                let below = dir.strip_prefix(real).unwrap_or(Path::new(""));
+                match (self.open)(&given.join(below)).is_some_and(same) {
                     true => self.read(at, own, &path),
                     false => self.found.cut = true,
                 }

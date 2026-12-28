@@ -880,8 +880,13 @@ fn sync_beside<'a>(dir: &Path, paths: impl Iterator<Item = &'a String>) -> Res<(
         .collect();
     for parent in changed {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let synced = enter(dir, parent, false).and_then(|(held, _)| {
-            match openat(held, ".", flags, Mode::empty()) {
+        let synced = enter(dir, parent, false).and_then(|(held, behind)| {
+            // Nobody opens a closed directory, also not to bring its names to the disk.
+            let own = match behind {
+                true => Err(Errno::ACCESS),
+                false => openat(held, ".", flags, Mode::empty()),
+            };
+            match own {
                 // The owner may name a file in it and may not read it, so its file system is synced whole.
                 Err(Errno::ACCESS) => openat(CWD, dir, flags, Mode::empty()).and_then(syncfs),
                 held => held.and_then(fsync),
@@ -969,12 +974,26 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         return finish(dir, places, &journal);
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
+    let (mut still, mut over) = (Vec::new(), Vec::new());
     for step in journal.steps.iter().rev() {
-        if let Err(why) = take_back(dir, places, step, &journal, &mut left) {
-            stuck.push(why);
+        match take_back(dir, places, step, &journal, &mut left) {
+            Ok(()) => over.push(step.clone()),
+            Err(why) => {
+                stuck.push(why);
+                still.push(step.clone());
+            }
         }
     }
     if !stuck.is_empty() {
+        // A step that is over goes from the journal. What the campaign writes there from now on is its own, whatever it reads.
+        settle(dir, &over)?;
+        keep(places, left)?;
+        still.reverse();
+        let journal = Journal {
+            steps: still,
+            ..journal
+        };
+        files::save(&places.journal, &journal)?;
         return Err(format!("the way back waits for {}", list(&stuck)));
     }
     // The way back stays until what it restored is on disk.
@@ -983,6 +1002,16 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     files::remove(&places.journal)?;
     files::remove(&places.back)?;
     tidy(dir, places)
+}
+
+/// What a way back that has not ended waits for, where the campaign closed a directory behind the lay. It says nothing on the release.
+fn shut_out(dir: &Path, places: &Places) -> Option<String> {
+    let journal = files::optional::<Journal>(&places.journal).ok()??;
+    let mut paths = journal.steps.iter().map(|step| &step.path);
+    let path = paths.find(|path| modes::behind(dir, path))?;
+    Some(format!(
+        "the way back waits for {path}, since its directory is closed to others"
+    ))
 }
 
 /// Takes one step of a lay back. A way back that was cut off does it again and goes on from what stands.
@@ -994,16 +1023,34 @@ fn take_back(
     left: &mut Left,
 ) -> Res<()> {
     let (path, digest) = (&step.path, &journal.digest);
+    if !journal.staging && modes::behind(dir, path) {
+        // The lay went into no closed directory, so the campaign closed this one behind the first look. Nobody opens a file there to see whose text
+        // it has. The names alone say whether this step was done: a staged copy went to its place by a rename.
+        let spot = Spot::of(dir, path, false);
+        let name = match step.to {
+            Some(_) => staged(path, digest),
+            None => path.rsplit('/').next().unwrap_or(path).to_owned(),
+        };
+        return match spot {
+            // Two renames put a file in the place of a directory, so the first one can be done alone.
+            Ok(spot)
+                if spot.kind(&name).is_ok()
+                    && (!step.vacant || spot.kind(&aside(path, digest)).is_err()) =>
+            {
+                if step.to.is_some() && discard(&spot, &name).is_err() {
+                    left.insert((path.clone(), name));
+                }
+                Ok(())
+            }
+            // The journal and the former text stay until the directory is open again.
+            _ => Err(format!("{path}, since its directory is closed to others")),
+        };
+    }
     let spot = match Spot::of(dir, path, step.from.is_some()) {
         // The new file went with its directory, or a link has that directory's place.
         Err(Errno::NOENT | Errno::NOTDIR) if step.from.is_none() => return Ok(()),
         spot => spot.at(path)?,
     };
-    // The lay went into no closed directory, so the campaign closed this one behind it. Nobody opens a file there to see whose text it has. The
-    // journal and the former text stay until the directory is open again.
-    if spot.behind && !journal.staging {
-        return Err(format!("{path}, since its directory is closed to others"));
-    }
     let (staged, aside) = (staged(path, digest), aside(path, digest));
     let Some(Entry(_, program)) = &step.from else {
         // The lay renames its copy to the place. While the copy stands, or none was renamed yet, the file in the place
@@ -1311,7 +1358,15 @@ pub fn lay(
     let places = places(top, join);
     let number = told(top, &key_of(join), generation);
     files::directory(&top.at("lays"))?;
-    undo(dir, &places)?;
+    if let Err(why) = undo(dir, &places) {
+        let shut = shut_out(dir, &places).ok_or(why)?;
+        // The release that failed here stays one that failed.
+        let held: Record = files::optional(&places.record)?.unwrap_or_default();
+        let last = held
+            .refusal
+            .filter(|last| last.generation == generation && !last.waits);
+        return last.map_or(Ok(Lay::Waits(shut)), |last| Err(last.why));
+    }
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
     let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
@@ -1756,8 +1811,20 @@ pub fn lay(
             held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
             files::save(&places.record, &held)?;
         }
-        undo(dir, &places)?;
-        return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
+        let back = undo(dir, &places);
+        let shut = back.is_err().then(|| shut_out(dir, &places)).flatten();
+        // A closed directory says nothing on the release, and it takes nothing from what `after` said.
+        let more = |why: String| {
+            shut.as_ref()
+                .map_or(why.clone(), |shut| format!("{why}, and {shut}"))
+        };
+        if shut.is_none() {
+            back?;
+        }
+        return match laid {
+            Ok(why) => Ok(Lay::Waits(more(why.unwrap_or_default()))),
+            Err(why) => Err(more(why)),
+        };
     }
     // A change that this release leaves as it was goes on resting.
     let changed_at = if kept == held.changed {
