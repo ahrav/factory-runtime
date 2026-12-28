@@ -2296,10 +2296,14 @@ pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
     let mut read = held.changed.values();
     let read = read.any(|now| !now.as_ref().is_some_and(Entry::closed));
-    // A campaign that has ended takes its directory along. No file of the release is left there, and that is no revision of it.
-    let mut stands = held.files.keys();
-    let stands = stands.any(|path| held.changed.get(path).is_none_or(Option::is_some));
-    Ok(read && stands && since.is_some_and(|since| since >= age))
+    // A campaign that has ended takes its directory along. No file of the release is left there, and that is no revision of
+    // it. This asks for the names alone, so a closed file counts and stays unopened.
+    let left = |dir: &PathBuf| {
+        let mut names = held.files.keys().chain(held.changed.keys());
+        names.any(|path| files::stands(&dir.join(path)))
+    };
+    let left = join.tree.as_ref().is_some_and(left);
+    Ok(read && left && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.

@@ -119,9 +119,8 @@ fn hostname() -> String {
     name.trim().split('.').next().unwrap_or("host").to_owned()
 }
 
-fn status(top: &Top, json: bool) -> Res<ExitCode> {
-    let state = State::of(top);
-    let mut report = pass::report(top, &state)?;
+fn status(top: &Top, state: &State, json: bool) -> Res<ExitCode> {
+    let mut report = pass::report(top, state)?;
     report["at"] = state.at.clone().into();
     if json {
         say(&report.to_string());
@@ -173,13 +172,17 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
 /// The status behind a `setup` or a `join`, and in its last line how the call ended. A fault of the store itself or of one of
 /// JOINED (`CAMPAIGN/KIT`) fails it. One of another join does not: this call has changed nothing there.
 fn ended(top: &Top, joined: &[String]) -> Res<ExitCode> {
-    status(top, false)?;
+    // A pass of the timer can come at any moment. The lines and the status speak of one and the same pass.
     let state = State::of(top);
+    status(top, &state, false)?;
+    let itself = format!("{}/{}", host::HOST, host::SELF);
     let (laid, _) = top.joins()?;
     let parts = laid
         .iter()
         .filter_map(|laid| Some(pass::part_of(laid.join.as_ref()?)));
-    let others: Vec<_> = parts.filter(|part| !joined.contains(part)).collect();
+    let others: Vec<_> = parts
+        .filter(|part| *part != itself && !joined.contains(part))
+        .collect();
     // A fault has the name of its join, by itself or behind other words, such as `channel for CAMPAIGN/KIT`.
     let of = |name: &str, part: &String| name.split(' ').any(|word| word == part);
     let elsewhere = |name: &String| others.iter().any(|part| of(name, part));
@@ -581,7 +584,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 say(&pass::go_back(&top, &join, release, why)?);
             }
             pass::pass(&top)?;
-            return status(&top, false);
+            return status(&top, &State::of(&top), false);
         }
         ["revise", campaign, kit, tree @ ..] if tree.len() < 2 => {
             let top = given(top)?;
@@ -593,7 +596,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 say(&pass::revise(&top, &join, tree.first().map(Path::new))?);
             }
             pass::pass(&top)?;
-            return status(&top, false);
+            return status(&top, &State::of(&top), false);
         }
         ["forget-paths", campaign, kit, file] => {
             let top = given(top)?;
@@ -637,7 +640,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["status", rest @ ..] => {
             let json = rest.contains(&"--json");
             let path = rest.iter().find(|word| **word != "--json");
-            return status(&given(path.map(PathBuf::from).or(top))?, json);
+            let top = given(path.map(PathBuf::from).or(top))?;
+            return status(&top, &State::of(&top), json);
         }
         ["offers", campaign @ ..] if campaign.len() < 2 => {
             let top = given(top)?;

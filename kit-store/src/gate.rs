@@ -1189,7 +1189,8 @@ fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> 
     if let Some(lost) = before.and_then(|b| b.difference(&candidate.checks).next()) {
         return Err(format!(
             "it leaves out the check {lost}, which each later release must keep, also behind a stopped one. Where \
-             nothing is to be asked by that name any more, give the tree a program .kit/checks/{lost} that ends at 0"
+             nothing is to be asked by that name any more, keep {lost} among the checks and give the tree a program \
+             .kit/checks/{lost} that ends at 0"
         ));
     }
     for check in &candidate.checks {

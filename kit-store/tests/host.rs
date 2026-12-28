@@ -6488,6 +6488,8 @@ fn a_setup_and_a_join_end_by_their_own_faults_and_say_so_in_the_last_line() {
     let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
     fs::rename(&here, &away).unwrap();
     let said = host.top(&["join", &host.path("whole.json")], 1);
+    // The store takes its own releases from the channel too, so a call that names no join fails by the same fault.
+    let bare = setup(&[], 1);
     fs::rename(&away, &here).unwrap();
     let failed = last(said.clone());
     assert!(
@@ -6495,18 +6497,31 @@ fn a_setup_and_a_join_end_by_their_own_faults_and_say_so_in_the_last_line() {
             && failed.contains("whole/camp: "),
         "{said}"
     );
+    let failed = last(bare.clone());
+    assert!(
+        failed.starts_with("the store stands, and this call FAILED: ")
+            && failed.contains("channel for this-host/kit-store: "),
+        "{bare}"
+    );
 }
 
 /// A campaign has ended and taken its directory along. Rejects a store that tries to make a revision of the files that are
 /// not there, and calls that a fault at each look.
 #[test]
 fn a_campaign_whose_directory_is_gone_makes_no_revision_and_no_fault() {
-    for all in [true, false] {
+    for (all, forgets) in [(true, false), (true, true), (false, false)] {
         let whole = Whole::new();
         whole.renew(&[("revise_after_minutes", 30.into())]);
         let files = [("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "1")];
         whole.ship(&files);
         whole.host.pass();
+        // A path that the store opens no more is in no list of changes, whether it stands or not.
+        if forgets {
+            let list = whole.host.dir.join("list");
+            fs::write(&list, "a\n").unwrap();
+            let words = ["forget-paths", "whole", "camp", list.to_str().unwrap()];
+            whole.host.top(&words, 0);
+        }
         fs::remove_file(whole.at("a")).unwrap();
         fs::remove_file(whole.at("LEAD.md")).unwrap();
         if all {
