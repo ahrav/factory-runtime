@@ -579,11 +579,13 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     if place.as_os_str().is_empty() {
         return Ok(None);
     }
-    let here = std::env::current_dir().at("the directory of this call")?;
     let mut all = PathBuf::new();
-    // Whether PLACE still goes up from the directory of the call. One that names it, from the root on or on the way down, asks its mode.
-    let (mut up, mut goes_up) = (false, place.is_relative());
-    for part in here.join(place).components() {
+    // Whether PLACE only goes up so far, from the directory of the call.
+    let mut goes_up = place.is_relative();
+    if goes_up {
+        all = std::env::current_dir().at("the directory of this call")?;
+    }
+    for part in place.components() {
         match part {
             Component::ParentDir => {
                 // Behind a link it leads elsewhere than the name says.
@@ -592,7 +594,7 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
                 }
                 match modes::entered(&all) {
                     // The way of the call itself is no place of a campaign: a join runs in its tree, which can be closed.
-                    Ok(()) if goes_up && here.starts_with(&all) => {}
+                    Ok(()) if goes_up => {}
                     Ok(()) => {
                         if let Some(why) = modes::shuts(&all).at(all.display())? {
                             return Err(format!("{why}{SHUT}"));
@@ -604,11 +606,11 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
                     }
                 }
                 all.pop();
-                up = true;
             }
+            Component::CurDir => {}
             part => {
                 all.push(part);
-                goes_up &= !up;
+                goes_up = false;
             }
         }
     }
@@ -748,6 +750,12 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
             continue;
         }
         held.push((word.until(), sentence(&word, kind)));
+    }
+    // A directory ahead of a `..` can be closed by now. What lies behind it is then told no more.
+    for place in places {
+        if let Err(why) = absolute(place) {
+            return Ok(Some(why));
+        }
     }
     // The one that ends last says how long the wait is, and one without an end comes ahead of it.
     held.sort_by_key(|(end, _)| (end.is_none(), *end));

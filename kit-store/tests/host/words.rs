@@ -2101,6 +2101,16 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     assert_eq!(holds("../side/../hold-lay").0, Some(0));
     mode("kit", 0o700);
     assert_eq!(holds("../hold-lay").0, Some(0));
+    // One that goes down first names what it goes through, up to the directory of the call.
+    directory(run.join("kit/build")).unwrap();
+    mode("kit/build", 0o755);
+    let (status, said) = holds("build/../../hold-lay");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains("run/kit is closed to others (mode 700)"),
+        "{said}"
+    );
+    assert_eq!(holds("./../hold-lay").0, Some(0));
     // The same directory by its name is a place like any other, also from the root on.
     let by_root = run.join("kit/../hold-lay");
     let (status, said) = holds(by_root.to_str().unwrap());
