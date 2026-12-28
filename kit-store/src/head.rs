@@ -938,6 +938,9 @@ pub fn begin(
     if let Some((past, why)) = past {
         let [past, why] = [past, why].map(text::shown);
         let mut act = format!("sign over the head by the key {past}\nfor: {why}\n");
+        if !kits.is_empty() {
+            act += &format!("each of these kits stands at its newest release then, where the head names none: {}\n", text::shown(&kits.join(" ")));
+        }
         for channel in channels {
             act += &format!("in {} with the key {}\n", channel.source, channel.key);
         }
@@ -1758,17 +1761,27 @@ fn stop_stands(
     why: &str,
     scratch: &Path,
 ) -> Res<()> {
-    let object = ahead_at(kit, of);
-    let own =
-        |ahead: &Ahead| (&ahead.source, &*ahead.kit, ahead.release) == (&channel.source, kit, of);
-    let ahead = channel.signed::<Ahead>(&object, &object, scratch)?;
-    let ahead = ahead.map(|(ahead, _)| ahead).filter(own).ok_or_else(|| {
-        format!(
-            "{kit}: release {of} stands, and the channel has no word on what stood ahead of it. An earlier tree goes to each host by \
-             `ship --urgent`, behind the two-role check"
-        )
-    })?;
-    let ahead = ahead.ahead;
+    let ahead_of = |release: u64| -> Res<Named> {
+        let object = ahead_at(kit, release);
+        let own = |ahead: &Ahead| {
+            (&ahead.source, &*ahead.kit, ahead.release) == (&channel.source, kit, release)
+                && ahead.ahead.generation < release
+        };
+        let ahead = channel.signed::<Ahead>(&object, &object, scratch)?;
+        let ahead = ahead.map(|(ahead, _)| ahead).filter(own);
+        ahead.map(|ahead| ahead.ahead).ok_or_else(|| {
+            format!(
+                "{kit}: release {of} stands, and the channel has no word on what stood ahead of it. An earlier tree goes to each host by \
+                 `ship --urgent`, behind the two-role check"
+            )
+        })
+    };
+    let bad = row.stands.as_ref().map(|stands| stands.digest.clone());
+    let mut ahead = ahead_of(of)?;
+    // The same tree can have stood under two numbers in a row, with other revisions in it.
+    while Some(&ahead.digest) == bad.as_ref() {
+        ahead = ahead_of(ahead.generation)?;
+    }
     let back = channel.numbered(kit, &ahead, scratch)?;
     let archive = format!("{kit}/archives/{}.tar.zst", back.archive);
     if back.withdrawn.is_some() || channel.version(&archive, scratch)? == When::Absent {
@@ -1962,8 +1975,10 @@ pub fn stop(
             return Ok(row.only()?.map(|staged| staged.release.generation));
         }
         let trials = row.trials().map(|staged| &staged.release);
-        let mut given = trials.chain(&row.stands);
-        let given = given.find(|given| trees.contains(&given.digest));
+        let given = trials.chain(&row.stands);
+        let given = given.filter(|given| trees.contains(&given.digest));
+        // The tree of a release that stands can be on trial again with other revisions in it.
+        let given = given.max_by_key(|given| release == Some(given.generation));
         Ok(given.map(|given| given.generation))
     };
     let (mut said, mut faults) = (Vec::new(), Vec::new());

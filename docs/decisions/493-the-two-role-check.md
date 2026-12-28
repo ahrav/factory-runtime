@@ -15,7 +15,7 @@ work it is, or a program that needs neither. The table below names each one.
 - **A result covers that text alone,** by its SHA-256, and the results stand beside the text and outside it. A pass counts for 24 hours. A
   `failed` stays the last word on its act, and the corrected act has another text.
 - **The sessions are those that the harness names.** The program refuses a result by the session that asked, both results by one session,
-  and one output for both roles.
+  and one output for both roles. So the author makes the first call.
 
 **What waits for no check**
 

@@ -219,6 +219,11 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         let [gone, why] = [&*gone.join(" "), wanted.why].map(text::shown);
         let new = channel::public(&to);
         let mut act = format!("rotate to the key {new}, without {gone}\nfor: {why}\n");
+        act += match (wanted.key, wanted.stolen) {
+            (None, _) => "the present key is lost\n",
+            (_, true) => "the present key is stolen\n",
+            _ => "the present key vouches for the new one\n",
+        };
         for way in &ways {
             act += &format!("from {} in {}\n", way.old.key, way.named.source);
         }

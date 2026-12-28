@@ -267,7 +267,13 @@ fn a_strange_head_gives_way_to_a_sign_behind_the_check() {
         &fleet.as_session("the author", &words),
         "it needs the reason in --why",
     );
-    let words = [&words[..], &["--why", "a test head"]].concat();
+    let words = [
+        &words[..3],
+        &["tool"],
+        &words[3..],
+        &["--why", "a test head"],
+    ]
+    .concat();
     let out = fleet.as_session("the author", &words);
     assert_eq!(body(&head)["serial"], 99);
     fleet.both_find(&act(&out));
@@ -275,6 +281,8 @@ fn a_strange_head_gives_way_to_a_sign_behind_the_check() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(body(&head)["kits"], own["kits"]);
     fleet.advance();
+    let said = fleet.host.ok(&["looked", &key]);
+    assert!(said.contains("where the head names none: tool"), "{said}");
 }
 
 /// Each real job of release 3 fails, and its check passes. Rejects a `stop` that reaches a trial alone, one that leads to anything but what
@@ -488,4 +496,45 @@ fn a_stop_of_a_build_of_the_store_that_stands_brings_the_build_ahead_of_it() {
     assert_eq!(program(&host), first);
     pass();
     assert_eq!(program(&host), first);
+}
+
+/// The tree of release 2 stands, and goes out once more as release 3 with a revision named in it. Rejects a stop of the one that ends the
+/// other, and a way back that leads to the very tree which was stopped.
+#[test]
+fn a_stop_finds_the_release_of_its_number_where_the_same_tree_has_two() {
+    let fleet = Fleet::new();
+    let tree = fleet.tree("twice", "echo release 2 \"$@\"");
+    let revision = "0".repeat(64);
+    let words = ["tool", "v1", &tree, "says", "a cure"];
+    fleet.publish("ship", &[&words[..], &["--urgent", "made"]].concat());
+    fleet.stands();
+    let again = [&words[..], &[&revision, "--urgent", "made"]].concat();
+    fleet.publish("ship", &again);
+    let head = fleet.host.dir.join("channel/head.json");
+    let row = || body(&head)["kits"]["tool"].take();
+    assert_eq!(row()["staged"]["release"]["generation"], 3);
+    let stood = row()["stands"].clone();
+    let said = fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    assert!(
+        said.contains("release 2 is stopped") && said.contains("Still on trial"),
+        "{said}"
+    );
+    assert_eq!(row()["staged"]["release"]["generation"], 3);
+    assert_ne!(row()["stands"], stood);
+
+    // The other order: release 3 stands behind release 2 with the same tree.
+    let fleet = Fleet::new();
+    let tree = fleet.tree("twice", "echo release 2 \"$@\"");
+    let words = ["tool", "v1", &tree, "says", "a cure"];
+    fleet.publish("ship", &[&words[..], &["--urgent", "made"]].concat());
+    fleet.stands();
+    fleet.publish(
+        "ship",
+        &[&words[..], &[&revision, "--urgent", "made"]].concat(),
+    );
+    fleet.stands();
+    let said = fleet.publish("stop", &["tool", "3", "it loses rows"]);
+    assert!(said.contains("goes back to release 1"), "{said}");
+    fleet.round();
+    assert_eq!(fleet.work(1, 1), "release 1 x");
 }
