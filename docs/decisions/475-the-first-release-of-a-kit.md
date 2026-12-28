@@ -1,0 +1,32 @@
+## 2026-12-28: The joins say where the first release of a kit goes
+
+**Decision:** the gate ships the first release of a kit into each channel with a host that reports a join of it. A candidate that comes
+ahead of its join waits in the inbox. A helper enrolls the campaign and hands the tree in, in either order, and no call needs the key.
+
+**What worked already:** a host reports a join in the call that makes it, ahead of any release. The gate read the channel from that report,
+with one channel and with several. A first release had its stages, its trial, the lists of open files and the publisher's own check, and
+a program was asked for each of its checks. `fleet` and `owed` read right during its first trial.
+
+**What changed:**
+
+- **Without a join the candidate waits.** With several channels it was refused, with the advice to `sign` the kit, and `sign` takes
+  no kit without a release. With one channel it went to `*`, so each host that joined later took it at once and it had no first host.
+- **A first release waits for each host that `--stages` names.** The joins of two hosts come one after the other. A pass between them
+  refused the tree, since the first host was not known in the other channel, or it left a channel out.
+- **A wait of more than an hour fails the pass,** by the rule for each wait. A wrong name of a kit or a host shows up that way, an hour later
+  than a refusal would.
+- **A candidate names no channel.** A helper knows the hosts of his campaign. The files of the channels are the publisher's, and
+  `--stages` has the hosts already.
+- **The first tree of a kit is a `hand-in`, also where it is approved.** The file of expected campaigns has no contract and no checks. A
+  host's report has none either, and nobody signs a report. Each later release keeps the names of the checks, so a wrong one binds them
+  all. The row reads `owed` and asks for the `hand-in`, and the pass of the gate fails until that tree is in the inbox.
+- **`ship` by hand is as before.** It still sends a kit that no host reports to `*`.
+
+**What a stop does:** no release stands behind a first one. Where it failed its checks, the campaign goes on with its own program,
+which never stopped. Where it was in use, the host keeps it until the next release or a `leave`. A stop that gives the campaign its own program
+back would change what each host does today, and is not part of this.
+
+**What remains:** a channel whose first host joins behind the shipment gets the next release, or this one by a second `hand-in` of the same
+tree. An approval ships it there by itself, since the kit has a release then.
+
+**What would change it:** a signed list of the campaigns with their contracts and checks. An approval could then ship a first release too.

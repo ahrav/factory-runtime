@@ -583,8 +583,7 @@ impl Gate<'_> {
             let object = format!("releases/{last}");
             Some(c.parcel(kit, &object, self.scratch).transpose()?.at(kit))
         });
-        let last =
-            last.ok_or("no release of it was shipped, so hand the first one in by a call")??;
+        let last = last.ok_or(owed::FIRST)??;
         let candidate = Candidate {
             kit: kit.to_owned(),
             contract: last.0.release.contract,
@@ -657,31 +656,32 @@ impl Gate<'_> {
             };
             never.map(|(_, why)| why.clone()).or_else(open)
         };
-        if all.len() > 1 {
-            let mut mine = Vec::new();
-            for (channel, seen) in all {
-                let named = match &seen.head {
-                    Some(head) => head.kits.contains_key(kit),
-                    // The channel can have lost its head.
-                    None => self.had(channel, kit).map_err(waits)?,
-                };
-                let mut reports = seen.reports.iter().flatten().chain(seen.before());
-                if named || reports.any(|report| seen.has(report, kit) == Some(true)) {
-                    mine.push((channel, seen));
-                } else if let Some(why) = unknown(seen) {
-                    return Err(waits(format!(
-                        "whether {} has this kit is not known: {why}",
-                        channel.source
-                    )));
-                }
+        let mut mine = Vec::new();
+        for (channel, seen) in all {
+            let named = match &seen.head {
+                Some(head) => head.kits.contains_key(kit),
+                // The channel can have lost its head.
+                None => self.had(channel, kit).map_err(waits)?,
+            };
+            let mut reports = seen.reports.iter().flatten().chain(seen.before());
+            if named || reports.any(|report| seen.has(report, kit) == Some(true)) {
+                mine.push((channel, seen));
+            } else if let Some(why) = unknown(seen) {
+                return Err(waits(format!(
+                    "whether {} has this kit is not known: {why}",
+                    channel.source
+                )));
             }
-            all = mine;
         }
-        if all.is_empty() {
-            let why = "no head names this kit and no host has it, so the channel is not known. `sign` it in one";
-            return Err(refused(why));
+        if mine.is_empty() {
+            let all = self.channels.iter().map(|channel| channel.source.as_str());
+            return Err(waits(format!(
+                "who takes this kit is not known: no head names it, and no host has reported a join of it in {}. The first release \
+                 ships by itself once a host has. Where the kit has another name, take this candidate out of the inbox",
+                all.collect::<Vec<_>>().join(" or ")
+            )));
         }
-        Ok(all)
+        Ok(mine)
     }
 
     /// Whether KIT is in CHANNEL, which shows no head.
@@ -735,6 +735,10 @@ impl Gate<'_> {
         if let Some(why) = left.iter().find_map(|place| place.frozen.clone()) {
             return Err(waits(why));
         }
+        let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
+        if releases.is_empty() && left.iter().all(|place| place.last.is_none()) {
+            joined(&seen, candidate)?;
+        }
         let tree = dir.join(TREE);
         let digest = bundle::digest(&tree).map_err(|why| {
             let bad = [
@@ -762,7 +766,6 @@ impl Gate<'_> {
         for place in &left {
             tested(&tree, candidate, place.last.as_deref()).map_err(refused)?;
         }
-        let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
         opened(&seen, kit, &tree)?;
         // A word in any channel counts for all of them, so each is asked ahead of the first release.
         let last = |place: &Left| {
@@ -1117,6 +1120,29 @@ fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> 
         }
     }
     Ok(())
+}
+
+/// The first release of a kit waits for each host that its stages name. A stage lasts until each of its hosts has the kit, and a channel
+/// whose first host joins behind the shipment lacks the release.
+fn joined(seen: &[&Seen], candidate: &Candidate) -> Result<(), (Word, String)> {
+    let has = |host: &str| {
+        seen.iter().any(|seen| {
+            let mut reports = seen.reports.iter().flatten().chain(seen.before());
+            reports.any(|r| head::host_of(r) == host && seen.has(r, &candidate.kit) == Some(true))
+        })
+    };
+    let stages = candidate.stages.iter().flat_map(|stages| stages.split('/'));
+    let named = stages.flat_map(str::split_whitespace);
+    let absent: BTreeSet<_> = named.filter(|n| *n != head::ALL && !has(n)).collect();
+    if absent.is_empty() {
+        return Ok(());
+    }
+    Err(waits(format!(
+        "whether {} takes this kit is not known: --stages names it, and no join of the kit is reported there. The first release ships by \
+         itself once each such host has one. To begin without it, take this candidate out of the inbox and hand the tree in with other \
+         stages",
+        absent.into_iter().collect::<Vec<_>>().join(" or ")
+    )))
 }
 
 /// Refuses a tree with a file that a campaign has not opened to the store, by the last report of each host. Where that one does not read,

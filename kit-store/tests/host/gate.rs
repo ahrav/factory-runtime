@@ -4,6 +4,9 @@ use super::lost::files_in;
 use super::*;
 use std::time::Instant;
 
+#[path = "first.rs"]
+mod first;
+
 impl Fleet {
     fn gate_with(&self, set: impl FnOnce(&mut Command), more: &[&str]) -> Output {
         let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| self.host.path(n));
@@ -73,6 +76,7 @@ impl Fleet {
                 command.env("PATH", &path).args(words).output().unwrap()
             });
             while !up.exists() {
+                assert!(!call.is_finished(), "no archive goes up");
                 std::thread::sleep(Duration::from_millis(10));
             }
             act();

@@ -88,7 +88,8 @@ the present key signed.
   one. So one bad host can vouch for a bad release at every stage, or stop a good one. It can sign none and
   put none in the channel. The publisher reads at most 2,000 reports of 256 KiB each. More of them, or a list of
   them that breaks off, hold every stage and leave the hourly signing as it is. The program counts the hosts of a kit by these reports as well:
-  a host that hides the others' reports can make it look as if one host or none has the kit. The stages bound
+  a host that hides the others' reports can make it look as if one host or none has the kit. The gate picks the channels of a
+  new kit by them too, so a writer of one channel can bring the kit there by a false report. The stages bound
   the reach of a mistake. They are no defense against the holder of the key, or against a host that lies.
 - **`hosts/` and `revisions/` in the channel are unsigned.** The first is what each host reports, with the
   last words of a failed check. The second is each revision that a campaign made, whole, whether a hand or

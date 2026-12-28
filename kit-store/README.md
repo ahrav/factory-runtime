@@ -166,8 +166,9 @@ that took the release go back to the tree that they ran ahead of it, with what t
 calls it by its own number again. The
 other hosts see nothing of it. Where a join was at fault, repair it with `setup` or `join`. Ahead of the next `advance`
 the trial then goes on by itself. Behind it the release stays stopped, and the same tree ships again under its next
-number. A kit's first release has nothing behind it, so its hosts keep it until the next one
-or a `leave`, and `status` says so. Where none of the kit has stood yet, a host goes back to the last release that ran there
+number. A kit's first release has nothing behind it. A host where it failed its checks goes on with the campaign's own programs. One
+where it is in use keeps it until the next one or a `leave`, and `status` says so. A `leave` gives the campaign its own programs back
+and keeps the files that `tree` laid. Where none of the kit has stood yet, a host goes back to the last release that ran there
 ahead of the stopped one and was not stopped itself. The earlier tree shipped again takes the files away in any case.
 
 No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
@@ -281,7 +282,7 @@ the candidate's directory. Behind each pass `outcome.json` in it says what the g
 | `outcome` | What it says | What comes next |
 |---|---|---|
 | `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
-| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, an earlier candidate of the kit waits, or the publisher's own `--check` gave no answer | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
+| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, an earlier candidate of the kit waits, the first release of a kit has [no join yet](#the-first-release-of-a-kit), or the publisher's own `--check` gave no answer | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
 | `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
 
 The gate refuses a candidate for one of these reasons:
@@ -298,8 +299,8 @@ The gate refuses a candidate for one of these reasons:
 
 The list of open files comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where
 the report of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
-goes on, and so does one whose campaigns there had no list by the last whole report. With several channels a kit that a channel's head does not name waits while a host was never read there, since that host
-can have it.
+goes on, and so does one whose campaigns there had no list by the last whole report. A kit that a channel's head does not name waits while a host was never read there, since that host
+can have it. The first release of a kit waits for each host in `--stages` that has not reported a join of it.
 
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
@@ -314,7 +315,8 @@ is about twice the size of a tree that does not compress. Each pass removes `.pa
 start.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
-last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
+last release, so [the first tree of a kit](#the-first-release-of-a-kit) is a `hand-in` of its helper. It goes to the first host in
+`EXPECTED` where it is owed, and then to all. Where the lines have a digest and
 no path, the gate names the kit and hands none in. Where a line has both, the gate reads the path as it hands the tree in. If another
 tree stands there, or the path does not read, it tries the other paths that the file has for this digest. If none has the tree, it
 hands none in, and the pass fails with the kit, the approved digest, and each path with the digest or the error found there. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
@@ -376,6 +378,38 @@ first pass, and at `outcome.json` of each candidate.
 kit-gate.service`. From then on no candidate ships. Each one stays in the inbox, and the next pass goes on with it. A release that
 is on trial goes on through its stages by `advance`, so take it back with `stop`. Everything is shipped by hand then, as before.
 
+### The first release of a kit
+
+It needs no key and no call by the publisher. A helper does this:
+
+1. Write the join and enroll it with `kit-store join JOIN.json` on the campaign's host. The host reports it in the same call, and the
+   campaign's own programs go on until a release has passed.
+2. Build the tree with a program `.kit/checks/NAME` for each check. No earlier release has the check, so the gate asks for the program also
+   where the campaign has a test of that name.
+3. `kit-store hand-in INBOX KIT CONTRACT TREE CHECKS FROM --stages "HOST / *"`. CONTRACT is the one of the join, and CHECKS has each check
+   of the join. A later release has to keep each of these names, so give no name that you may want to drop. A kit on one host needs no
+   `--stages`.
+4. Read `outcome.json`, and then `fleet` or `owed`.
+
+**The joins say where it goes.** The gate ships it into each channel with a host that reports a join of the kit, and into no other. A
+helper names hosts and no channel, since the channels' files are the publisher's.
+
+**The order of steps 1 and 3 is free.** A candidate ahead of its join waits, and it ships by itself in the first pass behind the host's
+report. It also waits until each host in `--stages` has a join. So name there the hosts that get the kit now, in all channels, and leave the
+later ones to `*`. A wait of more than an hour makes the pass fail, as any other. Where the kit or a host has a wrong name, take the
+candidate's directory out of the inbox and hand the tree in again.
+
+**It goes through its stages as any release.** A host that joins while it is on trial gets it at `*`, or once it stands. A channel whose first
+host joins behind the shipment gets the next release. To bring this one there now, hand the same tree in again with
+`--stages "NEW-HOST / *"`. The other channels then keep the release that they have. An approval in `EXPECTED` brings it there by itself.
+
+**A stop of it leads to no earlier release.** Where it failed its checks, the campaign's own programs go on, and no other host has seen it. Where
+it was in use, the host keeps it until the next release or a `leave`. So hand the next tree in behind the stop. One from ahead of it is refused.
+
+**An approval in `EXPECTED` does not ship a kit that no channel has.** The file has no contract and no checks, and the hosts report none.
+A guess would bind each later release. The row of `owed` asks for the `hand-in`, and each pass of the gate fails with the same words until
+a candidate with this tree is in the inbox.
+
 ## An urgent fix
 
 ```sh
@@ -404,7 +438,7 @@ host can take what waited for it between the first two.
 Some releases still reach every host at once with no entry:
 
 - the first release of a kit in a channel without a head;
-- a kit that no host reports, since the publisher then knows no host to begin at;
+- a kit that no host reports, where `ship` sends it. The publisher then knows no host to begin at. The gate waits for the first join instead;
 - one call for each channel, where each channel has one host with the kit. Name the channels in one call;
 - two hosts that report under one name, which count as one;
 - a release that an earlier build of the publisher's program sends, or one that it left on trial at `*`.
@@ -770,7 +804,7 @@ prints the digest of a tree.
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
 | `waiting` | the campaign holds the lay for now, a freeze holds the kit, or files were left out as the campaign went to a new directory |
 | `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
-| `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already |
+| `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already. The first tree of a kit needs a `hand-in` by its helper |
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
