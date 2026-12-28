@@ -75,7 +75,7 @@ fn a_removal_leaves_the_records_of_another_store_of_the_same_name() {
         assert!(out.status.success(), "{out:?}");
         text(&out.stdout)
     };
-    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    directory(other.parent().unwrap()).unwrap();
     host.ship("echo release one \"$@\"");
     script(&host.dir.join("work-b/tool"), "echo own");
     let file = host.dir.join("b.json");
@@ -88,7 +88,7 @@ fn a_removal_leaves_the_records_of_another_store_of_the_same_name() {
     let mine = below(&records);
     assert!(!mine.is_empty());
     let old = records.join("made.tool.2026-12-01T000000.000Z");
-    fs::create_dir_all(&old).unwrap();
+    directory(&old).unwrap();
     fs::write(old.join("selection.json"), "{}").unwrap();
     let said = host.top(&["remove"], 0);
     assert!(
@@ -122,7 +122,7 @@ impl Host {
         archive
     }
 
-    fn archive(&self, kit: &str, n: u64) -> PathBuf {
+    pub fn archive(&self, kit: &str, n: u64) -> PathBuf {
         let said = body(&self.dir.join(format!("channel/{kit}/releases/{n}.json")));
         let sum = said["archive"].as_str().unwrap();
         self.dir

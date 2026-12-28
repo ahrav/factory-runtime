@@ -46,6 +46,8 @@ pub const META: &str = ".kit/";
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
+/// The record keeps the first 2,000 Unicode scalar values of `why`.
+pub const REASON: usize = 2000;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
@@ -2195,7 +2197,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         since,
         at: now,
         attempts: attempts.saturating_add(1),
-        why: why.chars().take(2000).collect(),
+        why: why.chars().take(REASON).collect(),
         waits,
         both,
         diff: diff.map(str::to_owned),
@@ -2454,6 +2456,29 @@ pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
         shorten(report);
         taken = length(report)?;
     }
+    let sizes: Vec<_> = marks.iter().map(|marks| marks.to_string().len()).collect();
+    let fits = |taken: usize| {
+        let mut left = (limit as usize).saturating_sub(taken);
+        let mut fits = 0;
+        for size in &sizes {
+            if let Some(rest) = left.checked_sub(*size) {
+                (left, fits) = (rest, fits + 1);
+            }
+        }
+        fits
+    };
+    // When the report fits, additional `marks` take priority over `kind`, `begun`, and `moved`.
+    let mut bare = report.clone();
+    let trials = bare["trials"].as_array_mut().into_iter().flatten();
+    for trial in trials.filter_map(serde_json::Value::as_object_mut) {
+        for name in ["kind", "begun", "moved", "until"] {
+            trial.remove(name);
+        }
+    }
+    let short = length(&bare)?;
+    if taken > limit as usize || fits(short) > fits(taken) {
+        (*report, taken) = (bare, short);
+    }
     let mut left = (limit as usize).saturating_sub(taken);
     let rows = report["directories"].as_array_mut().into_iter().flatten();
     for (row, marks) in rows.zip(marks) {
@@ -2630,4 +2655,34 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         Err(why) => said += &format!(". What a lay left does not read: {why}"),
     }
     Some(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_past_its_bound_gives_up_the_kinds_and_keeps_the_sentences() {
+        let begun = "2026-12-28T00:00:00.000Z";
+        let trial = serde_json::json!({"why": "a reason", "kind": "time", "begun": begun, "moved": [3, begun]});
+        let marks = serde_json::json!("m".repeat(20_000));
+        let made = |opens: &serde_json::Value| serde_json::json!({"trials": vec![&trial; 100], "directories": [{"opens": opens}]});
+        let bare = serde_json::to_vec_pretty(&made(&serde_json::Value::Null)).unwrap();
+        let bare = bare.len() + 4096 + 256;
+        let bounded = |limit: usize| {
+            let mut report = made(&marks);
+            bound(&mut report, limit as u64).unwrap();
+            let trials = report["trials"].as_array().unwrap();
+            assert!(trials.iter().all(|trial| trial["why"] == "a reason"));
+            let kinds = trials.iter().filter(|trial| trial.get("kind").is_some());
+            let moved = trials.iter().filter(|trial| trial.get("moved").is_some());
+            let kinds = [kinds.count(), moved.count()];
+            (kinds, report["directories"][0]["opens"] == marks)
+        };
+        let list = marks.to_string().len();
+        assert_eq!(bounded(bare + list), ([100, 100], true));
+        assert_eq!(bounded(bare + list - 1), ([0, 0], true));
+        assert_eq!(bounded(bare), ([100, 100], false));
+        assert_eq!(bounded(bare - 1), ([0, 0], false));
+    }
 }

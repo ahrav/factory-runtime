@@ -388,7 +388,7 @@ fn a_copy_gives_way_to_a_later_report_of_its_own_host_alone() {
     assert_eq!(json_at(&kept)["host"], "h2");
     // h1 comes first, and its copy cannot be laid.
     fs::remove_file(dir.join("h1.json")).unwrap();
-    fs::create_dir_all(dir.join("h1.json/in-the-way")).unwrap();
+    directory(dir.join("h1.json/in-the-way")).unwrap();
     fs::remove_file(&kept).unwrap();
     let out = fleet.call("advance", &[]);
     assert!(!out.status.success(), "{out:?}");

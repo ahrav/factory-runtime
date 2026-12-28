@@ -276,7 +276,8 @@ kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM       
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
 `TREE` changes no candidate. The copy keeps no closed mode, so `hand-in` refuses a tree with a closed entry, as `ship` does. It prints
-the candidate's directory. Behind each pass `outcome.json` in it says what the gate did, since when and why:
+the candidate's directory. Behind each pass `outcome.json` in it says what the gate did, since when and why. For one that waits, `kind`
+says [who ends the wait](#what-a-release-waits-for):
 
 | `outcome` | What it says | What comes next |
 |---|---|---|
@@ -581,7 +582,13 @@ takes its place while it waits for its checks or for its lay, also none that a `
 **A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE`, `-RESTORE` or a `-TIMED` without a time, holds each lay, and so do a `FREE`
 and a `REST` with a date to come or with `.bak`, `.orig`, `.save`, `.swp` or `.old` at the end. `KIT-STORE-camp-HOLD` holds nothing, and `status` says so. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
-person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by. The text of a file is read where others may read it.
+person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by.
+
+**A word that is closed holds, and nobody opens it.** The text of a file is read where others may read it and may list and enter the campaign's
+directory in this place and the place itself. The store asks these modes ahead of each open. A `FREE` or `REST` at mode 600, or one that is a
+link, frees nothing and holds each lay, since nobody can say what stands in it. A directory at 700 holds each lay with all that lies in it, a way
+back too. `status` names the place that is closed. `kit-store holds PLACE...` keeps the same rule for the places of a run, up to the home of its
+login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
@@ -739,6 +746,65 @@ sample editor: runs release N. release N+1 failed 3 times since TIME: ... no suc
 sample editor: runs release N. release N+2 does not fit: it lacks the checks starts
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
+
+### What a release waits for
+
+`fleet CHANNEL.json --json` gives each release on trial its `waits`, one for each host, and one `kind` for the whole release. The kind
+says who ends the wait:
+
+| `kind` | Who ends it | Needs somebody |
+|---|---|---|
+| `time` | the clock, more uses, the next pass, or the campaign's present work | no |
+| `release` | the end of a later release that is on trial at the same host | no |
+| `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
+| `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
+| `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
+| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
+| `unknown` | nobody knows: no rule fits the reason, or it has more than one end | yes, for a look |
+| `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
+
+The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
+in this order. A release that waits for time at one host and for a hand at another is `hand`.
+
+**`time` and `release` stand only where nothing else is known to hold the release.** Each of these takes their place:
+
+| What the report or the head shows | `kind` |
+|---|---|
+| a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
+| a word of the campaign that stays, also behind a later one with an hour | `campaign` |
+| a word in a place that is closed to others, or a go file of which the host says that nobody reads it | `hand` |
+| a count of uses that has not passed its highest value for 36 hours, also where the release began anew in between | `publisher` |
+| a later release that has been ahead for three days and the longest `--rest` among all of them | `publisher` |
+| a release that has passed and that no `advance` has moved for an hour, or for its `--rest` and ten minutes where that is longer | `publisher` |
+| a later release whose own kind calls somebody, at any of its hosts | the kind of that one |
+| any other `time` that has lasted a day, or 36 hours and the `--rest` for a release that was in use | `unknown` |
+
+Where a timed hold or `later DATE` of a `ready` names an end within a week of its start, that last time counts from the end.
+
+**An hour that has passed calls nobody by itself.** `late` says where it has: it is true for a release that `fleet` calls a `FAULT of ours`
+at its stage, and the list `late` beside `trials` has each lay that `fleet` calls so, with its kind. One that is late with a calm kind is
+slow: it ends by itself, or its kind changes at the bounds of this table. `since` in `trial` is the time since when the release is at its
+stage.
+
+**A program that reads the kind waits until it stands in two reads some minutes apart.** A host that passes just then can show a kind that
+its next pass ends, such as `channel` for an archive that is late once.
+
+```json
+{"kit": "editor", "verdict": "waits", "kind": "hand", "why": ["host-a: ...", "host-b: ..."], "trial": {},
+ "waits": [
+  {"host": "host-a", "kind": "time", "why": "host-a: 3 of 5 uses since TIME", "since": "TIME"},
+  {"host": "host-b", "kind": "hand", "why": "host-b: its files wait: the campaign and this release both changed ...", "since": "TIME"}]}
+```
+
+`since` is null where no start is known, and `host` is null for a wait of the whole channel, such as a freeze. A frozen release that has
+passed has such a wait too. A release that nothing holds has the kind null and no waits, and so has one that failed, which `advance`
+stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
+one, and the wait is of the one that needs attention most. The list `late` also has the lays of a release that is on trial no more.
+
+Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, the last new use as `moved`, and the end that a
+hold or a `ready` names as `until`. For a report by
+a build ahead of 0.3.24 the publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise.
+`outcome.json` of a candidate that waits in the inbox has a `kind` of the same list.
 
 ### What each campaign is owed
 
