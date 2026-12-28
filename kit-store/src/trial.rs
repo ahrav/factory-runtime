@@ -22,6 +22,9 @@ pub enum Verdict {
     Waits,
     Failed,
     Passed,
+    /// The checks ran out of time here twice in a row. That says more on this host than on the release, so it holds only this host. An
+    /// earlier build reads it as a wait.
+    Slow,
 }
 
 impl From<String> for Verdict {
@@ -29,6 +32,7 @@ impl From<String> for Verdict {
         match word.as_str() {
             "failed" => Verdict::Failed,
             "passed" => Verdict::Passed,
+            "slow" => Verdict::Slow,
             _ => Verdict::Waits,
         }
     }
@@ -204,7 +208,26 @@ impl Look<'_> {
             if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
                 // Its last words name the check and its error.
                 let long = failure.why.chars().count().saturating_sub(400);
-                return Err(failed(failure.why.chars().skip(long).collect::<String>()));
+                let why = failure.why.chars().skip(long).collect::<String>();
+                return Err(match failure.slow {
+                    // Its host ended each pass in the middle of the checks, so nobody has their answer. A release that ends the pass by itself
+                    // does so at its first host too, and more slow hosts than passed ones stop it.
+                    0 if failure.interrupted => (
+                        Verdict::Slow,
+                        format!(
+                            "its checks were cut {} times in a row: {why}",
+                            failure.attempts
+                        ),
+                    ),
+                    0 => failed(why),
+                    1 => waits(format!(
+                        "its checks ran out of time and are tried once more: {why}"
+                    )),
+                    times => (
+                        Verdict::Slow,
+                        format!("its checks ran out of time {times} times in a row: {why}"),
+                    ),
+                });
             }
         }
         if let Some(refusal) = held

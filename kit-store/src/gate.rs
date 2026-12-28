@@ -858,7 +858,7 @@ impl Gate<'_> {
         let mut command = Command::new(&check.program);
         command.arg(own).current_dir(&place).env_clear().envs(kept);
         command.env("TMPDIR", &place);
-        let ended = lay::bounded(&mut command, &self.scratch.join("asked.log"), limit);
+        let ended = lay::bounded(&mut command, &self.scratch.join("asked.log"), limit, 10);
         let (ended, said) = ended.map_err(|why| {
             self.unstarted.borrow_mut().insert(why.clone());
             waits(why)
