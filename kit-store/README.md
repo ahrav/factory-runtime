@@ -741,7 +741,7 @@ one of these as a whole line:
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.
 - **A go file** has at most 64 KiB. The store reads none of a longer one. It opens none that is closed to others, itself or by a directory above
-  it: `status` names the closed place, and the release waits.
+  it: `status` names the closed place, and the release waits. A login at umask 077 makes such a file, so the line of an offer sets its own.
 - **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
   who holds his work for a while holds it no longer behind that.
 - **An urgent release** waits for the go too.

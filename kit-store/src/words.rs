@@ -5,7 +5,7 @@
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top, HOST};
-use crate::modes::{begin, closed_by, entered_by_all, look, open, Stands};
+use crate::modes::{self, begin, look, open, Stands};
 use crate::text::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -525,6 +525,8 @@ impl Word {
         if self.timed() {
             return match self.until() {
                 None => Some(Kind::Unread),
+                // What the text adds to the name is not known, such as a later end.
+                Some(_) if self.text().is_none() => Some(Kind::Unread),
                 Some(end) if end > SystemTime::now() => Some(Kind::Hold),
                 Some(_) => Some(Kind::Past),
             };
@@ -533,7 +535,7 @@ impl Word {
         let early = self.at > SystemTime::now() + Duration::from_secs(5);
         // One that nobody can read lets nothing by and frees nothing, and it can be meant as the other word.
         Some(match self.kind {
-            Kind::Free | Kind::Rest if early || self.shut.is_some() => Kind::Unread,
+            Kind::Free | Kind::Rest if early || self.text().is_none() => Kind::Unread,
             kind => kind,
         })
     }
@@ -545,7 +547,13 @@ fn absolute(place: &Path) -> Res<PathBuf> {
     let mut all = PathBuf::new();
     for part in here.join(place).components() {
         match part {
-            Component::ParentDir => _ = all.pop(),
+            Component::ParentDir => {
+                // Behind a link it leads elsewhere than the name says.
+                if all.is_symlink() {
+                    return Err(format!("{} is a link{SHUT}", all.display()));
+                }
+                all.pop();
+            }
             part => all.push(part),
         }
     }
@@ -611,20 +619,20 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
     for place in places {
         let place = &absolute(place)?;
         let from = begin(place);
-        match look(&from, place) {
+        let named = match look(&from, place) {
             Stands::Gone => continue,
             Stands::Shut(why) => {
                 held.push((None, format!("{why}{SHUT}")));
                 continue;
             }
-            Stands::There(_) => {}
-        }
-        if !place.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            Stands::There(named) => named,
+        };
+        if !modes::is_directory(&named) {
             found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
-        for entry in place.read_dir().at(place.display())? {
-            let path = entry.at(place.display())?.path();
+        for name in modes::names(&named).at(place.display())? {
+            let path = place.join(name);
             // An editor writes its own file beside the one that it has open.
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if !name.starts_with('.') && !name.ends_with('~') {
@@ -634,12 +642,12 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
     }
     for word in found {
         let own = Kind::of(&word.name).is_some_and(Kind::holds);
-        if let Some(why) = word.shut.as_ref().filter(|_| !own && !word.meta.is_dir()) {
+        if let Some(why) = word.shut.as_ref().filter(|_| !word.meta.is_dir()) {
             held.push((None, format!("{why}{SHUT}")));
             continue;
         }
-        if !own && !word.meta.is_dir() && word.text().is_none() {
-            held.push((None, format!("{}: {UNSEEN}", cut(&word.name, 200))));
+        if !word.meta.is_dir() && word.text().is_none() {
+            held.push((None, format!("{}: {UNSEEN}", word.path.display())));
             continue;
         }
         // A file of another name says it by its line alone, such as the record of a run in `var/timed`.
@@ -693,21 +701,26 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
     if !place.is_dir() {
         return Err(format!("{}: it leads to no directory", place.display()));
     }
-    // The place can be a link, and the campaign's directory in it too. Where they lead, both have to let others in.
-    let dir = match place.join(campaign).canonicalize() {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        dir => dir.at(place.display())?,
+    // The place is a link of the host's owner, and the campaign's directory in it can be one too. Each directory on the way has to let others in.
+    let shut = |why: String| format!("{why}{SHUT}");
+    let (up, to) = (place.parent().unwrap_or(&place), place.read_link());
+    let place = match to {
+        Ok(to) => modes::real(&up.join(to)).map_err(shut)?,
+        Err(_) => Some(place.clone()),
     };
-    for dir in [&place.canonicalize().at(place.display())?, &dir] {
-        let mode = dir.metadata().at(dir.display())?.permissions().mode();
-        if !entered_by_all(mode) {
-            return Err(format!("{} {}{SHUT}", dir.display(), closed_by(mode)));
-        }
-    }
-    let all = dir.read_dir().at(dir.display())?;
+    let place = place.ok_or("the place of the words is gone")?;
+    let Some(dir) = modes::real_in(&place, campaign).map_err(shut)? else {
+        return Ok(None);
+    };
+    let named = match look(dir.parent().unwrap_or(&dir), &dir) {
+        Stands::Gone => return Ok(None),
+        Stands::Shut(why) => return Err(shut(why)),
+        Stands::There(named) => named,
+    };
+    let all = modes::names(&named).at(dir.display())?;
     let mut found = Vec::new();
-    for entry in all {
-        let path = entry.at(dir.display())?.path();
+    for name in all {
+        let path = dir.join(name);
         let Some(mut word) = Word::of(&dir, &path, None)? else {
             continue;
         };
@@ -1041,6 +1054,7 @@ mod tests {
     use super::*;
     use crate::durable::staging;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     /// Rejects a reader that takes an hour which has just passed for the one of a day later, on either side of midnight.
     #[test]

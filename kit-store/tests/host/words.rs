@@ -10,7 +10,7 @@ const TICK_1: (&str, &str) = ("ops/tick", "echo own tick");
 fn spoken() -> Whole {
     let whole = Whole::new();
     let said = whole.host.dir.join("said");
-    fs::create_dir_all(said.join("whole")).unwrap();
+    directory(said.join("whole")).unwrap();
     for dir in [&said, &said.join("whole")] {
         fs::set_permissions(dir, Permissions::from_mode(0o755)).unwrap();
     }
@@ -238,7 +238,7 @@ fn an_unread_word_and_the_word_of_a_campaign_with_programs_alone_hold_too() {
     assert_eq!(whole.read("a"), "2");
 
     let host = Host::new();
-    fs::create_dir_all(host.dir.join("said/made")).unwrap();
+    directory(host.dir.join("said/made")).unwrap();
     std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
     host.ship("echo release one");
     host.pass();
@@ -717,7 +717,7 @@ fn no_way_back_leads_to_a_stopped_release_and_a_wrong_word_is_always_a_fault() {
 #[test]
 fn a_campaign_with_programs_alone_goes_back_and_holds_too() {
     let host = Host::new();
-    fs::create_dir_all(host.dir.join("said/made")).unwrap();
+    directory(host.dir.join("said/made")).unwrap();
     std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
     let publish = |words: &[&str]| {
         let (channel, key) = (host.path("channel.json"), host.path("key"));
@@ -1091,7 +1091,7 @@ fn a_mark_for_a_timed_set_holds_each_lay_until_its_minute() {
 fn the_ready_of_a_join_asks_the_store_for_the_words_of_a_run() {
     let whole = spoken();
     let work = whole.host.dir.join("work-of-run");
-    fs::create_dir_all(work.join("timed")).unwrap();
+    directory(work.join("timed")).unwrap();
     let places = format!("{0}/hold-lay {0}/timed", work.display());
     let ready = "echo \"rest ${REST-none}\" > WORK/asked\nsaid=$(\"$KIT_STORE\" holds PLACES) || { echo \"$said\"; exit 1; }";
     let ready = ready.replace("WORK", &work.display().to_string());
@@ -1224,7 +1224,7 @@ fn the_ready_of_a_join_asks_the_store_for_the_words_of_a_run() {
 fn a_program_that_holds_an_old_sum_holds_the_lay_and_is_named() {
     let whole = spoken();
     let run = whole.host.dir.join("run");
-    fs::create_dir_all(&run).unwrap();
+    directory(&run).unwrap();
     fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
     whole.renew(&[("search", json!({"places": [run]}))]);
     let sum = sha256_of("1");
@@ -1298,7 +1298,7 @@ fn a_program_that_holds_an_old_sum_holds_the_lay_and_is_named() {
 fn a_hold_that_is_written_during_a_look_holds_the_lay() {
     let whole = spoken();
     let run = whole.host.dir.join("run");
-    fs::create_dir_all(&run).unwrap();
+    directory(&run).unwrap();
     fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
     // Enough to read for a while.
     let line = "0123456789abcdef-".repeat(60_000);
@@ -1771,7 +1771,7 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
     let whole = spoken();
     let run = whole.host.dir.join("run");
     let place = |name: &str| run.join(name);
-    fs::create_dir_all(place("var/timed")).unwrap();
+    directory(place("var/timed")).unwrap();
     let mode = |path: &Path, mode: u32| {
         fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
     };
@@ -1841,7 +1841,7 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
         fs::remove_file(&hold).unwrap();
     }
     fs::remove_dir(place("var/timed")).unwrap();
-    fs::create_dir(place("elsewhere")).unwrap();
+    directory(place("elsewhere")).unwrap();
     std::os::unix::fs::symlink(place("elsewhere"), place("var/timed")).unwrap();
     pass("run/var/timed is a link", &[]);
     fs::remove_file(place("var/timed")).unwrap();
@@ -1869,6 +1869,72 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
         }
         fs::remove_file(word).unwrap();
     }
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+}
+
+/// Rejects a store that takes a `FREE` whose text it does not get for one that says nothing more, one that ends a closed mark by its name, and one
+/// that goes another way than the name of a place says.
+#[test]
+fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
+    let whole = spoken();
+    whole.next("2");
+    let hold = whole.say("KIT-STORE-HOLD", "", 60);
+    let long = whole.say("KIT-STORE-FREE", &"-".repeat(70_000), 0);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    fs::remove_file(hold).unwrap();
+    fs::remove_file(long).unwrap();
+    let past = "KIT-STORE-TIMED-UNTIL-2026-01-01T00:00Z";
+    let mark = whole.say(past, "", 0);
+    fs::set_permissions(&mark, Permissions::from_mode(0o600)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    assert!(
+        said.contains(&format!("{past} is closed to others (mode 600)")),
+        "{said}"
+    );
+    fs::remove_file(mark).unwrap();
+    // The way to the place of the words leads through a closed directory.
+    let words = whole.host.dir.join("store/words");
+    fs::remove_file(&words).unwrap();
+    let up = whole.host.dir.join("up");
+    directory(&up).unwrap();
+    std::os::unix::fs::symlink(whole.host.dir.join("said"), up.join("said")).unwrap();
+    std::os::unix::fs::symlink(up.join("said"), &words).unwrap();
+    fs::set_permissions(&up, Permissions::from_mode(0o700)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    assert!(said.contains("up is closed to others (mode 700)"), "{said}");
+    fs::set_permissions(&up, Permissions::from_mode(0o755)).unwrap();
+    // `kit-store holds` by a name with a link and `..` in it, and by one with `..` alone.
+    let run = whole.host.dir.join("run");
+    directory(run.join("kit")).unwrap();
+    directory(whole.host.dir.join("far/away")).unwrap();
+    for dir in ["run", "run/kit", "far", "far/away"] {
+        let mode = Permissions::from_mode(0o755);
+        fs::set_permissions(whole.host.dir.join(dir), mode).unwrap();
+    }
+    std::os::unix::fs::symlink("../far/away", run.join("link")).unwrap();
+    let hold = whole.host.dir.join("far/hold-lay");
+    fs::write(&hold, "hold-lay: a set until 23:59\n").unwrap();
+    fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
+    let holds = |place: &str| {
+        let mut call = whole.host.command();
+        let out = call
+            .current_dir(run.join("kit"))
+            .args(["holds", place])
+            .output();
+        let out = out.unwrap();
+        (out.status.code(), text(&[out.stdout, out.stderr].concat()))
+    };
+    let (status, said) = holds("../link/../hold-lay");
+    assert_ne!(status, Some(0), "{said}");
+    assert!(said.contains("run/link is a link"), "{said}");
+    let (status, said) = holds("../../far/hold-lay");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("a set"), "{said}");
+    assert_eq!(holds("../hold-lay").0, Some(0));
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
 }

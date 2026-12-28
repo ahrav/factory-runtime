@@ -2,13 +2,16 @@
 //! `KIT-STORE-PINS`). Until it has, the store looks: it reads the campaign's own open programs for the first signs of each old sum.
 
 use crate::files::Res;
-use crate::modes::{entered_by_all, look as looked, opened, read_by_all, Stands};
-use rustix::fs::CWD;
+use crate::modes::{self, entered_by_all, read_by_all, Stands, NAME};
+use rustix::fs::{fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -181,14 +184,14 @@ struct Look<'a> {
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
-/// its path. A place that does not read, or that a directory above it closes to others, leaves the look unfinished. BEGIN says where the look at the
-/// modes begins for a place.
+/// its path. A place that does not read, or that a directory above it closes to others, leaves the look unfinished. REAL gives the name of a place
+/// without links, as `modes::real` does.
 pub fn look(
     search: &Search,
     sums: BTreeMap<String, String>,
     kit: &BTreeSet<PathBuf>,
     now: String,
-    begin: impl Fn(&Path) -> PathBuf,
+    real: impl Fn(&Path) -> Result<Option<PathBuf>, String>,
 ) -> Found {
     let mut look = Look {
         sums: &sums,
@@ -201,19 +204,18 @@ pub fn look(
     };
     for place in search.places.iter().filter(|_| !sums.is_empty()) {
         // The files of the kit are known by their place without links.
-        match place.canonicalize() {
-            Ok(real) => {
-                let mut above = place.ancestors().chain(real.ancestors());
-                let shut = !matches!(looked(&begin(&real), &real), Stands::There(_));
-                if shut || above.any(|dir| search.closes(dir)) {
-                    look.found.cut = true;
-                    continue;
-                }
-                look.place = (place, real.clone());
-                look.walk(&real);
-            }
-            Err(_) => look.found.cut = true,
-        }
+        let Ok(Some(real)) = real(place) else {
+            look.found.cut = true;
+            continue;
+        };
+        let mut above = place.ancestors().chain(real.ancestors());
+        let named = modes::look(real.parent().unwrap_or(&real), &real);
+        let (Stands::There(named), false) = (named, above.any(|dir| search.closes(dir))) else {
+            look.found.cut = true;
+            continue;
+        };
+        look.place = (place, real.clone());
+        look.walk(&named, &real);
     }
     let found = look.found;
     Found {
@@ -232,21 +234,19 @@ impl Look<'_> {
         self.search.closes(path) || given.is_ok_and(|path| self.search.closes(&path))
     }
 
-    fn walk(&mut self, dir: &Path) {
-        let mode = |path: &Path| {
-            path.symlink_metadata()
-                .map(|meta| meta.permissions().mode())
-        };
+    /// Reads what lies in AT, the directory DIR. Each entry is named in the directory that was looked at, whatever comes to stand at its path.
+    fn walk(&mut self, at: &OwnedFd, dir: &Path) {
         // What others may not list and enter stays closed, with all that lies in it. A place of the join that is closed so was not looked at.
-        if !mode(dir).is_ok_and(entered_by_all) {
+        if !fstat(at).is_ok_and(|stat| entered_by_all(stat.st_mode)) {
             self.found.cut |= dir == self.place.1;
             return;
         }
-        let entries = match dir.read_dir() {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let entries = match openat(at, ".", flags, Mode::empty()).and_then(Dir::new) {
             Ok(entries) => entries,
             // One that is gone by now holds no program.
             Err(error) => {
-                self.found.cut |= error.kind() != ErrorKind::NotFound;
+                self.found.cut |= error != Errno::NOENT;
                 return;
             }
         };
@@ -255,12 +255,23 @@ impl Look<'_> {
                 self.found.cut = true;
                 return;
             };
-            let (path, name) = (entry.path(), entry.file_name());
-            let name = name.to_string_lossy();
-            let kind = entry.file_type().ok();
-            if kind.is_some_and(|kind| kind.is_dir()) {
+            let own = OsStr::from_bytes(entry.file_name().to_bytes());
+            if own == "." || own == ".." {
+                continue;
+            }
+            let (path, name) = (dir.join(own), own.to_string_lossy());
+            let look = || statat(at, own, AtFlags::SYMLINK_NOFOLLOW);
+            // Some file systems say no kind in the list of names.
+            let kind = match entry.file_type() {
+                FileType::Unknown => look().map(|stat| FileType::from_raw_mode(stat.st_mode)),
+                kind => Ok(kind),
+            };
+            if kind == Ok(FileType::Directory) {
                 if !PASSED.contains(&&*name) && !self.closed(&path) {
-                    self.walk(&path);
+                    match openat(at, own, NAME | OFlags::DIRECTORY, Mode::empty()) {
+                        Ok(below) => self.walk(&below, &path),
+                        Err(error) => self.found.cut |= error != Errno::NOENT,
+                    }
                 }
                 continue;
             }
@@ -270,23 +281,25 @@ impl Look<'_> {
             if !ends && end.is_some() || self.closed(&path) {
                 continue;
             }
-            let Ok(meta) = entry.metadata() else { continue };
-            let mode = meta.permissions().mode();
-            let old = meta
-                .modified()
-                .is_ok_and(|at| self.now.duration_since(at).is_ok_and(|age| age > AGE));
-            let program = meta.is_file() && meta.len() <= LONGEST && (ends || mode & 0o001 != 0);
+            let Ok(stat) = look() else { continue };
+            let mode = stat.st_mode;
+            let written = Duration::from_secs(u64::try_from(stat.st_mtime).unwrap_or_default());
+            let written = SystemTime::UNIX_EPOCH + written;
+            let old = self.now.duration_since(written).is_ok_and(|age| age > AGE);
+            let file = FileType::from_raw_mode(mode) == FileType::RegularFile;
+            let short = u64::try_from(stat.st_size).is_ok_and(|size| size <= LONGEST);
+            let program = file && short && (ends || mode & 0o001 != 0);
             if program && read_by_all(mode) && !old && !self.kit.contains(&path) {
-                self.read(&path);
+                self.read(at, own, &path);
             }
         }
     }
 
-    fn read(&mut self, path: &Path) {
+    fn read(&mut self, at: &OwnedFd, name: &OsStr, path: &Path) {
         let mut bytes = Vec::new();
         // The name can lead to another file by now, and one that is closed stays so.
         let shut = Cell::new(false);
-        let file = opened(CWD, path, |mode| {
+        let file = modes::opened(at, name, |mode| {
             shut.set(!read_by_all(mode));
             !shut.get()
         });
@@ -356,6 +369,7 @@ mod tests {
     use super::*;
     use crate::durable::staging;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     /// Rejects a look that opens a closed file, one that takes the kit's own list for a program of the campaign, and one that misses a sum
     /// which a program has in a short form.
@@ -425,7 +439,10 @@ mod tests {
                 .to_vec(),
         };
         search.check().unwrap();
-        let found = look(&search, sums.clone(), &kit, String::new(), |_| root.clone());
+        // The directory of this test stands for the home of a login.
+        let homes = [root.clone()];
+        let real = |place: &Path| modes::within(place, &homes);
+        let found = look(&search, sums.clone(), &kit, String::new(), real);
         let mut hits: Vec<_> = found.hits.iter().map(|(at, _)| at.as_str()).collect();
         hits.sort_unstable();
         let at = |name: &str| root.join(name).display().to_string();
@@ -449,7 +466,7 @@ mod tests {
             closed: Vec::new(),
         });
         for place in [gone, shut, file, private, below] {
-            let found = look(&place, sums.clone(), &kit, String::new(), |_| root.clone());
+            let found = look(&place, sums.clone(), &kit, String::new(), real);
             assert!(found.cut && found.hits.is_empty(), "{place:?}");
         }
         // A program that its mode opens and that does not read.
@@ -459,7 +476,7 @@ mod tests {
             places: vec![root.join("odd")],
             closed: Vec::new(),
         };
-        assert!(look(&odd, sums.clone(), &kit, String::new(), |_| root.clone()).cut);
+        assert!(look(&odd, sums.clone(), &kit, String::new(), real).cut);
         // The place itself can be the first part of a closed name, by the name that the join gives it or by the one behind a link.
         let link = root.join("var");
         std::os::unix::fs::symlink(root.join("run"), &link).unwrap();
@@ -477,7 +494,7 @@ mod tests {
                 places: vec![root.join(place)],
                 closed: own.map(str::to_owned).to_vec(),
             };
-            let found = look(&search, sums.clone(), &kit, String::new(), |_| root.clone());
+            let found = look(&search, sums.clone(), &kit, String::new(), real);
             assert!(
                 !found.cut && found.hits.is_empty(),
                 "{place}, {closed}: {found:?}"

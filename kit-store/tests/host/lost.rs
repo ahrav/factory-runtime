@@ -457,7 +457,7 @@ fn a_channel_without_a_head_that_leads_to_another_key_holds_the_recovery() {
     make(&fleet, "next");
     // A host has seen a head in the second case, and a person goes on without it.
     let hosts = fleet.host.dir.join("channel/hosts");
-    fs::create_dir_all(&hosts).unwrap();
+    directory(&hosts).unwrap();
     for more in [&[][..], &["--gone", "h1"]] {
         if !more.is_empty() {
             let report = json!({"host": "h1", "head": 4, "at": ago(0)});

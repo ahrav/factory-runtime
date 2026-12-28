@@ -4,7 +4,7 @@ use crate::files::{At, Res};
 use crate::head;
 use crate::host::{Join, Laid, Top};
 use crate::lay;
-use crate::modes::{begin, look, open, Stands};
+use crate::modes::{begin, look, names as names_in, open, Stands};
 use crate::pass;
 use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
@@ -113,17 +113,28 @@ pub fn check(go: &Path) -> Res<()> {
     }
 }
 
-/// The go files of this path that read now, with the last one that was written first.
-fn standing(go: &Path) -> Vec<Seen> {
+/// The paths in the directory of GO, which others may list and enter. The error says what keeps the store out.
+fn beside(go: &Path) -> Res<Vec<PathBuf>> {
     let dir = go.parent().unwrap_or(go);
-    let all = fs::read_dir(dir).into_iter().flatten().flatten();
-    let all = all.map(|entry| entry.path());
+    match look(&begin(dir), dir) {
+        Stands::Gone => Ok(Vec::new()),
+        Stands::Shut(why) => Err(why),
+        Stands::There(named) => {
+            let all = names_in(&named).at(dir.display())?;
+            Ok(all.into_iter().map(|name| dir.join(name)).collect())
+        }
+    }
+}
+
+/// The go files of this path that stand now, with the last one that was written first.
+fn standing(go: &Path) -> Res<Vec<Seen>> {
+    let all = beside(go)?.into_iter();
     let mut seen: Vec<_> = all
         .filter(|path| covers(go, path))
         .filter_map(read)
         .collect();
     seen.sort_by_key(|seen| std::cmp::Reverse(seen.at));
-    seen
+    Ok(seen)
 }
 
 /// A file as it stands: its number, its length and the time of its last write.
@@ -183,8 +194,8 @@ fn others<'a>(joins: &'a [Laid], join: &'a Join, path: &'a Path) -> impl Iterato
 pub fn stays(join: &Join) -> Option<String> {
     let dir = join.go.as_ref()?.parent()?;
     let start = format!("{USED}{}-release-", join.kit);
-    let names = fs::read_dir(dir).into_iter().flatten().flatten();
-    let names = names.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let names = beside(join.go.as_ref()?).ok()?.into_iter();
+    let names = names.filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
     let mut names: Vec<_> = names.filter(|name| name.starts_with(&start)).collect();
     names.sort();
     let word = if names.len() == 1 {
@@ -218,7 +229,11 @@ pub fn given(
     let (joins, unread) = top.joins()?;
     let since = since.and_then(parse_rfc3339);
     let mut lacks = None;
-    for seen in standing(go) {
+    let all = match standing(go) {
+        Err(why) => return Ok(Err(Some(format!("{why}, so nobody reads a go in it")))),
+        Ok(all) => all,
+    };
+    for seen in all {
         if used.contains_key(&seen.mark) {
             continue;
         }
@@ -278,11 +293,15 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
         if went.is_empty() {
             continue;
         }
-        for seen in standing(go) {
+        // What stands in a closed directory stays as it is.
+        let Ok(all) = standing(go) else { continue };
+        for seen in all {
             let Some(release) = went.get(&seen.mark) else {
                 continue;
             };
-            if !others(joins, join, &seen.path).any(|other| needs(top, other, &seen)) {
+            if !others(joins, join, &seen.path)
+                .any(|other| seen.shut.is_some() || needs(top, other, &seen))
+            {
                 let at = rfc3339(SystemTime::now()).replace(['-', ':', '.'], "");
                 put_by(&seen, &format!("{USED}{}-release-{release}-{at}", join.kit))?;
             }
@@ -309,10 +328,7 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
 
 /// The mark of each go file of this path. None: one that stands cannot be looked at, so nothing says which are gone.
 fn marks(go: &Path) -> Option<BTreeSet<String>> {
-    let all = fs::read_dir(go.parent()?)
-        .ok()?
-        .map(|entry| entry.map(|entry| entry.path()));
-    let all = all.collect::<Result<Vec<_>, _>>().ok()?;
+    let all = beside(go).ok()?;
     let mut marks = BTreeSet::new();
     for path in all.iter().filter(|path| covers(go, path)) {
         match path.symlink_metadata() {
@@ -494,7 +510,7 @@ fn line(join: &Join, go: &Path, asks: &Asks, held: u64) -> String {
         file = format!("{start}{dash}{kit}-{release}").into();
     }
     said + &format!(
-        ". Go: echo '{kit} release {release}' > {}. Way back: {stands}",
+        ". Go: (umask 022; echo '{kit} release {release}' > {}). Way back: {stands}",
         word(&file)
     )
 }

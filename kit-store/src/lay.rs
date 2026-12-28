@@ -588,18 +588,16 @@ fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Op
     Some(read.unwrap_or_else(|| Entry(CLOSED.into(), mode & 0o111 != 0)))
 }
 
-/// The campaign's file PATH in DIR, as `theirs` reads it. One below a directory that the campaign closed to others is closed with it.
+/// The campaign's file PATH in DIR, as `theirs` reads it. What lies below a directory that the campaign closed to others is closed with it, and
+/// so is what a link on the way leads to.
 fn their(dir: &Path, path: &str, known: bool) -> Option<Entry> {
-    let there = dir.join(path);
-    if known || !modes::behind(dir, path) {
-        return theirs(CWD, &there, known);
+    match Spot::of(dir, path, false) {
+        Ok(spot) => spot.seen(known),
+        Err(Errno::NOENT) => None,
+        // A file has the place of a directory, so nothing stands below it.
+        Err(Errno::NOTDIR) if !modes::by_a_link(dir, path) => None,
+        Err(_) => Some(Entry(CLOSED.into(), false)),
     }
-    let seen = there
-        .symlink_metadata()
-        .ok()
-        .filter(|seen| seen.is_file())?;
-    let program = seen.permissions().mode() & 0o111 != 0;
-    Some(Entry(CLOSED.into(), program))
 }
 
 const FOLDER: OFlags = OFlags::RDONLY
@@ -621,7 +619,12 @@ fn inner(dir: &OwnedFd) -> Result<Vec<CString>, Errno> {
 /// Ends well where NAME in AT is a directory that holds no file at any depth. A link in it is an entry like
 /// a file.
 fn vacant(at: impl AsFd, name: impl rustix::path::Arg) -> Result<(), Errno> {
-    let dir = openat(at, name, FOLDER, Mode::empty())?;
+    let dir = openat(at, name, modes::NAME | OFlags::DIRECTORY, Mode::empty())?;
+    // Nobody lists one that the campaign closed to others, so nothing says that it is vacant.
+    if !modes::entered_by_all(fstat(&dir)?.st_mode) {
+        return Err(Errno::ACCESS);
+    }
+    let dir = openat(dir, ".", FOLDER, Mode::empty())?;
     for name in inner(&dir)? {
         vacant(&dir, name.as_c_str())?;
     }
@@ -654,13 +657,14 @@ fn remove(at: impl AsFd, name: impl rustix::path::Arg + Copy) -> Result<(), Errn
 }
 
 /// Opens the directory PATH below DIR to name entries in it. No link on the way is followed, from the root
-/// on: a join names the real path of its directory, so a link there has come since.
-fn enter(dir: &Path, path: &Path, make: bool) -> Result<OwnedFd, Errno> {
+/// on: a join names the real path of its directory, so a link there has come since. With it comes whether a directory of PATH keeps others out.
+fn enter(dir: &Path, path: &Path, make: bool) -> Result<(OwnedFd, bool), Errno> {
     let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut at = openat(CWD, "/", flags, Mode::empty())?;
     let above = dir.strip_prefix("/").map_err(|_| Errno::INVAL)?;
-    let names = above.iter().map(|name| (name, false));
-    for (name, make) in names.chain(path.iter().map(|name| (name, make))) {
+    let names = above.iter().map(|name| (name, false, false));
+    let mut behind = false;
+    for (name, make, theirs) in names.chain(path.iter().map(|name| (name, make, true))) {
         let next = || openat(&at, name, flags | OFlags::NOFOLLOW, Mode::empty());
         let found = match next() {
             Err(Errno::NOENT) if make => {
@@ -669,9 +673,10 @@ fn enter(dir: &Path, path: &Path, make: bool) -> Result<OwnedFd, Errno> {
             }
             found => found?,
         };
+        behind |= theirs && !modes::entered_by_all(fstat(&found)?.st_mode);
         at = found;
     }
-    Ok(at)
+    Ok((at, behind))
 }
 
 /// A name in the campaign's directory. The directory that holds it is open, so each act stays in it, whatever
@@ -686,16 +691,14 @@ struct Spot<'a> {
 impl<'a> Spot<'a> {
     fn of(dir: &Path, path: &'a str, make: bool) -> Result<Spot<'a>, Errno> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let held = enter(dir, Path::new(parent), make)?;
-        let behind = modes::behind(dir, path);
+        let (held, behind) = enter(dir, Path::new(parent), make)?;
         Ok(Spot { held, behind, name })
     }
 
     fn seen(&self, known: bool) -> Option<Entry> {
-        if self.behind && !known {
-            let mode = self.mode(self.name).ok()?;
-            let file = FileType::from_raw_mode(mode) == FileType::RegularFile;
-            return file.then(|| Entry(CLOSED.into(), mode & 0o111 != 0));
+        // Also where no such file stands: the store writes none into a closed directory.
+        if self.behind {
+            return Some(Entry(CLOSED.into(), false));
         }
         theirs(&self.held, self.name, known)
     }
@@ -710,7 +713,7 @@ impl<'a> Spot<'a> {
     }
 
     fn bytes(&self, known: bool) -> std::io::Result<Vec<u8>> {
-        if self.behind && !known {
+        if self.behind {
             return Err(ErrorKind::PermissionDenied.into());
         }
         let mut bytes = Vec::new();
@@ -859,7 +862,7 @@ fn sync_beside<'a>(dir: &Path, paths: impl Iterator<Item = &'a String>) -> Res<(
         .collect();
     for parent in changed {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let synced = enter(dir, parent, false).and_then(|held| {
+        let synced = enter(dir, parent, false).and_then(|(held, _)| {
             match openat(held, ".", flags, Mode::empty()) {
                 // The owner may name a file in it and may not read it, so its file system is synced whole.
                 Err(Errno::ACCESS) => openat(CWD, dir, flags, Mode::empty()).and_then(syncfs),
@@ -1100,11 +1103,18 @@ pub fn stands_here(name: &str) -> bool {
         .iter()
         .flatten()
         .any(|dir| {
+            let Ok(dir) = dir.canonicalize() else {
+                return false;
+            };
             let path = dir.join(name);
-            let beside = path.parent().map(fs::read_dir);
-            let mut beside = beside.into_iter().flatten().flatten().flatten();
+            // What lies in a closed directory is not known, so it counts as no file of the kit.
+            let beside = match modes::look(&dir, path.parent().unwrap_or(&dir)) {
+                modes::Stands::There(named) => modes::names(&named).unwrap_or_default(),
+                _ => Vec::new(),
+            };
             let own = path.file_name().unwrap_or_default().to_string_lossy();
-            beside.any(|entry| words::means(&own, &entry.file_name().to_string_lossy()))
+            let mut beside = beside.iter().map(|name| name.to_string_lossy());
+            beside.any(|name| words::means(&own, &name))
         })
 }
 
@@ -1304,6 +1314,7 @@ pub fn lay(
     let open = Open::of(join, &held);
     let mut off = 0;
     let (mut let_go, mut restored) = (Vec::new(), BTreeMap::new());
+    let mut unread = BTreeSet::new();
     let mut former_modes = BTreeMap::new();
     let (others, mut clash) = (others(top, join)?, BTreeMap::<_, Vec<_>>::new());
     let mut still_out = Tree::new();
@@ -1379,6 +1390,10 @@ pub fn lay(
         let now = now.and_then(|spot| spot.seen(known));
         if known && now.is_some() {
             taken.insert(path.clone());
+        }
+        // The store does not compare a closed file with what it laid there, so the copy of the campaign's former text stays in the store.
+        if was.is_some() && now.as_ref().is_some_and(Entry::closed) {
+            unread.insert(path.clone());
         }
         let vacant = to.is_some() && spot.is_some_and(|spot| vacant(&spot.held, spot.name).is_ok());
         let stands = mode.is_some() && !vacant;
@@ -1762,6 +1777,7 @@ pub fn lay(
     let gone = gone
         .into_iter()
         .filter(|(path, last)| was.get(path).is_none_or(|was| was.0 != last.0));
+    let gone = gone.filter(|(path, _)| !unread.contains(path));
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
     used.extend(went);
@@ -1828,7 +1844,7 @@ fn holders(
     let looked = last.is_none();
     let found = last.unwrap_or_else(|| {
         let now = rfc3339(SystemTime::now());
-        search::look(search, sums, kit, now, modes::begin)
+        search::look(search, sums, kit, now, modes::real)
     });
     if looked {
         files::save(&file, &found)?;
