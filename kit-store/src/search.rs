@@ -181,6 +181,7 @@ struct Look<'a> {
     until: Instant,
     now: SystemTime,
     found: Found,
+    open: &'a dyn Fn(&Path) -> Option<(PathBuf, OwnedFd)>,
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
@@ -201,6 +202,7 @@ pub fn look(
         until: Instant::now() + MOST,
         now: SystemTime::now(),
         found: Found::default(),
+        open: &open,
     };
     for place in search.places.iter().filter(|_| !sums.is_empty()) {
         // The files of the kit are known by their place without links.
@@ -282,14 +284,23 @@ impl Look<'_> {
             }
             let Ok(stat) = look() else { continue };
             let mode = stat.st_mode;
-            let written = Duration::from_secs(u64::try_from(stat.st_mtime).unwrap_or_default());
-            let written = SystemTime::UNIX_EPOCH + written;
+            let part = Duration::from_nanos(stat.st_mtime_nsec);
+            let whole = Duration::from_secs(u64::try_from(stat.st_mtime).unwrap_or_default());
+            let written = SystemTime::UNIX_EPOCH + whole + part;
             let old = self.now.duration_since(written).is_ok_and(|age| age > AGE);
             let file = FileType::from_raw_mode(mode) == FileType::RegularFile;
             let short = u64::try_from(stat.st_size).is_ok_and(|size| size <= LONGEST);
             let program = file && short && (ends || mode & 0o001 != 0);
             if program && read_by_all(mode) && !old && !self.kit.contains(&path) {
-                self.read(at, own, &path);
+                // The campaign can have moved the directory into a closed one since the look at it.
+                let same = |(_, now): (PathBuf, OwnedFd)| {
+                    let id = |of: &OwnedFd| fstat(of).map(|stat| (stat.st_dev, stat.st_ino));
+                    id(&now).is_ok_and(|now| id(at) == Ok(now))
+                };
+                match (self.open)(dir).is_some_and(same) {
+                    true => self.read(at, own, &path),
+                    false => self.found.cut = true,
+                }
             }
         }
     }

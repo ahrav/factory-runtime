@@ -549,8 +549,14 @@ fn absolute(place: &Path) -> Res<PathBuf> {
         match part {
             Component::ParentDir => {
                 // Behind a link it leads elsewhere than the name says.
-                if all.is_symlink() {
-                    return Err(format!("{} is a link{SHUT}", all.display()));
+                match all.symlink_metadata() {
+                    Ok(seen) if seen.is_symlink() => {
+                        return Err(format!("{} is a link{SHUT}", all.display()));
+                    }
+                    Err(why) if why.kind() != ErrorKind::NotFound => {
+                        return Err(format!("{} does not read: {why}{SHUT}", all.display()));
+                    }
+                    _ => {}
                 }
                 all.pop();
             }

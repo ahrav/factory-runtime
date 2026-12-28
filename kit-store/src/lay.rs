@@ -999,6 +999,11 @@ fn take_back(
         Err(Errno::NOENT | Errno::NOTDIR) if step.from.is_none() => return Ok(()),
         spot => spot.at(path)?,
     };
+    // The lay went into no closed directory, so the campaign closed this one behind it. Nobody opens a file there to see whose text it has. The
+    // journal and the former text stay until the directory is open again.
+    if spot.behind && !journal.staging {
+        return Err(format!("{path}, since its directory is closed to others"));
+    }
     let (staged, aside) = (staged(path, digest), aside(path, digest));
     let Some(Entry(_, program)) = &step.from else {
         // The lay renames its copy to the place. While the copy stands, or none was renamed yet, the file in the place
@@ -1390,9 +1395,14 @@ pub fn lay(
                 parent => parent?,
             }
         }
-        let mut blocked = false;
+        let (mut blocked, mut denied) = (false, false);
         let spot = match Spot::of(dir, path, false) {
-            Err(Errno::NOENT | Errno::ACCESS) => None,
+            Err(Errno::NOENT) => None,
+            // Its own login may not enter a directory on the way.
+            Err(Errno::ACCESS) => {
+                denied = true;
+                None
+            }
             Err(Errno::NOTDIR) if !strict => {
                 blocked = true;
                 None
@@ -1413,7 +1423,7 @@ pub fn lay(
         let now = match now {
             Some(spot) => spot.seen(known),
             // Nothing says what stands in a closed directory, or that a directory lacks in it.
-            None => modes::behind(dir, path).then(|| Entry(CLOSED.into(), false)),
+            None => (denied || modes::behind(dir, path)).then(|| Entry(CLOSED.into(), false)),
         };
         if known && now.is_some() {
             taken.insert(path.clone());

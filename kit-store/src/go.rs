@@ -113,22 +113,22 @@ pub fn check(go: &Path) -> Res<()> {
     }
 }
 
-/// The paths in the directory of GO, which others may list and enter. The error says what keeps the store out.
-fn beside(go: &Path) -> Res<Vec<PathBuf>> {
+/// The paths in the directory of GO, which others may list and enter. None: it does not stand. The error says what keeps the store out.
+fn beside(go: &Path) -> Res<Option<Vec<PathBuf>>> {
     let dir = go.parent().unwrap_or(go);
     match look(&begin(dir), dir) {
-        Stands::Gone => Ok(Vec::new()),
+        Stands::Gone => Ok(None),
         Stands::Shut(why) => Err(why),
         Stands::There(named) => {
             let all = names_in(&named).at(dir.display())?;
-            Ok(all.into_iter().map(|name| dir.join(name)).collect())
+            Ok(Some(all.into_iter().map(|name| dir.join(name)).collect()))
         }
     }
 }
 
 /// The go files of this path that stand now, with the last one that was written first.
 fn standing(go: &Path) -> Res<Vec<Seen>> {
-    let all = beside(go)?.into_iter();
+    let all = beside(go)?.unwrap_or_default().into_iter();
     let mut seen: Vec<_> = all
         .filter(|path| covers(go, path))
         .filter_map(read)
@@ -194,7 +194,7 @@ fn others<'a>(joins: &'a [Laid], join: &'a Join, path: &'a Path) -> impl Iterato
 pub fn stays(join: &Join) -> Option<String> {
     let dir = join.go.as_ref()?.parent()?;
     let start = format!("{USED}{}-release-", join.kit);
-    let names = beside(join.go.as_ref()?).ok()?.into_iter();
+    let names = beside(join.go.as_ref()?).ok()??.into_iter();
     let names = names.filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
     let mut names: Vec<_> = names.filter(|name| name.starts_with(&start)).collect();
     names.sort();
@@ -328,7 +328,8 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
 
 /// The mark of each go file of this path. None: one that stands cannot be looked at, so nothing says which are gone.
 fn marks(go: &Path) -> Option<BTreeSet<String>> {
-    let all = beside(go).ok()?;
+    // A directory that is away for now can come back with a file that was used.
+    let all = beside(go).ok()??;
     let mut marks = BTreeSet::new();
     for path in all.iter().filter(|path| covers(go, path)) {
         match path.symlink_metadata() {

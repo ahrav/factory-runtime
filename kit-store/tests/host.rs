@@ -3475,6 +3475,40 @@ fn a_revision_takes_no_file_through_a_link() {
     assert!(!said.contains("own revision"), "{said}");
 }
 
+/// `after` closes a directory of the kit and fails. Rejects a store that opens what lies there to see whose text it has, and one that gives up the
+/// way back and leaves half a release.
+#[test]
+fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_waits_until_it_is_open() {
+    let whole = Whole::new();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("box/a", "1"), ("box/tool", "1")]);
+    whole.host.pass();
+    whole.test("after", "chmod 700 box; exit 3");
+    whole.ship(&[
+        ("LEAD.md", "read two\n"),
+        tick,
+        ("box/a", "2"),
+        ("box/new", "2"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("the way back waits for box/"), "{said}");
+    assert!(said.contains("its directory is closed to others"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    let opened = watched(&[whole.at("box/a"), whole.at("box")]);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| state["read_at"] = ago(20).into());
+    whole.host.pass();
+    assert!(scanned() || !opened());
+    whole.test("after", "exit 3");
+    whole.close("box", 0o755);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| state["read_at"] = ago(20).into());
+    let said = whole.host.pass();
+    let all = ["box/a", "box/tool", "box/new"].map(|path| whole.read(path));
+    assert_eq!(all, ["1", "1", "absent"], "{said}");
+    assert_eq!(whole.strays(), "");
+}
+
 /// Rejects a store that sums or replaces a file below a directory which the campaign closed to others since the lay, and one that such a
 /// directory keeps from a release which leaves it alone.
 #[test]
