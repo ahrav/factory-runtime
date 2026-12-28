@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::os::fd::OwnedFd;
@@ -370,7 +369,8 @@ struct Word {
     path: PathBuf,
     /// Where the look at the modes begins, a directory above it.
     from: PathBuf,
-    /// The store's own directory and the name of the file in it, where links lead from there to `path`. That way has to stay the same.
+    /// The store's own directory and the name of the campaign's directory in it, where links lead from there to the directory of `path`. That way
+    /// has to stay the same. The file itself is never reached by a link.
     by: Option<(PathBuf, PathBuf)>,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
@@ -426,7 +426,8 @@ impl Word {
         // It can lie below a closed directory by now, or behind one on the way of the links.
         let by = self.by.as_ref();
         let same = |(own, name): &(PathBuf, PathBuf)| {
-            modes::real_from(own, name).is_ok_and(|now| now.as_ref() == Some(&self.path))
+            let now = modes::real_from(own, name).ok().flatten();
+            now.is_some() && now.as_deref() == self.path.parent()
         };
         if !by.is_none_or(same) || !modes::leads_to(&self.from, &self.path, &named) {
             return None;
@@ -802,14 +803,14 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     let all = modes::names(&named).at(dir.display())?;
     let place = top.at("words");
     let own = place.parent().unwrap_or(&place).to_owned();
-    let by = |name: &OsStr| (own.clone(), place.join(campaign).join(name));
+    let by = (own, place.join(campaign));
     let mut found = Vec::new();
     for name in all {
         let path = dir.join(name);
         let Some(mut word) = Word::of(&from, &path, None)? else {
             continue;
         };
-        word.by = path.file_name().map(by);
+        word.by = Some(by.clone());
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
@@ -1145,6 +1146,36 @@ mod tests {
     use super::*;
     use crate::durable::staging;
     use std::fs;
+
+    /// The campaign's directory is another one by the time of the read, with a link of the same name back to the file of the first look. Rejects a
+    /// reader that follows that link, and one that reads a file which the campaign's name does not lead to any more.
+    #[test]
+    fn a_word_is_read_by_the_name_of_its_directory_and_by_no_link_in_it() {
+        let base = staging(&std::env::temp_dir().join("word-by")).unwrap();
+        fs::create_dir(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        for dir in ["first", "second"] {
+            fs::create_dir(base.join(dir)).unwrap();
+            fs::set_permissions(base.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let file = base.join("first/KIT-STORE-HARM");
+        fs::write(&file, "back: camp 1\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = base.join("words");
+        std::os::unix::fs::symlink(base.join("first"), &link).unwrap();
+        let word = || {
+            let mut word = Word::of(&base, &file, None).unwrap().unwrap();
+            word.by = Some((base.clone(), link.clone()));
+            word
+        };
+        assert_eq!(word().text(), Some("back: camp 1\n"));
+        let late = word();
+        std::os::unix::fs::symlink(&file, base.join("second/KIT-STORE-HARM")).unwrap();
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(base.join("second"), &link).unwrap();
+        assert_eq!(late.text(), None);
+        fs::remove_dir_all(base).unwrap();
+    }
 
     /// Rejects a word that reads its file for each question. A campaign that writes the file between two of them would then get no answer to
     /// the second, and its hold would count as a file without one.
