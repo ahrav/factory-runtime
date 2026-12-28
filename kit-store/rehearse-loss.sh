@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# The publisher's machine is lost with its key: rehearse-loss.sh PROGRAM [NAME]. PROGRAM is a build of kit-store. Each of five made
+# The publisher's machine is lost with its key: rehearse-loss.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made
 # hosts is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds.
 # At the loss one release stands, a later one was stopped, and another kit is frozen with a release on trial that no host has yet. The script removes the directory with the
 # key, the publisher's copy of the head and `channel.json`. It takes the channel from a host's own store, brings a new key to each
 # host by on-host.sh, and ends with a first new release on all five. It prints the time between, and each command of the README that
-# it takes by hand. NAME begins the name of all that it makes: drill.sh gives one of its own. It copies no key, and it touches
-# no store and no unit but its own.
+# it takes by hand. It copies no key, and it touches no store and no unit but its own.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-program=$(readlink -f "$1") name=${2:-kit-loss-rehearsal-$$} hosts="1 2 3 4 5"
+program=$(readlink -f "$1") name=kit-loss-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 s() { systemctl --user "$@"; }

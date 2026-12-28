@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# A new key for the publisher on five made hosts: rehearse-rotation.sh PROGRAM [NAME]. PROGRAM is a build of kit-store, and NAME
-# begins the name of all that the script makes: drill.sh gives one of its own. Each
+# A new key for the publisher on five made hosts: rehearse-rotation.sh PROGRAM. PROGRAM is a build of kit-store. Each
 # host is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two
 # seconds. The key changes through the channel while the fifth host is away. The other four then take a release by the
 # new key and refuse a release and a head by the old one. The fifth returns and follows. Then the new key is stolen too:
@@ -8,7 +7,7 @@
 # starts the passes itself, one behind the other, so it takes about a minute. It touches no store and no unit but its own.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-program=$(readlink -f "$1") name=${2:-kit-rotation-rehearsal-$$} hosts="1 2 3 4 5"
+program=$(readlink -f "$1") name=kit-rotation-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 s() { systemctl --user "$@"; }

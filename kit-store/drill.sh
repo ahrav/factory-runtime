@@ -7,24 +7,20 @@
 # A drill takes that build through rehearse-loss.sh and rehearse-rotation.sh and writes ~/.local/share/kit-drill/outcome.json.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P) home=$(cd ~ && pwd -P) name=kit-drill
-place=$home/.local/share/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-low=$'Slice=background.slice\nNice=19\nIOSchedulingClass=idle'
+place=$home/.local/share/$name made=$home/.local/share/$name/home units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 s() { systemctl --user "$@"; }
-# `sweep` requests stops for kit-drill-* units and removes matching entries from the user unit, timer-wants, store and state
-# directories, plus $place/tmp. It returns 1 where `rm` fails.
 sweep() {
-    local path left=0
-    s stop "$name-*.timer" || true
-    s stop "$name-*" || true
-    for path in "$units/$name"-* "$units/timers.target.wants/$name"-* "$home/.local/share/systemd/$name"-* \
-        "${XDG_STATE_HOME:-$HOME/.local/state}/$name"-* "$place/tmp"; do
-        [ -e "$path" ] || [ -L "$path" ] || continue
-        [ -L "$path" ] || chmod -R u+rwX "$path" || true
-        rm -rf "$path" || left=1
+    for _ in $(seq 20); do
+        [ -e "$made" ] || return 0
+        chmod -R u+rwX "$made" || true
+        if rm -rf "$made"; then return 0; fi
+        sleep 0.5
     done
-    s daemon-reload || true
-    s reset-failed "$name-*" 2> /dev/null || true
-    return $left
+    return 1
+}
+note() { # stores standard input as the outcome
+    cat > "$place/outcome.json.new" && mv "$place/outcome.json.new" "$place/outcome.json" ||
+        { rm -rf "$place/outcome.json" "$place/outcome.json.new"; return 1; }
 }
 case ${1:-} in
 setup)
@@ -42,10 +38,13 @@ setup)
 Description=kit store: a drill of a lost publisher, with made hosts
 [Service]
 Type=oneshot
+Delegate=yes
 TimeoutStartSec=30min
 TimeoutStopSec=5min
-$low
-Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Slice=background.slice
+Nice=19
+IOSchedulingClass=idle
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/usr/lib/systemd
 ExecStart=$place/drill.sh pass $program
 ExecStopPost=$place/drill.sh end
 UNIT
@@ -73,26 +72,34 @@ remove)
     s disable --now "$name.timer" 2> /dev/null || true
     s stop "$name.service" 2> /dev/null || true
     sweep
-    rm -rf "$units/$name".* "$units/timers.target.wants/$name.timer" "$place"
+    rm -rf "$units/$name".{service,timer}{,.d} "$units/timers.target.wants/$name.timer" "$place"
     s daemon-reload
-    s reset-failed "$name.*" 2> /dev/null || true
+    s reset-failed "$name.service" "$name.timer" 2> /dev/null || true
     echo "the drill is removed"
     ;;
 pass) # PROGRAM: the unit's ExecStart.
     exec > "$place/log" 2>&1
     # If Bash receives SIGTERM while waiting for a foreground command, it defers the trap until that command exits.
     trap 'exit 143' TERM
+    { cat "$place/outcome.json" 2> /dev/null || true; } | jq -s '(now | todate) as $at |
+        {outcome: "running", $at, good_until: ([.[0].good_until // $at, (now + 3600 | todate)] | min)}' | note
     program=$(readlink -f "$2")
     [ -x "$program" ] || { echo "$2 is no program"; exit 1; }
     echo "build $("$program" version) $(sha256sum < "$program" | cut -d ' ' -f 1)"
     sweep
-    mkdir -p "$place/tmp" "$units/$name-.service.d"
-    printf '[Service]\n%s\n' "$low" > "$units/$name-.service.d/low.conf"
-    export TMPDIR=$place/tmp
-    "$here/rehearse-loss.sh" "$program" "$name-loss"
-    "$here/rehearse-rotation.sh" "$program" "$name-rotation"
+    # HOME and XDG_RUNTIME_DIR direct the rehearsals to their own systemd user manager.
+    export HOME=$made XDG_RUNTIME_DIR=$made/run TMPDIR=$made/tmp
+    unset DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME XDG_STATE_HOME
+    mkdir -p "$TMPDIR" "$HOME/.config/systemd/user"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    printf '[Unit]\nDescription=The made hosts of a drill\n' > "$HOME/.config/systemd/user/basic.target"
+    systemd --user --unit=basic.target & manager=$!
+    until s show-environment > /dev/null 2>&1; do kill -0 $manager; sleep 0.1; done
+    "$here/rehearse-loss.sh" "$program"
+    "$here/rehearse-rotation.sh" "$program"
     ;;
 end) # The unit's ExecStopPost, which systemd runs behind a kill and behind the time limit too.
+    rm -f "$place/outcome.json"
     outcome=passed days=14 now=$(date -u +%s) why=
     read -r _ build sum < <(grep -m 1 '^build ' "$place/log") || true
     seconds=$(sed -n 's/.* stands on five hosts, \([0-9]*\) s behind the loss$/\1/p' "$place/log" || true)
@@ -102,9 +109,7 @@ end) # The unit's ExecStopPost, which systemd runs behind a kill and behind the 
     [ -z "$why" ] || { outcome=failed days=0; why=$why$'\n'$(sed '/ FAILED$/q' "$place/log" | tail -n 15 || true); }
     jq -n --arg outcome $outcome --argjson at "$now" --argjson until $((now + days * 86400)) --arg build "${build:-unknown}" \
         --arg sum "${sum:-unknown}" --argjson seconds "${seconds:-null}" --arg why "$why" \
-        '{$outcome, at: ($at | todate), good_until: ($until | todate), $build, $sum, $seconds, why: ($why | split("\n"))}' \
-        > "$place/outcome.json.new" && mv "$place/outcome.json.new" "$place/outcome.json" ||
-        { rm -rf "$place/outcome.json" "$place/outcome.json.new"; exit 1; }
+        '{$outcome, at: ($at | todate), good_until: ($until | todate), $build, $sum, $seconds, why: ($why | split("\n"))}' | note
     [ $outcome = passed ]
     ;;
 *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;

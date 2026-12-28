@@ -523,19 +523,27 @@ passed sets it two weeks ahead, and one that failed sets it to its own end. So a
 missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 needs a person:
 
 ```sh
-ssh HOST cat .local/share/kit-drill/outcome.json | jq -e '.good_until > (now | todate)'
+ssh HOST cat .local/share/kit-drill/outcome.json | jq -es '.[0].good_until > (now | todate)'
 ```
 
 | Field | What it holds |
 |---|---|
-| `outcome`, `at` | `passed` or `failed`, and when the drill ended |
+| `outcome`, `at` | `passed` or `failed`, and when the drill ended. `running` while one is at work, and when it began |
 | `build`, `sum` | the number and the SHA-256 of the build |
 | `seconds` | from the loss to the first new release on all five hosts |
 | `why` | how the unit ended and the last lines ahead of the failure. `log` beside the file has the whole text |
 
-A drill runs at the lowest priority in the login's `background.slice`, and it ends at 30 minutes. Each name that it makes begins with
-`kit-drill-`. The unit removes them at each end, also behind a kill and the time limit. Where the machine goes down in the middle, the
-next drill removes them first.
+A drill at work holds the `good_until` of the one before it for an hour at most, so a machine that goes down in the middle reads as bad by
+then. A failure stays one until a drill has passed.
+
+The unit runs a user manager of systemd for itself, with a `HOME` below `~/.local/share/kit-drill`. Each made host, unit and key lies there.
+The login's own systemd has one unit and one timer of the drill, and a drill never reloads it. The unit removes that `HOME` at each end, also
+behind a kill and the time limit of 30 minutes, and each drill begins with the same removal. A drill has the lowest priority in the
+login's `background.slice`.
+
+**A rehearsal by hand uses the login's own systemd.** `rehearse-loss.sh` and `rehearse-rotation.sh` each reload it about 44 times. A reload
+arms each `OnActiveSec=` anew, so other timers of the login start too often or too late meanwhile: a store's pass came each 23 s in the
+place of 60, and a job that was set for 30 s ran after 58 s. Where the login has work that hangs on its timers, call `drill.sh run`.
 
 ## A kit whose programs work inside the campaign's directory
 
