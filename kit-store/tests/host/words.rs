@@ -11,6 +11,9 @@ fn spoken() -> Whole {
     let whole = Whole::new();
     let said = whole.host.dir.join("said");
     fs::create_dir_all(said.join("whole")).unwrap();
+    for dir in [&said, &said.join("whole")] {
+        fs::set_permissions(dir, Permissions::from_mode(0o755)).unwrap();
+    }
     std::os::unix::fs::symlink(&said, whole.host.dir.join("store/words")).unwrap();
     whole.ship(&[LEAD, TICK_1, ("a", "1"), ("b", "1"), ("sub/c", "1")]);
     whole.host.pass();
@@ -1188,7 +1191,10 @@ fn the_ready_of_a_join_asks_the_store_for_the_words_of_a_run() {
     fs::set_permissions(&shut, Permissions::from_mode(0o600)).unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1", "{said}");
-    assert!(said.contains("shut: it is closed by its mode"), "{said}");
+    assert!(
+        said.contains("work-of-run/timed/shut is closed to others (mode 600), so nobody reads it"),
+        "{said}"
+    );
     fs::remove_file(shut).unwrap();
     lay(
         "timed/sets",
@@ -1745,4 +1751,124 @@ fn a_way_back_brings_the_former_list_back_byte_for_byte() {
 fn sha256_of(text: &str) -> String {
     let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes());
     sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The files below PLACES that anyone opens while ACT runs. The kernel tells each open for a read, and none of a name alone.
+fn opened_in(places: &[&Path], act: impl FnOnce()) -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    for place in places {
+        inotify::add_watch(&watch, *place, inotify::WatchFlags::OPEN).unwrap();
+    }
+    act();
+    rustix::io::read(&watch, &mut [0; 4096][..]).is_ok()
+}
+
+/// A word that its own mode or a directory above it closes. Rejects a store that opens it to learn its mode, one that lays under it, and one
+/// that does not say which place is closed.
+#[test]
+fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    let place = |name: &str| run.join(name);
+    fs::create_dir_all(place("var/timed")).unwrap();
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    for dir in ["", "var", "var/timed"] {
+        mode(&place(dir), 0o755);
+    }
+    let var = place("var");
+    let ready = format!("\"$KIT_STORE\" holds {0}/hold-lay {0}/timed", var.display());
+    whole.test("ready", &ready);
+    whole.renew(&[("ready", "ready".into())]);
+    whole.next("2");
+    let write = |name: &str, text: &str| {
+        fs::write(place(name), text).unwrap();
+        mode(&place(name), 0o644);
+        place(name)
+    };
+    let pass = |shut: &str, watched: &[&Path]| {
+        let mut said = String::new();
+        let opened = opened_in(watched, || said = whole.host.pass());
+        assert_eq!(whole.read("a"), "1", "{shut}: {said}");
+        assert!(said.contains(shut), "{shut}: {said}");
+        assert!(scanned() || !opened, "{shut}: the store opened it: {said}");
+    };
+    // Each text says that nothing holds, so a store that reads it lays.
+    let (record, hold) = (
+        write("var/timed/record", "run 7\n"),
+        write("var/hold-lay", ""),
+    );
+    fs::remove_file(&hold).unwrap();
+    mode(&place("var/timed"), 0o700);
+    pass(
+        "run/var/timed is closed to others (mode 700)",
+        &[&place("var/timed"), &record],
+    );
+    mode(&place("var/timed"), 0o755);
+    mode(&record, 0o600);
+    pass(
+        "run/var/timed/record is closed to others (mode 600)",
+        &[&record],
+    );
+    mode(&record, 0o640);
+    pass(
+        "run/var/timed/record is closed to others (mode 640)",
+        &[&record],
+    );
+    fs::remove_file(&record).unwrap();
+    let hold = write("var/hold-lay", "nothing\n");
+    mode(&hold, 0o600);
+    pass("run/var/hold-lay is closed to others (mode 600)", &[&hold]);
+    mode(&hold, 0o644);
+    for (dir, shut) in [("var", 0o700), ("var", 0o711), ("", 0o750)] {
+        mode(&place(dir), shut);
+        let name = place(dir);
+        let name = name.strip_prefix(&whole.host.dir).unwrap().display();
+        let name = name.to_string();
+        let name = name.trim_end_matches('/');
+        pass(
+            &format!("{name} is closed to others (mode {shut:o})"),
+            &[&hold, &var],
+        );
+        mode(&place(dir), 0o755);
+    }
+    fs::rename(&hold, place("kept")).unwrap();
+    for to in [place("kept"), place("nothing")] {
+        std::os::unix::fs::symlink(&to, &hold).unwrap();
+        pass("run/var/hold-lay is a link", &[]);
+        fs::remove_file(&hold).unwrap();
+    }
+    fs::remove_dir(place("var/timed")).unwrap();
+    fs::create_dir(place("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(place("elsewhere"), place("var/timed")).unwrap();
+    pass("run/var/timed is a link", &[]);
+    fs::remove_file(place("var/timed")).unwrap();
+    // The campaign's own directory for its words, ahead of `ready`.
+    let said = whole.host.dir.join("said");
+    for (name, body) in [
+        ("KIT-STORE-FREE", ""),
+        ("KIT-STORE-REST-2", "rest: camp 2\n"),
+    ] {
+        let word = whole.say(name, body, 0);
+        mode(&word, 0o600);
+        pass(
+            &format!("said/whole/{name} is closed to others (mode 600)"),
+            &[&word],
+        );
+        mode(&word, 0o644);
+        for dir in [&said.join("whole"), &said] {
+            mode(dir, 0o700);
+            let shut = dir.strip_prefix(&whole.host.dir).unwrap().display();
+            pass(
+                &format!("{shut} is closed to others (mode 700)"),
+                &[&word, &said.join("whole")],
+            );
+            mode(dir, 0o755);
+        }
+        fs::remove_file(word).unwrap();
+    }
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
 }

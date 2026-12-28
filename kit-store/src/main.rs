@@ -14,6 +14,7 @@ mod head;
 mod host;
 mod late;
 mod lay;
+mod modes;
 mod owed;
 mod pass;
 mod rotate;

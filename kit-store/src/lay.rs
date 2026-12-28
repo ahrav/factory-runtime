@@ -17,6 +17,7 @@ use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go::{self, Asks};
 use crate::host::{Join, Top};
+use crate::modes;
 use crate::pass::{key_of, named, older, told, STEP};
 use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
@@ -71,7 +72,7 @@ impl Entry {
 }
 
 fn closed(mode: u32) -> bool {
-    mode & 0o004 == 0
+    !modes::read_by_all(mode)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -297,7 +298,7 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
             continue;
         }
         let mine = !others.contains_key(&to.join(&path)) && real_parent(to, &path).is_ok();
-        let now = theirs(CWD, &to.join(&path), false).filter(|_| mine);
+        let now = their(to, &path, false).filter(|_| mine);
         match now.as_ref() == Some(&entry) {
             true => files.insert(path, entry),
             false => left_out.insert(path, entry),
@@ -555,20 +556,13 @@ pub fn new_directory(at: impl AsFd, name: impl rustix::path::Arg + Copy) -> Resu
 }
 
 /// The campaign's file NAME in AT to read. One that is closed to others is an error, unless KNOWN says that it was so
-/// ahead of the lay. The name can lead to another file by the time of the open, so the open file is asked again.
+/// ahead of the lay.
 fn open_to_read(
     at: impl AsFd,
     name: impl rustix::path::Arg + Copy,
     known: bool,
 ) -> std::io::Result<File> {
-    let refused = |mode| closed(mode) && !known;
-    if !refused(statat(&at, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode) {
-        let file = regular(at, name)?;
-        if !refused(file.metadata()?.permissions().mode()) {
-            return Ok(file);
-        }
-    }
-    Err(ErrorKind::PermissionDenied.into())
+    modes::opened(at, name, |mode| known || modes::read_by_all(mode))
 }
 
 /// The file NAME in AT. None: absent, closed to this login, or no regular file.
@@ -592,6 +586,20 @@ fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Op
     }
     let read = open_to_read(at, name, known).ok().and_then(entry);
     Some(read.unwrap_or_else(|| Entry(CLOSED.into(), mode & 0o111 != 0)))
+}
+
+/// The campaign's file PATH in DIR, as `theirs` reads it. One below a directory that the campaign closed to others is closed with it.
+fn their(dir: &Path, path: &str, known: bool) -> Option<Entry> {
+    let there = dir.join(path);
+    if known || !modes::behind(dir, path) {
+        return theirs(CWD, &there, known);
+    }
+    let seen = there
+        .symlink_metadata()
+        .ok()
+        .filter(|seen| seen.is_file())?;
+    let program = seen.permissions().mode() & 0o111 != 0;
+    Some(Entry(CLOSED.into(), program))
 }
 
 const FOLDER: OFlags = OFlags::RDONLY
@@ -670,16 +678,25 @@ fn enter(dir: &Path, path: &Path, make: bool) -> Result<OwnedFd, Errno> {
 /// comes to stand on the way there.
 struct Spot<'a> {
     held: OwnedFd,
+    /// A directory on the way to it keeps others out.
+    behind: bool,
     name: &'a str,
 }
 
 impl<'a> Spot<'a> {
     fn of(dir: &Path, path: &'a str, make: bool) -> Result<Spot<'a>, Errno> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        enter(dir, Path::new(parent), make).map(|held| Spot { held, name })
+        let held = enter(dir, Path::new(parent), make)?;
+        let behind = modes::behind(dir, path);
+        Ok(Spot { held, behind, name })
     }
 
     fn seen(&self, known: bool) -> Option<Entry> {
+        if self.behind && !known {
+            let mode = self.mode(self.name).ok()?;
+            let file = FileType::from_raw_mode(mode) == FileType::RegularFile;
+            return file.then(|| Entry(CLOSED.into(), mode & 0o111 != 0));
+        }
         theirs(&self.held, self.name, known)
     }
 
@@ -693,6 +710,9 @@ impl<'a> Spot<'a> {
     }
 
     fn bytes(&self, known: bool) -> std::io::Result<Vec<u8>> {
+        if self.behind && !known {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         let mut bytes = Vec::new();
         open_to_read(&self.held, self.name, known)?.read_to_end(&mut bytes)?;
         Ok(bytes)
@@ -1217,12 +1237,12 @@ fn changes(dir: &Path, held: &Record, open: &Open) -> BTreeMap<String, Option<En
     let files = held.files.iter().filter(|(path, _)| open.holds(path));
     let beyond = held.beyond.iter().filter(|path| open.holds(path));
     let differs = |(path, entry): (&String, &Entry)| {
-        let now = theirs(CWD, &dir.join(path), held.closed.contains(path));
+        let now = their(dir, path, held.closed.contains(path));
         (now.as_ref() != Some(entry)).then(|| (path.clone(), now))
     };
     let mut changed: BTreeMap<_, _> = files.filter_map(differs).collect();
     changed.extend(beyond.filter_map(|path| {
-        let now = theirs(CWD, &dir.join(path), held.closed.contains(path))?;
+        let now = their(dir, path, held.closed.contains(path))?;
         Some((path.clone(), Some(now)))
     }));
     changed
@@ -1806,7 +1826,10 @@ fn holders(
     let same = |last: &search::Found| last.sums == sums && last.search.as_ref() == Some(search);
     let last = last.filter(|last| same(last) && !older(&last.at, search::STANDS));
     let looked = last.is_none();
-    let found = last.unwrap_or_else(|| search::look(search, sums, kit, rfc3339(SystemTime::now())));
+    let found = last.unwrap_or_else(|| {
+        let now = rfc3339(SystemTime::now());
+        search::look(search, sums, kit, now, modes::begin)
+    });
     if looked {
         files::save(&file, &found)?;
     }
@@ -2252,7 +2275,7 @@ pub fn changed(top: &Top, join: &Join, to: &Path, left_out: bool) -> Res<Vec<Str
     let more = held.left_out.keys();
     let more = more.filter(|path| left_out && open.holds(path));
     let more = more.filter_map(|path| {
-        let now = theirs(CWD, &dir.join(path), false)?;
+        let now = their(dir, path, false)?;
         Some((path.clone(), Some(now)))
     });
     let more: Vec<_> = more.collect();
@@ -2305,11 +2328,8 @@ pub fn stays(top: &Top, join: &Join) -> Option<String> {
 /// Whether PATH in DIR, or a directory on the way to it, is closed to others. DIR itself does not count: the join gives it to the
 /// store by its name, and where the login's files are its own alone each tree reads so.
 fn withheld(dir: &Path, path: &str) -> bool {
-    let parts = Path::new(path)
-        .ancestors()
-        .filter(|part| *part != Path::new(""));
-    let mut modes = parts.filter_map(|part| dir.join(part).symlink_metadata().ok());
-    modes.any(|seen| closed(seen.permissions().mode()))
+    let own = dir.join(path).symlink_metadata();
+    modes::behind(dir, path) || own.is_ok_and(|seen| closed(seen.permissions().mode()))
 }
 
 /// Copies the former bytes of each file of the campaign that reads otherwise now below TO, and none of a file that the campaign

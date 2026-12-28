@@ -4,6 +4,7 @@ use crate::files::{At, Res};
 use crate::head;
 use crate::host::{Join, Laid, Top};
 use crate::lay;
+use crate::modes::{begin, look, open, Stands};
 use crate::pass;
 use crate::text::{parse_rfc3339, rfc3339};
 use rustix::fs::{renameat_with, RenameFlags, CWD};
@@ -63,6 +64,8 @@ pub struct Go {
 
 struct Seen {
     path: PathBuf,
+    /// What keeps the store from the text.
+    shut: Option<String>,
     text: String,
     at: SystemTime,
     mark: String,
@@ -130,7 +133,22 @@ fn mark(meta: &fs::Metadata) -> String {
 }
 
 fn read(path: PathBuf) -> Option<Seen> {
-    let mut file = lay::regular(CWD, &path).ok()?;
+    let named = match look(&begin(&path), &path) {
+        Stands::There(named) => Ok(named),
+        Stands::Shut(shut) => Err(shut),
+        Stands::Gone => return None,
+    };
+    if let Err(shut) = named {
+        let meta = path.symlink_metadata().ok()?;
+        return Some(Seen {
+            at: meta.modified().ok()?,
+            mark: mark(&meta),
+            text: String::new(),
+            shut: Some(shut),
+            path,
+        });
+    }
+    let mut file = open(&named.ok()?).ok()?;
     let meta = file.metadata().ok()?;
     let mut text = Vec::new();
     (&mut file).take(LONGEST + 1).read_to_end(&mut text).ok()?;
@@ -147,6 +165,7 @@ fn read(path: PathBuf) -> Option<Seen> {
     let at = meta.modified().ok()?;
     Some(Seen {
         path,
+        shut: None,
         text,
         at,
         mark,
@@ -201,6 +220,10 @@ pub fn given(
     let mut lacks = None;
     for seen in standing(go) {
         if used.contains_key(&seen.mark) {
+            continue;
+        }
+        if let Some(shut) = seen.shut {
+            lacks.get_or_insert(format!("{shut}, so nobody reads it"));
             continue;
         }
         let name = seen.path.file_name().unwrap_or_default();

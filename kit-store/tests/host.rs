@@ -121,6 +121,8 @@ impl Host {
         let mut command = Command::new(PROGRAM);
         command
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            // The look at the modes begins here, and a caller can keep its own places closed.
+            .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
             // The store can start with a DIFF of its caller, which is no patch of this store.
             .env("DIFF", "a patch of the caller")
@@ -3456,28 +3458,44 @@ fn a_revision_takes_no_file_through_a_link() {
     assert!(!said.contains("own revision"), "{said}");
 }
 
+/// Rejects a store that sums or replaces a file below a directory which the campaign closed to others since the lay, and one that such a
+/// directory keeps from a release which leaves it alone.
 #[test]
-fn a_directory_that_no_one_may_list_holds_up_neither_a_lay_nor_its_way_back() {
+fn what_lies_below_a_directory_that_the_campaign_closed_stays_closed() {
     let whole = Whole::new();
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick, ("box/a", "1")]);
     whole.host.pass();
     whole.close("box", 0o300);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| state["read_at"] = ago(20).into());
+    let said = whole.host.pass();
+    assert!(
+        said.contains("changed by the campaign: box/a (closed)"),
+        "{said}"
+    );
+    whole.ship(&[("LEAD.md", "read two\n"), tick, ("box/a", "1")]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/a", "2")]);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 2"), "{said}");
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    whole.close("box", 0o755);
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("box/a", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
     assert_eq!(
         (whole.read("box/a"), whole.read("LEAD.md")),
-        ("1".into(), "read this\n".into())
+        ("1".into(), "read two\n".into())
     );
     whole.ship(&[lead, tick, ("box/a", "3")]);
     let said = whole.host.pass();
     assert!(
-        said.contains("camp holds release 3") && !said.contains("not laid"),
+        said.contains("camp holds release 5") && !said.contains("not laid"),
         "{said}"
     );
     assert_eq!(whole.read("box/a"), "3");
-    assert_eq!(whole.modes(&["box"]), [0o300]);
 }
 
 #[test]
@@ -12725,6 +12743,11 @@ fn a_release_is_laid_behind_the_line_that_names_it_and_a_go_file_is_used_once() 
     // The forms that campaigns write today have more lines behind the first.
     fs::write(&go, "release 2\n2026-12-26T09:00Z\nD-12.md\n").unwrap();
     fs::set_permissions(&go, Permissions::from_mode(0o600)).unwrap();
+    let said = whole.host.pass();
+    let shut = "KIT-STORE-GO-release-2 is closed to others (mode 600), so nobody reads it";
+    assert!(said.contains(shut), "{said}");
+    assert_eq!((whole.read("a"), asked()), ("absent".into(), 0));
+    fs::set_permissions(&go, Permissions::from_mode(0o644)).unwrap();
     let said = whole.host.pass();
     assert_eq!((whole.read("a"), asked()), ("2".into(), 1), "{said}");
     assert!(

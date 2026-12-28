@@ -469,7 +469,8 @@ comes from one sealed release.
 A file that the campaign has changed stays as it is, and `status` names it. Where a release changes the
 same file, no file of that release is laid. `kit-store changed` copies such files out for the publisher.
 
-A file that others may not read (600, 640 or 000) is closed, ahead of the kit's first lay as behind it. The store names it
+A file that others may not read (600, 640 or 000), or that lies below a directory of the kit which others may not list and enter (700, 750 or 711), is
+closed, ahead of the kit's first lay as behind it. The mode of the join's `tree` itself says nothing, since the join gives it to the store. The store names such a file
 as changed, never reads it and puts nothing in its place. It is in no copy for the publisher and in no revision, which holds
 the release's own file there. So a change that the campaign wants in the kit needs a file that others can read.
 
@@ -517,7 +518,13 @@ takes its place while it waits for its checks or for its lay, also none that a `
 **A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE`, `-RESTORE` or a `-TIMED` without a time, holds each lay, and so do a `FREE`
 and a `REST` with a date to come or with `.bak`, `.orig`, `.save`, `.swp` or `.old` at the end. `KIT-STORE-camp-HOLD` holds nothing, and `status` says so. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
-person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by. The text of a file is read where others may read it.
+person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by.
+
+**A word that is closed holds, and nobody opens it.** The text of a file is read where others may read it and may list and enter the campaign's
+directory in this place and the place itself. The store asks these modes ahead of each open. A `FREE` or `REST` at mode 600, or one that is a
+link, frees nothing and holds each lay, since nobody can say what stands in it. A directory at 700 holds each lay with all that lies in it, a way
+back too. `status` names the place that is closed. `kit-store holds PLACE...` keeps the same rule for the places of a run, up to the home of its
+login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
@@ -549,7 +556,7 @@ line `rest: KIT N`. A pinned file of `renewed` changes with every other one, so 
 **Until a campaign has named its pins, the store looks for them.** With `search` in the join it reads the open programs in `places` ahead of each lay,
 behind a `ready` that said yes, and asks `ready` once more behind the look. A hit is the first 12 signs of the old sum of a file that the
 release changes. The release then waits, and `status` names the file, the program and the line. It goes on by `rest: KIT N`, or once the campaign has a
-`KIT-STORE-PINS` of its own, also one without a row. The look leaves out what others may not read or enter, the names in `closed`, files over 1 MiB,
+`KIT-STORE-PINS` of its own, also one without a row. The look leaves out what others may not read or enter, also where a directory above one of the `places` is closed, the names in `closed`, files over 1 MiB,
 records, copies and drafts by the names of their directories, what nobody changed for 14 days, and a program with an ending of its own, such as `tool-1.2`. It ends at two minutes, and `status` says so where it did
 not reach each program. It finds no sum in another form and no program on another host, so a list of the campaign is the better half.
 
@@ -733,7 +740,8 @@ one of these as a whole line:
 - **One go, one lay.** A second line for the same kit does not count. The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.
-- **A go file** has at most 64 KiB. The store reads none of a longer one.
+- **A go file** has at most 64 KiB. The store reads none of a longer one. It opens none that is closed to others, itself or by a directory above
+  it: `status` names the closed place, and the release waits.
 - **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
   who holds his work for a while holds it no longer behind that.
 - **An urgent release** waits for the go too.

@@ -5,9 +5,8 @@
 
 use crate::files::{self, At, Res};
 use crate::host::{Join, Top, HOST};
-use crate::lay::regular;
+use crate::modes::{begin, closed_by, entered_by_all, look, open, Stands};
 use crate::text::{parse_rfc3339, rfc3339};
-use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
@@ -15,7 +14,7 @@ use std::collections::BTreeSet;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const START: &str = "KIT-STORE-";
@@ -365,14 +364,18 @@ struct Word {
     name: String,
     at: SystemTime,
     path: PathBuf,
+    /// Where the look at the modes begins, a directory above it.
+    from: PathBuf,
+    /// What keeps the store from the text, by the modes. Nobody opens such a file.
+    shut: Option<String>,
     meta: Metadata,
     /// The text, from the one read of the file. None in it: the store does not get the text.
     said: OnceCell<Option<String>>,
 }
 
 impl Word {
-    /// The file at PATH. None: it is gone, or its name is no word and OTHER does not say what it is.
-    fn of(path: &Path, other: Option<Kind>) -> Res<Option<Word>> {
+    /// The file at PATH, whose modes count below FROM. None: it is gone, or its name is no word and OTHER does not say what it is.
+    fn of(from: &Path, path: &Path, other: Option<Kind>) -> Res<Option<Word>> {
         let name = path.file_name().unwrap_or_default();
         let name = name.to_string_lossy().into_owned();
         let Some(kind) = Kind::of(&name).or(other) else {
@@ -388,6 +391,11 @@ impl Word {
             name,
             at: meta.modified().at(path.display())?,
             path: path.to_owned(),
+            from: from.to_owned(),
+            shut: match look(from, path) {
+                Stands::Shut(why) => Some(why),
+                _ => None,
+            },
             meta,
             said: OnceCell::new(),
         }))
@@ -398,17 +406,21 @@ impl Word {
         self.said.get_or_init(|| self.read()).as_deref()
     }
 
-    /// Reads an open file. A closed one stays closed, and its name still counts. The name can lead to another file by the time of the open, so
-    /// the open file is asked again.
+    /// Reads an open file. A closed one stays closed, and so does each file below a closed directory. The look comes ahead of the open.
     fn read(&self) -> Option<String> {
-        let open =
-            |meta: &Metadata| meta.permissions().mode() & 0o004 != 0 && meta.len() <= LONGEST;
-        let file = regular(CWD, &self.path).ok().filter(|_| open(&self.meta))?;
-        let file = Some(file).filter(|file| {
-            // The time of the word and its text belong to one write.
-            let same = |meta: &Metadata| meta.modified().is_ok_and(|at| at == self.at);
-            file.metadata().is_ok_and(|meta| open(&meta) && same(&meta))
-        })?;
+        if self.shut.is_some() || self.meta.len() > LONGEST {
+            return None;
+        }
+        // The campaign can have closed it since the first look.
+        let Stands::There(named) = look(&self.from, &self.path) else {
+            return None;
+        };
+        let file = open(&named).ok()?;
+        // The time of the word and its text belong to one write.
+        let meta = file.metadata().ok()?;
+        if meta.len() > LONGEST || meta.modified().ok()? != self.at {
+            return None;
+        }
         let mut text = Vec::new();
         file.take(LONGEST).read_to_end(&mut text).ok()?;
         Some(String::from_utf8_lossy(&text).into_owned())
@@ -519,11 +531,25 @@ impl Word {
         }
         // A date to come would free each hold of the time until then.
         let early = self.at > SystemTime::now() + Duration::from_secs(5);
+        // One that nobody can read lets nothing by and frees nothing, and it can be meant as the other word.
         Some(match self.kind {
-            Kind::Free | Kind::Rest if early => Kind::Unread,
+            Kind::Free | Kind::Rest if early || self.shut.is_some() => Kind::Unread,
             kind => kind,
         })
     }
+}
+
+/// PLACE from the root on, without `..`. A program of a join can name it from the directory that it runs in.
+fn absolute(place: &Path) -> Res<PathBuf> {
+    let here = std::env::current_dir().at("the directory of this call")?;
+    let mut all = PathBuf::new();
+    for part in here.join(place).components() {
+        match part {
+            Component::ParentDir => _ = all.pop(),
+            part => all.push(part),
+        }
+    }
+    Ok(all)
 }
 
 /// The end behind the last `until` of LINE.
@@ -537,8 +563,11 @@ fn end_of(line: &str) -> Option<End> {
 const SHORT: &str = "KITSTORE-";
 
 /// Why a file in a place of such words holds without a line that the store has read.
-const UNSEEN: &str = "it is closed by its mode, longer than 64 KiB or in the middle of a write, so nobody can say whether it holds a lay. Give it \
-                      mode 644, or keep it in another directory";
+const UNSEEN: &str = "it is longer than 64 KiB or in the middle of a write, so nobody can say whether it holds a lay";
+
+/// What follows from a place that keeps others out. The store opens nothing there.
+const SHUT: &str = ", so nobody reads it and it holds each lay. A word of the campaign needs mode 644, below directories that others may list \
+                    and enter, and no link";
 
 /// The ends of the name of a copy that a hand or an editor keeps.
 const COPIES: [&str; 5] = ["-BAK", "-ORIG", "-SAVE", "-SWP", "-OLD"];
@@ -578,14 +607,20 @@ pub fn means(name: &str, path: &str) -> bool {
 /// get, since its mode closes it, it is too long or somebody writes it now, can hold such a line, so it holds. Without CHANGES a word that names
 /// its files holds each release.
 pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>> {
-    let mut found = Vec::new();
+    let (mut found, mut held) = (Vec::new(), Vec::new());
     for place in places {
-        let meta = match place.metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            meta => meta.at(place.display())?,
-        };
-        if !meta.is_dir() {
-            found.extend(Word::of(place, Some(Kind::Hold))?);
+        let place = &absolute(place)?;
+        let from = begin(place);
+        match look(&from, place) {
+            Stands::Gone => continue,
+            Stands::Shut(why) => {
+                held.push((None, format!("{why}{SHUT}")));
+                continue;
+            }
+            Stands::There(_) => {}
+        }
+        if !place.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
         for entry in place.read_dir().at(place.display())? {
@@ -593,13 +628,16 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
             // An editor writes its own file beside the one that it has open.
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if !name.starts_with('.') && !name.ends_with('~') {
-                found.extend(Word::of(&path, Some(Kind::Hold))?);
+                found.extend(Word::of(&from, &path, Some(Kind::Hold))?);
             }
         }
     }
-    let mut held = Vec::new();
     for word in found {
         let own = Kind::of(&word.name).is_some_and(Kind::holds);
+        if let Some(why) = word.shut.as_ref().filter(|_| !own && !word.meta.is_dir()) {
+            held.push((None, format!("{why}{SHUT}")));
+            continue;
+        }
         if !own && !word.meta.is_dir() && word.text().is_none() {
             held.push((None, format!("{}: {UNSEEN}", cut(&word.name, 200))));
             continue;
@@ -655,15 +693,22 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
     if !place.is_dir() {
         return Err(format!("{}: it leads to no directory", place.display()));
     }
-    let dir = place.join(campaign);
-    let all = match dir.read_dir() {
+    // The place can be a link, and the campaign's directory in it too. Where they lead, both have to let others in.
+    let dir = match place.join(campaign).canonicalize() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        all => all.at(dir.display())?,
+        dir => dir.at(place.display())?,
     };
+    for dir in [&place.canonicalize().at(place.display())?, &dir] {
+        let mode = dir.metadata().at(dir.display())?.permissions().mode();
+        if !entered_by_all(mode) {
+            return Err(format!("{} {}{SHUT}", dir.display(), closed_by(mode)));
+        }
+    }
+    let all = dir.read_dir().at(dir.display())?;
     let mut found = Vec::new();
     for entry in all {
         let path = entry.at(dir.display())?.path();
-        let Some(mut word) = Word::of(&path, None)? else {
+        let Some(mut word) = Word::of(&dir, &path, None)? else {
             continue;
         };
         if let Some(kind) = word.now() {
@@ -747,9 +792,11 @@ fn held(
     };
     let ends = ends.trim_start();
     let space = if ends.starts_with('.') { "" } else { " " };
+    let shut = last.shut.as_ref();
+    let shut = shut.map_or(String::new(), |why| format!(" ({why}, so nobody reads it)"));
     Some(format!(
-        "keeps the campaign's word: {} holds each lay{space}{ends} with a file {FREE}-..., or for this release with a line `rest: {} {release}` \
-         in a file {REST}-...",
+        "keeps the campaign's word: {}{shut} holds each lay{space}{ends} with a file {FREE}-..., or for this release with a line `rest: {} \
+         {release}` in a file {REST}-...",
         said(last),
         join.kit
     ))
@@ -901,6 +948,10 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
         });
         let holds = "holds each lay of this campaign";
         let what = match word.kind {
+            Kind::Unread if word.shut.is_some() => {
+                let why = word.shut.as_deref().unwrap_or_default();
+                format!("can let a release by or hold it, and nobody reads it, since {why}. So it {holds}")
+            }
             Kind::Unread => {
                 format!("reads as no word of the store and can be meant as one, so it {holds}")
             }
@@ -1020,7 +1071,8 @@ mod tests {
         let file = staging(&base.join("word")).unwrap();
         fs::write(&file, "hold-lay: a grade until 23:59\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        let word = Word::of(&file, Some(Kind::Hold)).unwrap().unwrap();
+        let word = Word::of(&base, &file, Some(Kind::Hold));
+        let word = word.unwrap().unwrap();
         assert!(word.text().is_some());
         fs::write(&file, "").unwrap();
         let later = SystemTime::now() + Duration::from_secs(60);

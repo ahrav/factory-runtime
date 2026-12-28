@@ -2,9 +2,10 @@
 //! `KIT-STORE-PINS`). Until it has, the store looks: it reads the campaign's own open programs for the first signs of each old sum.
 
 use crate::files::Res;
-use crate::lay::regular;
+use crate::modes::{entered_by_all, look as looked, opened, read_by_all, Stands};
 use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -180,12 +181,14 @@ struct Look<'a> {
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
-/// its path. A place that does not read leaves the look unfinished.
+/// its path. A place that does not read, or that a directory above it closes to others, leaves the look unfinished. BEGIN says where the look at the
+/// modes begins for a place.
 pub fn look(
     search: &Search,
     sums: BTreeMap<String, String>,
     kit: &BTreeSet<PathBuf>,
     now: String,
+    begin: impl Fn(&Path) -> PathBuf,
 ) -> Found {
     let mut look = Look {
         sums: &sums,
@@ -201,7 +204,8 @@ pub fn look(
         match place.canonicalize() {
             Ok(real) => {
                 let mut above = place.ancestors().chain(real.ancestors());
-                if above.any(|dir| search.closes(dir)) {
+                let shut = !matches!(looked(&begin(&real), &real), Stands::There(_));
+                if shut || above.any(|dir| search.closes(dir)) {
                     look.found.cut = true;
                     continue;
                 }
@@ -229,13 +233,12 @@ impl Look<'_> {
     }
 
     fn walk(&mut self, dir: &Path) {
-        let open = |mode: u32, needs: u32| mode & needs == needs;
         let mode = |path: &Path| {
             path.symlink_metadata()
                 .map(|meta| meta.permissions().mode())
         };
         // What others may not list and enter stays closed, with all that lies in it. A place of the join that is closed so was not looked at.
-        if !mode(dir).is_ok_and(|mode| open(mode, 0o005)) {
+        if !mode(dir).is_ok_and(entered_by_all) {
             self.found.cut |= dir == self.place.1;
             return;
         }
@@ -273,7 +276,7 @@ impl Look<'_> {
                 .modified()
                 .is_ok_and(|at| self.now.duration_since(at).is_ok_and(|age| age > AGE));
             let program = meta.is_file() && meta.len() <= LONGEST && (ends || mode & 0o001 != 0);
-            if program && open(mode, 0o004) && !old && !self.kit.contains(&path) {
+            if program && read_by_all(mode) && !old && !self.kit.contains(&path) {
                 self.read(&path);
             }
         }
@@ -281,13 +284,14 @@ impl Look<'_> {
 
     fn read(&mut self, path: &Path) {
         let mut bytes = Vec::new();
-        // The name can lead to another file by now, so the open file is asked again.
-        let shut = |file: &std::fs::File| {
-            let mode = file.metadata().map(|meta| meta.permissions().mode());
-            mode.is_ok_and(|mode| mode & 0o004 == 0)
-        };
-        let read = match regular(CWD, path) {
-            Ok(file) if shut(&file) => return,
+        // The name can lead to another file by now, and one that is closed stays so.
+        let shut = Cell::new(false);
+        let file = opened(CWD, path, |mode| {
+            shut.set(!read_by_all(mode));
+            !shut.get()
+        });
+        let read = match file {
+            Err(_) if shut.get() => return,
             Ok(file) => file.take(LONGEST).read_to_end(&mut bytes).map(|_| ()),
             Err(error) => Err(error),
         };
@@ -421,7 +425,7 @@ mod tests {
                 .to_vec(),
         };
         search.check().unwrap();
-        let found = look(&search, sums.clone(), &kit, String::new());
+        let found = look(&search, sums.clone(), &kit, String::new(), |_| root.clone());
         let mut hits: Vec<_> = found.hits.iter().map(|(at, _)| at.as_str()).collect();
         hits.sort_unstable();
         let at = |name: &str| root.join(name).display().to_string();
@@ -436,12 +440,16 @@ mod tests {
             places: vec![root.join("absent")],
             closed: Vec::new(),
         };
-        let [shut, file, private] = ["held", "tools/set", "private"].map(|place| Search {
+        fs::create_dir(root.join("private/in")).unwrap();
+        let open = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(root.join("private/in"), open).unwrap();
+        let names = ["held", "tools/set", "private", "private/in"];
+        let [shut, file, private, below] = names.map(|place| Search {
             places: vec![root.join(place)],
             closed: Vec::new(),
         });
-        for place in [gone, shut, file, private] {
-            let found = look(&place, sums.clone(), &kit, String::new());
+        for place in [gone, shut, file, private, below] {
+            let found = look(&place, sums.clone(), &kit, String::new(), |_| root.clone());
             assert!(found.cut && found.hits.is_empty(), "{place:?}");
         }
         // A program that its mode opens and that does not read.
@@ -451,7 +459,7 @@ mod tests {
             places: vec![root.join("odd")],
             closed: Vec::new(),
         };
-        assert!(look(&odd, sums.clone(), &kit, String::new()).cut);
+        assert!(look(&odd, sums.clone(), &kit, String::new(), |_| root.clone()).cut);
         // The place itself can be the first part of a closed name, by the name that the join gives it or by the one behind a link.
         let link = root.join("var");
         std::os::unix::fs::symlink(root.join("run"), &link).unwrap();
@@ -469,7 +477,7 @@ mod tests {
                 places: vec![root.join(place)],
                 closed: own.map(str::to_owned).to_vec(),
             };
-            let found = look(&search, sums.clone(), &kit, String::new());
+            let found = look(&search, sums.clone(), &kit, String::new(), |_| root.clone());
             assert!(
                 !found.cut && found.hits.is_empty(),
                 "{place}, {closed}: {found:?}"
