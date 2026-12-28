@@ -288,6 +288,44 @@ fn a_check_that_came_with_a_stopped_release_binds_no_later_one() {
     fleet.ship_draft(&good, &stages);
 }
 
+/// An approved tree has no contract and no checks of its own. Rejects a gate that takes them from a release which a stop took back: the tree
+/// then lacks the program of that check, and no host takes it for the other contract.
+#[test]
+fn an_approved_tree_takes_its_contract_and_checks_from_the_last_release_that_no_stop_took_back() {
+    let (fleet, _) = owed::five_pages();
+    let expected = fleet.host.path("expected");
+    let bad = fleet.draft("bad", "bad");
+    script(&Path::new(&bad).join(".kit/checks/starts"), "exit 0");
+    open_all(Path::new(&bad));
+    fleet.publish(
+        "ship",
+        &["page", "v2", &bad, "reads,starts", "--stages", "h1 / *"],
+    );
+    fleet.publish("stop", &["page", "2", "it loses a word"]);
+    let good = fleet.draft("good", "good");
+    let day = "2026-12-25T00:00Z";
+    fleet.expect(&[["h1", "one", day, "page", &good, &just_now()]]);
+    let mut said = String::new();
+    for _ in 0..3 {
+        let out = fleet.gate_with(|_| {}, &["--expected", &expected]);
+        said += &(text(&out.stdout) + &text(&out.stderr));
+    }
+    let release = fleet.head()["kits"]["page"]["staged"]["release"]["generation"].clone();
+    let sent = body(
+        &fleet
+            .host
+            .dir
+            .join(format!("channel/page/releases/{release}.json")),
+    );
+    assert_eq!(
+        sent["release"]["digest"],
+        json!(fleet.digest(&good)),
+        "{said}"
+    );
+    assert_eq!(sent["release"]["contract"], "v1", "{said}");
+    assert_eq!(sent["release"]["checks"], json!(["reads"]), "{said}");
+}
+
 /// Rejects a gate where one kit that waits holds up another, and one that sends a later candidate of a kit ahead of an earlier one.
 #[test]
 fn a_kit_that_waits_holds_up_no_other_kit_and_goes_on_by_itself() {

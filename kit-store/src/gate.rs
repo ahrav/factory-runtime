@@ -598,7 +598,9 @@ impl Gate<'_> {
         }
         let last = self.channels.iter().zip(&self.seen).find_map(|(c, seen)| {
             let head = seen.as_ref().ok()?.head.as_ref()?;
-            let last = head.kits.get(kit)?.last().0?;
+            let row = head.kits.get(kit)?;
+            // A stop can have taken the last one back, with a contract and a check that came with it alone.
+            let last = row.kept().or(row.last().0)?;
             let object = format!("releases/{last}");
             Some(c.parcel(kit, &object, self.scratch).transpose()?.at(kit))
         });

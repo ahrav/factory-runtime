@@ -1115,6 +1115,18 @@ fn take(
         // A store takes no release with fewer checks. The verifier passes one that has no test here now.
         description.checks.extend(target.checks);
         files::save(&back_file(top, &key_of(join)), &description.generation)?;
+    } else {
+        // The publisher lets go of a check that came with a stopped release alone, and this host can have had that one. The store asks for the
+        // name all the same, and the verifier passes it. A check of the join stays asked for: a release without it does not fit.
+        let gone = target.checks.difference(&description.checks);
+        let gone = gone.filter(|name| !join.checks.contains_key(*name));
+        let gone: BTreeSet<_> = gone.cloned().collect();
+        // The record names its release, so one of an earlier release says nothing here.
+        if !gone.is_empty() {
+            let place = top.checks(&join.campaign, &join.kit).join("gone");
+            files::save(&place, &(description.generation, &gone))?;
+            description.checks.extend(gone);
+        }
     }
     state.judged.remove(&part);
     if let Some(why) = &parcel.urgent {

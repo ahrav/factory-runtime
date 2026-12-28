@@ -38,6 +38,11 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
     let spared: Option<(u64, BTreeSet<String>)> =
         files::optional(&top.checks(campaign, kit).join("spared"))?;
     let (revision, spared) = spared.unwrap_or_default();
+    // The checks that came with a stopped release, which this one names no more.
+    let gone: Option<(u64, BTreeSet<String>)> =
+        files::optional(&top.checks(campaign, kit).join("gone"))?;
+    let gone = gone.filter(|(release, _)| *release == asked.generation);
+    let gone = gone.map(|(_, gone)| gone).unwrap_or_default();
     let scratch = top.at("tmp").join(format!("check-{}", std::process::id()));
     let home = std::env::var_os("HOME").unwrap_or_default();
     // A release that lacks a program which the campaign starts from it would send each start back to
@@ -80,6 +85,9 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
         }
         // When `tests` is empty, the matching revision inherits its base's pass for checks in `spared`.
         if tests.is_empty() && revision == asked.generation && spared.contains(name) {
+            return Ok(());
+        }
+        if tests.is_empty() && gone.contains(name) {
             return Ok(());
         }
         if tests.is_empty() {

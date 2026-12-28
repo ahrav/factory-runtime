@@ -4704,37 +4704,34 @@ fn a_stop_brings_back_the_tree_that_ran_with_the_campaigns_own_changes_in_it() {
     );
     let all = || ["a", "b", "c", "d"].map(|path| whole.read(path));
     assert_eq!(all(), ["mine", "1", "mine too", "absent"]);
-    // The next release comes from a publisher that knows of neither change, and takes both along.
+    // The next release comes from a publisher that knows of neither change, and takes both along. The check that the stopped one brought has
+    // gone with it, so this one has neither its name nor its program.
     let tree = whole.host.dir.join("third");
     script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/LEAD.md\"");
-    script(&tree.join(".kit/checks/more"), "grep -q 4 \"$TREE/b\"");
     script(&tree.join("ops/tick"), TICK);
     for (path, body) in [lead, ("a", "1"), ("b", "4"), ("c", "1")] {
         fs::write(tree.join(path), body).unwrap();
     }
     let third = tree.to_str().unwrap();
-    let out = whole
-        .host
-        .command()
-        .args([
-            "ship",
-            &whole.host.path("channel.json"),
-            &whole.host.path("key"),
-        ])
-        .args(["camp", "v1", third, "reads"])
-        .output()
-        .unwrap();
-    assert!(
-        text(&out.stderr).contains("release 2 has the check more"),
-        "{out:?}"
-    );
-    whole.publish(&["ship", "camp", "v1", third, "reads,more"]);
+    whole.publish(&["ship", "camp", "v1", third, "reads"]);
     let said = whole.host.pass();
     assert!(
         said.contains("holds release 4 in this campaign's own revision 1"),
         "{said}"
     );
     assert_eq!(all(), ["mine", "4", "mine too", "absent"]);
+    // The campaign's own revision and a later release go on without it. One that lacks a check of the join does not fit.
+    fs::write(whole.at("c"), "mine again").unwrap();
+    whole.revise();
+    assert!(whole.host.pass().contains("own revision 2"));
+    fs::write(tree.join("b"), "5").unwrap();
+    whole.publish(&["ship", "camp", "v1", third, "reads"]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds release 5 in this campaign's own revision 1"),
+        "{said}"
+    );
+    assert_eq!(all(), ["mine", "5", "mine again", "absent"]);
 }
 
 #[test]
