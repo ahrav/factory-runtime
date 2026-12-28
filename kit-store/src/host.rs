@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.27";
+pub const VERSION: &str = "0.3.28";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -944,7 +944,7 @@ fn blind(top: &Top, config: &Config) -> Res<bool> {
 
 /// Lays the store of this host, or renews one that stands, and enrolls each campaign of JOINS. It
 /// ends with the timer running.
-pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
+pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<Vec<String>> {
     config.channel.check()?;
     // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
     // work makes its lock first, so what it has laid by then is judged behind that lock.
@@ -1013,7 +1013,7 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<()> {
         })?;
         enrolled.push(format!("{}/{}", joined.campaign, joined.kit));
     }
-    Ok(())
+    Ok(enrolled)
 }
 
 fn examination(top: &Top) -> String {

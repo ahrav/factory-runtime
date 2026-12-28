@@ -2296,7 +2296,9 @@ pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
     let mut read = held.changed.values();
     let read = read.any(|now| !now.as_ref().is_some_and(Entry::closed));
-    Ok(read && since.is_some_and(|since| since >= age))
+    // A campaign that has ended takes its directory along, and that is no revision of the kit.
+    let there = join.tree.as_ref().is_some_and(|dir| files::stands(dir));
+    Ok(there && read && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.

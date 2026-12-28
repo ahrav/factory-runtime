@@ -6442,6 +6442,95 @@ fn a_setup_replaces_an_earlier_program_that_cannot_read_the_channels_head() {
     assert_eq!(program(&host), first);
 }
 
+/// Rejects a call that ends at 1 for a fault of another join, one that ends at 0 for a fault of its own, and one that does
+/// not say in its last line which of the two it was.
+#[test]
+fn a_setup_and_a_join_end_by_their_own_faults_and_say_so_in_the_last_line() {
+    let whole = Whole::new();
+    let host = &whole.host;
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK)]);
+    host.top(&["join", &host.path("whole.json")], 0);
+    let last = |said: String| said.trim_end().lines().last().unwrap_or("").to_owned();
+    let channel = host.path("channel.json");
+    let setup = |files: &[&str], status: i32| {
+        let files: Vec<_> = files.iter().map(|file| host.path(file)).collect();
+        let files = files.iter().map(String::as_str);
+        let words: Vec<_> = ["setup", channel.as_str()]
+            .into_iter()
+            .chain(files)
+            .collect();
+        host.top(&words, status)
+    };
+    let done = "done: the store stands, with whole/camp";
+    assert_eq!(last(setup(&["whole.json"], 0)), done);
+    assert_eq!(last(setup(&[], 0)), "done: the store stands");
+    // Something of its own stands where the other join wants a link of the store, so each pass has a fault there.
+    host.ship("echo release 1 \"$@\"");
+    host.top(&["join", &host.path("made.json")], 0);
+    fs::remove_file(host.dir.join("work/kit")).unwrap();
+    fs::write(host.dir.join("work/kit"), "mine").unwrap();
+    let said = host.pass();
+    assert!(said.contains("expected a link"), "{said}");
+    let said = setup(&["made.json"], 1);
+    let failed = last(said.clone());
+    assert!(
+        failed.contains("expected a link") && !failed.starts_with("done: "),
+        "{said}"
+    );
+    let said = setup(&["whole.json"], 0);
+    assert_eq!(last(said.clone()), done, "{said}");
+    let besides = said.lines().rev().nth(1).unwrap();
+    assert!(
+        besides.starts_with("not of this call: ") && besides.contains("made/tool"),
+        "{said}"
+    );
+    // The channel does not answer, and that is a fault of the join that this call names.
+    let (here, away) = (host.dir.join("channel"), host.dir.join("away"));
+    fs::rename(&here, &away).unwrap();
+    let said = host.top(&["join", &host.path("whole.json")], 1);
+    // The store takes its own releases from the channel too, so a call that names no join fails by the same fault.
+    let bare = setup(&[], 1);
+    fs::rename(&away, &here).unwrap();
+    let failed = last(said.clone());
+    assert!(
+        failed.starts_with("the store stands, with whole/camp, and this call FAILED: ")
+            && failed.contains("whole/camp: "),
+        "{said}"
+    );
+    let failed = last(bare.clone());
+    assert!(
+        failed.starts_with("the store stands, and this call FAILED: ")
+            && failed.contains("channel for this-host/kit-store: "),
+        "{bare}"
+    );
+}
+
+/// A campaign has ended and taken its directory along. Rejects a store that tries to make a revision of the files that are
+/// not there, and calls that a fault at each look.
+#[test]
+fn a_campaign_whose_directory_is_gone_makes_no_revision_and_no_fault() {
+    let whole = Whole::new();
+    let kit = whole.at("kit");
+    directory(&kit).unwrap();
+    let tree = kit.to_str().unwrap().into();
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    whole.renew(&[("tree", tree), ("revise_after_minutes", 30.into())]);
+    whole.ship(&[("LEAD.md", "read this\n"), ("ops/tick", TICK), ("a", "1")]);
+    whole.host.pass();
+    let away = whole.at("away");
+    fs::rename(&kit, &away).unwrap();
+    whole.look(false);
+    let said = whole.look(true);
+    assert!(!said.contains("own revision"), "{said}");
+    assert!(!said.contains("fault since"), "{said}");
+    // Where the directory stands with one file less, that is a revision.
+    fs::remove_file(away.join("a")).unwrap();
+    fs::rename(&away, &kit).unwrap();
+    whole.look(false);
+    let said = whole.look(true);
+    assert!(said.contains("own revision 1"), "{said}");
+}
+
 #[test]
 fn a_host_follows_a_change_of_the_key_with_a_field_of_a_later_build() {
     let host = headed();

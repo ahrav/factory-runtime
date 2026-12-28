@@ -1069,7 +1069,9 @@ impl Channel {
         if let Some(last) = &last {
             if let Some(lost) = last.checks.difference(checks).next() {
                 return Err(format!(
-                    "{kit}: release {} has the check {lost}, and each later one must keep it",
+                    "{kit}: release {} has the check {lost}, and each later one must keep it. Where nothing is to be \
+                     asked by that name any more, keep {lost} among the checks and give the tree a program \
+                     .kit/checks/{lost} that ends at 0",
                     last.generation
                 ));
             }
