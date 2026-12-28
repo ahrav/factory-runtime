@@ -475,7 +475,7 @@ still shows the last head that the key signed. It names each release that stands
    one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`. Put the one for
    this machine on its `PATH` as `kit-store`.
 2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on a host that is on the present key prints the channel's file, which holds no secret. Save it
-   as `CHANNEL.json`, and a second time as `OLD.json`: `fleet OLD.json` still reads the log of urgent releases that the old key signed.
+   as `CHANNEL.json`, and a second time as `OLD.json`: `kit-store fleet OLD.json` still reads the log of urgent releases that the old key signed.
 3. `kit-store key NEW-KEY`.
 4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
@@ -503,6 +503,39 @@ from the loss to the new key on each host, and 20 to 31 s to a first new release
 
 If the machine can be in other hands, its holder can still sign for each host that step 6 has not reached. Take its rights to the
 channel away first, and read what step 4 prints: a head or a release that you did not sign counts as yours here.
+
+### The drill of a lost publisher
+
+A second machine runs this recovery each day, with made hosts, a made channel and made keys. It needs a store,
+`jq`, and a login whose units run without a session (`loginctl enable-linger`). Call this there, from a checkout:
+
+```sh
+kit-store/drill.sh setup     # lay the timer, and run the first drill; it takes about two minutes
+kit-store/drill.sh run       # one more drill now, such as behind a repair
+kit-store/drill.sh remove    # take the timer and all of its files away
+```
+
+Each drill takes the build that the store of that login runs at that time through `rehearse-loss.sh` and `rehearse-rotation.sh`. So a
+new build is tried within a day. `setup PROGRAM` names another build. `setup` copies the scripts, so call it again where they change.
+
+**What a reader checks** is one date in one file: `good_until` in `~/.local/share/kit-drill/outcome.json` lies ahead. A drill that
+passed sets it two weeks ahead, and one that failed sets it to its own end. So a failed drill, two weeks without one that passed, a
+missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 needs a person:
+
+```sh
+ssh HOST cat .local/share/kit-drill/outcome.json | jq -e '.good_until > (now | todate)'
+```
+
+| Field | What it holds |
+|---|---|
+| `outcome`, `at` | `passed` or `failed`, and when the drill ended |
+| `build`, `sum` | the number and the SHA-256 of the build |
+| `seconds` | from the loss to the first new release on all five hosts |
+| `why` | how the unit ended and the last lines ahead of the failure. `log` beside the file has the whole text |
+
+A drill runs at the lowest priority in the login's `background.slice`, and it ends at 30 minutes. Each name that it makes begins with
+`kit-drill-`. The unit removes them at each end, also behind a kill and the time limit. Where the machine goes down in the middle, the
+next drill removes them first.
 
 ## A kit whose programs work inside the campaign's directory
 
@@ -951,6 +984,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
 `kit-store/rehearse-loss.sh PROGRAM` loses the key with its machine and ends with a new release on five hosts.
+`kit-store/drill.sh setup` runs these last two each day.
 `kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.
 `kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
 under each.

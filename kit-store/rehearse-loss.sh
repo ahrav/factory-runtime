@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# The publisher's machine is lost with its key: rehearse-loss.sh PROGRAM. PROGRAM is a build of kit-store. Each of five made
+# The publisher's machine is lost with its key: rehearse-loss.sh PROGRAM [NAME]. PROGRAM is a build of kit-store. Each of five made
 # hosts is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds.
 # At the loss one release stands, a later one was stopped, and another kit is frozen with a release on trial that no host has yet. The script removes the directory with the
 # key, the publisher's copy of the head and `channel.json`. It takes the channel from a host's own store, brings a new key to each
-# host by on-host.sh, and ends with a first new release on all five. It prints the time between. It copies no key, and it touches
+# host by on-host.sh, and ends with a first new release on all five. It prints the time between, and each command of the README that
+# it takes by hand. NAME begins the name of all that it makes: drill.sh gives one of its own. It copies no key, and it touches
 # no store and no unit but its own.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
-program=$(readlink -f "$1") name=kit-loss-rehearsal-$$ hosts="1 2 3 4 5"
+program=$(readlink -f "$1") name=${2:-kit-loss-rehearsal-$$} hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 s() { systemctl --user "$@"; }
@@ -16,7 +17,8 @@ end() {
     status=$?
     [ $status -eq 0 ] || { say FAILED; "$program" fleet "$channel" || true; }
     for n in $hosts; do s stop "$name-tick-$n.timer" "$name-$n.timer" 2>/dev/null || true; done
-    rm -rf "$units/$name"-*; s daemon-reload
+    s stop "$name-*" 2>/dev/null || true
+    rm -rf "$units/$name"-* "$units/timers.target.wants/$name"-*; s daemon-reload
     s reset-failed "$name-*" 2>/dev/null || true
     for n in $hosts; do [ ! -d "$base-$n" ] || { chmod -R u+rwX "$base-$n"; rm -rf "$base-$n"; }; done
     chmod -R u+rwX "$dir"; rm -rf "$dir"
@@ -67,6 +69,23 @@ why() { # TEXT N ...: each host N says TEXT
     done
 }
 quote() { sed "s|$dir/||g; s/^/         /" | cut -c 1-150; }
+by_hand() { # COMMAND [HOST]: runs a command of README.md with this rehearsal's program, paths and host
+    local word words=()
+    say "by hand: ${1/HOST/${2:-}}" >&2
+    for word in $1; do
+        case $word in
+        kit-store) word=$program ;;
+        kit-store/on-host.sh) word=$here/on-host.sh ;;
+        "~/.local/share/systemd/kit-store/config.json") word=$base-1/config.json ;;
+        CHANNEL.json) word=$dir/new/channel.json ;;
+        OLD.json) word=$dir/new/old.json ;;
+        NEW-KEY) word=$dir/new/key ;;
+        HOST) word=$2 ;;
+        esac
+        words+=("$word")
+    done
+    "${words[@]}"
+}
 force() { jq -S '.body | fromjson | {frozen, kits}' "$dir/channel/head.json"; }
 
 ship machine/first one; kit=side ship machine/first side; "$program" sign "$channel" "$dir/machine/first" made side > /dev/null
@@ -85,22 +104,23 @@ force > "$dir/before"
 
 rm -rf "$dir/machine"; start=$(date +%s); say "the machine is lost, with the key, the copy of the head and channel.json"
 mkdir "$dir/new"; channel=$dir/new/channel.json
-jq .channel "$base-1/config.json" > "$channel"
+by_hand 'jq .channel ~/.local/share/systemd/kit-store/config.json' > "$channel"
 cp "$channel" "$dir/new/old.json"
-new=$("$program" key "$dir/new/key")
-"$program" rotate "$channel" "$dir/new/key" --lost | quote
+new=$(by_hand 'kit-store key NEW-KEY')
+by_hand 'kit-store rotate CHANNEL.json NEW-KEY --lost' | quote
 force > "$dir/after"; cmp "$dir/before" "$dir/after"; say "the head has each release, stop and freeze that it had"
 printf '#!/bin/sh\nshift\nexec "$@"\n' > "$dir/ssh"; chmod 755 "$dir/ssh"
 mkdir "$dir/programs"; cp "$program" "$dir/programs/kit-store-$(uname -m)"
 for n in $hosts; do
     KIT_STORE_SSH=$dir/ssh KIT_STORE_PROGRAMS=$dir/programs KIT_STORE_TOP=$base-$n \
-        "$here/on-host.sh" "host-$n" setup "$channel" > /dev/null
+        by_hand 'kit-store/on-host.sh HOST setup CHANNEL.json' "host-$n" > /dev/null
     grep -qF "$new" "$base-$n/config.json"
 done
-rest; round $hosts; say "setup has brought the new key to each host, $(($(date +%s) - start)) s behind the loss"
+rest; round $hosts; [ "$(by_hand 'kit-store fleet CHANNEL.json' | grep -cF ', on the present key')" = 5 ]
+say "setup has brought the new key to each host, $(($(date +%s) - start)) s behind the loss"
 runs "the stopped release stays away" two two two two two
 why "the channel is frozen since" $hosts
-why "camp-1 side: runs release 1" 1; ! grep -F "camp-1 side: runs release 2" "$dir/said"
+why "camp-1 side: runs release 1" 1; if grep -F "camp-1 side: runs release 2" "$dir/said"; then say "the frozen kit moved on"; exit 1; fi
 if "$program" ship "$channel" "$dir/new/key" side v1 "$dir/tree-one" says > "$dir/said" 2>&1; then say "the frozen kit took a release"; exit 1; fi
 grep -o 'frozen since.*' "$dir/said" | head -n 1 | quote
 if "$program" stop "$channel" "$dir/new/key" made 3 again > "$dir/said" 2>&1; then say "release 3 was on trial again"; exit 1; fi
@@ -113,7 +133,6 @@ done
 round $hosts; runs "the first release by the new key went through its stages" next next next next next
 grep -qF 'stands' "$dir/said"; say "the first new release stands on five hosts, $(($(date +%s) - start)) s behind the loss"
 say "the old channel.json still reads the log of urgent releases:"
-{ "$program" fleet "$dir/new/old.json" 2>&1 || true; } | grep -F "urgent at" | grep -F "the first one was slow" | quote
-[ "$("$program" fleet "$channel" | grep -cF ', on the present key')" = 5 ]
+{ by_hand 'kit-store fleet OLD.json' 2>&1 || true; } | grep -F "urgent at" | grep -F "the first one was slow" | quote
 for n in $hosts; do "$base-$n/program" --top "$base-$n" remove > /dev/null; done
 runs "the stores are removed" own own own own own
