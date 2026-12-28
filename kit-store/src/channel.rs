@@ -790,7 +790,8 @@ impl Channel {
     }
 
     /// Ends with a fault where another publisher signed one of the releases OF, which the last read left in SCRATCH. `rotate` signs the releases
-    /// ahead of the head, so for a while they alone show that this machine was replaced.
+    /// that the head names first and the head last, so for a while they alone show that this machine was replaced. Earlier ones can stay under a
+    /// stolen key for good.
     fn all_mine(
         &self,
         key: &Path,
@@ -875,8 +876,16 @@ impl Channel {
             .and_then(|row| row.last().0)
             .max(latest)
             .unwrap_or_default();
+        let named = row.into_iter().flat_map(|row| {
+            let trials = row.trials().map(|staged| &staged.release);
+            row.stands
+                .iter()
+                .chain(trials)
+                .map(|named| named.generation)
+        });
+        let named: Vec<_> = named.collect();
         let mut own = self.twins(kit, digest, 1..=last, scratch)?;
-        self.all_mine(key, kit, 1..=last, scratch)?;
+        self.all_mine(key, kit, named.iter().copied(), scratch)?;
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
         // A change of the key signs each release anew, and this key then finds none in use.
@@ -884,7 +893,7 @@ impl Channel {
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         again.extend(self.beyond(kit, last, scratch)?);
         own = self.twins(kit, digest, again.iter().copied(), scratch)?;
-        self.all_mine(key, kit, again, scratch)?;
+        self.all_mine(key, kit, named.into_iter().chain(again), scratch)?;
         let word = withdrawn(&own, since);
         let used: BTreeSet<_> = (own.iter())
             .filter(|twin| twin.withdrawn.is_none())
