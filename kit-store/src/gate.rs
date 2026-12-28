@@ -453,11 +453,13 @@ fn locked(
         let first = first.or_else(|| unjoined.then(|| rfc3339(SystemTime::now())));
         let verdict = verdict.map_err(|(word, why)| match &first {
             Some(first) if unjoined && older(first, UNJOINED) => refused(format!(
-                "{why}. It has waited for that join since {first}. A `hand-in` behind the join ships it"
+                "{why}. It has waited for that join since {first}. Hand it in again behind the join"
             )),
             Some(_) if unjoined => (
                 word,
-                format!("{why}. It ships by itself behind that join, and is refused after a day"),
+                format!(
+                    "{why}. Each pass looks again, and refuses it after a day without that join"
+                ),
             ),
             _ => (word, why),
         });
@@ -844,6 +846,22 @@ impl Gate<'_> {
             let of = (candidate.digest.as_str(), candidate.at.as_str());
             let known = channel.known(self.key, kit, of, last, self.scratch);
             let (known, word) = known.map_err(waits)?;
+            if last == 0 {
+                // This one can have waited for its join while a call for a later tree was cut off ahead of the first head.
+                let of = channel::Candidate {
+                    name,
+                    at: &candidate.at,
+                    digest: &candidate.digest,
+                };
+                let same = |r: &channel::Release| {
+                    r.carries(&candidate.digest, &candidate.contract, &candidate.checks)
+                };
+                let later = known.later(kit, of, same, self.scratch);
+                if let Some(why) = later.map_err(waits)? {
+                    let why = format!("{why}. Hand it in again where it is still the right one");
+                    return Err(refused(partly(&releases, why)));
+                }
+            }
             beside.push(known);
             if let Some(why) = word {
                 return Err(refused(partly(&releases, why)));

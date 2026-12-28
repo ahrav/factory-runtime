@@ -897,7 +897,8 @@ impl Channel {
         scratch: &Path,
     ) -> Res<(Known<'_>, Option<String>)> {
         let past = self.beyond(kit, last, scratch)?;
-        let twins = self.twins(Some(key), kit, digest, (1..=last).chain(past), scratch)?;
+        let all = (1..=last).chain(past.iter().copied());
+        let twins = self.twins(Some(key), kit, digest, all, scratch)?;
         let word = withdrawn(&twins, since);
         let twins = twins.iter().map(|twin| twin.release.generation).collect();
         Ok((
@@ -905,6 +906,7 @@ impl Channel {
                 channel: self,
                 last,
                 twins,
+                past,
             },
             word,
         ))
@@ -1603,6 +1605,8 @@ pub struct Known<'a> {
     channel: &'a Channel,
     last: u64,
     twins: Vec<u64>,
+    /// The releases behind LAST. No head names them yet.
+    past: Vec<u64>,
 }
 
 impl Known<'_> {
@@ -1619,6 +1623,25 @@ impl Known<'_> {
             &self.channel.twins(None, kit, digest, of, scratch)?,
             since,
         ))
+    }
+
+    /// Why the candidate OF is behind the last release that no head names. A call that was cut off ahead of the head leaves one.
+    pub fn later(
+        &self,
+        kit: &str,
+        of: Candidate<'_>,
+        same: impl Fn(&Release) -> bool,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
+        for n in self.past.iter().rev() {
+            match self.channel.told(kit, &format!("releases/{n}"), scratch) {
+                Ok(Some((parcel, _))) => return Ok(overtaken(None, Some(&parcel), of, same)),
+                // No host takes a record that does not read, so it is nobody's word.
+                Ok(None) | Err(Miss::Release(_)) => {}
+                Err(miss) => return Err(miss.into()),
+            }
+        }
+        Ok(None)
     }
 
     /// Why the candidate of WANTED is not to go to any channel now: a withdrawal, a stop, a later release or a freeze in this one.

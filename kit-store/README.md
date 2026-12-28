@@ -397,7 +397,8 @@ It needs no key and no call by the publisher. A helper does this:
 helper names hosts and no channel, since the channels' files are the publisher's.
 
 **The order of steps 1 and 3 is free.** A candidate waits until a host has reported a join of the kit, and until the host at which `--stages`
-begins has one. It ships by itself in the first pass behind that report. After an hour each pass fails and names it. After a day it is
+begins has one. The first pass behind that report judges it as any other and ships it where nothing else holds or refuses it. After an hour
+each pass fails and names it. After a day it is
 `refused`, so a wrong name fails the passes for a day at most. Hand the tree in again behind the join then. A candidate that waits so holds
 no later one back: with a wrong host in `--stages`, hand the same tree in with the right one. That one ships, and the next pass refuses the
 first.

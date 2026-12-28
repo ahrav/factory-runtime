@@ -246,7 +246,7 @@ fn a_candidate_that_lacks_its_join_for_a_day_is_refused() {
     change(&file, |outcome| outcome["since"] = day(50).into());
     fleet.publish("lift", &[]);
     by(&fleet, &files, &[]);
-    ended(&place, "waits", "and is refused after a day");
+    ended(&place, "waits", "refuses it after a day without that join");
     assert!(lacks(&place).is_string());
     change(&file, |outcome| outcome["unjoined"] = day(23).into());
     let since = lacks(&place);
@@ -270,7 +270,7 @@ fn a_candidate_that_lacks_its_join_for_a_day_is_refused() {
         "refused",
         "whether h3 takes this kit is not known: ",
     );
-    ended(&place, "refused", "A `hand-in` behind the join ships it");
+    ended(&place, "refused", "Hand it in again behind the join");
     enroll(&fleet, 3);
     assert_eq!(by(&fleet, &files, &[]), (true, String::new()));
     let place = fleet.hand_in("tool", &one, "says", &["--stages", "h3 / *"]);
@@ -613,4 +613,133 @@ fn an_approval_brings_a_kit_into_the_channel_of_a_later_join() {
     );
     assert_eq!(row(&fleet, "other")["staged"]["hosts"], json!(["h2"]));
     assert_eq!(count_tools(&fleet, "releases"), 1);
+}
+
+/// A made bucket with two channels, whose heads name no kit. H1 has `tool` in the first one and H2 in the other one, and H3 reports in the first
+/// one without it. Where a file `kill` holds the name of a channel, the call that lays a release there is killed behind that.
+fn cut() -> (Fleet, String) {
+    let (fleet, root) = limits::bucket(1000);
+    let mut other = json_at(&fleet.host.dir.join("channel.json"));
+    other["source"] = "s3://made/other".into();
+    fs::write(fleet.host.dir.join("other.json"), other.to_string()).unwrap();
+    fs::create_dir_all(root.join("made/other/hosts")).unwrap();
+    reports(&fleet, "channel", "h1", true);
+    reports(&fleet, "channel", "h3", false);
+    reports(&fleet, "other", "h2", true);
+    let files = ["channel.json", "other.json"].map(|name| fleet.host.path(name));
+    let files = files.join(",");
+    let out = fleet.cloud(&["sign", &files, &fleet.host.path("key")]);
+    assert!(out.status.success(), "{out:?}");
+    let bin = fleet.host.dir.join("bin");
+    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+    let act = "\"${0%/*}/real\" \"$@\"; end=$?\nof=$(cat \"$MADE_S3/kill\" 2>/dev/null) || exit $end\n\
+               case \"$*\" in *put-object*\"$of/tool/releases/\"*) rm \"$MADE_S3/kill\"; kill -9 $PPID ;; esac\nexit $end";
+    script(&bin.join("aws"), act);
+    (fleet, files)
+}
+
+fn reports(fleet: &Fleet, channel: &str, host: &str, has: bool) {
+    let join = json!({"subscription": {"campaign": "one", "kit": "tool"}});
+    let joins: Vec<_> = has.then_some(join).into_iter().collect();
+    let report = json!({"host": host, "at": ago(1), "lines": [], "key": "none", "frozen": null, "campaigns": joins});
+    let place = format!("s3/made/{channel}/hosts/{host}.json");
+    fs::write(fleet.host.dir.join(place), report.to_string()).unwrap();
+}
+
+/// Runs WORDS and kills it behind the release that it lays in CHANNEL.
+fn cut_off(fleet: &Fleet, channel: &str, words: &[&str]) {
+    fs::write(fleet.host.dir.join("s3/kill"), channel).unwrap();
+    let out = fleet.cloud(words);
+    assert_eq!(out.status.signal(), Some(9), "{out:?}");
+    let laid = format!("s3/made/{channel}/tool/releases/1.json");
+    assert!(fleet.host.dir.join(laid).exists());
+}
+
+/// The pass of the later candidate is killed between its release and the head, and the earlier one gets its join then. Rejects a gate that
+/// ships the earlier tree over the later one, and one that calls the later one shipped although no head names it.
+#[test]
+fn an_earlier_candidate_does_not_pass_a_later_one_that_was_cut_off() {
+    for (one, at, want) in [
+        (true, "channel", &[("channel", 2)][..]),
+        (false, "channel", &[("channel", 2), ("other", 1)]),
+        (false, "other", &[("channel", 1), ("other", 2)]),
+    ] {
+        let (fleet, files) = cut();
+        let files = if one {
+            fleet.host.path("channel.json")
+        } else {
+            files
+        };
+        let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+        let early = fleet.hand_in(
+            "tool",
+            &tree(&fleet, "early"),
+            "says",
+            &["--stages", "h3 / *"],
+        );
+        let late = fleet.hand_in(
+            "tool",
+            &tree(&fleet, "late"),
+            "says",
+            &["--stages", "h1 / *"],
+        );
+        cut_off(&fleet, at, &["gate", &inbox, &files, &key]);
+        reports(&fleet, "channel", "h3", true);
+        let out = fleet.cloud(&["gate", &inbox, &files, &key]);
+        assert!(out.status.success(), "{out:?}");
+        ended(&early, "refused", "release 1 is the candidate tool-");
+        let want: Vec<_> = want
+            .iter()
+            .map(|(name, n)| ((*name).to_owned(), *n))
+            .collect();
+        assert_eq!(went(&late), want, "{}", outcome(&late));
+        let digest = &json_at(&late.join("candidate.json"))["digest"];
+        for (name, n) in &want {
+            let staged = &row(&fleet, &format!("s3/made/{name}"))["staged"]["release"];
+            assert_eq!(*staged, json!({"generation": n, "digest": digest}));
+        }
+    }
+}
+
+/// A `ship` by hand is killed at the same place. Rejects a gate that sends an earlier candidate over it, one that holds back a later one or one
+/// with the same tree, and one that waits for good at a record which does not read.
+#[test]
+fn a_first_ship_by_hand_that_was_cut_off_counts_for_the_order() {
+    for same in [false, true] {
+        let (fleet, _) = cut();
+        let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| fleet.host.path(n));
+        let stages = ["--stages", "h1 / *"];
+        let [early, own, later] = ["early", "own", "later"].map(|name| tree(&fleet, name));
+        let first = fleet.hand_in("tool", if same { &own } else { &early }, "says", &stages);
+        let ship = [
+            "ship", &channel, &key, "tool", "v1", &own, "says", "", stages[0], stages[1],
+        ];
+        cut_off(&fleet, "channel", &ship);
+        let gate = || {
+            assert!(fleet
+                .cloud(&["gate", &inbox, &channel, &key])
+                .status
+                .success())
+        };
+        gate();
+        if same {
+            assert_eq!(went(&first), [("channel".to_owned(), 2)]);
+            continue;
+        }
+        ended(&first, "refused", "release 1 was shipped by hand at");
+        // The same call again puts the tree on trial.
+        let out = fleet.cloud(&ship);
+        let said = text(&out.stdout);
+        assert!(said.contains("tool release 2 on trial at h1"), "{out:?}");
+        let place = fleet.hand_in("tool", &later, "says", &stages);
+        gate();
+        assert_eq!(went(&place), [("channel".to_owned(), 3)]);
+    }
+    let (fleet, files) = new(&[1]);
+    let releases = fleet.host.dir.join("channel/tool/releases");
+    fs::create_dir_all(&releases).unwrap();
+    fs::write(releases.join("1.json"), "{").unwrap();
+    let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &[]);
+    by(&fleet, &files, &[]);
+    assert_eq!(went(&place), [("channel".to_owned(), 2)]);
 }
