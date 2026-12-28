@@ -51,11 +51,15 @@ pub fn open(named: &OwnedFd) -> Result<File> {
     still.then_some(file).ok_or_else(shut)
 }
 
-/// The names in the directory that `look` found.
+/// The names in the directory that `look` found. Its owner can close it between the look and this open. Then nobody lists it.
 pub fn names(dir: &OwnedFd) -> Result<Vec<OsString>> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let open = openat(dir, ".", flags, Mode::empty())?;
+    if !entered_by_all(fstat(&open)?.st_mode) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
     let mut names = Vec::new();
-    for entry in Dir::new(openat(dir, ".", flags, Mode::empty())?)? {
+    for entry in Dir::new(open)? {
         let name = entry?.file_name().to_bytes().to_owned();
         if !matches!(&name[..], b"." | b"..") {
             names.push(OsString::from_vec(name));
@@ -64,8 +68,15 @@ pub fn names(dir: &OwnedFd) -> Result<Vec<OsString>> {
     Ok(names)
 }
 
-pub fn is_directory(named: &OwnedFd) -> bool {
-    fstat(named).is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
+pub fn is_directory(named: &OwnedFd) -> Result<bool> {
+    let mode = fstat(named)?.st_mode;
+    Ok(FileType::from_raw_mode(mode) == FileType::Directory)
+}
+
+/// Whether PATH still leads to the entry NAMED, by a way that is open to others.
+pub fn leads_to(from: &Path, path: &Path, named: &OwnedFd) -> bool {
+    let id = |of: &OwnedFd| fstat(of).map(|stat| (stat.st_dev, stat.st_ino));
+    matches!(look(from, path), Stands::There(now) if id(&now).is_ok_and(|now| id(named) == Ok(now)))
 }
 
 /// The home of this login by its two names, with and without links.

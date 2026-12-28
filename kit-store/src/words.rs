@@ -417,6 +417,10 @@ impl Word {
             return None;
         };
         let file = open(&named).ok()?;
+        // It can lie below a closed directory by now.
+        if !modes::leads_to(&self.from, &self.path, &named) {
+            return None;
+        }
         // The time of the word and its text belong to one write.
         let meta = file.metadata().ok()?;
         if meta.len() > LONGEST || meta.modified().ok()? != self.at {
@@ -542,8 +546,12 @@ impl Word {
     }
 }
 
-/// PLACE from the root on, without `..`. A program of a join can name it from the directory that it runs in.
-fn absolute(place: &Path) -> Res<PathBuf> {
+/// PLACE from the root on, without `..`. A program of a join can name it from the directory that it runs in. None: nothing can stand there, since
+/// the name is empty or a directory ahead of a `..` in it is not there.
+fn absolute(place: &Path) -> Res<Option<PathBuf>> {
+    if place.as_os_str().is_empty() {
+        return Ok(None);
+    }
     let here = std::env::current_dir().at("the directory of this call")?;
     let mut all = PathBuf::new();
     for part in here.join(place).components() {
@@ -554,17 +562,21 @@ fn absolute(place: &Path) -> Res<PathBuf> {
                     Ok(seen) if seen.is_symlink() => {
                         return Err(format!("{} is a link{SHUT}", all.display()));
                     }
-                    Err(why) if why.kind() != ErrorKind::NotFound => {
+                    Ok(seen) if !seen.is_dir() => {
+                        return Err(format!("{} is no directory{SHUT}", all.display()));
+                    }
+                    Ok(_) => {}
+                    Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(why) => {
                         return Err(format!("{} does not read: {why}{SHUT}", all.display()));
                     }
-                    _ => {}
                 }
                 all.pop();
             }
             part => all.push(part),
         }
     }
-    Ok(all)
+    Ok(Some(all))
 }
 
 /// The end behind the last `until` of LINE.
@@ -624,7 +636,9 @@ pub fn means(name: &str, path: &str) -> bool {
 pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>> {
     let (mut found, mut held) = (Vec::new(), Vec::new());
     for place in places {
-        let place = &absolute(place)?;
+        let Some(place) = &absolute(place)? else {
+            continue;
+        };
         let from = begin(place);
         let named = match look(&from, place) {
             Stands::Gone => continue,
@@ -634,7 +648,7 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
             }
             Stands::There(named) => named,
         };
-        if !modes::is_directory(&named) {
+        if !modes::is_directory(&named).at(place.display())? {
             found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
@@ -698,18 +712,49 @@ fn sentence(word: &Word, kind: Kind) -> String {
     }
 }
 
+/// Why the words of a campaign are not known.
+enum Lost {
+    /// The campaign keeps others out of its directory. That is its own choice, and it holds each lay.
+    Shut(String),
+    Unread(String),
+}
+
+impl From<String> for Lost {
+    fn from(why: String) -> Self {
+        Lost::Unread(why)
+    }
+}
+
 /// The words of CAMPAIGN, the latest last. None: this host has no place for them, or the campaign has none there.
 fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
+    all_of(top, campaign).map_err(|lost| match lost {
+        Lost::Shut(why) | Lost::Unread(why) => why,
+    })
+}
+
+fn all_of(top: &Top, campaign: &str) -> Result<Option<Vec<Word>>, Lost> {
+    // The campaign can lead its link to another directory during the look. The words of that one count.
+    for _ in 0..3 {
+        let (dir, all) = listed(top, campaign)?;
+        if way(top, campaign)?.map(|(_, dir)| dir) == dir {
+            return Ok(all);
+        }
+    }
+    Err(format!("the directory of {campaign} changes with each look").into())
+}
+
+/// Where the look at the campaign's directory begins, and that directory without links.
+fn way(top: &Top, campaign: &str) -> Result<Option<(PathBuf, PathBuf)>, Lost> {
     let place = top.at("words");
     // The store's own program is no campaign.
     if campaign == HOST || !files::stands(&place) {
         return Ok(None);
     }
     if !place.is_dir() {
-        return Err(format!("{}: it leads to no directory", place.display()));
+        return Err(format!("{}: it leads to no directory", place.display()).into());
     }
     // The place is a link of the host's owner, and the campaign's directory in it can be one too. Each directory on the way has to let others in.
-    let shut = |why: String| format!("{why}{SHUT}");
+    let shut = |why: String| Lost::Shut(format!("{why}{SHUT}"));
     let own = place.parent().unwrap_or(&place);
     let Some(dir) = modes::real_from(own, &place.join(campaign)).map_err(shut)? else {
         return Ok(None);
@@ -720,9 +765,17 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
         true => own,
         false => begin(&dir),
     };
+    Ok(Some((from, dir)))
+}
+
+/// The campaign's directory without links and the words in it.
+fn listed(top: &Top, campaign: &str) -> Result<(Option<PathBuf>, Option<Vec<Word>>), Lost> {
+    let Some((from, dir)) = way(top, campaign)? else {
+        return Ok((None, None));
+    };
     let named = match look(&from, &dir) {
-        Stands::Gone => return Ok(None),
-        Stands::Shut(why) => return Err(shut(why)),
+        Stands::Gone => return Ok((None, None)),
+        Stands::Shut(why) => return Err(Lost::Shut(format!("{why}{SHUT}"))),
         Stands::There(named) => named,
     };
     let all = modes::names(&named).at(dir.display())?;
@@ -738,7 +791,7 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
         }
     }
     found.sort_by(|a, b| (a.at, &a.name).cmp(&(b.at, &b.name)));
-    Ok(Some(found))
+    Ok((Some(dir), Some(found)))
 }
 
 fn freed(words: &[Word]) -> Option<&Word> {
@@ -913,8 +966,13 @@ pub struct Asked {
     pub freed: Option<SystemTime>,
 }
 
-pub fn asks(top: &Top, join: &Join) -> Res<Asked> {
-    let words = words(top, &join.campaign)?.unwrap_or_default();
+/// None: the campaign closed the directory of its words. It asks for nothing then, what it asked for before stays, and its lays wait.
+pub fn asks(top: &Top, join: &Join) -> Res<Option<Asked>> {
+    let words = match all_of(top, &join.campaign) {
+        Err(Lost::Shut(_)) => return Ok(None),
+        Err(Lost::Unread(why)) => return Err(why),
+        Ok(words) => words.unwrap_or_default(),
+    };
     let ask = |word: &Word| {
         // The last line counts, so one that a person adds below another is read.
         let mut all = word.names("back").0.into_iter();
@@ -933,11 +991,11 @@ pub fn asks(top: &Top, join: &Join) -> Res<Asked> {
         .filter(|word| word.kind == Kind::Harm);
     let last = harms.find_map(ask);
     let all = words.iter().filter(|word| word.kind == Kind::Harm);
-    Ok(Asked {
+    Ok(Some(Asked {
         last,
         files: all.map(|word| word.name.clone()).collect(),
         freed: freed(&words).map(|word| word.at),
-    })
+    }))
 }
 
 /// The words of CAMPAIGN that its publisher has to know, and a sentence on each. KITS are those of the campaign at this host. None: the

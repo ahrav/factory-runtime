@@ -1861,9 +1861,16 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
         for dir in [&said.join("whole"), &said] {
             mode(dir, 0o700);
             let shut = dir.strip_prefix(&whole.host.dir).unwrap().display();
+            // It is the campaign's choice and no fault of the host: one would hold up the trial of the store's next build.
             pass(
                 &format!("{shut} is closed to others (mode 700)"),
                 &[&word, &said.join("whole")],
+            );
+            let state = json_at(&whole.host.dir.join("store/state.json"));
+            let faults = state["faults"].as_object().unwrap();
+            assert!(
+                !faults.keys().any(|part| part.starts_with("way back")),
+                "{faults:?}"
             );
             mode(dir, 0o755);
         }
@@ -1935,6 +1942,15 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     assert_eq!(status, Some(1), "{said}");
     assert!(said.contains("a set"), "{said}");
     assert_eq!(holds("../hold-lay").0, Some(0));
+    // No name, and one through a directory that is not there, lead nowhere, whatever stands in the directory of the call.
+    let own = run.join("kit/hold-lay");
+    fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(holds("hold-lay").0, Some(1));
+    for nowhere in ["", "missing/../hold-lay"] {
+        let (status, said) = holds(nowhere);
+        assert_eq!(status, Some(0), "{nowhere}: {said}");
+    }
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
 }
