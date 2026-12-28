@@ -372,6 +372,8 @@ struct Word {
     /// The store's own directory and the name of the campaign's directory in it, where links lead from there to the directory of `path`. That way
     /// has to stay the same. The file itself is never reached by a link.
     by: Option<(PathBuf, PathBuf)>,
+    /// Whether the store knows its name by a listing alone. Then others have to be able to list its directory up to the read.
+    listed: bool,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
     meta: Metadata,
@@ -399,6 +401,7 @@ impl Word {
             path: path.to_owned(),
             from: from.to_owned(),
             by: None,
+            listed: false,
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
                 _ => None,
@@ -418,10 +421,15 @@ impl Word {
         if self.shut.is_some() || self.meta.len() > LONGEST {
             return None;
         }
-        // The campaign can have closed it since the first look.
+        // The campaign can have closed it since the first look, or the list of names that it stands in.
+        let dir = self.path.parent().filter(|_| self.listed);
+        let listed = || dir.is_none_or(|dir| matches!(look(&self.from, dir), Stands::There(_)));
         let Stands::There(named) = look(&self.from, &self.path) else {
             return None;
         };
+        if !listed() {
+            return None;
+        }
         let file = open(&named).ok()?;
         // It can lie below a closed directory by now, or behind one on the way of the links.
         let by = self.by.as_ref();
@@ -429,18 +437,25 @@ impl Word {
             let now = modes::real_from(own, name).ok().flatten();
             now.is_some() && now.as_deref() == self.path.parent()
         };
-        if !by.is_none_or(same) || !modes::leads_to(&self.from, &self.path, &named) {
+        let stands =
+            || by.is_none_or(same) && modes::leads_to(&self.from, &self.path, &named) && listed();
+        if !stands() {
             return None;
         }
         // The time of the word and its text belong to one write.
         let meta = file.metadata().ok()?;
-        let open = meta.permissions().mode() & 0o004 != 0;
-        if !open || meta.len() > LONGEST || meta.modified().ok()? != self.at {
+        let open = |meta: &Metadata| meta.permissions().mode() & 0o004 != 0;
+        if !open(&meta) || meta.len() > LONGEST || meta.modified().ok()? != self.at {
             return None;
         }
         let mut text = Vec::new();
-        file.take(LONGEST).read_to_end(&mut text).ok()?;
-        Some(String::from_utf8_lossy(&text).into_owned())
+        (&file).take(LONGEST).read_to_end(&mut text).ok()?;
+        // Its owner can close it and write to it behind that look. So each question is asked once more. The time of an entry moves by the tick of
+        // the kernel, so it alone does not say that nothing changed.
+        let now = file.metadata().ok()?;
+        let changed = |meta: &Metadata| (meta.ctime(), meta.ctime_nsec(), meta.len());
+        let same = open(&now) && changed(&now) == changed(&meta) && stands();
+        same.then(|| String::from_utf8_lossy(&text).into_owned())
     }
 
     /// What each line `START: KIT N` of this file names, and each such line that does not read. One that does not read can be meant to take
@@ -558,33 +573,33 @@ impl Word {
     }
 }
 
-/// PLACE from the root on, without `..`. A program of a join can name it from the directory that it runs in. None: nothing can stand there, since
-/// the name is empty or a directory ahead of a `..` in it is not there.
+/// PLACE from the root on. A program of a join can name it from the directory that it runs in, with a `..` for each step up from there. That way is
+/// no place of a campaign: a join runs in its tree, which can be closed to others, and the kernel has to let this login through it. A `..` anywhere
+/// else can lead past a closed directory or a link, so it is an error. None: the name is empty.
 fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     if place.as_os_str().is_empty() {
         return Ok(None);
     }
-    let here = std::env::current_dir().at("the directory of this call")?;
+    let up = |part: &Component| matches!(part, Component::ParentDir | Component::CurDir);
+    let mut below = place.components().skip_while(up);
+    if below.clone().any(|part| part == Component::ParentDir) {
+        let place = place.display();
+        return Err(format!(
+            "{place} has a `..` that is not at the head of a relative name{SHUT}"
+        ));
+    }
     let mut all = PathBuf::new();
-    for part in here.join(place).components() {
-        match part {
-            Component::ParentDir => {
-                // Behind a link it leads elsewhere than the name says.
-                if all.is_symlink() {
-                    return Err(format!("{} is a link{SHUT}", all.display()));
-                }
-                match modes::entered(&all) {
-                    Ok(()) => {}
-                    Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
-                    Err(why) => {
-                        return Err(format!("{} does not read: {why}{SHUT}", all.display()));
-                    }
-                }
+    if place.is_relative() {
+        all = std::env::current_dir().at("the directory of this call")?;
+        for part in place.components().take_while(up) {
+            if part == Component::ParentDir {
+                let unread = |why| format!("{} does not read: {why}{SHUT}", all.display());
+                modes::entered(&all).map_err(unread)?;
                 all.pop();
             }
-            part => all.push(part),
         }
     }
+    all.extend(&mut below);
     Ok(Some(all))
 }
 
@@ -602,8 +617,8 @@ const SHORT: &str = "KITSTORE-";
 const UNSEEN: &str = "it is longer than 64 KiB or in the middle of a write, so nobody can say whether it holds a lay";
 
 /// What follows from a place that keeps others out. The store opens nothing there.
-const SHUT: &str = ", so nobody reads it and it holds each lay. A word of the campaign needs mode 644, below directories that others may list \
-                    and enter, and no link";
+const SHUT: &str = ", so nobody reads it and it holds each lay. A word of the campaign needs mode 644 and is no link. Others have to be \
+                    able to enter each directory above it, and to list one that is asked for as a whole";
 
 /// The ends of the name of a copy that a hand or an editor keeps.
 const COPIES: [&str; 5] = ["-BAK", "-ORIG", "-SAVE", "-SWP", "-OLD"];
@@ -647,9 +662,16 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
     for place in places {
         let name = place.as_os_str().as_bytes();
         let directory = name.ends_with(b"/") || name.ends_with(b"/.");
-        let Some(place) = &absolute(place)? else {
-            continue;
+        // The caller reads the reason where it reads that of any other hold.
+        let place = match absolute(place) {
+            Err(why) => {
+                held.push((None, why));
+                continue;
+            }
+            Ok(None) => continue,
+            Ok(Some(place)) => place,
         };
+        let place = &place;
         let from = begin(place);
         let named = match look(&from, place) {
             Stands::Gone => continue,
@@ -661,17 +683,30 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
         };
         if !modes::is_directory(&named).at(place.display())? {
             if directory {
-                return Err(format!("{} is no directory{SHUT}", place.display()));
+                held.push((None, format!("{} is no directory{SHUT}", place.display())));
+                continue;
             }
             found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
-        for name in modes::names(&named).at(place.display())? {
+        let names = match modes::names(&named) {
+            Err(why) => {
+                let why = format!("{} does not read: {why}{SHUT}", place.display());
+                held.push((None, why));
+                continue;
+            }
+            Ok(names) => names,
+        };
+        for name in names {
             let path = place.join(name);
             // An editor writes its own file beside the one that it has open.
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             if !name.starts_with('.') && !name.ends_with('~') {
-                found.extend(Word::of(&from, &path, Some(Kind::Hold))?);
+                let word = Word::of(&from, &path, Some(Kind::Hold))?;
+                found.extend(word.map(|word| Word {
+                    listed: true,
+                    ..word
+                }));
             }
         }
     }
@@ -800,7 +835,20 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
         Stands::Shut(why) => return Err(Lost::Shut(format!("{why}{SHUT}"))),
         Stands::There(named) => named,
     };
-    let all = modes::names(&named).at(dir.display())?;
+    // The campaign can put a file there. That is its own doing and no fault of the host.
+    if !modes::is_directory(&named).at(dir.display())? {
+        return Err(Lost::Shut(format!(
+            "{} is no directory{SHUT}",
+            dir.display()
+        )));
+    }
+    let all = modes::names(&named).map_err(|why| match why.kind() {
+        // The campaign bars its owner or everybody. That is its own doing too.
+        ErrorKind::PermissionDenied => {
+            Lost::Shut(format!("{} does not read: {why}{SHUT}", dir.display()))
+        }
+        _ => Lost::Unread(format!("{}: {why}", dir.display())),
+    })?;
     let place = top.at("words");
     let own = place.parent().unwrap_or(&place).to_owned();
     let by = (own, place.join(campaign));
@@ -811,6 +859,7 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
             continue;
         };
         word.by = Some(by.clone());
+        word.listed = true;
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
@@ -1184,6 +1233,36 @@ mod tests {
         fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(base.join("second"), &link).unwrap();
         assert_eq!(late.text(), None);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Rejects a word that is read by a name which others could list at the first look and not at the read. One that its reader knows by itself
+    /// needs no list.
+    #[test]
+    fn a_word_that_a_list_named_is_read_while_others_may_list_it() {
+        let base = staging(&std::env::temp_dir().join("word-listed")).unwrap();
+        fs::create_dir_all(base.join("timed")).unwrap();
+        let (base, mode) = (base.canonicalize().unwrap(), fs::Permissions::from_mode);
+        for dir in [base.clone(), base.join("timed")] {
+            fs::set_permissions(dir, mode(0o755)).unwrap();
+        }
+        let file = base.join("timed/record");
+        fs::write(&file, "hold-lay: a set\n").unwrap();
+        fs::set_permissions(&file, mode(0o644)).unwrap();
+        let word = |listed| {
+            let word = Word::of(&base, &file, Some(Kind::Hold));
+            Word {
+                listed,
+                ..word.unwrap().unwrap()
+            }
+        };
+        let (known, listed, early) = (word(false), word(true), word(true));
+        assert!(early.text().is_some());
+        fs::set_permissions(base.join("timed"), mode(0o711)).unwrap();
+        assert_eq!(listed.text(), None);
+        assert!(known.text().is_some());
+        fs::set_permissions(base.join("timed"), mode(0o700)).unwrap();
+        assert_eq!(word(false).text(), None);
         fs::remove_dir_all(base).unwrap();
     }
 
