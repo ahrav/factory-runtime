@@ -3479,7 +3479,7 @@ fn a_revision_takes_no_file_through_a_link() {
 /// way back and leaves half a release. What another hand wrote there meanwhile stays.
 #[test]
 fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_opens_no_file_in_it() {
-    for mine in [false, true] {
+    for mine in ["", "echo mine > box/b; ", "chmod 600 box/b; "] {
         let whole = Whole::new();
         let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
         whole.ship(&[
@@ -3490,11 +3490,10 @@ fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_opens_no_file_in_i
             ("box/b", "1"),
         ]);
         whole.host.pass();
-        let write = if mine { "echo mine > box/b; " } else { "" };
         let go = whole.host.path("go-on");
         let at = whole.host.path("closed");
         let wait = format!(": > {at}; until [ -e {go} ]; do sleep 0.02; done");
-        whole.test("after", &format!("{write}chmod 700 box; {wait}; exit 3"));
+        whole.test("after", &format!("{mine}chmod 700 box; {wait}; exit 3"));
         whole.ship(&[
             ("LEAD.md", "read two\n"),
             tick,
@@ -3519,7 +3518,13 @@ fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_opens_no_file_in_i
         assert!(scanned() || !opened());
         let all = ["LEAD.md", "box/a", "box/tool", "box/new"].map(|path| whole.read(path));
         assert_eq!(all, ["read this\n", "1", "1", "absent"]);
-        assert_eq!(whole.read("box/b"), if mine { "mine\n" } else { "1" });
+        // What it wrote or closed is its own.
+        let own = match mine {
+            "" => "1",
+            _ if mine.starts_with("echo") => "mine\n",
+            _ => "2",
+        };
+        assert_eq!(whole.read("box/b"), own);
         assert_eq!(whole.modes(&["box"]), [0o700]);
         assert!(!whole
             .host

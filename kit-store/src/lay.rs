@@ -999,15 +999,28 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
 
 /// What stands at SPOT behind a lay. In a directory that the campaign has closed since, nobody opens the file: the very file that the lay brought is
 /// the release's, by its number and the time of its last write, and any other is the campaign's.
-fn now(spot: &Spot, step: &Step) -> Option<Entry> {
+fn now(spot: &Spot, step: &Step) -> Res<Option<Entry>> {
     if !spot.behind {
-        return spot.seen(step.known());
+        return Ok(spot.seen(step.known()));
     }
-    match spot.mark(spot.name) {
-        Err(Errno::NOENT) => None,
-        Ok(mark) if step.laid.as_ref() == Some(&mark) => step.to.clone(),
-        _ => Some(Entry(CLOSED.into(), false)),
-    }
+    let mark = match spot.mark(spot.name) {
+        Err(Errno::NOENT) => return Ok(None),
+        // Where the entry cannot be looked at, the way back and the former text wait for that.
+        mark => mark.at(&step.path)?,
+    };
+    let mode = spot.mode(spot.name).at(&step.path)?;
+    let sum = match (&step.laid, &step.to) {
+        (Some(laid), Some(to)) if *laid == mark && !closed(mode) => to.0.clone(),
+        // A lay of an earlier build noted nothing, so nobody can say whose file it is until the directory is open again.
+        (None, Some(_)) => {
+            return Err(format!(
+                "{}, since its directory is closed to others",
+                step.path
+            ))
+        }
+        _ => CLOSED.into(),
+    };
+    Ok(Some(Entry(sum, mode & 0o111 != 0)))
 }
 
 /// Takes one step of a lay back. A way back that was cut off does it again and goes on from what stands.
@@ -1031,7 +1044,7 @@ fn take_back(
         let laid = !journal.staging && spot.kind(&staged) == Err(Errno::NOENT);
         if !laid {
             left.insert((path.clone(), staged));
-        } else if step.to.is_some() && now(&spot, step) == step.to {
+        } else if step.to.is_some() && now(&spot, step)? == step.to {
             spot.remove(spot.name).at(path)?;
         }
         if step.vacant && spot.kind(&aside) == Ok(FileType::Directory) {
@@ -1050,7 +1063,11 @@ fn take_back(
     if discard(&spot, &staged).is_err() {
         left.insert((path.clone(), staged.clone()));
     }
-    let now = now(&spot, step);
+    // No name has changed yet, so what stands in a closed directory is what stood there.
+    if journal.staging && spot.behind {
+        return Ok(());
+    }
+    let now = now(&spot, step)?;
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
         (None, Err(Errno::NOENT)) => false,
@@ -1716,7 +1733,7 @@ pub fn lay(
                 };
                 let copy = staged(path, digest);
                 stage(&from, &spot, &copy, *program, mode).at(path)?;
-                marks.push(Some(spot.mark(&copy).at(path)?));
+                marks.push(spot.mark(&copy).ok());
             } else {
                 marks.push(None);
             }

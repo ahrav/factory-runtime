@@ -182,6 +182,8 @@ struct Look<'a> {
     now: SystemTime,
     found: Found,
     open: &'a dyn Fn(&Path) -> Option<(PathBuf, OwnedFd)>,
+    /// How many directories took the place of one that was being read.
+    changed: u32,
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
@@ -203,6 +205,7 @@ pub fn look(
         now: SystemTime::now(),
         found: Found::default(),
         open: &open,
+        changed: 0,
     };
     for place in search.places.iter().filter(|_| !sums.is_empty()) {
         // The files of the kit are known by their place without links.
@@ -293,16 +296,21 @@ impl Look<'_> {
             let program = file && short && (ends || mode & 0o001 != 0);
             if program && read_by_all(mode) && !old && !self.kit.contains(&path) {
                 // The campaign can have moved the directory into a closed one since the look at it.
-                let same = |(place, now): (PathBuf, OwnedFd)| {
+                let same = |(place, now): &(PathBuf, OwnedFd)| {
                     let id = |of: &OwnedFd| fstat(of).map(|stat| (stat.st_dev, stat.st_ino));
-                    place == dir && id(&now).is_ok_and(|now| id(at) == Ok(now))
+                    place == dir && id(now).is_ok_and(|now| id(at) == Ok(now))
                 };
                 // By the name that the join gives the place, so that the way to a link in it is asked too.
                 let (given, real) = &self.place;
                 let below = dir.strip_prefix(real).unwrap_or(Path::new(""));
-                match (self.open)(&given.join(below)).is_some_and(same) {
-                    true => self.read(at, own, &path),
-                    false => self.found.cut = true,
+                match (self.open)(&given.join(below)) {
+                    Some(now) if same(&now) => self.read(at, own, &path),
+                    // Another open directory has its place, so that one is read from its beginning.
+                    Some((place, now)) if place == dir && self.changed < 8 => {
+                        self.changed += 1;
+                        return self.walk(&now, dir);
+                    }
+                    _ => self.found.cut = true,
                 }
             }
         }
