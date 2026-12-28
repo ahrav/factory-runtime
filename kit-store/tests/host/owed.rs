@@ -9,7 +9,7 @@ impl Fleet {
     /// The tree of a page with TEXT, which is not shipped yet.
     pub fn draft(&self, name: &str, text: &str) -> String {
         let tree = self.host.dir.join(name);
-        fs::create_dir(&tree).unwrap();
+        directory(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
         self.host.mark(&tree);
         open_all(&tree);

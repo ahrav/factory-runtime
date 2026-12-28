@@ -101,7 +101,7 @@ fn a_status_names_every_file_that_a_way_back_left() {
     whole.with(&[]);
     whole.host.pass();
     let names: Vec<_> = (0..12).map(|n| format!("own/{n:02}")).collect();
-    fs::create_dir(whole.at("own")).unwrap();
+    directory(whole.at("own")).unwrap();
     for name in &names {
         whole.has(name, "mine");
     }
@@ -289,7 +289,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
 pub fn bucket(page: u32) -> (Fleet, PathBuf) {
     let fleet = Fleet { host: Host::bare() };
     let root = fleet.host.dir.join("s3");
-    fs::create_dir_all(root.join("made/channel/hosts")).unwrap();
+    directory(root.join("made/channel/hosts")).unwrap();
     fs::write(root.join("page"), page.to_string()).unwrap();
     script(&fleet.host.dir.join("bin/aws"), AWS);
     change(&fleet.host.dir.join("channel.json"), |channel| {
@@ -621,7 +621,7 @@ fn a_former_file_that_the_build_before_kept_comes_back() {
     let old = was.join(sum_of("kept"));
     assert_eq!(fs::read_to_string(&old).unwrap(), "mine");
     fs::remove_dir_all(&was).unwrap();
-    fs::create_dir(&was).unwrap();
+    directory(&was).unwrap();
     fs::write(&old, "mine").unwrap();
     fs::set_permissions(&old, Permissions::from_mode(0o600)).unwrap();
     whole.with(&[("a", "4")]);
@@ -685,7 +685,7 @@ fn a_leave_keeps_no_former_text_of_a_file_that_the_campaign_withholds() {
                 let record = whole.host.dir.join("store/lays/whole.camp.json");
                 let before = json_at(&record);
                 let kept = whole.host.dir.join("kept.was");
-                fs::create_dir(&kept).unwrap();
+                directory(&kept).unwrap();
                 for copy in fs::read_dir(&was).unwrap().map(Result::unwrap) {
                     fs::copy(copy.path(), kept.join(copy.file_name())).unwrap();
                 }
