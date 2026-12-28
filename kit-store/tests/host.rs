@@ -20,6 +20,8 @@ mod cost;
 mod gate;
 #[path = "host/limits.rs"]
 mod limits;
+#[path = "host/looked.rs"]
+mod looked;
 #[path = "host/lost.rs"]
 mod lost;
 #[path = "host/owed.rs"]
@@ -109,7 +111,15 @@ impl Host {
             "case $1 in ship) chmod -R o+rX \"$6\" ;; hand-in) chmod -R o+rX \"$5\" ;; esac";
         script(
             &host.dir.join("opens"),
-            &format!("{opens}\nexec {PROGRAM} \"$@\""),
+            &format!("{opens}\nexec {} \"$@\"", host.path("looks")),
+        );
+        // A call that takes the check by two roles gets both results here, and is made again. The cases of the check start the program itself.
+        let roles = concat!(env!("CARGO_MANIFEST_DIR"), "/two-roles.sh");
+        script(
+            &host.dir.join("looks"),
+            &format!(
+                "case \" $* \" in *\" --urgent \"* | *\" --gone \"* | *\" --over-head-of \"* | \" withdraw \"* | \" lift \"*) exec {roles} {PROGRAM} \"$@\" ;; esac\nexec {PROGRAM} \"$@\""
+            ),
         );
         let key = host.ok(&["key", &host.path("key")]);
         let channel = json!({"source": host.path("channel"), "key": key});
@@ -153,9 +163,10 @@ impl Host {
         let closed = made.is_ok_and(|made| made.permissions().mode() & 0o004 == 0);
         let mut command = match closed {
             true => Command::new(self.dir.join("opens")),
-            false => Command::new(PROGRAM),
+            false => Command::new(self.dir.join("looks")),
         };
         command
+            .env("PI_SESSION_ID", "the author")
             .env("XDG_STATE_HOME", self.dir.join("state"))
             // The look at the modes begins here, and a caller can keep its own places closed.
             .env("HOME", &self.dir)
@@ -2114,7 +2125,8 @@ fn a_strange_object_in_the_channel_neither_fills_a_host_nor_writes_to_a_terminal
         .args(words)
         .args([tree.to_str().unwrap(), "says", "--urgent", "a rush"])
         .output();
-    assert!(text(&out.unwrap().stderr).contains("the private key lies in the tree"));
+    let said = text(&out.unwrap().stderr);
+    assert!(said.contains("the private key lies in the tree"), "{said}");
 }
 
 #[test]
@@ -10159,7 +10171,15 @@ fn both_entries_of_an_urgent_release_stand_ahead_of_the_head_and_none_is_overwri
         "source": "s3://made/channel", "kit": "tool", "release": 2,
         "digest": release["release"]["digest"], "why": rush[1]});
     expected["at"] = entry["at"].clone();
+    // The object with the results of both roles stands in the channel, under the name that the entry gives.
+    expected["check"] = entry["check"].clone();
     assert_eq!(*entry, expected);
+    let check = body(
+        &root
+            .join("made/channel")
+            .join(entry["check"].as_str().unwrap()),
+    );
+    assert_eq!(check["looks"].as_array().unwrap().len(), 2, "{check}");
     let at = entry["at"].as_str().unwrap();
     assert!(ago(5).as_str() < at && at < ago(-5).as_str(), "{at}");
     let object = format!("{}-tool-2.json", at.replace(':', ""));
@@ -10433,7 +10453,7 @@ fn the_fleet_prints_the_urgent_releases_of_the_last_thirty_days_as_they_were_sig
     fs::write(host.dir.join("channel/urgent/9.json"), "{}").unwrap();
     let said = fleet();
     assert!(
-        said.contains("by me on here: tool release 29, abc: reason 29"),
+        said.contains("by me on here: tool release 29, abc, with no check: reason 29"),
         "{said}"
     );
     for absent in ["reason 31", "reason 3", "reason 4"] {
@@ -10596,7 +10616,7 @@ fn a_host_that_was_away_follows_the_key_when_it_returns() {
         "{said}"
     );
     assert!(!fleet.host.dir.join("channel/keys").exists());
-    let out = fleet.try_rotate("key", "next", &["--gone", "h5"]);
+    let out = fleet.try_rotate("key", "next", &["--gone", "h5", "--why", "it is away"]);
     assert!(out.status.success(), "{out:?}");
     for n in 1..=4 {
         fleet.pass(n);
@@ -11137,7 +11157,11 @@ fn the_key_stays_while_a_hosts_report_shows_that_it_would_not_follow() {
     ] {
         fs::write(&report, &good).unwrap();
         change(&report, |report| report[field] = value.clone());
-        let out = fleet.try_rotate("key", "next", &["--gone", "h2 h4"]);
+        let out = fleet.try_rotate(
+            "key",
+            "next",
+            &["--gone", "h2 h4", "--why", "they are away"],
+        );
         assert!(!out.status.success(), "{why}: {out:?}");
         assert!(text(&out.stderr).contains(why), "{why}: {out:?}");
         assert!(!host.dir.join("channel/keys").exists(), "{why}");
@@ -11159,7 +11183,7 @@ fn the_key_stays_while_a_hosts_report_shows_that_it_would_not_follow() {
         text(&out.stderr).contains("a report does not read: hosts/h3.json"),
         "{out:?}"
     );
-    let out = fleet.try_rotate("key", "next", &["--gone", "h3"]);
+    let out = fleet.try_rotate("key", "next", &["--gone", "h3", "--why", "it is away"]);
     assert!(out.status.success(), "{out:?}");
 }
 
@@ -11577,7 +11601,7 @@ fn a_kit_with_the_name_of_a_place_of_the_channel_is_refused_and_stops_a_change_o
         channel.join("hosts/latest.json"),
     )
     .unwrap();
-    for name in ["hosts", "keys", "revisions", "urgent"] {
+    for name in ["checks", "hosts", "keys", "revisions", "urgent"] {
         let words = ["ship", &place, &key, name, "v1", &tree, "says"];
         let out = host.command().args(words).output().unwrap();
         assert!(!out.status.success(), "{name}: {out:?}");

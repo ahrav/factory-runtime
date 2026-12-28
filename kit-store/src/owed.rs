@@ -771,7 +771,7 @@ impl Look<'_> {
                 0 => String::new(),
                 changed => format!(", with {changed} files changed by the campaign"),
             };
-            // A later release that was stopped is work for a person, and the campaign lacks nothing.
+            // A later release that was stopped is work for its author, and the campaign lacks nothing.
             let stopped = named.halts().map(|stop| stop.of).filter(|of| *of > n);
             let stopped = stopped.max().and_then(|of| named.sentence(of));
             let stopped = stopped.map_or(String::new(), |why| format!(". {why}"));
