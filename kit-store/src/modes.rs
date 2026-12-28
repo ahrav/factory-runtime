@@ -110,6 +110,12 @@ fn within(path: &Path, homes: &[PathBuf]) -> std::result::Result<Option<PathBuf>
     let (mut to_go, mut at, mut links) = (steps(path), PathBuf::from("/"), 0);
     while let Some(name) = to_go.pop() {
         if name == ".." {
+            match entered(&at) {
+                Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
+                entered => {
+                    entered.map_err(|why| format!("{} does not read: {why}", at.display()))?
+                }
+            }
             at.pop();
             continue;
         }
@@ -139,6 +145,11 @@ fn within(path: &Path, homes: &[PathBuf]) -> std::result::Result<Option<PathBuf>
         at = next;
     }
     Ok(Some(at))
+}
+
+/// Whether this login can go through DIR, as the kernel does it for a `..` behind it: a file there, or a directory that bars it, is an error.
+pub fn entered(dir: &Path) -> Result<()> {
+    dir.join(".").metadata().map(|_| ())
 }
 
 /// Where the look begins for PATH: at the home of this login, which most hosts close by its mode, or at the root.

@@ -11,9 +11,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -367,6 +370,8 @@ struct Word {
     path: PathBuf,
     /// Where the look at the modes begins, a directory above it.
     from: PathBuf,
+    /// The store's own directory and the name of the file in it, where links lead from there to `path`. That way has to stay the same.
+    by: Option<(PathBuf, PathBuf)>,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
     meta: Metadata,
@@ -393,6 +398,7 @@ impl Word {
             at: meta.modified().at(path.display())?,
             path: path.to_owned(),
             from: from.to_owned(),
+            by: None,
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
                 _ => None,
@@ -417,13 +423,18 @@ impl Word {
             return None;
         };
         let file = open(&named).ok()?;
-        // It can lie below a closed directory by now.
-        if !modes::leads_to(&self.from, &self.path, &named) {
+        // It can lie below a closed directory by now, or behind one on the way of the links.
+        let by = self.by.as_ref();
+        let same = |(own, name): &(PathBuf, PathBuf)| {
+            modes::real_from(own, name).is_ok_and(|now| now.as_ref() == Some(&self.path))
+        };
+        if !by.is_none_or(same) || !modes::leads_to(&self.from, &self.path, &named) {
             return None;
         }
         // The time of the word and its text belong to one write.
         let meta = file.metadata().ok()?;
-        if meta.len() > LONGEST || meta.modified().ok()? != self.at {
+        let open = meta.permissions().mode() & 0o004 != 0;
+        if !open || meta.len() > LONGEST || meta.modified().ok()? != self.at {
             return None;
         }
         let mut text = Vec::new();
@@ -558,14 +569,11 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
         match part {
             Component::ParentDir => {
                 // Behind a link it leads elsewhere than the name says.
-                match all.symlink_metadata() {
-                    Ok(seen) if seen.is_symlink() => {
-                        return Err(format!("{} is a link{SHUT}", all.display()));
-                    }
-                    Ok(seen) if !seen.is_dir() => {
-                        return Err(format!("{} is no directory{SHUT}", all.display()));
-                    }
-                    Ok(_) => {}
+                if all.is_symlink() {
+                    return Err(format!("{} is a link{SHUT}", all.display()));
+                }
+                match modes::entered(&all) {
+                    Ok(()) => {}
                     Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
                     Err(why) => {
                         return Err(format!("{} does not read: {why}{SHUT}", all.display()));
@@ -636,6 +644,8 @@ pub fn means(name: &str, path: &str) -> bool {
 pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>> {
     let (mut found, mut held) = (Vec::new(), Vec::new());
     for place in places {
+        let name = place.as_os_str().as_bytes();
+        let directory = name.ends_with(b"/") || name.ends_with(b"/.");
         let Some(place) = &absolute(place)? else {
             continue;
         };
@@ -649,6 +659,9 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
             Stands::There(named) => named,
         };
         if !modes::is_directory(&named).at(place.display())? {
+            if directory {
+                return Err(format!("{} is no directory{SHUT}", place.display()));
+            }
             found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
@@ -735,8 +748,14 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
 fn all_of(top: &Top, campaign: &str) -> Result<Option<Vec<Word>>, Lost> {
     // The campaign can lead its link to another directory during the look. The words of that one count.
     for _ in 0..3 {
-        let (dir, all) = listed(top, campaign)?;
-        if way(top, campaign)?.map(|(_, dir)| dir) == dir {
+        let (seen, all) = listed(top, campaign)?;
+        let same = match (way(top, campaign)?, &seen) {
+            (Some((from, dir)), Some((was, named))) => {
+                dir == *was && modes::leads_to(&from, &dir, named)
+            }
+            (now, was) => now.is_none() && was.is_none(),
+        };
+        if same {
             return Ok(all);
         }
     }
@@ -768,8 +787,10 @@ fn way(top: &Top, campaign: &str) -> Result<Option<(PathBuf, PathBuf)>, Lost> {
     Ok(Some((from, dir)))
 }
 
-/// The campaign's directory without links and the words in it.
-fn listed(top: &Top, campaign: &str) -> Result<(Option<PathBuf>, Option<Vec<Word>>), Lost> {
+/// The campaign's directory without links with its entry, and the words in it.
+type Listed = (Option<(PathBuf, OwnedFd)>, Option<Vec<Word>>);
+
+fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     let Some((from, dir)) = way(top, campaign)? else {
         return Ok((None, None));
     };
@@ -779,19 +800,23 @@ fn listed(top: &Top, campaign: &str) -> Result<(Option<PathBuf>, Option<Vec<Word
         Stands::There(named) => named,
     };
     let all = modes::names(&named).at(dir.display())?;
+    let place = top.at("words");
+    let own = place.parent().unwrap_or(&place).to_owned();
+    let by = |name: &OsStr| (own.clone(), place.join(campaign).join(name));
     let mut found = Vec::new();
     for name in all {
         let path = dir.join(name);
         let Some(mut word) = Word::of(&from, &path, None)? else {
             continue;
         };
+        word.by = path.file_name().map(by);
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
         }
     }
     found.sort_by(|a, b| (a.at, &a.name).cmp(&(b.at, &b.name)));
-    Ok((Some(dir), Some(found)))
+    Ok((Some((dir, named)), Some(found)))
 }
 
 fn freed(words: &[Word]) -> Option<&Word> {
@@ -1120,7 +1145,6 @@ mod tests {
     use super::*;
     use crate::durable::staging;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Rejects a word that reads its file for each question. A campaign that writes the file between two of them would then get no answer to
     /// the second, and its hold would count as a file without one.

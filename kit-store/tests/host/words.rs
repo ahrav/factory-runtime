@@ -1951,6 +1951,27 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
         let (status, said) = holds(nowhere);
         assert_eq!(status, Some(0), "{nowhere}: {said}");
     }
+    // A file where the name wants a directory, and a directory that nobody can go through. The kernel says no to each, and so no lay goes by.
+    let record = run.join("kit/record");
+    fs::write(&record, "run 7\n").unwrap();
+    fs::set_permissions(&record, Permissions::from_mode(0o644)).unwrap();
+    directory(run.join("kit/shut")).unwrap();
+    fs::set_permissions(run.join("kit/shut"), Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(holds("record").0, Some(0));
+    for barred in ["record/", "record/.", "record/../record", "shut/../record"] {
+        let (status, said) = holds(barred);
+        assert_ne!(status, Some(0), "{barred}: {said}");
+    }
+    // The campaign's link goes through a file.
+    let own = whole.host.dir.join("said/whole");
+    let kept = whole.host.dir.join("said/kept");
+    fs::rename(&own, &kept).unwrap();
+    says(whole.host.dir.join("said/entry"), "").unwrap();
+    std::os::unix::fs::symlink("entry/../kept", &own).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    fs::remove_file(whole.host.dir.join("said/entry")).unwrap();
+    directory(whole.host.dir.join("said/entry")).unwrap();
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
 }
