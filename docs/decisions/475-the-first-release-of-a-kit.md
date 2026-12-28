@@ -11,11 +11,13 @@ a program was asked for each of its checks. `fleet` and `owed` read right during
 
 - **Without a join the candidate waits.** With several channels it was refused, with the advice to `sign` the kit, and `sign` takes
   no kit without a release. With one channel it went to `*`, so each host that joined later took it at once and it had no first host.
+  The publisher's own copy of the head counts as well, so a release whose head the channel did not take is no release without a join.
 - **A first release waits for the join of the host at which `--stages` begins.** Where the host of another channel joined first, a pass
   refused the tree, since its own channel did not have the kit yet. A later stage meets its host when it gets there, as with each release.
 - **A candidate that waits for a join holds no later one back.** A wrong host in `--stages` would else keep the right candidate behind it
   until a person clears the inbox. The later one ships, and the first is refused then as an earlier word. That holds as well where the pass
-  of the later one, or a `ship` by hand, was cut off between the release and the head: a release that no head names counts for the order.
+  of the later one, or a `ship` by hand, was cut off between the release and the head: a release that no head names counts for the order. The
+  gate looks for one ahead of the check and once more under the turn of the key.
 - **Such a wait fails the pass after an hour and ends after a day.** The unit would else stay failed for good and hide the next fault. The day
   counts from the first pass that missed the join, and another wait in between leaves that time. The refusal says what was missing.
 - **A candidate names no channel.** A helper knows the hosts of his campaign. The files of the channels are the publisher's, and

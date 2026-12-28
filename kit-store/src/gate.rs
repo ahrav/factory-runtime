@@ -701,13 +701,13 @@ impl Gate<'_> {
         };
         let mut mine = Vec::new();
         for (channel, seen) in all {
-            let named = match &seen.head {
-                Some(head) => head.kits.contains_key(kit),
-                // The channel can have lost its head.
-                None => self.had(channel, kit).map_err(waits)?,
-            };
+            let named = seen
+                .head
+                .as_ref()
+                .is_some_and(|head| head.kits.contains_key(kit));
             let mut reports = seen.reports.iter().flatten().chain(seen.before());
-            if named || reports.any(|report| seen.has(report, kit) == Some(true)) {
+            let has = named || reports.any(|report| seen.has(report, kit) == Some(true));
+            if has || self.had(channel, seen, kit).map_err(waits)? {
                 mine.push((channel, seen));
             } else if let Some(why) = unknown(seen) {
                 return Err(waits(format!(
@@ -750,11 +750,12 @@ impl Gate<'_> {
         waits(why)
     }
 
-    /// Whether KIT is in CHANNEL, which shows no head.
-    fn had(&self, channel: &Channel, kit: &str) -> Res<bool> {
+    /// Whether KIT is in CHANNEL, whose shown head lacks it. A write that failed leaves the kit in the publisher's copy alone, and a channel
+    /// without a head can have lost it.
+    fn had(&self, channel: &Channel, seen: &Seen, kit: &str) -> Res<bool> {
         let (head, _) = head::current(channel, self.key, self.scratch)?;
         let named = head.is_some_and(|head| head.kits.contains_key(kit));
-        Ok(named || channel.newest(kit, self.scratch)?.is_some())
+        Ok(named || seen.head.is_none() && channel.newest(kit, self.scratch)?.is_some())
     }
 
     /// Ships CANDIDATE where nothing holds it, AHEAD being an earlier one of its kit that waits. A pass that was killed is done
@@ -846,21 +847,19 @@ impl Gate<'_> {
             let of = (candidate.digest.as_str(), candidate.at.as_str());
             let known = channel.known(self.key, kit, of, last, self.scratch);
             let (known, word) = known.map_err(waits)?;
-            if last == 0 {
-                // This one can have waited for its join while a call for a later tree was cut off ahead of the first head.
-                let of = channel::Candidate {
-                    name,
-                    at: &candidate.at,
-                    digest: &candidate.digest,
-                };
-                let same = |r: &channel::Release| {
-                    r.carries(&candidate.digest, &candidate.contract, &candidate.checks)
-                };
-                let later = known.later(kit, of, same, self.scratch);
-                if let Some(why) = later.map_err(waits)? {
-                    let why = format!("{why}. Hand it in again where it is still the right one");
-                    return Err(refused(partly(&releases, why)));
-                }
+            // This one can have waited for its join while a call for a later tree was cut off ahead of the first head.
+            let of = channel::Candidate {
+                name,
+                at: &candidate.at,
+                digest: &candidate.digest,
+            };
+            let same = |r: &channel::Release| {
+                r.carries(&candidate.digest, &candidate.contract, &candidate.checks)
+            };
+            let later = known.later(kit, of, same, self.scratch);
+            if let Some(why) = later.map_err(waits)? {
+                let why = format!("{why}. Hand it in again where it is still the right one");
+                return Err(refused(partly(&releases, why)));
             }
             beside.push(known);
             if let Some(why) = word {

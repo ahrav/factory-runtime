@@ -616,7 +616,8 @@ fn an_approval_brings_a_kit_into_the_channel_of_a_later_join() {
 }
 
 /// A made bucket with two channels, whose heads name no kit. H1 has `tool` in the first one and H2 in the other one, and H3 reports in the first
-/// one without it. Where a file `kill` holds the name of a channel, the call that lays a release there is killed behind that.
+/// one without it. Where a file `kill` holds the name of a channel, the call that lays a release there is killed behind that. Where a file
+/// `deny` stands, no channel takes a head. `calls` has a line for each start of `aws`.
 fn cut() -> (Fleet, String) {
     let (fleet, root) = limits::bucket(1000);
     let mut other = json_at(&fleet.host.dir.join("channel.json"));
@@ -632,7 +633,9 @@ fn cut() -> (Fleet, String) {
     assert!(out.status.success(), "{out:?}");
     let bin = fleet.host.dir.join("bin");
     fs::rename(bin.join("aws"), bin.join("real")).unwrap();
-    let act = "\"${0%/*}/real\" \"$@\"; end=$?\nof=$(cat \"$MADE_S3/kill\" 2>/dev/null) || exit $end\n\
+    let act = "echo \"$*\" >> \"$MADE_S3/calls\"\n\
+               case \"$*\" in *put-object*/head.json*) [ ! -e \"$MADE_S3/deny\" ] || exit 1 ;; esac\n\
+               \"${0%/*}/real\" \"$@\"; end=$?\n[ $end = 0 ] && of=$(cat \"$MADE_S3/kill\" 2>/dev/null) || exit $end\n\
                case \"$*\" in *put-object*\"$of/tool/releases/\"*) rm \"$MADE_S3/kill\"; kill -9 $PPID ;; esac\nexit $end";
     script(&bin.join("aws"), act);
     (fleet, files)
@@ -734,7 +737,27 @@ fn a_first_ship_by_hand_that_was_cut_off_counts_for_the_order() {
         let place = fleet.hand_in("tool", &later, "says", &stages);
         gate();
         assert_eq!(went(&place), [("channel".to_owned(), 3)]);
+        // A later release goes by the head alone, as ever.
+        let place = fleet.hand_in("tool", &tree(&fleet, "fourth"), "says", &stages);
+        let mut ship = ship;
+        ship[5] = &early;
+        cut_off(&fleet, "channel", &ship);
+        gate();
+        assert_eq!(went(&place), [("channel".to_owned(), 5)]);
     }
+    // Two such calls, one from ahead of the candidate and one from behind it. The last one counts.
+    let (fleet, _) = cut();
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| fleet.host.path(n));
+    let [old, own, new_one] = ["old", "own", "new"].map(|name| tree(&fleet, name));
+    let ship = |tree: &str| {
+        let words = ["ship", &channel, &key, "tool", "v1", tree, "says"];
+        cut_off(&fleet, "channel", &words);
+    };
+    ship(&old);
+    let place = fleet.hand_in("tool", &own, "says", &[]);
+    ship(&new_one);
+    fleet.cloud(&["gate", &inbox, &channel, &key]);
+    ended(&place, "refused", "release 2 was shipped by hand at");
     let (fleet, files) = new(&[1]);
     let releases = fleet.host.dir.join("channel/tool/releases");
     fs::create_dir_all(&releases).unwrap();
@@ -742,4 +765,110 @@ fn a_first_ship_by_hand_that_was_cut_off_counts_for_the_order() {
     let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &[]);
     by(&fleet, &files, &[]);
     assert_eq!(went(&place), [("channel".to_owned(), 2)]);
+}
+
+/// A `ship` by hand of a later tree is cut off while the publisher's own check looks at the candidate. Rejects a gate that signs the candidate
+/// behind it, in the channel of that `ship` or in the other one.
+#[test]
+fn a_first_ship_that_is_cut_off_during_the_pass_counts_too() {
+    for (one, at, host) in [(true, "channel", "h1"), (false, "other", "h2")] {
+        let (fleet, files) = cut();
+        let files = if one {
+            fleet.host.path("channel.json")
+        } else {
+            files
+        };
+        let [inbox, key, of, cut, s3] =
+            ["inbox", "key", &format!("{at}.json"), "cut", "s3"].map(|n| fleet.host.path(n));
+        let own = tree(&fleet, "own");
+        let ship = format!("{PROGRAM} ship {of} {key} tool v1 {own} says '' --stages '{host} / *'");
+        let check = fleet.host.path("may-ship");
+        let act = format!(
+            "[ ! -e {cut} ] || exit 0\n: > {cut}\nexport MADE_S3={s3} MADE_HOLD=none MADE_RACE=none\n\
+             echo {at} > {s3}/kill\n{ship}\n[ $? = 137 ] || exit 1"
+        );
+        script(Path::new(&check), &act);
+        let stages = ["--stages", "h1 / *"];
+        let place = fleet.hand_in("tool", &tree(&fleet, "early"), "says", &stages);
+        let gate = || fleet.cloud(&["gate", &inbox, &files, &key, "--check", &check]);
+        gate();
+        ended(&place, "waits", "release 1 was shipped by hand at");
+        for name in ["channel", "other"] {
+            assert!(row(&fleet, &format!("s3/made/{name}")).is_null());
+        }
+        gate();
+        ended(&place, "refused", "release 1 was shipped by hand at");
+    }
+}
+
+/// The channel does not take the head of the first release, and the campaign leaves then. Rejects a gate that waits for a join, although its own
+/// copy of the head names the kit, and one that asks for that copy where the channel shows as much.
+#[test]
+fn a_first_release_in_the_publishers_head_alone_has_shipped() {
+    for one in [true, false] {
+        let (fleet, files) = cut();
+        let files = if one {
+            fleet.host.path("channel.json")
+        } else {
+            files
+        };
+        reports(&fleet, "other", "h2", false);
+        let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+        let s3 = fleet.host.dir.join("s3");
+        let gate = || {
+            fs::write(s3.join("calls"), "").unwrap();
+            assert!(fleet
+                .cloud(&["gate", &inbox, &files, &key])
+                .status
+                .success());
+            fs::read_to_string(s3.join("calls"))
+                .unwrap()
+                .lines()
+                .count()
+        };
+        gate();
+        let idle = gate();
+        let place = fleet.hand_in(
+            "tool",
+            &tree(&fleet, "one"),
+            "says",
+            &["--stages", "h1 / *"],
+        );
+        fs::write(s3.join("deny"), "").unwrap();
+        gate();
+        assert_eq!(outcome(&place)["outcome"], "waits", "{}", outcome(&place));
+        assert!(row(&fleet, "s3/made/channel").is_null());
+        fs::remove_file(s3.join("deny")).unwrap();
+        reports(&fleet, "channel", "h1", false);
+        gate();
+        assert_eq!(went(&place), [("channel".to_owned(), 1)]);
+        let staged = row(&fleet, "s3/made/channel")["staged"]["release"].clone();
+        assert_eq!(staged["generation"], 1);
+        assert_eq!(gate(), idle);
+        // Where the head names the kit, the look and the judgement read it once each.
+        assert!(fleet
+            .cloud(&["freeze", &files, &key, "a bad week"])
+            .status
+            .success());
+        let place = fleet.hand_in(
+            "tool",
+            &tree(&fleet, "next"),
+            "says",
+            &["--stages", "h1 / *"],
+        );
+        gate();
+        ended(&place, "waits", "it is frozen");
+        let calls = fs::read_to_string(s3.join("calls")).unwrap();
+        assert_eq!(
+            calls.matches("--key channel/head.json").count(),
+            2,
+            "{calls}"
+        );
+        fs::remove_dir_all(place).unwrap();
+        // A kit that nobody has costs a look at the copy for each channel.
+        let place = fleet.hand_in("absent", &tree(&fleet, "two"), "says", &[]);
+        let channels = files.split(',').count();
+        assert_eq!(gate(), idle + 2 * channels);
+        ended(&place, "waits", "who takes this kit is not known: ");
+    }
 }
