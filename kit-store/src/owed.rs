@@ -58,10 +58,11 @@ impl Approved {
         }
     }
 
-    /// Whether two lines of one campaign approve one tree. Two paths can part later, so they do not agree.
+    /// Whether two lines of one campaign approve one tree. Two paths can part later, and so can a digest
+    /// and what stands at its path, so they do not agree.
     fn agrees(&self, other: &Approved) -> bool {
         let place = |approved: &Approved| match approved {
-            Approved::Tree { at, .. } => at.clone(),
+            Approved::Tree { at, read, .. } => at.clone().map(|at| (at, *read)),
             _ => None,
         };
         let places = place(self).zip(place(other));

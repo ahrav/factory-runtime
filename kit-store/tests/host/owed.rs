@@ -916,6 +916,8 @@ fn a_doubled_line_that_approves_two_things_approves_none() {
         (fleet.digest(&one), with(&two)),
         (gone, with(&one)),
         (with(&one), twin.clone()),
+        (with(&one), one.clone()),
+        (one.clone(), with(&one)),
     ] {
         fleet.expect(&[
             ["h1", "one", DAY, "page", &first, &now],
