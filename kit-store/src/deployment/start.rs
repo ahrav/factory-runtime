@@ -12,6 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 /// The names a start and the cleanup share, below the store and below a subscription.
@@ -122,17 +123,40 @@ pub enum BrokenPipe {
     IsAnError,
 }
 
-fn ignore_broken_pipes() {
+/// Ignores SIGPIPE from now on, and returns whether this process already ignored it.
+fn ignore_broken_pipes() -> bool {
     extern "C" {
         // The declaration of the C library, where an action is an address or one of two numbers.
         fn signal(number: i32, action: usize) -> usize;
     }
     const IGNORE: usize = 1;
     // SAFETY: the call is async-signal-safe, takes two numbers and touches no memory of this process.
-    unsafe { signal(rustix::process::Signal::PIPE.as_raw(), IGNORE) };
+    unsafe { signal(rustix::process::Signal::PIPE.as_raw(), IGNORE) == IGNORE }
 }
 
+/// Whether this process started with SIGPIPE ignored.
+static STARTED_IGNORING: AtomicBool = AtomicBool::new(false);
+
+/// Startup code runs the functions of `.init_array` before the Rust runtime sets SIGPIPE to ignored, so `look` sees the setting
+/// of the caller.
+#[used]
+#[link_section = ".init_array"]
+static LOOK: extern "C" fn() = {
+    extern "C" fn look() {
+        STARTED_IGNORING.store(ignore_broken_pipes(), Ordering::Relaxed);
+    }
+    look
+};
+
 impl BrokenPipe {
+    /// The setting with which the caller started this process.
+    pub fn of_the_caller() -> Self {
+        match STARTED_IGNORING.load(Ordering::Relaxed) {
+            true => BrokenPipe::IsAnError,
+            false => BrokenPipe::Ends,
+        }
+    }
+
     /// Becomes COMMAND with this setting. The return is the reason why it did not start.
     fn exec(self, command: &mut Command) -> io::Error {
         if self == BrokenPipe::IsAnError {

@@ -710,9 +710,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
 
 /// Becomes a program of the release. The words for that program pass as they are, in any encoding.
 fn start(words: &[OsString]) -> Res<ExitCode> {
+    // `--ignore-pipe` reports that the caller ignores SIGPIPE; otherwise `start` checks the inherited SIGPIPE disposition.
     let (words, pipe) = match words.split_first() {
         Some((first, rest)) if first == "--ignore-pipe" => (rest, BrokenPipe::IsAnError),
-        _ => (words, BrokenPipe::Ends),
+        _ => (words, BrokenPipe::of_the_caller()),
     };
     let text = |at: usize| words.get(at).and_then(|w| w.to_str());
     let (Some(top), Some(campaign), Some(kit)) = (words.first(), text(1), text(2)) else {
