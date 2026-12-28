@@ -819,11 +819,12 @@ fn the_word_for_one_head_lets_no_replaced_machine_stay() {
 /// releases first, so the head can still be by the old key then.
 #[test]
 fn a_recovery_during_a_pass_of_the_old_machine_costs_no_archive() {
-    recovered_during_a_pass(true);
-    recovered_during_a_pass(false);
+    recovered_during_a_pass(true, false);
+    recovered_during_a_pass(false, false);
+    recovered_during_a_pass(false, true);
 }
 
-fn recovered_during_a_pass(ended: bool) {
+fn recovered_during_a_pass(ended: bool, behind_its_look: bool) {
     let (fleet, root) = limits::bucket(1000);
     let [channel, key, next, inbox] =
         ["channel.json", "key", "next", "inbox"].map(|name| fleet.host.path(name));
@@ -861,10 +862,16 @@ fn recovered_during_a_pass(ended: bool) {
     fs::write(place.join("sent"), sum.strip_suffix(".tar.zst").unwrap()).unwrap();
     let real = fleet.host.dir.join("bin/aws");
     fs::rename(&real, fleet.host.dir.join("bin/aws-made")).unwrap();
-    let swap = "case \"$*\" in *get-object*tool/latest.json*)\n\
-         [ ! -d \"$MADE_S3/next\" ] || { cp -a \"$MADE_S3/next/.\" \"$MADE_S3/made/channel/\"; rm -r \"$MADE_S3/next\"; } ;; esac\n\
-         exec aws-made \"$@\"";
-    script(&real, swap);
+    let swap = "[ ! -d \"$MADE_S3/next\" ] || { cp -a \"$MADE_S3/next/.\" \"$MADE_S3/made/channel/\"; rm -r \"$MADE_S3/next\"; }";
+    let swap = match behind_its_look {
+        false => format!("case \"$*\" in *get-object*tool/latest.json*) {swap} ;; esac"),
+        // The clearing up reads `latest.json` and then each release. The recovery ends behind that read of release 1.
+        true => format!(
+            "case \"$*\" in *get-object*tool/latest.json*) touch \"$MADE_S3/looks\" ;;\n\
+             *get-object*tool/releases/1.json*) if [ -e \"$MADE_S3/looks\" ]; then aws-made \"$@\"; s=$?; {swap}; exit $s; fi ;; esac"
+        ),
+    };
+    script(&real, &format!("{swap}\nexec aws-made \"$@\""));
     fleet.cloud(&["gate", &inbox, &channel, &key]);
     assert!(!root.join("next").exists());
     assert!(archive.exists());
@@ -873,4 +880,40 @@ fn recovered_during_a_pass(ended: bool) {
         why.as_str().unwrap().contains("signed release 1 of tool"),
         "{why}"
     );
+}
+
+/// The key was stolen, and the new one moved to another machine without its notes. The earlier releases stay under the stolen key. Rejects
+/// a gate that takes them for the work of another publisher and keeps every later candidate of the kit waiting.
+#[test]
+fn earlier_releases_under_a_stolen_key_hold_no_candidate_back() {
+    let (fleet, _) = limits::bucket(1000);
+    let [channel, key, next, inbox] =
+        ["channel.json", "key", "next", "inbox"].map(|name| fleet.host.path(name));
+    let ok = |words: &[&str]| {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{out:?}");
+    };
+    for word in ["one", "two"] {
+        ok(&[
+            "ship",
+            &channel,
+            &key,
+            "tool",
+            "v1",
+            &fleet.tool(word),
+            "says",
+        ]);
+    }
+    ok(&["sign", &channel, &key, "tool"]);
+    ok(&["key", &next]);
+    ok(&["rotate", &channel, &key, &next, "--stolen"]);
+    for entry in fs::read_dir(&fleet.host.dir).unwrap().flatten() {
+        if text(entry.file_name().as_encoded_bytes()).starts_with("next.before.") {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    let place = fleet.hand_in("tool", &fleet.tool("three"), "says", &[]);
+    fleet.cloud(&["gate", &inbox, &channel, &next]);
+    let outcome = json_at(&place.join("outcome.json"));
+    assert_eq!(outcome["outcome"], "shipped", "{outcome}");
 }
