@@ -2296,18 +2296,9 @@ pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     let since = parse_rfc3339(&held.changed_at).and_then(|at| at.elapsed().ok());
     let mut read = held.changed.values();
     let read = read.any(|now| !now.as_ref().is_some_and(Entry::closed));
-    let (true, true, Some(dir)) = (read, since.is_some_and(|since| since >= age), &join.tree)
-    else {
-        return Ok(false);
-    };
-    // A campaign that has ended takes its directory along. No file of the release is left there, and that is no revision of
-    // it. The record does not tell of a path that the store opens no more or left out, so the directory is asked for its name.
-    let left = |path: &String| match held.changed.get(path) {
-        Some(now) => now.is_some(),
-        None => files::stands(&dir.join(path)),
-    };
-    let names = held.files.keys().chain(held.left_out.keys());
-    Ok(names.chain(held.changed.keys()).any(left))
+    // A campaign that has ended takes its directory along, and that is no revision of the kit.
+    let there = join.tree.as_ref().is_some_and(|dir| files::stands(dir));
+    Ok(there && read && since.is_some_and(|since| since >= age))
 }
 
 /// The files of the release that the campaign has removed.
