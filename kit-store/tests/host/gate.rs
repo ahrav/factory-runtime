@@ -2021,10 +2021,15 @@ fn a_candidate_that_a_person_shipped_leaves_no_archive_of_its_own() {
     let tree = fleet.draft("a", "a");
     let place = fleet.hand_page(&tree);
     let archive = left_behind(&fleet, "page", &place);
+    // A write in a directory ends by a rename, and a kill ahead of that leaves this name. No process has the number.
+    let name = archive.file_name().unwrap().to_str().unwrap();
+    let cut = archive.with_file_name(format!(".{name}.new-4194999"));
+    fs::write(&cut, "an archive").unwrap();
     fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
     fleet.gate();
     ended(&place, "shipped", "");
     assert!(!archive.exists());
+    assert!(!cut.exists());
     assert_eq!(count(&fleet, "archives"), 2);
 }
 

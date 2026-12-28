@@ -1196,7 +1196,11 @@ impl Channel {
     /// Deletes the object NAME, in a bucket each version of it as well.
     fn purge(&self, name: &str) -> Res<()> {
         let Some((bucket, prefix)) = self.bucket() else {
-            return files::remove(&Path::new(&self.source).join(name));
+            let place = Path::new(&self.source).join(name);
+            // A write that was cut off ahead of its rename left the bytes under a name of its own.
+            let own = |of: &str| place.file_name().is_some_and(|name| name == of);
+            files::clear(files::directory_of(&place), 0, &own);
+            return files::remove(&place);
         };
         let key = format!("{prefix}/{name}");
         let versions = || -> Res<Vec<String>> {
