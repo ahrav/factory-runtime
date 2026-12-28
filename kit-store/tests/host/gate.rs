@@ -2276,6 +2276,7 @@ fn a_check_that_gives_no_answer_makes_the_candidate_wait() {
 
 /// The first `tar` outlives `gate` and writes `late` to the saved archive path after the second `tar` creates its archive or the loop
 /// reaches 300000 iterations.
+/// Nobody reads its standard error by then, so a message there would end it ahead of `written`.
 #[test]
 fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
     let (fleet, _) = owed::five_pages();
@@ -2291,7 +2292,7 @@ fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
          n=0; until [ -e {written} ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 0; fi\n\
          : > {first}; stat -c %a {inbox}/.pass > {mode}; kill -9 $PPID; n=0\n\
          until [ -e {second} ] || [ $n = 300000 ]; do n=$((n + 1)); echo > \"${{archive%/*}}/late-$n\"; done 2>/dev/null\n\
-         echo late > \"$archive\"; : > {written}"
+         {{ echo late > \"$archive\"; }} 2>/dev/null; : > {written}"
     );
     script(&fleet.host.dir.join("slow-bin/tar"), &tar);
     let path = std::env::var("PATH").unwrap();
