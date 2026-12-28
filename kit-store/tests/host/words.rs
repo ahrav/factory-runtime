@@ -1764,6 +1764,24 @@ fn opened_in(places: &[&Path], act: impl FnOnce()) -> bool {
     rustix::io::read(&watch, &mut [0; 4096][..]).is_ok()
 }
 
+/// Whether ACT opens one of the directories DIRS itself, such as to list it. The watch of a directory also tells of what is opened in it.
+fn lists(dirs: &[&Path], act: impl FnOnce()) -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    for dir in dirs {
+        inotify::add_watch(&watch, *dir, inotify::WatchFlags::OPEN).unwrap();
+    }
+    act();
+    let mut space = [const { std::mem::MaybeUninit::uninit() }; 65536];
+    let mut told = inotify::Reader::new(&watch, &mut space);
+    while let Ok(event) = told.next() {
+        if event.file_name().is_none() {
+            return true;
+        }
+    }
+    false
+}
+
 /// A word that its own mode or a directory above it closes. Rejects a store that opens it to learn its mode, one that lays under it, and one
 /// that does not say which place is closed.
 #[test]
@@ -1899,7 +1917,7 @@ fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
     };
     let holds = |case: &str, says: Option<&str>| {
         let mut out = None;
-        let listed = opened_in(&[&run, &var], || {
+        let listed = lists(&[&run, &var], || {
             let mut call = whole.host.command();
             out = Some(call.arg("holds").args([&hold, &timed]).output().unwrap());
         });
@@ -1907,14 +1925,7 @@ fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
         let said = text(&out.stdout) + &text(&out.stderr);
         assert_eq!(out.status.success(), says.is_none(), "{case}: {said}");
         assert!(said.contains(says.unwrap_or_default()), "{case}: {said}");
-        // The watch also tells of an open below these two, such as the listing of `timed`.
-        let below = timed
-            .metadata()
-            .is_ok_and(|now| now.permissions().mode() & 0o4 != 0);
-        assert!(
-            scanned() || below || !listed,
-            "{case}: the store listed it: {said}"
-        );
+        assert!(scanned() || !listed, "{case}: the store listed it: {said}");
     };
     let unread = |case: &str, file: &Path| {
         let opened = opened_in(&[file], || {
@@ -2073,6 +2084,13 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     assert_eq!(holds("../side/../hold-lay").0, Some(0));
     mode("kit", 0o700);
     assert_eq!(holds("../hold-lay").0, Some(0));
+    // The same directory by its name is a place like any other.
+    let (status, said) = holds("../kit/../hold-lay");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains("run/kit is closed to others (mode 700)"),
+        "{said}"
+    );
     mode("kit", 0o755);
     // No name, and one through a directory that is not there, lead nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");

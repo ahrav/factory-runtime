@@ -448,9 +448,10 @@ impl Word {
         }
         let mut text = Vec::new();
         (&file).take(LONGEST).read_to_end(&mut text).ok()?;
-        // Its owner can close it and write to it behind that look. Each of the two moves the time of its entry.
+        // Its owner can close it and write to it behind that look. Each of the two moves the time of its entry, by the tick of the kernel.
+        let now = file.metadata().ok()?;
         let changed = |meta: &Metadata| (meta.ctime(), meta.ctime_nsec(), meta.len());
-        let same = changed(&file.metadata().ok()?) == changed(&meta);
+        let same = now.permissions().mode() & 0o004 != 0 && changed(&now) == changed(&meta);
         same.then(|| String::from_utf8_lossy(&text).into_owned())
     }
 
@@ -577,6 +578,8 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     }
     let here = std::env::current_dir().at("the directory of this call")?;
     let mut all = PathBuf::new();
+    // Whether the name still goes up from the directory of the call. One that comes back down to it names it as a place.
+    let (mut up, mut goes_up) = (false, true);
     for part in here.join(place).components() {
         match part {
             Component::ParentDir => {
@@ -586,7 +589,9 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
                 }
                 match modes::entered(&all) {
                     // The way of the call itself is no place of a campaign: a join runs in its tree, which can be closed.
-                    Ok(()) if all.canonicalize().is_ok_and(|all| here.starts_with(all)) => {}
+                    Ok(())
+                        if goes_up && all.canonicalize().is_ok_and(|all| here.starts_with(all)) => {
+                    }
                     Ok(()) => {
                         if let Some(why) = modes::shuts(&all).at(all.display())? {
                             return Err(format!("{why}{SHUT}"));
@@ -598,8 +603,12 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
                     }
                 }
                 all.pop();
+                up = true;
             }
-            part => all.push(part),
+            part => {
+                all.push(part);
+                goes_up &= !up;
+            }
         }
     }
     Ok(Some(all))
@@ -664,9 +673,16 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
     for place in places {
         let name = place.as_os_str().as_bytes();
         let directory = name.ends_with(b"/") || name.ends_with(b"/.");
-        let Some(place) = &absolute(place)? else {
-            continue;
+        // The caller reads the reason where it reads that of any other hold.
+        let place = match absolute(place) {
+            Err(why) => {
+                held.push((None, why));
+                continue;
+            }
+            Ok(None) => continue,
+            Ok(Some(place)) => place,
         };
+        let place = &place;
         let from = begin(place);
         let named = match look(&from, place) {
             Stands::Gone => continue,
