@@ -45,110 +45,211 @@ fn a_long_rest_is_time_for_as_long_as_the_publisher_asked() {
 }
 
 impl Host {
-    fn faults_of_ours(&self) -> [usize; 2] {
+    fn faults_of_ours(&self) -> Vec<String> {
         let file = self.path("channel.json");
-        let out = self.command().args(["fleet", &file]).output().unwrap();
-        let said = text(&out.stdout);
-        let out = self
-            .command()
-            .args(["fleet", &file, "--json"])
-            .output()
-            .unwrap();
-        let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let fleet = |more: &[&str]| {
+            let mut command = self.command();
+            let out = command.args(["fleet", &file]).args(more).output();
+            text(&out.unwrap().stdout)
+        };
+        let all: Value = serde_json::from_str(&fleet(&["--json"])).unwrap();
         let rows = |name: &str| all["channels"][0][name].as_array().unwrap().clone();
-        let mut found = [0, 0];
+        let late = rows("late").into_iter().map(|row| {
+            let (host, kind) = (&row["host"], &row["kind"]);
+            let part = format!(
+                "{host}: {}/{}: release {}",
+                row["campaign"], row["kit"], row["release"]
+            );
+            (part.replace('"', "") + " has waited", kind.clone())
+        });
+        let trials = rows("trials").into_iter().filter(|row| row["late"] == true);
+        let trials = trials.map(|row| {
+            let release = &row["trial"]["release"]["generation"];
+            let part = format!("{} release {release} has not gone on", row["kit"]);
+            (part.replace('"', ""), row["kind"].clone())
+        });
+        let mut data: Vec<_> = trials.chain(late).collect();
+        let said = fleet(&[]);
         let lines = said
             .lines()
             .filter_map(|line| line.split_once("FAULT of ours: "));
-        for (_, line) in lines {
-            let words: Vec<_> = line.split(' ').collect();
-            let kinds: Vec<_> = if line.contains(" has not gone on from ") {
-                found[0] += 1;
-                let release = |row: &Value| row["trial"]["release"]["generation"].to_string();
-                let row = |row: &&Value| row["kit"] == words[0] && release(row) == words[2];
-                rows("trials")
-                    .iter()
-                    .filter(row)
-                    .map(|row| row["kind"].clone())
-                    .collect()
-            } else {
-                found[1] += 1;
-                let part =
-                    |row: &Value| format!("{}/{}:", row["campaign"], row["kit"]).replace('"', "");
-                let row = |row: &&Value| {
-                    part(row) == words[1]
-                        && words[3].parse() == Ok(row["release"].as_u64().unwrap())
-                };
-                rows("late")
-                    .iter()
-                    .filter(row)
-                    .map(|row| row["kind"].clone())
-                    .collect()
-            };
-            assert_eq!(kinds.len(), 1, "{line}: {all}");
-            let calm = [json!("time"), json!("release"), Value::Null];
-            assert!(!calm.contains(&kinds[0]), "{line}: {all}");
-        }
+        let found = lines.map(|(_, line)| {
+            let at = data.iter().position(|(part, _)| line.starts_with(part));
+            let (_, kind) = data.remove(at.unwrap_or_else(|| panic!("{line}: {all}")));
+            kind.as_str().unwrap_or("null").to_owned()
+        });
+        let found = found.collect();
+        assert!(data.is_empty(), "{data:?}: {said}");
         found
     }
 }
 
-#[test]
-fn each_fault_of_ours_has_a_kind_that_calls_somebody() {
-    let (fleet, _) = owed::five_pages();
-    let host = &fleet.host;
-    let old = || {
-        let head = host.dir.join("channel/head.json");
+impl Fleet {
+    fn at_stage_for(&self, minutes: i64) {
+        let head = self.host.dir.join("channel/head.json");
         let mut old = body(&head);
         let row = &mut old["kits"]["page"];
-        row["staged"]["since"] = ago(120).into();
+        row["staged"]["since"] = ago(minutes).into();
         let earlier = row.get_mut("earlier").and_then(Value::as_array_mut);
         for earlier in earlier.into_iter().flatten() {
-            earlier["since"] = ago(120).into();
+            earlier["since"] = ago(minutes).into();
         }
-        sign_head(host, &old);
-    };
-    let second = fleet.draft("second", "second");
+        sign_head(&self.host, &old);
+    }
+}
+
+#[test]
+fn an_hour_at_a_stage_calls_nobody_while_the_release_moves() {
+    let (fleet, _) = owed::five_pages();
+    let host = &fleet.host;
     let stages = ["--stages", "h1 / *", "--rest", "60"];
-    fleet.ship_draft(&second, &stages);
+    fleet.ship_draft(&fleet.draft("second", "second"), &stages);
     fleet.pass(1);
-    assert_eq!(host.faults_of_ours(), [0, 0]);
-    assert_eq!(host.row("page", 2)["kind"], "time");
-    old();
-    assert_eq!(host.faults_of_ours(), [1, 0]);
-    let row = host.row("page", 2);
-    let all = json!([["h1", "time"], [null, "publisher"]]);
-    assert_eq!(kinds(&row), all, "{row}");
+    let none: [&str; 0] = [];
+    assert_eq!(host.faults_of_ours(), none);
+    fleet.at_stage_for(120);
+    assert_eq!(host.faults_of_ours(), ["time"]);
+    assert_eq!(kinds(&host.row("page", 2)), json!([["h1", "time"]]));
     fleet.ship_draft(&fleet.draft("third", "third"), &stages);
     fleet.pass(1);
-    old();
-    assert_eq!(host.faults_of_ours(), [2, 0]);
-    let row = host.row("page", 2);
-    let all = json!([["h1", "release"], [null, "publisher"]]);
-    assert_eq!(kinds(&row), all, "{row}");
+    fleet.at_stage_for(120);
+    assert_eq!(host.faults_of_ours(), ["release", "time"]);
+    assert_eq!(kinds(&host.row("page", 2)), json!([["h1", "release"]]));
+
+    let report = host.dir.join("channel/hosts/h1.json");
+    let whole = fs::read(&report).unwrap();
+    let third = |name: &str, value: Value| {
+        change(&report, |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let third = trials.iter_mut().find(|trial| trial["release"] == 3);
+            third.unwrap()[name] = value.clone();
+        });
+        let found = host.faults_of_ours();
+        fs::write(&report, &whole).unwrap();
+        found
+    };
+    assert_eq!(third("begun", ago(26 * 60).into()), ["unknown", "unknown"]);
+    for kind in ["hand", "channel", "campaign"] {
+        assert_eq!(third("kind", kind.into()), [kind, kind]);
+    }
+    assert_eq!(third("verdict", "failed".into()), ["unknown"]);
+    fleet.at_stage_for(1);
+    assert_eq!(third("verdict", "failed".into()), none);
+    change(&report, |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        let third = trials.iter_mut().find(|trial| trial["release"] == 3);
+        third.unwrap()["verdict"] = "failed".into();
+    });
+    assert_eq!(host.row("page", 2)["kind"], "release");
+    fs::write(&report, &whole).unwrap();
     fleet.age(1, 90);
     fleet.pass(1);
     assert_eq!(host.row("page", 3)["verdict"], "passed");
-    assert_eq!(host.faults_of_ours()[0], 2);
+    assert_eq!(host.row("page", 2)["kind"], "release");
+    fleet.at_stage_for(120);
+    assert_eq!(host.faults_of_ours(), ["publisher", "publisher"]);
+}
 
+#[test]
+fn a_release_waits_for_whoever_ends_the_later_one_on_any_host() {
+    let (fleet, _) = owed::five_pages();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    let page = fleet.host.dir.join("text/three/page/PAGE.md");
+    fs::write(&page, "mine").unwrap();
+    fs::set_permissions(&page, Permissions::from_mode(0o644)).unwrap();
+    let third = fleet.draft("third", "third");
+    fleet.ship_draft(&third, &["--urgent", "all at once", "--rest", "60"]);
+    fleet.round();
+    let row = fleet.host.row("page", 2);
+    let why = row["why"][0].as_str().unwrap();
+    assert!(why.contains("a later release is in use here"), "{row}");
+    assert_eq!(kinds(&row), json!([["h1", "hand"]]), "{row}");
+}
+
+#[test]
+fn two_releases_that_wait_for_each_other_need_a_look() {
+    let (fleet, files) = gate::two_channels();
+    let host = &fleet.host;
+    let [key, first, other] = ["key", "channel.json", "other.json"].map(|name| host.path(name));
+    let trees = ["two", "three"].map(|name| {
+        let tree = fleet.tool(name);
+        script(
+            &Path::new(&tree).join("bin/tool"),
+            &format!("echo release {name} \"$@\""),
+        );
+        tree
+    });
+    for (channel, order) in [(&first, [0, 1]), (&other, [1, 0])] {
+        for tree in order.map(|n| &trees[n]) {
+            let words = ["tool", "v1", tree, "says", "--urgent", "a rush"];
+            host.ok(&[&["ship", channel, &key][..], &words].concat());
+            (1..=2).for_each(|n| drop(fleet.pass(n)));
+        }
+    }
+    for release in [2, 3] {
+        let row = host.row_in(&files, "tool", release);
+        assert_eq!(row["kind"], "unknown", "{row}");
+    }
+}
+
+#[test]
+fn a_late_lay_is_calm_only_while_its_reason_ends_by_itself() {
     let whole = words::spoken();
     whole.test("ready", "echo a run is at work; exit 1");
+    let host = &whole.host;
     let late = |text: &str| {
         whole.next(text);
-        whole.host.pass();
-        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        host.pass();
+        let record = host.dir.join("store/lays/whole.camp.json");
         change(&record, |held| {
             held["refusal"]["since"] = ago(61).into();
         });
-        let state = whole.host.dir.join("store/state.json");
+        let state = host.dir.join("store/state.json");
         change(&state, |state| state["reported"] = Value::Null);
-        whole.host.pass();
-        assert_eq!(whole.host.faults_of_ours(), [0, 1]);
+        host.pass();
+        assert_eq!(host.faults_of_ours(), ["time"]);
     };
     late("2");
     whole.publish(&["sign", "camp"]);
     late("3");
-    assert_eq!(whole.host.row("camp", 3)["kind"], "publisher");
+    assert_eq!(host.row("camp", 3)["kind"], "time");
+    let report = host.dir.join("channel/hosts/made-host.json");
+    let last = fs::read(&report).unwrap();
+    let asks = json!({"release": 3, "since": ago(61), "given": false});
+    let shut = "/x is closed to others (mode 700), so nobody reads a go in it";
+    let closed = json!({"release": 3, "since": ago(61), "given": false, "lacks": shut});
+    let given = json!({"release": 3, "since": ago(61), "given": true});
+    for (name, value, kind) in [
+        ("waits", false.into(), "hand"),
+        ("both", true.into(), "hand"),
+        ("asks", asks, "campaign"),
+        ("asks", closed, "hand"),
+        ("asks", given, "time"),
+        ("since", ago(25 * 60).into(), "unknown"),
+        ("why", "a new reason".into(), "unknown"),
+    ] {
+        change(&report, |report| {
+            report["directories"][0]["refusal"][name] = value.clone();
+        });
+        assert_eq!(host.faults_of_ours(), [kind], "{name}: {value}");
+        fs::write(&report, &last).unwrap();
+    }
+    for (name, value, kind) in [
+        (
+            "faults",
+            json!({"whole/camp": [ago(1), "a reason"]}),
+            "hand",
+        ),
+        ("at", ago(21).into(), "host"),
+    ] {
+        change(&report, |report| report[name] = value.clone());
+        assert_eq!(host.faults_of_ours(), [kind], "{name}: {value}");
+        fs::write(&report, &last).unwrap();
+    }
+    whole.publish(&["freeze", "a doubt"]);
+    assert_eq!(host.faults_of_ours(), ["publisher"]);
 }
 
 #[test]
@@ -169,6 +270,8 @@ fn a_release_that_passed_and_goes_nowhere_waits_for_the_publisher() {
     old["kits"]["page"]["staged"]["since"] = ago(120).into();
     sign_head(&fleet.host, &old);
     is(json!("publisher"));
+    let none: [&str; 0] = [];
+    assert_eq!(fleet.host.faults_of_ours(), none);
 }
 
 /// When the host report records a store fault, `kind` identifies the fault class; `why` retains the pass count.
@@ -745,7 +848,8 @@ fn each_reason_of_a_lay_names_who_ends_it() {
     assert_eq!(wait["since"], since);
     let hold = "hold-lay: a set until 2099-12-26T08:00Z";
     for (hours, said, kind) in [
-        (2, "a set", "publisher"),
+        (23, "a set", "time"),
+        (25, "a set", "unknown"),
         (23, hold, "time"),
         (25, hold, "unknown"),
     ] {

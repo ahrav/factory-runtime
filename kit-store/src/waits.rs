@@ -68,6 +68,8 @@ pub struct Wait {
     since: Option<String>,
     #[serde(skip)]
     pub said: String,
+    #[serde(skip)]
+    pub later: Vec<(usize, u64)>,
 }
 
 impl Wait {
@@ -78,6 +80,7 @@ impl Wait {
             said: why.clone(),
             why,
             since: None,
+            later: Vec::new(),
         }
     }
 

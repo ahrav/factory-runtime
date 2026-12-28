@@ -2,7 +2,7 @@
 //! publisher's to end. `fleet` names each one, and only a timed run of the campaign keeps it out.
 
 use crate::head;
-use crate::pass::{older, STEP};
+use crate::pass::{older, PATIENCE, QUIET, STEP};
 use crate::waits::{self, Kind};
 use serde::Serialize;
 use serde_json::Value;
@@ -47,7 +47,7 @@ pub fn release(report: &Value, row: &Value) -> Option<u64> {
     Some(number.unwrap_or(generation / STEP))
 }
 
-/// A `Lay` identifies a directory wait that requires publisher action.
+/// A `Lay` identifies a directory wait older than `LONG`.
 #[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Lay {
     since: String,
@@ -76,44 +76,66 @@ fn directories(report: &Value) -> impl Iterator<Item = &Value> {
     report["directories"].as_array().into_iter().flatten()
 }
 
-pub fn lays(report: &Value) -> Vec<Lay> {
-    let lay = |row: &Value| {
-        let since = since(row)?;
-        let why = row["refusal"]["why"].as_str()?;
-        // The campaign's own word and its pins hold a lay for as long as the campaign wants.
-        if timed(why) || why.starts_with("keeps the campaign's ") || !older(since, LONG) {
-            return None;
-        }
-        Some(Lay {
-            since: since.to_owned(),
-            host: head::host_of(report).to_owned(),
-            campaign: row["campaign"].as_str()?.to_owned(),
-            kit: row["kit"].as_str()?.to_owned(),
-            release: release(report, row)?,
-            why: why.replace('\n', " | "),
-        })
-    };
-    directories(report).filter_map(lay).collect()
+fn lay(report: &Value, row: &Value) -> Option<Lay> {
+    let since = since(row)?;
+    let why = row["refusal"]["why"].as_str()?;
+    // The campaign's own word and its pins hold a lay for as long as the campaign wants.
+    if timed(why) || why.starts_with("keeps the campaign's ") || !older(since, LONG) {
+        return None;
+    }
+    Some(Lay {
+        since: since.to_owned(),
+        host: head::host_of(report).to_owned(),
+        campaign: row["campaign"].as_str()?.to_owned(),
+        kit: row["kit"].as_str()?.to_owned(),
+        release: release(report, row)?,
+        why: why.replace('\n', " | "),
+    })
 }
 
-pub fn holds(report: &Value, kit: &str, release: u64) -> Option<Kind> {
+pub fn lays(report: &Value) -> Vec<Lay> {
+    directories(report)
+        .filter_map(|row| lay(report, row))
+        .collect()
+}
+
+pub fn holds(report: &Value, kit: &str) -> Option<Kind> {
     let ours = |part: &str| part.rsplit_once('/').is_none_or(|(_, own)| own == kit);
     let faults = report["faults"].as_object().into_iter().flatten();
     let faults = faults.filter(|(part, _)| ours(part));
-    let faults = faults.map(|(part, _)| waits::of_fault(part));
-    let late = lays(report).into_iter();
-    let late = late.filter(|lay| lay.kit == kit && lay.release == release);
-    faults.chain(late.map(|_| Kind::Publisher)).max()
+    faults.map(|(part, _)| waits::of_fault(part)).max()
 }
 
-pub fn rows(report: &Value) -> Vec<Value> {
-    let row = |lay: Lay| {
-        let kind = holds(report, &lay.kit, lay.release);
+fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
+    let refusal = &row["refusal"];
+    let (waits, both) = (refusal["waits"] == true, refusal["both"] == true);
+    let asks = refusal["asks"].is_object() && refusal["asks"]["given"] != true;
+    let why = refusal["why"].as_str().unwrap_or_default();
+    let kind = match () {
+        () if both || !waits => Kind::Hand,
+        () if asks && shut_go(report, &lay.kit, lay.release) => Kind::Hand,
+        () if asks => Kind::Campaign,
+        () => waits::of_lay(why),
+    };
+    match holds(report, &lay.kit) {
+        _ if !kind.calm() => kind,
+        Some(other) => other,
+        None if head::age(report).is_none_or(|age| age >= QUIET) => Kind::Host,
+        None if frozen => Kind::Publisher,
+        None if older(&lay.since, PATIENCE) => Kind::Unknown,
+        None => kind,
+    }
+}
+
+pub fn rows(report: &Value, frozen: impl Fn(&str) -> bool) -> Vec<Value> {
+    let row = |row: &Value| {
+        let lay = lay(report, row)?;
+        let kind = kind(report, row, &lay, frozen(&lay.kit));
         let mut row = serde_json::json!(lay);
         row["kind"] = serde_json::json!(kind);
-        row
+        Some(row)
     };
-    lays(report).into_iter().map(row).collect()
+    directories(report).filter_map(row).collect()
 }
 
 pub fn shut_go(report: &Value, kit: &str, number: u64) -> bool {

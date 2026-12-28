@@ -7,13 +7,16 @@ means and which ones need somebody.
 - **The order of the list is the order of attention.** A release has the last kind of its waits in it. `unknown` is the last one but `hand`,
   so a reason that no rule fits is always looked at.
 - **`time` and `release` are said last, in one place.** The publisher looks at the whole report ahead of them. A fault of the kit or of the
-  store and a lay that `fleet` calls a `FAULT of ours` each take their place. This holds for the reports of every build.
+  store takes their place. This holds for the reports of every build.
 - **`time` has a bound.** A wait that has moved nothing for a day is `unknown`, so a cause that no rule names is looked at behind a day. The
   day is that of a `ready` that holds a lay. The `--rest` of a release in use comes on top, since the publisher asked for it.
 - **Uses that stopped coming are the publisher's.** The host keeps the highest count and its time, and the day begins with each new use.
   A trial with few uses that still come in stays `time`.
-- **No `FAULT of ours` of `fleet` has a calm kind.** Both read the same rules. A stage with hosts behind it is such a fault behind an hour,
-  also where the host itself still waits for time or for a later release. The release then has one more wait, for `publisher`.
+- **An hour that has passed is no cause by itself.** `fleet` prints `FAULT of ours` for three things. A release at a stage with hosts
+  behind it and a lay that waits are slow: they keep the kind of their reason within the bounds, and `late` shows the hour. A release that
+  has passed and stays where it is needs a `lift` or an `advance` that runs, so it is `publisher`.
+- **`release` is as calm as the later release.** The earlier one takes the kind of the later one where that calls somebody, at any host of
+  it. The later one has the bound of a day, so the earlier one has it too. Where two releases wait for each other, both are `unknown`.
 - **The host says the kind as it writes the sentence,** since it knows there which rule held the release back. It asks for the campaign's
   word behind each `time` of a release that is not in use. The report gets `kind`, `begun` and `moved` for each trial. They are optional,
   so each build reads the reports and the state of the others.
@@ -34,6 +37,6 @@ means and which ones need somebody.
 **Reason:** releases go out by themselves, and people look at the ones that wait. A watch that guesses from English sentences called people
 for releases that only waited for a later one. A wait that needs somebody and reads as `time` is worse, since nobody looks at it.
 
-**What remains:** a `ready` that fails without a word is `time` for an hour, since the store cannot tell it from one that waits for a moment.
+**What remains:** a `ready` that fails without a word is `time` for a day, since the store cannot tell it from one that waits for a moment.
 
 **What would change it:** a wait that two of these can end, or a reader that needs the cause and not only who acts.
