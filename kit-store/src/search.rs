@@ -2,7 +2,7 @@
 //! `KIT-STORE-PINS`). Until it has, the store looks: it reads the campaign's own open programs for the first signs of each old sum.
 
 use crate::files::Res;
-use crate::modes::{self, entered_by_all, read_by_all, Stands, NAME};
+use crate::modes::{self, entered_by_all, read_by_all, NAME};
 use rustix::fs::{fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -184,14 +184,14 @@ struct Look<'a> {
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
-/// its path. A place that does not read, or that a directory above it closes to others, leaves the look unfinished. REAL gives the name of a place
-/// without links, as `modes::real` does.
+/// its path. A place that does not read, or that a directory above it closes to others, leaves the look unfinished. OPEN gives the name of a place
+/// without links and the place itself, as `modes::place` does.
 pub fn look(
     search: &Search,
     sums: BTreeMap<String, String>,
     kit: &BTreeSet<PathBuf>,
     now: String,
-    real: impl Fn(&Path) -> Result<Option<PathBuf>, String>,
+    open: impl Fn(&Path) -> Option<(PathBuf, OwnedFd)>,
 ) -> Found {
     let mut look = Look {
         sums: &sums,
@@ -204,16 +204,15 @@ pub fn look(
     };
     for place in search.places.iter().filter(|_| !sums.is_empty()) {
         // The files of the kit are known by their place without links.
-        let Ok(Some(real)) = real(place) else {
+        let Some((real, named)) = open(place) else {
             look.found.cut = true;
             continue;
         };
         let mut above = place.ancestors().chain(real.ancestors());
-        let named = modes::look(real.parent().unwrap_or(&real), &real);
-        let (Stands::There(named), false) = (named, above.any(|dir| search.closes(dir))) else {
+        if above.any(|dir| search.closes(dir)) {
             look.found.cut = true;
             continue;
-        };
+        }
         look.place = (place, real.clone());
         look.walk(&named, &real);
     }
@@ -441,8 +440,14 @@ mod tests {
         search.check().unwrap();
         // The directory of this test stands for the home of a login.
         let homes = [root.clone()];
-        let real = |place: &Path| modes::within(place, &homes);
-        let found = look(&search, sums.clone(), &kit, String::new(), real);
+        let open = |place: &Path| {
+            let real = modes::within(place, &homes).ok()??;
+            match modes::look(&homes[0], &real) {
+                modes::Stands::There(named) => Some((real, named)),
+                _ => None,
+            }
+        };
+        let found = look(&search, sums.clone(), &kit, String::new(), open);
         let mut hits: Vec<_> = found.hits.iter().map(|(at, _)| at.as_str()).collect();
         hits.sort_unstable();
         let at = |name: &str| root.join(name).display().to_string();
@@ -458,15 +463,15 @@ mod tests {
             closed: Vec::new(),
         };
         fs::create_dir(root.join("private/in")).unwrap();
-        let open = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(root.join("private/in"), open).unwrap();
+        let wide = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(root.join("private/in"), wide).unwrap();
         let names = ["held", "tools/set", "private", "private/in"];
         let [shut, file, private, below] = names.map(|place| Search {
             places: vec![root.join(place)],
             closed: Vec::new(),
         });
         for place in [gone, shut, file, private, below] {
-            let found = look(&place, sums.clone(), &kit, String::new(), real);
+            let found = look(&place, sums.clone(), &kit, String::new(), open);
             assert!(found.cut && found.hits.is_empty(), "{place:?}");
         }
         // A program that its mode opens and that does not read.
@@ -476,7 +481,7 @@ mod tests {
             places: vec![root.join("odd")],
             closed: Vec::new(),
         };
-        assert!(look(&odd, sums.clone(), &kit, String::new(), real).cut);
+        assert!(look(&odd, sums.clone(), &kit, String::new(), open).cut);
         // The place itself can be the first part of a closed name, by the name that the join gives it or by the one behind a link.
         let link = root.join("var");
         std::os::unix::fs::symlink(root.join("run"), &link).unwrap();
@@ -494,7 +499,7 @@ mod tests {
                 places: vec![root.join(place)],
                 closed: own.map(str::to_owned).to_vec(),
             };
-            let found = look(&search, sums.clone(), &kit, String::new(), real);
+            let found = look(&search, sums.clone(), &kit, String::new(), open);
             assert!(
                 !found.cut && found.hits.is_empty(),
                 "{place}, {closed}: {found:?}"

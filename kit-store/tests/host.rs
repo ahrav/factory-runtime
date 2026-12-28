@@ -3518,19 +3518,32 @@ fn what_lies_below_a_directory_that_the_campaign_closed_stays_closed() {
     assert!(said.contains("both changed late"), "{said}");
     assert!(whole.at("late").is_dir());
     whole.close("late", 0o755);
-    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    // The campaign closes the directory while `ready` runs.
+    whole.close("box", 0o755);
+    whole.test("ready", "chmod 700 box");
+    whole.ship(&[
+        ("LEAD.md", "read four\n"),
+        tick,
+        ("box/a", "1"),
+        ("box/deep/new", "1"),
+    ]);
+    let said = whole.host.pass();
+    assert!(said.contains("box/deep/new"), "{said}");
+    assert!(!whole.at("box/deep").exists());
+    assert_eq!(whole.read("LEAD.md"), "read three\n");
+    whole.test("ready", "exit 0");
     whole.close("box", 0o755);
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("box/a", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
     assert_eq!(
         (whole.read("box/a"), whole.read("LEAD.md")),
-        ("1".into(), "read two\n".into())
+        ("1".into(), "read three\n".into())
     );
     whole.ship(&[lead, tick, ("box/a", "3")]);
     let said = whole.host.pass();
     assert!(
-        said.contains("camp holds release 7") && !said.contains("not laid"),
+        said.contains("camp holds release 8") && !said.contains("not laid"),
         "{said}"
     );
     assert_eq!(whole.read("box/a"), "3");
@@ -12937,6 +12950,11 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
     whole.host.pass();
     assert_eq!(read(), ["1", "3"]);
     assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    // Nobody reads the other kit's line in a closed file, so the file keeps its name.
+    fs::set_permissions(&go, Permissions::from_mode(0o600)).unwrap();
+    whole.host.pass();
+    assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    fs::set_permissions(&go, Permissions::from_mode(0o644)).unwrap();
     whole.test("ready", "exit 0");
     whole.host.pass();
     assert_eq!(read(), ["2", "3"]);
@@ -14567,6 +14585,16 @@ fn the_former_text_of_a_file_that_is_closed_as_its_release_leaves_it_out_stays()
         .flatten()
         .map(|copy| fs::read_to_string(copy.path()).unwrap());
     assert!(was.any(|text| text == "mine"), "{said}");
+    // It outlasts the next lay, and a `leave` hands it to the campaign once the file is open again.
+    whole.with(&[("a", "5")]);
+    whole.host.pass();
+    whole.close("kept", 0o644);
+    whole.host.top(&["leave", "whole", "camp"], 0);
+    let mut find = Command::new("find");
+    let found = find.arg(whole.host.dir.join("state"));
+    let found = found.args(["-path", "*/former/kept"]).output().unwrap();
+    let copy = text(&found.stdout);
+    assert_eq!(fs::read_to_string(copy).unwrap(), "mine");
 }
 
 /// An earlier build laid release 2 and noted nothing of whose file each is. Rejects a way back that guesses.

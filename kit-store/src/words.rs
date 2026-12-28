@@ -703,16 +703,17 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
     }
     // The place is a link of the host's owner, and the campaign's directory in it can be one too. Each directory on the way has to let others in.
     let shut = |why: String| format!("{why}{SHUT}");
-    let (up, to) = (place.parent().unwrap_or(&place), place.read_link());
-    let place = match to {
-        Ok(to) => modes::real(&up.join(to)).map_err(shut)?,
-        Err(_) => Some(place.clone()),
-    };
-    let place = place.ok_or("the place of the words is gone")?;
-    let Some(dir) = modes::real_in(&place, campaign).map_err(shut)? else {
+    let own = place.parent().unwrap_or(&place);
+    let Some(dir) = modes::real_from(own, &place.join(campaign)).map_err(shut)? else {
         return Ok(None);
     };
-    let named = match look(dir.parent().unwrap_or(&dir), &dir) {
+    // From here on each look goes the whole way anew, so a directory that takes the place of another one is asked too.
+    let own = own.canonicalize().at(own.display())?;
+    let from = match dir.starts_with(&own) {
+        true => own,
+        false => begin(&dir),
+    };
+    let named = match look(&from, &dir) {
         Stands::Gone => return Ok(None),
         Stands::Shut(why) => return Err(shut(why)),
         Stands::There(named) => named,
@@ -721,7 +722,7 @@ fn words(top: &Top, campaign: &str) -> Res<Option<Vec<Word>>> {
     let mut found = Vec::new();
     for name in all {
         let path = dir.join(name);
-        let Some(mut word) = Word::of(&dir, &path, None)? else {
+        let Some(mut word) = Word::of(&from, &path, None)? else {
             continue;
         };
         if let Some(kind) = word.now() {

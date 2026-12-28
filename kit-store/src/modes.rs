@@ -96,17 +96,23 @@ pub fn real(path: &Path) -> std::result::Result<Option<PathBuf>, String> {
     within(path, &homes())
 }
 
-/// The same for NAME in the directory AT, which was looked at.
-pub fn real_in(at: &Path, name: &str) -> std::result::Result<Option<PathBuf>, String> {
+/// The same for a link in OWN, a directory of the store. Its own modes and those above it say nothing.
+pub fn real_from(own: &Path, path: &Path) -> std::result::Result<Option<PathBuf>, String> {
+    let own = own.canonicalize();
+    let own = own.map_err(|why| format!("{} does not read: {why}", path.display()))?;
     let mut known = homes();
-    known.push(
-        at.canonicalize()
-            .map_err(|why| format!("{} does not read: {why}", at.display()))?,
-    );
-    if let Stands::Shut(why) = look(at.parent().unwrap_or(at), at) {
-        return Err(why);
+    known.push(own);
+    within(path, &known)
+}
+
+/// PATH without links and the directory itself, which a walk of its own from the home of this login found open at each step. None: it does not
+/// stand, or something on the way is closed.
+pub fn place(path: &Path) -> Option<(PathBuf, OwnedFd)> {
+    let real = real(path).ok()??;
+    match look(&begin(&real), &real) {
+        Stands::There(named) => Some((real, named)),
+        _ => None,
     }
-    within(&at.join(name), &known)
 }
 
 /// The same for a login with these HOMES. A home and what lies above it say nothing by their modes.
@@ -210,12 +216,9 @@ pub fn closed_by(mode: u32) -> String {
     format!("is closed to others (mode {:o})", mode & 0o777)
 }
 
-/// Whether a link stands between DIR and PATH, a file below it.
+/// Whether a link stands on the way to PATH in DIR.
 pub fn by_a_link(dir: &Path, path: &str) -> bool {
-    let above = Path::new(path).ancestors().skip(1);
-    above
-        .into_iter()
-        .any(|part| part != Path::new("") && dir.join(part).is_symlink())
+    dir.join(path).ancestors().skip(1).any(Path::is_symlink)
 }
 
 /// Whether a directory between DIR and PATH, a file below it, keeps others out. A join names DIR itself, so its own mode says nothing here.
@@ -223,5 +226,6 @@ pub fn behind(dir: &Path, path: &str) -> bool {
     let above = Path::new(path).ancestors().skip(1);
     let above = above.filter(|part| *part != Path::new(""));
     let mut seen = above.filter_map(|part| dir.join(part).metadata().ok());
-    seen.any(|seen| !entered_by_all(seen.permissions().mode()))
+    // A file can have the place of a directory by now.
+    seen.any(|seen| seen.is_dir() && !entered_by_all(seen.permissions().mode()))
 }

@@ -580,7 +580,12 @@ fn entry(file: File) -> Option<Entry> {
 /// The campaign's file NAME in AT. One that is closed to others is opened only where KNOWN says that it was so ahead
 /// of the lay. None: absent, or no regular file.
 fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Option<Entry> {
-    let mode = statat(&at, name, AtFlags::SYMLINK_NOFOLLOW).ok()?.st_mode;
+    let mode = match statat(&at, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return None,
+        // Its login itself may not look at it.
+        Err(_) => return Some(Entry(CLOSED.into(), false)),
+        Ok(stat) => stat.st_mode,
+    };
     if FileType::from_raw_mode(mode) != FileType::RegularFile {
         return None;
     }
@@ -593,7 +598,7 @@ fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Op
 fn their(dir: &Path, path: &str, known: bool) -> Option<Entry> {
     match Spot::of(dir, path, false) {
         Ok(spot) => spot.seen(known),
-        Err(Errno::NOENT) => None,
+        Err(Errno::NOENT) if !modes::behind(dir, path) => None,
         // A file has the place of a directory, so nothing stands below it.
         Err(Errno::NOTDIR) if !modes::by_a_link(dir, path) => None,
         Err(_) => Some(Entry(CLOSED.into(), false)),
@@ -629,6 +634,17 @@ fn vacant(at: impl AsFd, name: impl rustix::path::Arg) -> Result<(), Errno> {
         vacant(&dir, name.as_c_str())?;
     }
     Ok(())
+}
+
+/// The same as `clear` in a copy of the store's own, where no mode says anything.
+fn clear_own(at: impl AsFd, name: impl rustix::path::Arg + Copy) -> Result<(), Errno> {
+    fn empty(at: impl AsFd, name: impl rustix::path::Arg) -> Result<(), Errno> {
+        let dir = openat(at, name, FOLDER, Mode::empty())?;
+        let mut names = inner(&dir)?.into_iter();
+        names.try_for_each(|name| empty(&dir, name.as_c_str()))
+    }
+    empty(&at, name)?;
+    remove(at, name)
 }
 
 /// Removes the vacant directory NAME in AT, the inner ones first. One that holds a file stays as it is, with
@@ -805,6 +821,8 @@ fn real_parent(dir: &Path, path: &str) -> Res<()> {
                 ))
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {}
+            // The directory above it is closed, and the lay names each file below that as closed.
+            Err(error) if error.kind() == ErrorKind::PermissionDenied => return Ok(()),
             Err(error) => return Err(format!("{}: {error}", at.display())),
         }
     }
@@ -1098,24 +1116,29 @@ pub fn stands_here(name: &str) -> bool {
     if parts.any(|part| matches!(part, "" | "." | "..")) {
         return false;
     }
+    let own = Path::new(name).file_name().unwrap_or_default();
+    let own = own.to_string_lossy().into_owned();
+    let stands = |name: &std::ffi::OsStr| words::means(&own, &name.to_string_lossy());
+    // The release is the store's own, whatever the modes of its copy are.
     let tree = std::env::var_os("TREE").map(PathBuf::from);
-    [Some(PathBuf::from(".")), tree]
-        .iter()
-        .flatten()
-        .any(|dir| {
-            let Ok(dir) = dir.canonicalize() else {
-                return false;
-            };
-            let path = dir.join(name);
-            // What lies in a closed directory is not known, so it counts as no file of the kit.
-            let beside = match modes::look(&dir, path.parent().unwrap_or(&dir)) {
-                modes::Stands::There(named) => modes::names(&named).unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            let own = path.file_name().unwrap_or_default().to_string_lossy();
-            let mut beside = beside.iter().map(|name| name.to_string_lossy());
-            beside.any(|name| words::means(&own, &name))
-        })
+    let beside = tree.and_then(|tree| fs::read_dir(tree.join(name).parent()?).ok());
+    let mut beside = beside.into_iter().flatten().flatten();
+    if beside.any(|entry| stands(&entry.file_name())) {
+        return true;
+    }
+    // What lies in a closed directory of the campaign is not known, so it counts as no file of the kit.
+    let here = Path::new(".").canonicalize();
+    let Some(here) = here.ok().filter(|_| !modes::behind(Path::new("."), name)) else {
+        return false;
+    };
+    let path = here.join(name);
+    match modes::look(&here, path.parent().unwrap_or(&here)) {
+        modes::Stands::There(dir) => {
+            let names = modes::names(&dir).unwrap_or_default();
+            names.iter().any(|name| stands(name))
+        }
+        _ => false,
+    }
 }
 
 /// Runs a test of the campaign in its directory. The return is its last words, and with them how a failed one
@@ -1369,7 +1392,7 @@ pub fn lay(
         }
         let mut blocked = false;
         let spot = match Spot::of(dir, path, false) {
-            Err(Errno::NOENT) => None,
+            Err(Errno::NOENT | Errno::ACCESS) => None,
             Err(Errno::NOTDIR) if !strict => {
                 blocked = true;
                 None
@@ -1387,7 +1410,11 @@ pub fn lay(
         }
         let known = known && mode.is_some_and(closed);
         let now = spot.filter(|_| may_read);
-        let now = now.and_then(|spot| spot.seen(known));
+        let now = match now {
+            Some(spot) => spot.seen(known),
+            // Nothing says what stands in a closed directory, or that a directory lacks in it.
+            None => modes::behind(dir, path).then(|| Entry(CLOSED.into(), false)),
+        };
         if known && now.is_some() {
             taken.insert(path.clone());
         }
@@ -1646,6 +1673,10 @@ pub fn lay(
                 let from = from.unwrap_or_else(|| tree.join(path));
                 let mode = former_modes.get(path).copied();
                 let mode = mode.or(step.mode.map(|mode| mode & 0o777));
+                // The campaign can have closed a directory while `ready` ran. No file and no directory of the release goes into it.
+                if modes::behind(dir, path) {
+                    return Ok(Some(format!("{path} changed during the lay")));
+                }
                 let spot = match Spot::of(dir, path, true) {
                     Err(_) if !open.holds(path) => return Ok(Some(left_out(1))),
                     spot => spot.at(path)?,
@@ -1665,6 +1696,7 @@ pub fn lay(
             let path = &step.path;
             let spot = Spot::of(dir, path, false).at(path)?;
             let as_seen = match &step.from {
+                None if spot.behind => false,
                 None if step.vacant => vacant(&spot.held, spot.name).is_ok(),
                 None => spot.kind(spot.name) == Err(Errno::NOENT),
                 from => spot.seen(step.known()) == *from,
@@ -1756,6 +1788,12 @@ pub fn lay(
     let before = before.filter(|path| new.contains_key(*path) || beyond.contains(path));
     let laid = steps.iter().filter(|step| step.to.is_some());
     let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
+    // The copy of a former text that an earlier lay could not give back.
+    let owed = |path: &&String| {
+        let known = held.files.contains_key(*path) || held.left_out.contains_key(*path);
+        !known && !held.beyond.contains(*path)
+    };
+    unread.extend(held.was.keys().filter(owed).cloned());
     let gone = held.was.clone();
     let (mut made, mut was) = (held.made, held.was);
     for step in &steps {
@@ -1773,11 +1811,14 @@ pub fn lay(
     let stepped: BTreeSet<_> = steps.iter().map(|step| &step.path).collect();
     let taken_in =
         |path: &String| edited.contains(path) && !own.contains_key(path) && !stepped.contains(path);
-    was.retain(|path, _| (new.contains_key(path) && !taken_in(path)) || beyond.contains(path));
+    was.retain(|path, _| {
+        (new.contains_key(path) && !taken_in(path))
+            || beyond.contains(path)
+            || unread.contains(path)
+    });
     let gone = gone
         .into_iter()
         .filter(|(path, last)| was.get(path).is_none_or(|was| was.0 != last.0));
-    let gone = gone.filter(|(path, _)| !unread.contains(path));
     let gone: Vec<_> = gone.collect();
     let mut used = held.went;
     used.extend(went);
@@ -1844,7 +1885,7 @@ fn holders(
     let looked = last.is_none();
     let found = last.unwrap_or_else(|| {
         let now = rfc3339(SystemTime::now());
-        search::look(search, sums, kit, now, modes::real)
+        search::look(search, sums, kit, now, modes::place)
     });
     if looked {
         files::save(&file, &found)?;
@@ -2081,7 +2122,7 @@ pub fn carry(
             None => files::remove(&to)?,
             Some(Entry(_, program)) => {
                 if to.is_dir() {
-                    clear(CWD, &to).at(path)?;
+                    clear_own(CWD, &to).at(path)?;
                 }
                 files::directory(to.parent().unwrap_or(tree))?;
                 let bytes = fs::read(now.join(path)).at(path)?;
