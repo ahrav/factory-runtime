@@ -11,12 +11,14 @@ use crate::pass::{copy, moment};
 use crate::text::rfc3339;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const TREE: &str = "tree";
 const CANDIDATE: &str = "candidate.json";
@@ -24,6 +26,8 @@ const OUTCOME: &str = "outcome.json";
 /// The sum of the archive that a pass began to lay in a channel.
 const SENT: &str = "sent";
 const LOCK: &str = ".lock";
+const PASS: &str = ".pass";
+const COPY: &str = "candidate";
 /// A finished candidate stays this long as a record.
 const STAYS: Duration = Duration::from_secs(30 * 24 * 3600);
 /// An owed tree that was refused is looked at again behind this time.
@@ -31,6 +35,7 @@ const AGAIN: Duration = Duration::from_secs(3600);
 /// A longer wait is a fault of the pass, so that its caller learns of it. A freeze is somebody's word and is none.
 const LONG: Duration = Duration::from_secs(3600);
 const FROZEN: &str = "it is frozen";
+pub const WITHIN: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Candidate {
@@ -72,6 +77,9 @@ struct Outcome {
     /// The number of the release in each channel.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     releases: BTreeMap<String, u64>,
+    /// When the gate last asked the check about this candidate, which still waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -125,6 +133,9 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
         }
         files::save(&new.join(CANDIDATE), &candidate)?;
         let place = inbox.join(name_of(&candidate.kit, &candidate.at, &candidate.digest));
+        if candidate.owed {
+            files::remove(&place)?;
+        }
         if place.exists() {
             files::remove(&new)?;
             return Ok(place);
@@ -156,11 +167,21 @@ fn clear(inbox: &Path) -> Res<()> {
 struct Gate<'a> {
     /// The file of expected campaigns.
     expected: Option<&'a Path>,
+    check: Option<&'a Check>,
+    /// `unstarted` collects distinct reasons for check startup failures.
+    unstarted: RefCell<BTreeSet<String>>,
+    asked: Cell<bool>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
     scratch: &'a Path,
     approved: Option<Approvals>,
+}
+
+/// The publisher's own program, which `judge` asks about each candidate that would ship.
+pub struct Check {
+    pub program: PathBuf,
+    pub within: Duration,
 }
 
 fn version(file: &Path) -> Option<String> {
@@ -258,20 +279,46 @@ pub fn pass(
     channels: &[Channel],
     key: &Path,
     expected: Option<&Path>,
-    scratch: &Path,
+    check: Option<&Check>,
 ) -> Res<(Vec<String>, Vec<String>)> {
-    let (mut said, mut faults) = (Vec::new(), Vec::new());
     files::directory(inbox)?;
     let inbox = &fs::canonicalize(inbox).at(inbox.display())?;
     let lock = inbox.join(LOCK);
     let lock = File::create(&lock).at(lock.display())?;
     match lock.try_lock() {
         Err(TryLockError::WouldBlock) => {
-            return Ok((vec!["another pass is at work".into()], faults))
+            return Ok((vec!["another pass is at work".into()], Vec::new()))
         }
         taken => taken.at(inbox.display())?,
     }
     clear(inbox)?;
+    // Each pass uses a fresh directory under `place` because a command can outlive the pass that started it.
+    let place = inbox.join(PASS);
+    let gone = files::remove(&place);
+    if !place.symlink_metadata().is_ok_and(|seen| seen.is_dir()) {
+        gone?;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let scratch = place.join(now.at("the clock")?.as_nanos().to_string());
+    files::directory(&scratch)?;
+    let done = locked(inbox, channels, key, expected, check, &scratch);
+    // An entry that stays there from an earlier pass keeps nothing of this one.
+    let gone = files::remove(&scratch).and(files::remove(&place));
+    let (said, mut faults) = done?;
+    faults.extend(gone.err());
+    Ok((said, faults))
+}
+
+/// `pass` calls this with the lock of INBOX held.
+fn locked(
+    inbox: &Path,
+    channels: &[Channel],
+    key: &Path,
+    expected: Option<&Path>,
+    check: Option<&Check>,
+    scratch: &Path,
+) -> Res<(Vec<String>, Vec<String>)> {
+    let (mut said, mut faults) = (Vec::new(), Vec::new());
     let seen: Vec<_> = (channels.iter())
         .map(|channel| head::look(channel, scratch).at(&channel.source))
         .collect();
@@ -283,6 +330,9 @@ pub fn pass(
     }
     let mut gate = Gate {
         expected,
+        check,
+        unstarted: RefCell::default(),
+        asked: Cell::default(),
         channels,
         seen,
         key,
@@ -331,7 +381,17 @@ pub fn pass(
             Err(why) => faults.push(format!("{name}: {why}")),
         }
     }
-    open.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let mut late = BTreeMap::<String, String>::new();
+    for (_, _, _, candidate, last) in &open {
+        let last = last.as_ref().ok().and_then(Option::as_ref);
+        if let Some(asked) = last.and_then(|last| last.asked.clone()) {
+            let of = late.entry(candidate.kit.clone()).or_default();
+            *of = asked.max(of.clone());
+        }
+    }
+    open.sort_by_cached_key(|(at, name, _, own, _)| {
+        (late.get(&own.kit).cloned(), at.clone(), name.clone())
+    });
     let mut held = BTreeMap::new();
     for (_, name, dir, candidate, last) in open {
         let last = match last {
@@ -346,7 +406,9 @@ pub fn pass(
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
+        faults.extend(files::remove(&scratch.join(COPY)).err());
         let verdict = gate.cleanse(&dir, &candidate, verdict);
+        let verdict = verdict.map_err(|told| gate.advised(&name, &candidate, told));
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
@@ -368,12 +430,14 @@ pub fn pass(
         if outcome == Word::Waits && !queued && !why.starts_with(FROZEN) && older(&since, LONG) {
             faults.push(format!("{name} has waited since {since}: {why}"));
         }
-        if same.is_none_or(|last| last.why != why) {
+        let asked = gate.asked.take() && outcome == Word::Waits;
+        if asked || same.is_none_or(|last| last.why != why) {
             let outcome = Outcome {
                 outcome,
                 why,
                 since,
                 releases,
+                asked: asked.then(|| rfc3339(SystemTime::now())),
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -385,6 +449,7 @@ pub fn pass(
             faults.extend(files::remove(&dir.join(TREE)).err());
         }
     }
+    faults.extend(gate.unstarted.into_inner());
     Ok((said, faults))
 }
 
@@ -513,10 +578,8 @@ impl Gate<'_> {
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
         let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
         match old {
-            Some(old) if old.outcome == Word::Shipped => files::remove(&place)?,
-            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {
-                files::remove(&place)?
-            }
+            Some(old) if old.outcome == Word::Shipped => {}
+            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {}
             _ if place.exists() => return Ok(()),
             _ => {}
         }
@@ -685,10 +748,7 @@ impl Gate<'_> {
             let (known, word) = channel.known(kit, of, last, self.scratch).map_err(waits)?;
             beside.push(known);
             if let Some(why) = word {
-                return Err(refused(match releases.is_empty() {
-                    true => why,
-                    false => format!("it was shipped in one channel, and {why}"),
-                }));
+                return Err(refused(partly(&releases, why)));
             }
         }
         let channels: Vec<_> = chosen.iter().map(|(channel, _)| *channel).collect();
@@ -699,6 +759,21 @@ impl Gate<'_> {
             rest: candidate.rest,
         };
         let plan = head::plan(&channels, &seen, kit, &wanted, self.scratch).map_err(refused)?;
+        let own = self.copied(name, &tree, candidate).map_err(waits)?;
+        let tree = own.join(TREE);
+        // `calls` divides the `check.within` timeout budget into equal per-check limits.
+        let calls = left.len() as u32 + 1;
+        let asks = || match self.check {
+            Some(check) => self.asks(check, &own, &candidate.digest, check.within / calls),
+            None => Ok(()),
+        };
+        asks().map_err(|(word, why)| (word, partly(&releases, why)))?;
+        let told = RefCell::new(None);
+        let again = || {
+            let (word, why) = asks().err()?;
+            told.replace(Some((word, why.clone())));
+            Some(why)
+        };
         // The file and a tree that it names can change while an archive goes up. A `stop` waits meanwhile, so only the trees of
         // this kit are read again.
         let still = || {
@@ -739,18 +814,74 @@ impl Gate<'_> {
                 candidate: Some(channel::Candidate {
                     name,
                     at: &candidate.at,
+                    digest: &candidate.digest,
                 }),
                 note: Some(&dir.join(SENT)),
                 beside: &beside,
+                again: Some(&again),
                 still: Some(&still),
             };
             // What the calls above can tell is settled, so a fault here can pass: the channel, the head's room, or a
             // word that came meanwhile.
             let shipped = channel.ship(self.key, wanted, &plan, self.scratch);
-            let (release, _) = shipped.map_err(waits)?;
+            let (release, _) = shipped.map_err(|why| match told.take() {
+                Some((word, why)) => (word, partly(&releases, why)),
+                None => waits(why),
+            })?;
             releases.insert(channel.source.clone(), release.generation);
         }
         Ok(releases)
+    }
+
+    fn copied(&self, name: &str, tree: &Path, candidate: &Candidate) -> Res<PathBuf> {
+        let own = self.scratch.join(COPY).join(name);
+        copy(tree, &own.join(TREE))?;
+        files::save(&own.join(CANDIDATE), candidate)?;
+        Ok(own)
+    }
+
+    fn asks(
+        &self,
+        check: &Check,
+        own: &Path,
+        digest: &str,
+        limit: Duration,
+    ) -> Result<(), (Word, String)> {
+        let place = self.scratch.join("asked");
+        self.asked.set(true);
+        files::remove(&place).map_err(waits)?;
+        files::directory(&place).map_err(waits)?;
+        let kept = ["HOME", "PATH"].map(|name| (name, std::env::var_os(name)));
+        let kept = kept
+            .into_iter()
+            .filter_map(|(name, own)| Some((name, own?)));
+        let mut command = Command::new(&check.program);
+        command.arg(own).current_dir(&place).env_clear().envs(kept);
+        command.env("TMPDIR", &place);
+        let ended = lay::bounded(&mut command, &self.scratch.join("asked.log"), limit, 10);
+        let (ended, said) = ended.map_err(|why| {
+            self.unstarted.borrow_mut().insert(why.clone());
+            waits(why)
+        })?;
+        let said = match said.as_str() {
+            "" => said,
+            _ => format!(": {said}"),
+        };
+        let program = check.program.display();
+        Err(match ended {
+            Ok(status) if status.success() => {
+                let now = bundle::digest(&own.join(TREE)).at("its tree");
+                if now.map_err(waits)? == digest {
+                    return Ok(());
+                }
+                waits("its tree changed while it was checked")
+            }
+            Ok(status) if status.code() == Some(1) => {
+                refused(format!("{program} refuses it{said}"))
+            }
+            Ok(status) => waits(format!("{program} ended with {status}{said}")),
+            Err(why) => waits(format!("{program} has {why}{said}")),
+        })
     }
 
     /// Takes the archive that a pass laid for CANDIDATE out of each channel that has no release with it. A `withdraw` from the
@@ -767,6 +898,7 @@ impl Gate<'_> {
             Err(e) => return Err(waits(format!("{}: {e}{besides}", note.display()))),
         };
         let of = (candidate.digest.as_str(), candidate.at.as_str());
+        let checked = self.check.is_some() && verdict.is_err();
         let mut gone = None;
         // A word in one channel makes the delete in each of them certain, so they are asked once more behind it.
         for certain in [false, true] {
@@ -774,7 +906,7 @@ impl Gate<'_> {
                 break;
             }
             for channel in self.channels {
-                let archive = (archive.as_str(), certain);
+                let archive = (archive.as_str(), certain || checked);
                 let seen = channel.cleanse(self.key, &candidate.kit, of, archive, self.scratch);
                 let seen = seen.map_err(|other| {
                     waits(format!(
@@ -789,6 +921,43 @@ impl Gate<'_> {
         verdict.map_err(|told| gone.map_or(told, refused))
     }
 
+    fn advised(
+        &self,
+        name: &str,
+        own: &Candidate,
+        (word, mut why): (Word, String),
+    ) -> (Word, String) {
+        for channel in self.channels.iter().filter(|_| word == Word::Refused) {
+            let source = &channel.source;
+            why += &match self.left(channel, name, own) {
+                Ok(None) => continue,
+                Ok(Some(n)) => format!(
+                    ". It is release {n} in {source}, and no head names that now. `withdraw` takes its archive out"
+                ),
+                Err(other) => format!(
+                    ". It is not known whether {source} has a release of it that no head names: {other}"
+                ),
+            };
+        }
+        (word, why)
+    }
+
+    fn left(&self, channel: &Channel, name: &str, own: &Candidate) -> Res<Option<u64>> {
+        let (head, _) = head::current(channel, self.key, self.scratch)?;
+        let row = head.as_ref().and_then(|head| head.kits.get(&own.kit));
+        let given = row.and_then(|row| row.last().0).unwrap_or_default();
+        let past = channel.beyond(&own.kit, given, self.scratch)?;
+        let last = past.last().copied().unwrap_or(given);
+        let Some(n) = self.own(channel, name, own, last)?.0 else {
+            return Ok(None);
+        };
+        let parcel = channel.parcel(&own.kit, &format!("releases/{n}"), self.scratch)?;
+        let there = parcel.is_some_and(|(parcel, _)| parcel.withdrawn.is_none());
+        let mut names = row.map(head::Row::names).unwrap_or_default().into_iter();
+        let named = names.any(|(of, tree)| of == n || tree.as_ref() == Some(&own.digest));
+        Ok((there && !named).then_some(n))
+    }
+
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at
     /// each pass, since the head forgets a stop once a later release stands.
     fn place<'a>(
@@ -798,7 +967,14 @@ impl Gate<'_> {
         name: &str,
         candidate: &Candidate,
     ) -> Result<Place<'a>, (Word, String)> {
-        let Candidate { kit, at, .. } = candidate;
+        let Candidate {
+            kit,
+            at,
+            digest,
+            contract,
+            checks,
+            ..
+        } = candidate;
         let source = &channel.source;
         let shown = seen.head.as_ref().ok_or_else(|| {
             waits(format!(
@@ -814,13 +990,7 @@ impl Gate<'_> {
             Some(_) => last,
             None => channel.newest(kit, self.scratch).map_err(waits)?,
         };
-        let of = channel::Candidate { name, at };
-        let Candidate {
-            digest,
-            contract,
-            checks,
-            ..
-        } = candidate;
+        let of = channel::Candidate { name, at, digest };
         let same = |last: &channel::Release| last.carries(digest, contract, checks);
         let later = overtaken(row, last.as_ref(), of, same);
         let shown = shown.kits.get(kit).and_then(|row| row.last().0);
@@ -887,6 +1057,13 @@ enum Place<'a> {
     /// The number of its release there, that of the last one, and a later word there that keeps it out of the other channels.
     Shipped(u64, u64, Option<String>),
     Left(Left<'a>),
+}
+
+fn partly(releases: &BTreeMap<String, u64>, why: String) -> String {
+    match releases.is_empty() {
+        true => why,
+        false => format!("it was shipped in one channel, and {why}"),
+    }
 }
 
 /// Refuses a tree that lacks a program for one of its checks. A check that the LAST release has too can be the campaign's own.

@@ -264,7 +264,7 @@ minutes stay out of the head until then.
 
 ```sh
 kit-store hand-in INBOX editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"   # a helper, with no key
-kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED                                                   # the timer
+kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM                                   # the timer
 ```
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
@@ -274,7 +274,7 @@ since when and why:
 | `outcome` | What it says | What comes next |
 |---|---|---|
 | `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
-| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
+| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, an earlier candidate of the kit waits, or the publisher's own `--check` gave no answer | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
 | `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
 
 The gate refuses a candidate for one of these reasons:
@@ -286,17 +286,25 @@ The gate refuses a candidate for one of these reasons:
 - one of its files is the private key;
 - a release with the same tree was withdrawn behind the `hand-in`. Its archive then leaves the channel again;
 - it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
-  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
+  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named;
+- the publisher's own `--check` refuses it.
 
-The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where the report
-of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
+The list of open files comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where
+the report of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
 goes on, and so does one whose campaigns there had no list by the last whole report. With several channels a kit that a channel's head does not name waits while a host was never read there, since that host
 can have it.
 
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
-ships it once.
+ships it once. Where the candidate is refused instead and no head names that release any more, `why` says its number. Its archive stays in the channel
+until `withdraw` takes it out. The withdrawal refuses the tree for this `hand-in` or approval. To ship it after all, hand it in by a
+call.
+
+The gate packs each release from a copy of the candidate that it made for itself, so a change in the inbox does not ship. It holds
+one such copy at a time, below `.pass` in the inbox. So the disk of the inbox needs room for the copy and its archive together, which
+is about twice the size of a tree that does not compress. Each pass removes `.pass` at its end, and what a killed one left at its
+start.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
@@ -305,14 +313,35 @@ that was refused is tried again behind an hour, and each pass fails until it shi
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
 
+A publisher can have rules of his own, such as names of files that may never ship. With `--check PROGRAM` the gate asks the program
+at that path about each candidate that would ship, an owed one too. PROGRAM gets one word, a directory with `candidate.json` and
+`tree/`:
+
+| PROGRAM ends with | The candidate |
+|---|---|
+| status 0 | goes on |
+| status 1 | is `refused`, and `why` has the last lines that PROGRAM printed |
+| another status or a signal, or it does not end in time | `waits`, and the next pass asks again |
+| no start, since it is missing or cannot run | `waits`, and the pass fails at once and names PROGRAM |
+
+That directory is the copy from which the release is packed, so a tree that PROGRAM changed waits. The gate asks ahead of the upload,
+and once more behind the upload to each channel, so a rule that changes while an archive goes up still counts. A `stop`, a `freeze`
+and an `advance` go through during each call. The calls for one candidate have 120 seconds together, or `--within SECONDS`, and each
+gets an equal part. At the end of its part PROGRAM is killed with its process group, and the next kit goes on. A kit that waits behind
+a call comes behind the other kits in the next pass, so no kit is kept out for good. Keep SECONDS far below the `TimeoutStartSec` of
+the unit. PROGRAM starts in an empty directory with `HOME`, `PATH` and `TMPDIR` alone. The gate gives it no path of the key. A pass
+with nothing to ship starts no PROGRAM.
+
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
-each finished candidate behind 30 days. A timer such as this one runs it:
+each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one
+ships nothing twice:
 
 ```ini
 # kit-gate.service
 [Service]
 Type=oneshot
-ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv
+TimeoutStartSec=20min
+ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv --check %h/bin/may-ship
 
 # kit-gate.timer
 [Timer]

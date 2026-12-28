@@ -11,7 +11,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 | The publisher's machine is lost with the key | `rotate --lost` goes on from the head in the channel, with each stop and freeze, and `setup` brings the new key to each host | An older head in the channel, where no host has reported a later one. What only that machine held (docs/decisions) |
 | The publisher's key is stolen, or lost ahead of a change | `setup` brings a new key to each host by another road | A thief runs code at each host until then |
 | Releases have to stop now | One command freezes the channel, and one lifts the freeze | A host that a writer of the channel holds on an earlier head |
-| A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
+| A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, asks the publisher's own check, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
 | A repair cannot wait for the stages | `ship --urgent` reaches every host at once and is logged first | A bad urgent release reaches every host as well |
 
 The rest of this part says each of these in full.

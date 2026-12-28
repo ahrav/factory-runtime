@@ -36,6 +36,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 use text::shown;
 
 const USAGE: &str = "usage:
@@ -65,10 +66,12 @@ At the publisher:
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
-  kit-store gate INBOX CHANNEL.json KEY [--expected FILE]
+  kit-store gate INBOX CHANNEL.json KEY [--expected FILE] [--check PROGRAM [--within SECONDS]]
                                                  ship each candidate that nothing holds, and write the outcome beside
                                                  it; a timer calls this. It hands in the approved trees of FILE that
-                                                 are younger than the last release
+                                                 are younger than the last release. PROGRAM gets the directory of each
+                                                 candidate that would ship: 0 ships it, 1 refuses it with the words of
+                                                 PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
@@ -252,6 +255,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
             candidate: None,
             note: None,
             beside: &[],
+            again: None,
             still: None,
         };
         let (release, word) =
@@ -287,6 +291,31 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     };
     let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
     say(&place.display().to_string());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn gate(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let expected = option(&mut words, "--expected")?.map(Path::new);
+    let seconds = count(&mut words, "--within")?;
+    let check = option(&mut words, "--check")?;
+    let [inbox, files, key] = words[..] else {
+        return usage();
+    };
+    if seconds.is_some() && check.is_none() {
+        return Err("--within is the time of a --check, and this call has none".into());
+    }
+    let check = check.map(|program| -> Res<_> {
+        Ok(gate::Check {
+            program: std::path::absolute(program).at("--check")?,
+            within: seconds.map_or(gate::WITHIN, Duration::from_secs),
+        })
+    });
+    let check = check.transpose()?;
+    let channels = channels(files)?;
+    let (inbox, key) = (Path::new(inbox), Path::new(key));
+    let check = check.as_ref();
+    each(gate::pass(inbox, &channels, key, expected, check)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -642,18 +671,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["owed", rest @ ..] => return owed(rest),
         ["hand-in", rest @ ..] => return hand_in(rest),
-        ["gate", inbox, files, key, rest @ ..] => {
-            let expected = match rest {
-                [] => None,
-                ["--expected", file] => Some(Path::new(file)),
-                _ => return usage(),
-            };
-            let channels = channels(files)?;
-            let (inbox, key) = (Path::new(inbox), Path::new(key));
-            each(within(|scratch| {
-                gate::pass(inbox, &channels, key, expected, scratch)
-            })?)?;
-        }
+        ["gate", rest @ ..] => return gate(rest),
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),
     }

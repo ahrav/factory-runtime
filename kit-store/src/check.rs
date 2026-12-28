@@ -207,6 +207,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
             candidate: None,
             note: None,
             beside: &[],
+            again: None,
             still: None,
         };
         channel

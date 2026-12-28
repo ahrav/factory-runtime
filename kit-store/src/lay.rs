@@ -36,7 +36,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// What the release brings for the store itself. It is not laid.
@@ -1115,32 +1115,55 @@ fn ask_with(
     let own = scratch.join("asked");
     files::remove(&own)?;
     files::directory(&own)?;
-    let log = scratch.join("asked.log");
-    let out = File::create(&log).at(log.display())?;
-    let mut child = Command::new(script)
-        .current_dir(dir)
-        .env("GENERATION", generation.to_string())
-        .env("TREE", tree)
-        .env("SINCE", since)
-        .env("KIT_STORE_READS_GO", "1")
-        .env_remove("DIFF")
-        .envs(diff.map(|file| ("DIFF", file)))
-        .env_remove("CHANGES")
-        .env_remove("REST")
-        .envs(more.iter().copied())
-        .env("TMPDIR", &own)
+    let (ended, last) = bounded(
+        Command::new(script)
+            .current_dir(dir)
+            .env("GENERATION", generation.to_string())
+            .env("TREE", tree)
+            .env("SINCE", since)
+            .env("KIT_STORE_READS_GO", "1")
+            .env_remove("DIFF")
+            .envs(diff.map(|file| ("DIFF", file)))
+            .env_remove("CHANGES")
+            .env_remove("REST")
+            .envs(more.iter().copied())
+            .env("TMPDIR", &own),
+        &scratch.join("asked.log"),
+        limit,
+        lines,
+    )?;
+    files::remove(&own)?;
+    Ok(match ended {
+        Ok(status) if status.success() => Ok(last),
+        Ok(status) => Err(format!("{status}: {last}")),
+        Err(why) => Err(format!("{why}: {last}")),
+    })
+}
+
+/// `bounded` redirects stdout and stderr to `log`. When it observes the child's exit, or that elapsed time exceeds `limit`, it
+/// attempts to send SIGKILL to the child's process group. It returns the exit status or the stop reason, along with up to the
+/// last LINES lines of the output. A failed spawn is an error.
+pub fn bounded(
+    command: &mut Command,
+    log: &Path,
+    limit: Duration,
+    lines: usize,
+) -> Res<(Result<ExitStatus, String>, String)> {
+    let program = PathBuf::from(command.get_program());
+    let out = File::create(log).at(log.display())?;
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
         .process_group(0)
         .spawn()
-        .at(script.display())?;
-    let until = Instant::now() + limit;
+        .at(program.display())?;
+    let begun = Instant::now();
     let group = Pid::from_child(&child);
     let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     let stopped = loop {
         if waitid(WaitId::Pid(group), look)
-            .at(script.display())?
+            .at(program.display())?
             .is_some()
         {
             break None;
@@ -1148,28 +1171,23 @@ fn ask_with(
         if log.metadata().is_ok_and(|seen| seen.len() > SAID) {
             break Some(format!("more than {} MiB of output", SAID / 1024 / 1024));
         }
-        if Instant::now() > until {
-            break Some(format!("no end within {} s", limit.as_secs()));
+        if begun.elapsed() > limit {
+            break Some(format!("no end within {} s", limit.as_secs_f64()));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     // Nothing that the test started may go on behind its end, where it could write over a way back. The
     // unread end of the test keeps the group's number its own until here.
     let _ = kill_process_group(group, Signal::KILL);
-    let ended = child.wait().at(script.display())?;
-    files::remove(&own)?;
-    let status = stopped.unwrap_or_else(|| ended.to_string());
-    let said = tail(&log).unwrap_or_default();
+    let ended = child.wait().at(program.display())?;
+    let said = tail(log).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
     // The first line of a longer output can be the end of a line.
     let cut = log.metadata().is_ok_and(|seen| seen.len() > LAST);
     let said = format!("{}{said}", if cut { "..." } else { "" });
     let last: Vec<_> = said.trim_end().lines().collect();
     let last = last[last.len().saturating_sub(lines)..].join("\n");
-    Ok(match status.as_str() {
-        "exit status: 0" => Ok(last),
-        _ => Err(format!("{status}: {last}")),
-    })
+    Ok((stopped.map_or(Ok(ended), Err), last))
 }
 
 fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
