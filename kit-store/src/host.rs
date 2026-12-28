@@ -9,6 +9,7 @@ use crate::files::{self, At, Res};
 use crate::go::{self, Offer};
 use crate::head;
 use crate::lay;
+use crate::search::Search;
 use crate::text::rfc3339;
 use crate::units;
 use crate::words::{self, Pin};
@@ -130,6 +131,13 @@ pub struct Join {
     /// The rows of the file `pins`, as the join read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Vec<Pin>>,
+    /// The campaign's program that names what a lay of the release would end now: one line for each pass that somebody still needs, each
+    /// gate and each run at work, and what it could not tell. The store asks it while a release waits. Setting it requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<PathBuf>,
+    /// Where the store looks for programs of the campaign that hold the sum of a file which a release changes. Setting it requires `tree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
     /// The campaign's go file, in which it names each release that may be laid now. Setting it requires `tree`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<PathBuf>,
@@ -149,7 +157,9 @@ pub struct Join {
 /// The bounds of `check_seconds`. The unit of a pass ends after twenty minutes.
 const CHECKS: std::ops::RangeInclusive<u64> = 1..=600;
 
-const FIELDS: [&str; 22] = [
+const FIELDS: [&str; 24] = [
+    "ends",
+    "search",
     "pins",
     "tree_from",
     "check_seconds",
@@ -190,6 +200,7 @@ struct Asked {
     renew: Option<Vec<u8>>,
     used: Option<Vec<u8>>,
     live: Option<Vec<u8>>,
+    ends: Option<Vec<u8>>,
 }
 
 impl Asked {
@@ -198,6 +209,7 @@ impl Asked {
         let mut text = serde_json::to_vec(&(&self.join, &self.tests, scripts)).at("join")?;
         // A join without this program keeps the digest that an earlier build gave it.
         text.extend(self.live.iter().flatten());
+        text.extend(self.ends.iter().flatten());
         sha256(&text[..]).map(|(_, sum)| sum).at("join")
     }
 
@@ -306,12 +318,18 @@ impl Asked {
             || join.diff.is_some()
             || join.open.is_some()
             || join.pins.is_some()
+            || join.ends.is_some()
+            || join.search.is_some()
             || join.go.is_some()
         {
             return Err(
-                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff`, `open`, `pins` and `go` need a `tree`"
+                "`ready`, `after`, `renew`, `revise_after_minutes`, `diff`, `open`, `pins`, `ends`, `search` and `go` need \
+                 a `tree`"
                     .into(),
             );
+        }
+        if let Some(search) = &join.search {
+            search.check()?;
         }
         match &join.go {
             Some(path) => go::check(path)?,
@@ -334,6 +352,7 @@ impl Asked {
         let ready = join.ready.as_ref().map(read).transpose()?;
         let renew = join.renew.as_ref().map(read).transpose()?;
         let used = join.used.as_ref().map(read).transpose()?;
+        let ends = join.ends.as_ref().map(read).transpose()?;
         let open = join.open.as_ref().map(read).transpose()?;
         join.listed = open.map(|text| listed(&text)).transpose()?;
         let pins = join.pins.as_ref().map(read).transpose()?;
@@ -351,6 +370,7 @@ impl Asked {
             renew,
             used,
             live,
+            ends,
         })
     }
 }
@@ -580,6 +600,7 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
         ("renew", &asked.renew),
         ("used", &asked.used),
         ("live", &asked.live),
+        ("ends", &asked.ends),
     ] {
         if let Some(text) = text {
             files::write(&checks.join(name), text, 0o700)?;

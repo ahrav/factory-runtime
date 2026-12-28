@@ -95,7 +95,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recalls: BTreeMap<String, Recall>,
     /// The words of the campaign that asked for such a way back and were done, while their files are there: the name of the file, its line,
-    /// and when it was done.
+    /// and the time of the file at that pass, by the clock of its writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asked: BTreeMap<String, BTreeSet<(String, String, String)>>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
@@ -184,6 +184,8 @@ fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
             // A pass that was killed says nothing on the release, so the next one tries at once. A release
             // that ends its pass every time waits like any other that fails.
             let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
+            // The first time that the checks run out of time is no word on the release either.
+            let again = again || failure.slow == 1;
             failure.generation == tried
                 && !again
                 && !older(&failure.at, retry_after(failure.attempts))
@@ -403,6 +405,7 @@ fn furnish(
         }
     }
     lay::refuse(top, join, generation, &laid, diff)?;
+    lay::ends(top, join, generation, tree)?;
     match laid {
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
@@ -1564,6 +1567,9 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     if let Some(why) = &word {
         lay::take_back_cut(top, join)?;
         lay::refuse(top, join, seen.desired, &Lay::Waits(why.clone()), None)?;
+        if let Some(tree) = deployment::awaited(&store, key) {
+            lay::ends(top, join, seen.desired, &tree)?;
+        }
     }
     let Some(digest) = &seen.exercised_digest else {
         return Ok(());
@@ -2085,6 +2091,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             Verdict::Waits => "is on trial here",
             Verdict::Failed => "failed its trial here",
             Verdict::Passed => "passed its trial here",
+            Verdict::Slow => "stays out of use here",
         };
         lines.push(format!(
             "{part}: release {} {word}: {}",

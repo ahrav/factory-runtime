@@ -17,7 +17,8 @@ use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go::{self, Asks};
 use crate::host::{Join, Top};
-use crate::pass::{key_of, named, told, STEP};
+use crate::pass::{key_of, named, older, told, STEP};
+use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::words;
 use rustix::fs::{
@@ -48,6 +49,10 @@ pub const NAMED: usize = 5;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
+/// The last lines of a test that a reason keeps, and those of the program `ends`, whose answer stands for some minutes.
+const LINES: usize = 10;
+const ENDS: usize = 40;
+const ENDS_EVERY: Duration = Duration::from_secs(300);
 /// The output of such a test, and the part of it that a reason can come from.
 const SAID: u64 = 16 * 1024 * 1024;
 const LAST: u64 = 16 * 1024;
@@ -88,6 +93,9 @@ pub struct Refusal {
     /// Where the join names a go file: what this release asks for, until it is laid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asks: Option<Asks>,
+    /// What the lay would end by the last look of the join's program `ends`: its time, and one line for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<(String, Vec<String>)>,
 }
 
 impl Refusal {
@@ -1060,6 +1068,26 @@ pub fn list(paths: &[String]) -> String {
     }
 }
 
+/// Whether the kit has a file NAME, or one that it stands for, in the working directory or in the release `TREE`. A name with another part than
+/// plain ones, such as a whole path, `..`, an inner `.` or two slashes in a row, is none that a release could name, so it stands nowhere.
+pub fn stands_here(name: &str) -> bool {
+    let mut parts = name.trim_end_matches('/').split('/');
+    if parts.any(|part| matches!(part, "" | "." | "..")) {
+        return false;
+    }
+    let tree = std::env::var_os("TREE").map(PathBuf::from);
+    [Some(PathBuf::from(".")), tree]
+        .iter()
+        .flatten()
+        .any(|dir| {
+            let path = dir.join(name);
+            let beside = path.parent().map(fs::read_dir);
+            let mut beside = beside.into_iter().flatten().flatten().flatten();
+            let own = path.file_name().unwrap_or_default().to_string_lossy();
+            beside.any(|entry| words::means(&own, &entry.file_name().to_string_lossy()))
+        })
+}
+
 /// Runs a test of the campaign in its directory. The return is its last words, and with them how a failed one
 /// ended. A test that does not start is an error.
 fn ask(
@@ -1069,6 +1097,19 @@ fn ask(
     diff: Option<&str>,
     scratch: &Path,
     limit: Duration,
+) -> Res<Result<String, String>> {
+    let most = (scratch, limit, LINES);
+    ask_with(script, dir, (tree, generation, since), diff, most, &[])
+}
+
+/// The same with more words in the environment of the test. KIT_STORE is the program of this store, for a test that asks it something.
+fn ask_with(
+    script: &Path,
+    dir: &Path,
+    (tree, generation, since): (&Path, u64, &str),
+    diff: Option<&str>,
+    (scratch, limit, lines): (&Path, Duration, usize),
+    more: &[(&str, &Path)],
 ) -> Res<Result<String, String>> {
     // A file that the script makes in its working directory is the campaign's. This place goes behind it.
     let own = scratch.join("asked");
@@ -1083,9 +1124,13 @@ fn ask(
             .env("KIT_STORE_READS_GO", "1")
             .env_remove("DIFF")
             .envs(diff.map(|file| ("DIFF", file)))
+            .env_remove("CHANGES")
+            .env_remove("REST")
+            .envs(more.iter().copied())
             .env("TMPDIR", &own),
         &scratch.join("asked.log"),
         limit,
+        lines,
     )?;
     files::remove(&own)?;
     Ok(match ended {
@@ -1097,11 +1142,12 @@ fn ask(
 
 /// `bounded` redirects stdout and stderr to `log`. When it observes the child's exit, or that elapsed time exceeds `limit`, it
 /// attempts to send SIGKILL to the child's process group. It returns the exit status or the stop reason, along with up to the
-/// last 10 lines of the output. A failed spawn is an error.
+/// last LINES lines of the output. A failed spawn is an error.
 pub fn bounded(
     command: &mut Command,
     log: &Path,
     limit: Duration,
+    lines: usize,
 ) -> Res<(Result<ExitStatus, String>, String)> {
     let program = PathBuf::from(command.get_program());
     let out = File::create(log).at(log.display())?;
@@ -1140,7 +1186,7 @@ pub fn bounded(
     let cut = log.metadata().is_ok_and(|seen| seen.len() > LAST);
     let said = format!("{}{said}", if cut { "..." } else { "" });
     let last: Vec<_> = said.trim_end().lines().collect();
-    let last = last[last.len().saturating_sub(10)..].join("\n");
+    let last = last[last.len().saturating_sub(lines)..].join("\n");
     Ok((stopped.map_or(Ok(ended), Err), last))
 }
 
@@ -1497,19 +1543,53 @@ pub fn lay(
     // The campaign's own word comes ahead of every test, and once more behind the test that can take its time.
     let word = (number / STEP, matches!(own, Own::Back));
     let paths: Vec<_> = steps.iter().map(|step| &*step.path).collect();
+    // A name that no file has, neither here nor in the release, counts as changed: nobody knows what it stands for.
+    let known: BTreeSet<_> = held.files.keys().chain(new.keys()).collect();
+    let changes = |name: &str| {
+        paths.iter().any(|path| words::means(name, path))
+            || !known.iter().any(|path| words::means(name, path))
+    };
     let said = || match steps.is_empty() {
         true => None,
-        false => words::keeps(top, join, word, &paths),
+        false => words::keeps(top, join, word, &paths, &changes),
     };
     if let Some(why) = said() {
         return Ok(Lay::Waits(why));
     }
-    if join.ready.is_some() && !steps.is_empty() {
-        let ready = checks.join("ready");
-        if let Err(why) = ask(&ready, dir, (tree, number, ""), diff, &top.scratch(), READY)? {
-            return Ok(Lay::Waits(why));
+    let ready = || -> Res<Option<String>> {
+        if join.ready.is_none() || steps.is_empty() {
+            return Ok(None);
         }
-        if let Some(why) = said() {
+        let ready = checks.join("ready");
+        let changed = top.scratch().join("changes");
+        files::write(&changed, (paths.join("\n") + "\n").as_bytes(), 0o600)?;
+        let (program, rest) = (top.program(), words::rested(top, join, number / STEP));
+        let mut more = vec![("KIT_STORE", &*program), ("CHANGES", &*changed)];
+        more.extend(rest.as_deref().map(|file| ("REST", file)));
+        let to = (tree, number, "");
+        let most = (&*top.scratch(), READY, LINES);
+        let asked = ask_with(&ready, dir, to, diff, most, &more)?;
+        Ok(asked.err().or_else(said))
+    };
+    if let Some(why) = ready()? {
+        return Ok(Lay::Waits(why));
+    }
+    if matches!(own, Own::No | Own::Made) && !steps.is_empty() {
+        let old = steps.iter().filter_map(|step| {
+            let from = step.from.as_ref().filter(|from| from.0.len() == 64)?;
+            Some((from.0[..search::SIGNS].to_owned(), step.path.clone()))
+        });
+        // A program with the sum of an empty file asks whether something is empty, and means no file of the kit.
+        let old = old.filter(|(sum, _)| sum != search::EMPTY);
+        let real = dir.canonicalize().at(dir.display())?;
+        let kit: BTreeSet<_> = known.iter().map(|path| real.join(path)).collect();
+        let (why, looked) = holders(top, join, number / STEP, old.collect(), &kit)?;
+        // The look can take its time, and the moment that `ready` found can be over.
+        let why = match why.is_none() && looked {
+            true => ready()?.or_else(said),
+            false => why,
+        };
+        if let Some(why) = why {
             return Ok(Lay::Waits(why));
         }
     }
@@ -1721,6 +1801,73 @@ pub fn lay(
     }
     finish(dir, &places, &journal)?;
     Ok(Lay::Done)
+}
+
+/// Why RELEASE waits for a program of the campaign that holds one of SUMS, and whether this call looked for it. A campaign that has named
+/// such files itself, and a release that it lets by, need no look.
+fn holders(
+    top: &Top,
+    join: &Join,
+    release: u64,
+    sums: BTreeMap<String, String>,
+    kit: &BTreeSet<PathBuf>,
+) -> Res<(Option<String>, bool)> {
+    let search = match &join.search {
+        Some(search) if !words::pinned(top, join) && !sums.is_empty() => search,
+        _ => return Ok((None, false)),
+    };
+    if words::rested(top, join, release).is_some() {
+        return Ok((None, false));
+    }
+    let file = top.checks(&join.campaign, &join.kit).join("searched");
+    let last = files::optional::<search::Found>(&file).unwrap_or_default();
+    let same = |last: &search::Found| last.sums == sums && last.search.as_ref() == Some(search);
+    let last = last.filter(|last| same(last) && !older(&last.at, search::STANDS));
+    let looked = last.is_none();
+    let found = last.unwrap_or_else(|| search::look(search, sums, kit, rfc3339(SystemTime::now())));
+    if looked {
+        files::save(&file, &found)?;
+    }
+    Ok((found.why(&join.kit, release), looked))
+}
+
+/// Asks the join's program `ends` what a lay of TREE would end now, for a release that waits, and keeps its answer beside the reason of the
+/// wait. It holds up no lay: where it fails, the answer says so.
+pub fn ends(top: &Top, join: &Join, generation: u64, tree: &Path) -> Res<()> {
+    let (Some(dir), Some(_)) = (&join.tree, &join.ends) else {
+        return Ok(());
+    };
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    let waits = |refusal: &&mut Refusal| refusal.generation == generation && refusal.waits;
+    let Some(refusal) = held.refusal.as_mut().filter(waits) else {
+        return Ok(());
+    };
+    let last = refusal.ends.as_ref();
+    if last.is_some_and(|(at, _)| *at >= join.since && !older(at, ENDS_EVERY)) {
+        return Ok(());
+    }
+    let program = top.checks(&join.campaign, &join.kit).join("ends");
+    let to = (tree, told(top, &key_of(join), generation), "");
+    let (store, most) = (top.program(), (&*top.scratch(), READY, ENDS));
+    let said = ask_with(&program, dir, to, None, most, &[("KIT_STORE", &*store)]);
+    let said = said.and_then(|said| said).unwrap_or_else(|why| {
+        format!(
+            "what the lay would end is not known: {}",
+            why.replace('\n', " | ")
+        )
+    });
+    let mut left = 2000;
+    let lines = said.lines().filter(|line| !line.trim().is_empty());
+    let lines = lines.map(|line| line.chars().take(300).collect::<String>());
+    let lines = lines.take_while(|line| {
+        left -= line.len() as i64;
+        left > 0
+    });
+    refusal.ends = Some((rfc3339(SystemTime::now()), lines.collect()));
+    files::save(&places.record, &held)
 }
 
 /// The permissions that a file gets back with its former bytes: those that it HAD, unless the campaign has changed who may
@@ -2014,6 +2161,8 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
     let now = rfc3339(SystemTime::now());
     let earlier = held.refusal.take().filter(|r| r.generation == generation);
     let before = earlier.as_ref().and_then(|refusal| refusal.asks.clone());
+    let ends = earlier.as_ref().filter(|_| waits);
+    let ends = ends.and_then(|refusal| refusal.ends.clone());
     // What failed under an earlier form of the join is no word on this one.
     let failed = held.failed.as_ref();
     let failed = failed.filter(|(of, at, _)| *of == generation && *at >= join.since);
@@ -2051,6 +2200,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         both,
         diff: diff.map(str::to_owned),
         asks,
+        ends,
     });
     files::save(&places.record, &held)
 }
@@ -2458,6 +2608,18 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         if let Some(file) = refusal.diff {
             said += &format!(". What it changes stands in {file}");
         }
+        if let Some((at, ends)) = refusal.ends {
+            let ends = match ends.is_empty() {
+                true => "nothing".into(),
+                false => ends.join("; "),
+            };
+            said += &format!(". A lay at {at} would have ended: {ends}");
+        }
+    }
+    let searched = top.checks(&join.campaign, &join.kit).join("searched");
+    let searched = files::optional::<search::Found>(&searched).unwrap_or_default();
+    if searched.is_some_and(|found| found.cut && join.search.is_some()) {
+        said += ". The last look for programs that hold an old sum did not reach each program of the campaign";
     }
     match left(&places(top, join)) {
         Ok(left) if left.is_empty() => {}

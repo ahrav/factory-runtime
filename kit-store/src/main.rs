@@ -17,6 +17,7 @@ mod lay;
 mod owed;
 mod pass;
 mod rotate;
+mod search;
 mod text;
 mod trial;
 mod units;
@@ -50,6 +51,8 @@ On a campaign host:
   kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
   kit-store revise CAMPAIGN KIT [TREE]           make them, or TREE, the campaign's own revision
   kit-store forget-paths CAMPAIGN KIT FILE       open the paths in FILE no more, and lay and remove none of them
+  kit-store holds PLACE ...                      whether a file or directory PLACE has a word that holds each lay for some
+                                                 hours; the program `ready` of a join asks this. 1: it does, and why
   kit-store pass [TOP]                           one pass now
   kit-store run TOP CAMPAIGN KIT [--else OWN] PROGRAM [ARG ...]
 At the publisher:
@@ -563,6 +566,23 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["pass", rest @ ..] if rest.len() < 2 => {
             pass::pass(&given(rest.first().map(PathBuf::from).or(top))?)?;
+        }
+        ["holds", places @ ..] if !places.is_empty() => {
+            let places: Vec<_> = places.iter().map(Path::new).collect();
+            // The store names the paths that the release changes in a file, for the program that it asks ahead of a lay.
+            let file = std::env::var_os("CHANGES").map(PathBuf::from);
+            let all = file.map(|file| std::fs::read_to_string(&file).at(file.display()));
+            let all = all.transpose()?;
+            let changes = |name: &str| {
+                let mut paths = all.iter().flat_map(|all| all.lines());
+                paths.any(|path| words::means(name, path)) || !lay::stands_here(name)
+            };
+            let changes: words::Changes = &changes;
+            let held = words::holding(&places, all.as_ref().map(|_| changes))?;
+            if let Some(why) = &held {
+                say(why);
+            }
+            return Ok(ExitCode::from(u8::from(held.is_some())));
         }
         ["status", rest @ ..] => {
             let json = rest.contains(&"--json");

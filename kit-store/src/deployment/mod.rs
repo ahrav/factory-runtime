@@ -15,7 +15,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-pub use clean::{clean, Keep};
+pub use clean::{clean, Keep, ASLEEP};
 pub use start::{last_start, start, starts, BrokenPipe};
 
 const DEADLINE: Duration = Duration::from_secs(600);
@@ -233,6 +233,13 @@ pub struct Failure {
     /// The attempt began and its end is on no record, since its caller ended first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// How many attempts in a row ran out of time. The first one is no word on the release, and the next pass tries it again.
+    #[serde(default, skip_serializing_if = "none")]
+    pub slow: u32,
+}
+
+fn none(count: &u32) -> bool {
+    *count == 0
 }
 
 // The last lines name the check and its error.
@@ -254,6 +261,7 @@ impl Selection {
             attempts: attempts.saturating_add(1),
             why: end_of(why),
             interrupted: false,
+            slow: 0,
         });
     }
 }
@@ -841,8 +849,14 @@ fn run_adapter<T: DeserializeOwned>(
         "checks": release.checks,
         "purpose": purpose,
     });
-    let evidence = probe::run(verify, &request.to_string(), &dir.join("checks"), limit)
-        .map_err(|error| Error::other(format!("kit {purpose} failed: {error}")))?;
+    let evidence = probe::run(verify, &request.to_string(), &dir.join("checks"), limit);
+    let evidence = evidence.map_err(|failed| {
+        let kind = match failed.slow {
+            true => ErrorKind::TimedOut,
+            false => ErrorKind::Other,
+        };
+        Error::new(kind, format!("kit {purpose} failed: {}", failed.why))
+    })?;
     let proof = read(&evidence)?;
     bundle::verify(tree, &release.digest)?;
     sync(Durable::File {
@@ -856,6 +870,15 @@ fn run_adapter<T: DeserializeOwned>(
     })
     .map_err(Error::other)?;
     Ok(proof)
+}
+
+/// The publisher's tree of the release that this subscription takes next, also ahead of its checks.
+pub fn awaited(root: &Path, key: &Subscription) -> Option<PathBuf> {
+    let dir = key.dir(root).ok()?;
+    let next: Desired = optional(&dir.join("desired.json")).ok()??;
+    let tree = root.join("registry").join(&key.kit);
+    let tree = tree.join(&next.release.digest);
+    tree.is_dir().then_some(tree)
 }
 
 fn exercise(
@@ -996,8 +1019,15 @@ pub fn reconcile(
     if let Err(error) = exercise(&dir, &tree, verify, key, &release, limit) {
         local.active.clone_from(&local.exercised);
         local.activated_at = None;
+        let slow = before
+            .as_ref()
+            .filter(|f| f.generation == release.generation);
+        let slow = slow.map_or(0, |failure| failure.slow);
         local.failure = before;
         local.fail(release.generation, &error.to_string());
+        if let (Some(failure), ErrorKind::TimedOut) = (&mut local.failure, error.kind()) {
+            failure.slow = slow.saturating_add(1);
+        }
         save(&path, &local)?;
         return Err(error);
     }

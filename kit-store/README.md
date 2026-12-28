@@ -66,7 +66,7 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. |
 | `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
-| `check_seconds` | How long all checks of one release may take together, 1 to 600. 45 where the join says nothing. |
+| `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
 | the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
@@ -77,12 +77,35 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
 | `open` | A file beside the join with the paths of `tree` that the store may open, one a line (below). None by default, and the store then reads each file of a release. |
 | `pins` | A file beside the join with the files of `tree` whose sum a program of the campaign holds. See "The campaign's own word". |
+| `search` | `{"places": [DIRECTORY ...], "closed": [NAME ...]}`: where the store looks for such programs itself until the campaign has named them, and what stays closed there. |
+| `ends` | The campaign's program that prints what a lay of the release in `TREE` would end now, one line each: a gate, a run at work, a pass that somebody still needs. The store asks it at most every five minutes while a release waits, for at most 30 seconds. `status` and the report name its lines beside the reason of the wait. |
 | `renewed`, `renew` | Files that follow from the others, such as a list of digests, and the campaign's program that writes them anew. It runs in a tree that joins a release with the campaign's own changes, and `TREE` is the campaign's last revision. |
 
 A test runs in an empty directory with `TREE`, `CAMPAIGN` and `GENERATION` set, with `BACK=1` for the way back of a stop, and the kit's checks
 have 45 seconds together. `ready`, `after` and `used` run in the campaign's directory with `TREE` and `GENERATION`
 set, for at most 30, 120 and 30 seconds. `used` runs at each pass while a release is on trial, also ahead of the
 first use, and prints 0 then.
+
+`ready` gets three more words. `KIT_STORE` is the program of the store. `CHANGES` is a file with each path that the release changes, one a
+line. `REST` is the campaign's file that lets this release by, where one does.
+
+**One reader takes each word that holds a lay for some hours.** A run writes such words in places of its own, and `ready` asks the store about
+them: `said=$("$KIT_STORE" holds WORK/var/hold-lay WORK/var/timed) || { echo "$said"; exit 1; }`. A `PLACE` is a file or a directory of files,
+and one that is absent says nothing. A file there whose text the store does not get, by its mode, its length or a write in that moment, holds too. A line `hold-lay: WHY until HH:MM` holds until the first such time in UTC from an hour ahead of the
+file's last write, and `until 2026-12-28 02:00` names its day. Capitals, spaces and a time of a program ahead of the line make no difference,
+and an editor can have broken the line at its `until`. A line whose hour does not read holds each lay and says so. With `hold-files: PATH ...` in the file it
+holds only a release that changes one of these paths of the kit. So does a file `KIT-STORE-TIMED-UNTIL-...` in such a directory.
+
+### Checks that run out of time
+
+`check_seconds` counts work and not the clock alone. At that time by the clock the checks go on where they have used less of the processors
+and still do something, since their host then gives them little. They end once they have had their seconds of work, once they stand still for 20
+seconds, or at four times the limit, and at 15 minutes at the latest where the limit is lower.
+
+**Checks that ran out of time say more on the host than on the release.** The next pass tries them once more. Where they run out of time again,
+the trial of the release is `slow` at that host. The publisher then sends the release on to the others without it, `advance` names the host, and
+the host goes on trying at growing intervals. A release that is slow at more hosts than it passed at is stopped, so one that runs out of time at its first
+host reaches no other. A store ahead of 0.3.20 calls the first such end a failure, and the publisher reads that word as `slow` too.
 
 ## Ship a release
 
@@ -513,29 +536,31 @@ no form and no open mode.
 |---|---|
 | `KIT-STORE-HOLD`, `KIT-STORE-AT-ONCE-hold` | No check of a release and no lay of any kit of this campaign, no way back either. Capitals make no difference. |
 | `KIT-STORE-HARM` | The same, and a way back goes on: that of a stop and the one that this file asks for. `status` says which release it asks for. |
-| the line `back: KIT N` in it | **This campaign goes back to release N in the same pass**, with no word of its publisher. `back: KIT` means the release that it ran before and that nobody stopped. A line is done once for as long as its file stands, also where the file changes. A new harm needs a new name or another line, or the end of the former file in between: it was taken away, or a `FREE` that still stands came ahead of the new text. |
+| the line `back: KIT N` in it | **This campaign goes back to release N in the same pass**, with no word of its publisher. `back: KIT` means the release that it ran before and that nobody stopped. A line is done once for as long as its file stands, also where the file changes. A new harm needs a new name or another line, or the end of the former file in between: it was taken away, or a `FREE` that still stands came ahead of the new text. Where the clock of its writer goes ahead, a `FREE` between the two can look older than the first, and the same line is then passed over: a new name is the sure way. |
 | `KIT-STORE-FREE` | It ends each hold and each harm that is older than this file. So does taking the file away. |
 | `KIT-STORE-REST` | A line `rest: KIT N` lets this one release be laid, past a hold that is older than the file and past the pins. `ready` is still asked. |
+| `KIT-STORE-TIMED-UNTIL-2026-12-28T02:00Z` | A hold for a timed set. It ends by itself at that minute, in UTC. Without a day it is the first such time from an hour ahead of the file's last write. `20261228T0200Z`, `02:00` and `0200Z` read as well, and more words can follow, such as `-0200Z-grade-14.md`. |
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
 
 Of a hold and a harm that both stand, the later one counts, so a way back passes an older hold and waits for a newer one. No later release
 takes its place while it waits for its checks or for its lay, also none that a `rest:` line names.
 
 **A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
-name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE` or `-RESTORE`, holds each lay, and so do a `FREE`
-and a `REST` with a date to come. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
+name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE`, `-RESTORE` or a `-TIMED` without a time, holds each lay, and so do a `FREE`
+and a `REST` with a date to come or with `.bak`, `.orig`, `.save`, `.swp` or `.old` at the end. `KIT-STORE-camp-HOLD` holds nothing, and `status` says so. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
 person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by. The text of a file is read where others may read it.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
 A line that reads otherwise, that names no kit of the campaign, or that has a denial in it does nothing, and `status` names it. A `REST` with
-one line that does not read lets nothing by, and such a `back:` line takes back the ones ahead of it. One that names another kit says nothing
+one line that does not read lets nothing by, and such a `back:` line takes back the ones ahead of it. The number can stand alone on the next line. One that names another kit says nothing
 on this one. A `FREE` or `REST` whose name puts it off, such as `KIT-STORE-FREE-not-yet` or
 `-FREE-after-14-00`, holds each lay.
 
-A file `hold-lay`, `hold-lay.md` or `hold-lay-...` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such hour in UTC
-behind its last write, so a write behind that hour holds until the next day. `status` says until when. The last such line counts, and one that
-does not read holds until it does. A file with a line `hold-files:` is for the join's `ready` alone.
+A file `hold-lay`, `hold-lay.md` or `hold-lay-...` in the same place with a line `hold-lay: WHY until HH:MM` holds each lay until the first such time in UTC
+from an hour ahead of its last write, so an hour that has just passed is not taken for the next day. `until 2026-12-28 02:00` names its day. `status` says
+until when. The last such line counts, and one that does not read holds until it does. With a line `hold-files: PATH ...` in it, such a file and a
+`KIT-STORE-TIMED-UNTIL-...` hold only a release that changes one of these paths of the kit. A path that nothing has counts as changed.
 
 **The way back** leads to the tree that ran here, with what the campaign changed since, as that of a stop does. It touches no other campaign
 and no head, and a freeze lets it pass. No check of a new release stands in its way in a `tree`: one that compares a release with what the
@@ -551,6 +576,13 @@ wrong number, is a fault in `status`, and the campaign keeps what it has.
 **The pins.** A program of a campaign can hold the sum of a kit file and refuse at another one. A row names the path, the program and what
 it does, with a tab between them; a path with a slash at its end stands for the directory. A release that changes such a file waits for the
 line `rest: KIT N`. A pinned file of `renewed` changes with every other one, so it holds each release. A way back passes the pins.
+
+**Until a campaign has named its pins, the store looks for them.** With `search` in the join it reads the open programs in `places` ahead of each lay,
+behind a `ready` that said yes, and asks `ready` once more behind the look. A hit is the first 12 signs of the old sum of a file that the
+release changes. The release then waits, and `status` names the file, the program and the line. It goes on by `rest: KIT N`, or once the campaign has a
+`KIT-STORE-PINS` of its own, also one without a row. The look leaves out what others may not read or enter, the names in `closed`, files over 1 MiB,
+records, copies and drafts by the names of their directories, what nobody changed for 14 days, and a program with an ending of its own, such as `tool-1.2`. It ends at two minutes, and `status` says so where it did
+not reach each program. It finds no sum in another form and no program on another host, so a list of the campaign is the better half.
 
 `status` names the file that holds, the report has it in `words`, and this wait is no fault however long it lasts. Where the place or a file
 of rows does not read, nothing is laid either. A campaign without a directory in that place stands in the report under `mute`. A lay that a
@@ -812,7 +844,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 - a record names it: the release in use, the one before it, the target, the last one delivered, or the one that the
   campaign's directory holds;
 - a job that started from it runs, or a child of that job;
-- a process of the login refers to its path, by its program, an open file, its words or its environment;
+- a process of the login refers to its path, by its program, an open file, its words or its environment. A process that does not answer within
+  three seconds keeps each release here until the next pass, since nobody then knows what it reads;
 - it ran here on trial, and a stop of a later one can lead back to it;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
@@ -869,6 +902,8 @@ Hosts run different builds of the store for days, so each build meets files that
   reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
   since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
   Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+- **A `ready` that asks `kit-store holds`** gets no answer from a build ahead of 0.3.20 and so holds each lay, a way back too. Set such a join up
+  with its former `ready` ahead of a host's way back to one. The same build refuses a join with `search` or `ends`.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
   A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
 - **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
