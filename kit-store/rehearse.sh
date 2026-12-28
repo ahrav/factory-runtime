@@ -15,7 +15,7 @@ end() {
     [ $status -eq 0 ] || { say FAILED; "$top/program" status "$top" 2>&1 || true
         journalctl --user -u "$name*" -n 30 --no-pager -o cat || true; }
     s stop "$tick.timer" "$name.timer" 2>/dev/null || true
-    rm -rf "$units/$name".* "$units/$name"-*; s daemon-reload
+    rm -rf "$units/$name".* "$units/$name"-* "$units/timers.target.wants/$name"[.-]*; s daemon-reload
     [ ! -d "$top" ] || { chmod -R u+rwX "$top"; rm -rf "$top"; }
     chmod -R u+rwX "$dir"; rm -rf "$dir"
     exit $status
