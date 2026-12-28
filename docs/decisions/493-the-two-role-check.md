@@ -23,7 +23,7 @@ work it is, or a program that needs neither. The last table names each one.
 - **Both results lie in the channel,** signed, at `checks/`. `fleet` prints the checks of the last 30 days, and an urgent release names its own.
   An entry of an earlier build reads `with no check`.
 
-**Which acts take it:** those that no later call takes back, by each road that leads there.
+**Which acts take it:** those that no later call takes back, by each road that leads there but one, which stands below the table.
 
 | Act | The road that had no name | Now |
 |---|---|---|
@@ -31,6 +31,10 @@ work it is, or a program that needs neither. The last table names each one.
 | `rotate --gone HOST` leaves a host under the old key | `forget HOST` ahead of a `rotate` | the check in both cases, with the reason in `--why`. The text says how the host reads, so one that is back makes the results void |
 | `sign --over-head-of KEY` puts this publisher's head in the place of another one's | `freeze` or `stop` with `--over-head-of`, and then `lift` | a `freeze` and a `stop` still go over that head at once. Every kit is frozen from then on, and the `lift` takes the check |
 | `withdraw` deletes a tree in each version | a release that stood and was replaced is in no head, and it is the way back | the check for each release up to the last one that the head gave to a host. One behind that is free, and the program finds out which it is |
+
+**One road is open:** `rotate` to a new key, also with `--stolen`, puts the head of this publisher in the place of one by another key with no
+check, as it does at `aa6d4b60`. The change behind this one closes it: `rotate` then names that head and its key in the text of its act and takes
+the check. Until then the way over such a head is `sign --over-head-of`.
 
 **What waits for no check**
 
