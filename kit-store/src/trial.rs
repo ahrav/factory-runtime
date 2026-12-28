@@ -20,6 +20,9 @@ use std::time::{Duration, SystemTime};
 /// A new program of the store that has entered no release proves itself by this time alone.
 const PROVEN: Duration = Duration::from_secs(2 * 3600);
 
+/// The 36-hour window gives a nightly job time to register its next use before the count is considered stalled.
+pub const STILL: Duration = Duration::from_secs(36 * 3600);
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase", from = "String")]
 pub enum Verdict {
@@ -54,9 +57,11 @@ pub struct Trial {
     /// A wait uses its supplied start time or, by default, the first observation time in the current run of matching `kind` values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     begun: Option<String>,
-    /// `moved` pairs the highest observed use count with the time that count was first observed. A zero count uses `since`.
+    /// `moved` pairs the highest observed use count with the time that count was first observed. A zero count uses the first `since`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<(u64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
     /// The time of this word.
     #[serde(default)]
     at: String,
@@ -90,8 +95,11 @@ impl Trial {
     }
 
     pub fn moved(&self) -> Option<&str> {
-        let moved = self.moved.as_ref().map(|(_, at)| at.as_str());
-        moved.or_else(|| self.begun())
+        self.moved.as_ref().map(|(_, at)| at.as_str())
+    }
+
+    pub fn until(&self) -> Option<String> {
+        self.until.clone().or_else(|| waits::end(&self.why))
     }
 
     pub fn in_use(&self) -> bool {
@@ -164,6 +172,7 @@ impl Look<'_> {
             kind: None,
             begun: None,
             moved: None,
+            until: None,
             at: String::new(),
             since: None,
             ended: BTreeSet::new(),
@@ -179,16 +188,20 @@ impl Look<'_> {
             let keeps = passed && seen.is_ok();
             let later = "a later release is in use here, and this one waits for its end";
             let later = || waits(Kind::Release, later);
+            let mut until = None;
             let word = match seen.and_then(|seen| seen.ok_or_else(later)) {
                 Ok((generation, digest)) => {
                     self.used(join, staged, generation, &digest, &mut trial)
                 }
                 // The time and the uses without a fault begin anew behind this.
                 Err(mut short) => {
-                    (trial.since, trial.ended) = (None, BTreeSet::new());
-                    trial.moved = None;
+                    let first = trial.since.take().map(|since| (0, since));
+                    trial.moved = trial.moved.take().or(first);
+                    trial.ended = BTreeSet::new();
                     if short.kind == Some(Kind::Time) {
-                        short.kind = Some(self.next(join, release));
+                        let word = words::holds(self.top, join, release, false);
+                        until = waits::end(word.as_ref().unwrap_or(&short.why));
+                        short.kind = Some(self.next(join, release, word));
                     }
                     Err(short)
                 }
@@ -206,6 +219,15 @@ impl Look<'_> {
             let begun = short.kind.map(|_| short.begun.or(last));
             trial.begun = begun.map(|begun| begun.unwrap_or_else(|| now.clone()));
             trial.kind = short.kind;
+            trial.until = until;
+            let long = trial.begun.as_ref().is_some_and(|at| older(at, PATIENCE));
+            let anew = trial.kind.is_none_or(|kind| match kind.calm() {
+                true => kind == Kind::Release,
+                false => long,
+            });
+            if trial.since.is_none() && anew {
+                trial.moved = None;
+            }
             trial.verdict = short.verdict;
             trial.at = now;
             let why = short.why.replace('\n', " | ");
@@ -214,8 +236,7 @@ impl Look<'_> {
         trial
     }
 
-    fn next(&self, join: &Join, release: u64) -> Kind {
-        let word = words::holds(self.top, join, release, false);
+    fn next(&self, join: &Join, release: u64, word: Option<String>) -> Kind {
         match word.map_or(Kind::Time, |why| waits::of_lay(&why)) {
             Kind::Time if words::stays(self.top, join, release) => Kind::Campaign,
             kind => kind,
@@ -403,13 +424,12 @@ impl Look<'_> {
         }
         let said = format!("{} of {uses} {what} since {since}", count.min(uses));
         if count < uses {
-            let last = trial.moved.take();
-            let last = last.filter(|(most, _)| *most > 0 && count <= *most);
+            let last = trial.moved.take().filter(|(most, _)| count <= *most);
             let (most, at) = last.unwrap_or_else(|| match count {
                 0 => (0, since.clone()),
                 _ => (count, rfc3339(SystemTime::now())),
             });
-            let kind = match older(&at, PATIENCE) {
+            let kind = match older(&at, STILL) {
                 true => Kind::Publisher,
                 false => Kind::Time,
             };

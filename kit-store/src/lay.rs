@@ -2471,7 +2471,7 @@ pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
     let mut bare = report.clone();
     let trials = bare["trials"].as_array_mut().into_iter().flatten();
     for trial in trials.filter_map(serde_json::Value::as_object_mut) {
-        for name in ["kind", "begun", "moved"] {
+        for name in ["kind", "begun", "moved", "until"] {
             trial.remove(name);
         }
     }

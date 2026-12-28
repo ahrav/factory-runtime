@@ -9,17 +9,24 @@ means and which ones need somebody.
 - **`time` and `release` are said last, in one place.** The publisher looks at the whole report ahead of them. A fault of the kit or of the
   store takes their place. This holds for the reports of every build.
 - **`time` has a bound.** A wait that has moved nothing for a day is `unknown`, so a cause that no rule names is looked at behind a day. The
-  day is that of a `ready` that holds a lay. The `--rest` of a release in use comes on top, since the publisher asked for it.
-- **Uses that stopped coming are the publisher's.** The host keeps the highest count and its time, and the day begins with each new use.
-  A trial with few uses that still come in stays `time`.
+  day is that of a `ready` that holds a lay. A release that was in use has 36 hours and its `--rest`, since the publisher asked for it.
+  Where a timed hold or `later DATE` names its end, the bound counts from there. An end more than a week behind the start is left out,
+  so a wrong year is looked at behind a day.
+- **Uses that stopped coming are the publisher's.** The host keeps the highest count and its time, and 36 hours begin with each new use,
+  so a nightly job that runs late stays `time`. A new directory or a short fault begins the trial anew and leaves that time as it is:
+  one of them each day would keep the trial calm for good. A repair behind a day begins it anew, since somebody was called by then.
 - **An hour that has passed is no cause by itself.** `fleet` prints `FAULT of ours` for three things. A release at a stage with hosts
   behind it and a lay that waits are slow: they keep the kind of their reason within the bounds, and `late` shows the hour. A release that
   has passed and stays where it is needs a `lift` or an `advance` that runs, so it is `publisher`.
 - **`release` is as calm as the later release.** The earlier one takes the kind of the later one where that calls somebody, at any host of
-  it. The later one has the bound of a day, so the earlier one has it too. Where two releases wait for each other, both are `unknown`.
+  it. Where two releases wait for each other, both are `unknown`.
+- **A chain of later releases has a bound of its own.** With a new release each day none of them passes its trial, and the newest one is
+  always young. So a release is `publisher` once a later one has been ahead for three days and the `--rest` of the one that waits: its
+  publisher ships more slowly or stops one. The time counts from the earlier of two: the host's start of the wait, and the time since
+  when the oldest later release is at its stage. The second one outlasts a fault that begins the first one anew.
 - **The host says the kind as it writes the sentence,** since it knows there which rule held the release back. It asks for the campaign's
-  word behind each `time` of a release that is not in use. The report gets `kind`, `begun` and `moved` for each trial. They are optional,
-  so each build reads the reports and the state of the others.
+  word behind each `time` of a release that is not in use. The report gets `kind`, `begun`, `moved` and `until` for each trial. They are
+  optional, so each build reads the reports and the state of the others.
 - **For a report without a kind the publisher goes by the sentence.** It does so where the sentence has one end alone. `its checks have not
   ended`, `it has not arrived`, `its files are not laid` and `its checks ran out of time and are tried once more` can hide a hold of the
   campaign, and the last line of a `ready` is not marked in the report. These are `unknown`.

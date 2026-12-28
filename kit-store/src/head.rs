@@ -10,7 +10,7 @@ use crate::host::{Config, Top, SELF};
 use crate::late;
 use crate::pass::{older, PATIENCE, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
-use crate::trial::{Trial, Verdict};
+use crate::trial::{Trial, Verdict, STILL};
 use crate::waits::{self, Kind, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1313,6 +1313,9 @@ enum Stage {
     Failed(String),
 }
 
+/// A release waiting on later releases at the same host becomes `Kind::Publisher` when the chain age exceeds `CHAIN + rest`.
+const CHAIN: Duration = Duration::from_secs(3 * 24 * 3600);
+
 fn rest_of(staged: &Staged) -> Duration {
     let minutes = u32::try_from(staged.rest.unwrap_or(0)).unwrap_or(u32::MAX);
     Duration::from_secs(60).saturating_mul(minutes)
@@ -1441,28 +1444,40 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let open = || trials.iter().filter(|t| t.verdict == Verdict::Waits);
             let at = report["at"].as_str().unwrap_or_default();
             let number = release.unwrap_or_default();
-            let last = |kind: Kind, moved: &str, bound: Duration| match late::holds(report, kit) {
+            let last = |kind: Kind, stale: bool| match late::holds(report, kit) {
                 Some(other) if kind.calm() => other,
-                None if kind == Kind::Time && older(moved, bound) => Kind::Unknown,
+                None if kind == Kind::Time && stale => Kind::Unknown,
                 _ => kind,
             };
             let serials = report["head"].as_u64().zip(seen.head.as_ref());
             let behind = serials.is_some_and(|(read, head)| read < head.serial);
             let later = row.iter().flat_map(|row| row.trials());
             let later = later.filter(|other| Some(other.release.generation) > release);
-            let later = later.filter(|other| other.lists(host));
-            let later: Vec<_> = later.map(|other| (n, other.release.generation)).collect();
+            let later: Vec<_> = later.filter(|other| other.lists(host)).collect();
+            let oldest = later.iter().map(|other| other.since.as_str()).min();
+            let later = later.iter().map(|other| (n, other.release.generation));
+            let later: Vec<_> = later.collect();
             let kind = |trial: &Trial| {
+                let rest = rest_of(staged);
+                let chain = trial.begun().into_iter().chain(oldest).min();
                 let kind = match trial.kind(at) {
                     Kind::Release if later.is_empty() && behind => Kind::Time,
                     // A release wait needs a later generation listing the host to remain `Kind::Release`.
                     Kind::Release if later.is_empty() => Kind::Unknown,
+                    Kind::Release
+                        if chain.is_none_or(|at| older(at, CHAIN.saturating_add(rest))) =>
+                    {
+                        Kind::Publisher
+                    }
                     Kind::Campaign if late::shut_go(report, kit, number) => Kind::Hand,
                     kind => kind,
                 };
-                let rest = trial.in_use().then(|| rest_of(staged));
-                let bound = PATIENCE.saturating_add(rest.unwrap_or_default());
-                match last(kind, trial.moved().unwrap_or(&staged.since), bound) {
+                let bound = match trial.in_use() || trial.moved().is_some() {
+                    true => STILL.saturating_add(rest),
+                    false => PATIENCE,
+                };
+                let from = trial.moved().or(trial.begun()).unwrap_or(&staged.since);
+                match last(kind, waits::stale(from, trial.until().as_deref(), bound)) {
                     // A freeze makes the publisher responsible for `Kind::Time` and `Kind::Release` waits when `trial.in_use()` is false.
                     kind if kind.calm() && frozen && !trial.in_use() => Kind::Publisher,
                     kind => kind,
@@ -1482,7 +1497,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 let kind = match seen.has(report, kit) {
                     Some(false) => Kind::Hand,
                     _ if older(&staged.since, crate::pass::QUIET) => Kind::Unknown,
-                    _ => last(Kind::Time, &staged.since, PATIENCE),
+                    _ => last(Kind::Time, false),
                 };
                 Wait::at(host, kind, "no word on this release yet").since(Some(&staged.since))
             } else if let Some(first) = open().next() {

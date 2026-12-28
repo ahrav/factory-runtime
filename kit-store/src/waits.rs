@@ -1,9 +1,10 @@
 //! `Kind` identifies what ends a trial wait in machine-readable reports. `of` infers it from a sentence.
 
 use crate::lay;
-use crate::pass::last_line;
-use crate::text::parse_rfc3339;
+use crate::pass::{last_line, moment, older};
+use crate::text::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, SystemTime};
 
 /// `Ord` ranks the kinds by urgency, so `max` selects the wait of a release that needs attention first.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
@@ -42,6 +43,27 @@ pub fn begun(why: &str) -> Option<&str> {
     let at = rest.split([',', ' ']).next()?;
     let at = at.trim_end_matches(':');
     parse_rfc3339(at).map(|_| at)
+}
+
+/// `stale` considers a parsed end when it falls on or before `since + FAR`.
+const FAR: Duration = Duration::from_secs(7 * 24 * 3600);
+
+pub fn end(why: &str) -> Option<String> {
+    let word = why.split_once(". It ends by itself then");
+    if let Some((_, at)) = word.and_then(|(word, _)| word.rsplit_once(" until ")) {
+        return parse_rfc3339(at).map(rfc3339);
+    }
+    let why = why.strip_prefix("its files wait: ").unwrap_or(why);
+    let mut words = last_line(why)?.split_whitespace();
+    let later = words.next() == Some("later");
+    words.next().filter(|_| later).and_then(moment).map(rfc3339)
+}
+
+pub fn stale(since: &str, end: Option<&str>, bound: Duration) -> bool {
+    let near = parse_rfc3339(since).map(|since| since + FAR);
+    let end = end.and_then(parse_rfc3339);
+    let end = end.filter(|end| near.is_some_and(|near| *end <= near));
+    older(since, bound) && end.is_none_or(|end| end + bound <= SystemTime::now())
 }
 
 impl From<String> for Kind {

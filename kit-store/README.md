@@ -761,14 +761,18 @@ in this order. A release that waits for time at one host and for a hand at anoth
 | a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
 | a word of the campaign that stays, also behind a later one with an hour | `campaign` |
 | a word or a go file in a place that is closed to others | `hand` |
-| a count of uses that has stood still for a day | `publisher` |
+| a count of uses that has stood still for 36 hours, also where the release began anew in between | `publisher` |
+| a later release that has been ahead for three days and the `--rest` of the one that waits | `publisher` |
 | a release that has passed and that no `advance` has moved for an hour, or for its `--rest` and ten minutes where that is longer | `publisher` |
 | a later release whose own kind calls somebody, at any of its hosts | the kind of that one |
-| any other `time` that has lasted a day, and beside it the `--rest` of a release in use | `unknown` |
+| any other `time` that has lasted a day, or 36 hours and the `--rest` for a release that was in use | `unknown` |
+
+Where a timed hold or `later DATE` of a `ready` names an end within a week of its start, that last time counts from the end.
 
 **An hour that has passed calls nobody by itself.** `late` says where it has: it is true for a release that `fleet` calls a `FAULT of ours`
 at its stage, and the list `late` beside `trials` has each lay that `fleet` calls so, with its kind. One that is late with a calm kind is
-slow and ends by itself. `since` in `trial` is the time since when the release is at its stage.
+slow: it ends by itself, or its kind changes at the bounds of this table. `since` in `trial` is the time since when the release is at its
+stage.
 
 **A program that reads the kind waits until it stands in two reads some minutes apart.** A host that passes just then can show a kind that
 its next pass ends, such as `channel` for an archive that is late once.
@@ -785,7 +789,8 @@ passed has such a wait too. A release that nothing holds has the kind null and n
 stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
 one, and the wait is of the one that needs attention most. The list `late` also has the lays of a release that is on trial no more.
 
-Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, and the last new use as `moved`. For a report by
+Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, the last new use as `moved`, and the end that a
+hold or a `ready` names as `until`. For a report by
 a build ahead of 0.3.24 the publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise.
 `outcome.json` of a candidate that waits in the inbox has a `kind` of the same list.
 

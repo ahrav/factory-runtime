@@ -128,7 +128,7 @@ fn an_hour_at_a_stage_calls_nobody_while_the_release_moves() {
         fs::write(&report, &whole).unwrap();
         found
     };
-    assert_eq!(third("begun", ago(26 * 60).into()), ["unknown", "unknown"]);
+    assert_eq!(third("begun", ago(38 * 60).into()), ["unknown", "unknown"]);
     for kind in ["hand", "channel", "campaign"] {
         assert_eq!(third("kind", kind.into()), [kind, kind]);
     }
@@ -328,16 +328,238 @@ fn uses_that_stopped_coming_wait_for_the_publisher() {
         whole.host.pass();
     };
     let camp = |kind: &str, why: &str| whole.host.waits(("camp", 2), kind, "unknown", why);
-    count("3", json!([3, ago(25 * 60)]));
+    count("3", json!([3, ago(37 * 60)]));
     camp("publisher", "3 of 5 uses since ");
-    count("2", json!([3, ago(25 * 60)]));
+    count("2", json!([3, ago(37 * 60)]));
     camp("publisher", "2 of 5 uses since ");
-    count("3", json!([3, ago(23 * 60)]));
+    count("3", json!([3, ago(35 * 60)]));
     camp("time", "3 of 5 uses since ");
-    count("4", json!([3, ago(25 * 60)]));
+    count("4", json!([3, ago(37 * 60)]));
     camp("time", "4 of 5 uses since ");
     count("0", Value::Null);
     camp("publisher", "0 of 5 uses since ");
+}
+
+/// Release 2 is in use since a day, COUNT of its 5 uses came, and the last new one is 37 hours old.
+fn restarted(count: u64) -> Whole {
+    let whole = moving();
+    whole.fold("kit.2", &[("a", "2"), ("new", "2")]);
+    whole.test("used", &format!("echo {count}"));
+    whole.stands(json!([count, ago(37 * 60)]));
+    whole
+}
+
+impl Whole {
+    fn trial(&self) -> Value {
+        json_at(&self.host.dir.join("store/state.json"))["trials"]["whole/camp"].clone()
+    }
+
+    fn again(&self) {
+        let state = self.host.dir.join("store/state.json");
+        change(&state, |state| state["reported"] = Value::Null);
+        self.host.pass();
+    }
+
+    fn stands(&self, moved: Value) {
+        let state = self.host.dir.join("store/state.json");
+        change(&state, |state| {
+            let trial = &mut state["trials"]["whole/camp"];
+            trial["since"] = ago(24 * 60).into();
+            trial["moved"] = moved.clone();
+        });
+        self.again();
+    }
+
+    #[track_caller]
+    fn reads(&self, kind: &str, why: &str) {
+        let row = self.host.row("camp", 2);
+        let said = row["why"][0].as_str().unwrap();
+        assert!(said.contains(why), "{row}");
+        assert_eq!(row["kind"], kind, "{row}");
+    }
+}
+
+#[test]
+fn a_new_directory_each_day_starts_no_new_day_for_the_count() {
+    for count in [3, 0] {
+        let whole = restarted(count);
+        let uses = format!("{count} of 5 uses since ");
+        whole.reads("publisher", &uses);
+        let before = whole.trial();
+        whole.fold("kit.3", &[("a", "2"), ("new", "2")]);
+        whole.again();
+        whole.reads("unknown", "gone on to another directory");
+        whole.again();
+        whole.reads("publisher", &uses);
+        let now = whole.trial();
+        assert_ne!(now["since"], before["since"]);
+        assert_eq!(now["moved"], before["moved"]);
+    }
+}
+
+#[test]
+fn a_release_begins_anew_behind_the_end_of_a_later_one() {
+    let whole = signed();
+    whole.next("2");
+    whole.host.pass();
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let trial = &mut state["trials"]["whole/camp"];
+        trial["since"] = ago(30).into();
+        trial["moved"] = json!([0, ago(38 * 60)]);
+    });
+    whole.again();
+    whole.reads("unknown", "its files stand since ");
+    whole.next("3");
+    whole.host.pass();
+    whole.reads("release", "a later release is in use here");
+    whole.publish(&["stop", "camp", "3", "a doubt"]);
+    whole.host.pass();
+    whole.again();
+    whole.reads("time", "its files stand since ");
+}
+
+#[test]
+fn a_program_that_names_two_directories_in_turn_starts_no_new_day() {
+    let whole = restarted(3);
+    let [first, second] = ["kit.2", "kit.1"].map(|dir| whole.at(dir));
+    for _ in 0..2 {
+        whole.points(second.to_str().unwrap());
+        whole.again();
+        whole.reads("unknown", "gone on to another directory");
+        whole.points(first.to_str().unwrap());
+        whole.again();
+        whole.reads("publisher", "3 of 5 uses since ");
+    }
+    // The same without a count: the files stand anew each time, and the first start stays.
+    whole.renew(&[("used", Value::Null)]);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let trial = &mut state["trials"]["whole/camp"];
+        trial["since"] = ago(30).into();
+        trial["moved"] = Value::Null;
+    });
+    let since = json_at(&state)["trials"]["whole/camp"]["since"].clone();
+    whole.points(second.to_str().unwrap());
+    whole.again();
+    whole.points(first.to_str().unwrap());
+    whole.again();
+    whole.reads("time", "its files stand since ");
+    assert_eq!(whole.trial()["moved"], json!([0, since]));
+    for (hours, kind) in [(36, "time"), (38, "unknown")] {
+        change(&state, |state| {
+            let trial = &mut state["trials"]["whole/camp"];
+            trial["moved"] = json!([0, ago(hours * 60)]);
+        });
+        whole.again();
+        whole.reads(kind, "its files stand since ");
+    }
+}
+
+#[test]
+fn a_fault_once_a_day_starts_no_new_day_and_a_repair_behind_a_day_does() {
+    let whole = restarted(3);
+    let place = whole.at("kit.2");
+    let fails = || {
+        whole.points("");
+        whole.again();
+        whole.reads("hand", "a fault since ");
+    };
+    let ends = || {
+        whole.points(place.to_str().unwrap());
+        whole.again();
+    };
+    fails();
+    ends();
+    whole.reads("publisher", "3 of 5 uses since ");
+    fails();
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let part = "directory of whole/camp";
+        state["faults"][part][0] = ago(25 * 60).into();
+    });
+    whole.again();
+    ends();
+    whole.reads("time", "3 of 5 uses since ");
+}
+
+#[test]
+fn a_chain_of_later_releases_calls_the_publisher_behind_three_days() {
+    let (fleet, _) = owed::five_pages();
+    let host = &fleet.host;
+    for name in ["second", "third"] {
+        let stages = ["--stages", "h1", "--rest", "60"];
+        fleet.ship_draft(&fleet.draft(name, name), &stages);
+        fleet.pass(1);
+    }
+    let kinds = || [2, 3].map(|n| host.row("page", n)["kind"].clone());
+    assert_eq!(kinds(), ["release", "time"]);
+    // The later release has the time of its stage in the head, and the host has the start of the wait.
+    fleet.at_stage_for(72 * 60 + 50);
+    assert_eq!(kinds(), ["release", "time"]);
+    fleet.at_stage_for(73 * 60 + 10);
+    assert_eq!(kinds(), ["publisher", "time"]);
+    fleet.at_stage_for(60);
+    assert_eq!(kinds(), ["release", "time"]);
+    let report = host.dir.join("channel/hosts/h1.json");
+    for (minutes, kind) in [(72 * 60 + 50, "release"), (73 * 60 + 10, "publisher")] {
+        change(&report, |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let second = trials.iter_mut().find(|trial| trial["release"] == 2);
+            second.unwrap()["begun"] = ago(minutes).into();
+        });
+        assert_eq!(kinds(), [kind, "time"]);
+    }
+}
+
+#[test]
+fn a_hold_of_three_days_is_time_until_a_day_behind_its_end() {
+    let until = |minutes: i64| format!("{}Z", &ago(-minutes)[..16]);
+    let host = Host::new();
+    let made = host.dir.join("said/made");
+    fs::create_dir_all(&made).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
+    host.ship("echo release one");
+    host.pass();
+    let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
+    host.ok(&["sign", &channel, &key, "tool"]);
+    let days = 24 * 60;
+    let hold = |minutes: i64| made.join(format!("KIT-STORE-TIMED-UNTIL-{}", until(minutes)));
+    fs::write(hold(2 * days), "").unwrap();
+    host.ship("echo release two");
+    host.pass();
+    let begun = |minutes: i64| {
+        let state = host.dir.join("store/state.json");
+        change(&state, |state| {
+            state["trials"]["made/tool"]["begun"] = ago(minutes).into();
+            state["reported"] = Value::Null;
+        });
+        host.pass();
+        let row = host.row("tool", 2);
+        let why = "made-host: its checks have not ended";
+        assert_eq!(row["why"], json!([why]), "{row}");
+        row["kind"].clone()
+    };
+    assert_eq!(begun(30 * 60), "time");
+    // The end lies more than a week behind the start.
+    assert_eq!(begun(6 * days), "unknown");
+
+    let whole = signed();
+    whole.next("2");
+    let record = whole.host.dir.join("store/lays/whole.camp.json");
+    for (end, kind) in [(2 * days, "time"), (9 * days, "unknown")] {
+        whole.test(
+            "ready",
+            &format!("echo 'later {} a set'; exit 1", until(end)),
+        );
+        whole.host.pass();
+        change(&record, |held| {
+            held["refusal"]["since"] = ago(30 * 60).into();
+        });
+        whole.again();
+        whole.reads(kind, " a set");
+        assert_eq!(whole.host.faults_of_ours(), [kind]);
+    }
 }
 
 #[test]
@@ -360,7 +582,7 @@ fn a_hold_without_an_end_outlasts_a_later_one_with_an_hour() {
     camp("time", "time");
     let head = whole.host.dir.join("channel/head.json");
     let mut old = body(&head);
-    old["kits"]["camp"]["staged"]["since"] = ago(25 * 60).into();
+    old["kits"]["camp"]["staged"]["since"] = ago(8 * 24 * 60).into();
     sign_head(&whole.host, &old);
     camp("time", "unknown");
 }
@@ -490,7 +712,7 @@ impl Host {
         change(&report, |report| {
             for trial in report["trials"].as_array_mut().unwrap() {
                 let trial = trial.as_object_mut().unwrap();
-                for name in ["kind", "begun", "moved"] {
+                for name in ["kind", "begun", "moved", "until"] {
                     trial.remove(name);
                 }
             }

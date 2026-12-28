@@ -122,7 +122,7 @@ fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
         Some(other) => other,
         None if head::age(report).is_none_or(|age| age >= QUIET) => Kind::Host,
         None if frozen => Kind::Publisher,
-        None if older(&lay.since, PATIENCE) => Kind::Unknown,
+        None if waits::stale(&lay.since, waits::end(why).as_deref(), PATIENCE) => Kind::Unknown,
         None => kind,
     }
 }
