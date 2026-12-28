@@ -443,3 +443,49 @@ fn the_way_back_from_a_release_that_stood_keeps_the_campaigns_change_and_a_freez
     fleet.pass(2);
     assert_eq!(read("two", "PAGE.md"), "page 1");
 }
+
+/// Rejects a way back that leaves the store's own program at a build which stood and does harm.
+#[test]
+fn a_stop_of_a_build_of_the_store_that_stands_brings_the_build_ahead_of_it() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        host.ok(&[&[words[0], &channel, &key][..], &words[1..]].concat())
+    };
+    let pass = || {
+        let mut command = host.command().arg0_program(&host.dir.join("store/program"));
+        let out = command
+            .args(["pass", &host.path("store")])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    ship_self(&host, |p| File::append(p, b"one"));
+    pass();
+    publish(&["sign", "kit-store"]);
+    pass();
+    let first = program(&host);
+    ship_self(&host, |p| File::append(p, b"two"));
+    pass();
+    pass();
+    assert_ne!(program(&host), first);
+    // The publisher signs both behind the last stage, which takes two hours of passes for this kit.
+    let mut head = body(&host.dir.join("channel/head.json"));
+    let row = &mut head["kits"]["kit-store"];
+    let ahead = row["stands"].take();
+    row["stands"] = row["staged"]["release"].take();
+    row.as_object_mut().unwrap().remove("staged");
+    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+    let word =
+        json!({"source": host.path("channel"), "kit": "kit-store", "release": 2, "ahead": ahead});
+    directory(host.dir.join("channel/kit-store/stood")).unwrap();
+    sign_at(&host, "channel/kit-store/stood/2.json", &word);
+    sign_head(&host, &head);
+    pass();
+    let said = publish(&["stop", "kit-store", "2", "it stops each second pass"]);
+    assert!(said.contains("goes back to release 1"), "{said}");
+    pass();
+    assert_eq!(program(&host), first);
+    pass();
+    assert_eq!(program(&host), first);
+}
