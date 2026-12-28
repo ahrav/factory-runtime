@@ -437,21 +437,24 @@ impl Word {
             let now = modes::real_from(own, name).ok().flatten();
             now.is_some() && now.as_deref() == self.path.parent()
         };
-        if !by.is_none_or(same) || !modes::leads_to(&self.from, &self.path, &named) || !listed() {
+        let stands =
+            || by.is_none_or(same) && modes::leads_to(&self.from, &self.path, &named) && listed();
+        if !stands() {
             return None;
         }
         // The time of the word and its text belong to one write.
         let meta = file.metadata().ok()?;
-        let open = meta.permissions().mode() & 0o004 != 0;
-        if !open || meta.len() > LONGEST || meta.modified().ok()? != self.at {
+        let open = |meta: &Metadata| meta.permissions().mode() & 0o004 != 0;
+        if !open(&meta) || meta.len() > LONGEST || meta.modified().ok()? != self.at {
             return None;
         }
         let mut text = Vec::new();
         (&file).take(LONGEST).read_to_end(&mut text).ok()?;
-        // Its owner can close it and write to it behind that look. Each of the two moves the time of its entry, by the tick of the kernel.
+        // Its owner can close it and write to it behind that look. So each question is asked once more. The time of an entry moves by the tick of
+        // the kernel, so it alone does not say that nothing changed.
         let now = file.metadata().ok()?;
         let changed = |meta: &Metadata| (meta.ctime(), meta.ctime_nsec(), meta.len());
-        let same = now.permissions().mode() & 0o004 != 0 && changed(&now) == changed(&meta);
+        let same = open(&now) && changed(&now) == changed(&meta) && stands();
         same.then(|| String::from_utf8_lossy(&text).into_owned())
     }
 
@@ -578,8 +581,8 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     }
     let here = std::env::current_dir().at("the directory of this call")?;
     let mut all = PathBuf::new();
-    // Whether the name still goes up from the directory of the call. One that comes back down to it names it as a place.
-    let (mut up, mut goes_up) = (false, true);
+    // Whether PLACE still goes up from the directory of the call. One that names it, from the root on or on the way down, asks its mode.
+    let (mut up, mut goes_up) = (false, place.is_relative());
     for part in here.join(place).components() {
         match part {
             Component::ParentDir => {
@@ -589,9 +592,7 @@ fn absolute(place: &Path) -> Res<Option<PathBuf>> {
                 }
                 match modes::entered(&all) {
                     // The way of the call itself is no place of a campaign: a join runs in its tree, which can be closed.
-                    Ok(())
-                        if goes_up && all.canonicalize().is_ok_and(|all| here.starts_with(all)) => {
-                    }
+                    Ok(()) if goes_up && here.starts_with(&all) => {}
                     Ok(()) => {
                         if let Some(why) = modes::shuts(&all).at(all.display())? {
                             return Err(format!("{why}{SHUT}"));
@@ -694,12 +695,21 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
         };
         if !modes::is_directory(&named).at(place.display())? {
             if directory {
-                return Err(format!("{} is no directory{SHUT}", place.display()));
+                held.push((None, format!("{} is no directory{SHUT}", place.display())));
+                continue;
             }
             found.extend(Word::of(&from, place, Some(Kind::Hold))?);
             continue;
         }
-        for name in modes::names(&named).at(place.display())? {
+        let names = match modes::names(&named) {
+            Err(why) => {
+                let why = format!("{} does not read: {why}{SHUT}", place.display());
+                held.push((None, why));
+                continue;
+            }
+            Ok(names) => names,
+        };
+        for name in names {
             let path = place.join(name);
             // An editor writes its own file beside the one that it has open.
             let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -844,7 +854,13 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
             dir.display()
         )));
     }
-    let all = modes::names(&named).at(dir.display())?;
+    let all = modes::names(&named).map_err(|why| match why.kind() {
+        // The campaign bars its owner or everybody. That is its own doing too.
+        ErrorKind::PermissionDenied => {
+            Lost::Shut(format!("{} does not read: {why}{SHUT}", dir.display()))
+        }
+        _ => Lost::Unread(format!("{}: {why}", dir.display())),
+    })?;
     let place = top.at("words");
     let own = place.parent().unwrap_or(&place).to_owned();
     let by = (own, place.join(campaign));
