@@ -33,11 +33,11 @@ ship() {
     chmod 755 "$t/.kit/checks/reads"; echo "$1" > "$t/one"; echo "$1" > "$t/two"
     [ "${2:-}" != adopts ] || { cp "$camp/mine" "$t/mine"; echo brought > "$t/brought"; }
     [ "${2:-}" != changes ] || echo "the text of release $1" > "$t/mine"
-    "$old" ship "$dir/channel.json" "$key" made v1 "$t" reads rehearsal > /dev/null
+    chmod -R o+rX "$t"; "$old" ship "$dir/channel.json" "$key" made v1 "$t" reads rehearsal > /dev/null
 }
 ship_self() {
     p=$dir/self-$1/bin/kit-store-$(uname -m); mkdir -p "${p%/*}"; cp "$2" "$p"; echo "$1" >> "$p"; echo "$name" > "$dir/self-$1/mark"
-    "$old" ship "$dir/channel.json" "$key" kit-store v1 "$dir/self-$1" self-test rehearsal > /dev/null
+    chmod -R o+rX "$dir/self-$1"; "$old" ship "$dir/channel.json" "$key" kit-store v1 "$dir/self-$1" self-test rehearsal > /dev/null
 }
 files() { cat "$camp/one" "$camp/two" 2>/dev/null | tr '\n' ' '; }
 laid() { for unit in "$name.service" "$name-back.service" "$name.timer"; do echo "== $unit"; cat "$units/$unit"; done; }

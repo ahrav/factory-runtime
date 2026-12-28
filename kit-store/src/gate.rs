@@ -119,8 +119,14 @@ fn name_of(kit: &str, at: &str, digest: &str) -> String {
     format!("{kit}-{at}-{}", &digest[..digest.len().min(12)])
 }
 
+/// Hands TREE in, each entry of which is open to every login.
+pub fn hand_in(inbox: &Path, tree: &Path, candidate: Candidate) -> Res<PathBuf> {
+    hand_in_as(inbox, tree, candidate, false)
+}
+
 /// Lays a copy of TREE in INBOX as a candidate. It stands there whole or not at all.
-pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathBuf> {
+/// Its files are open to every login, so a tree with a closed one goes in with OPEN alone.
+pub fn hand_in_as(inbox: &Path, tree: &Path, mut candidate: Candidate, open: bool) -> Res<PathBuf> {
     channel::admits(&candidate.kit, &candidate.contract, &candidate.checks)?;
     channel::fits(
         &candidate.kit,
@@ -144,6 +150,10 @@ pub fn hand_in(inbox: &Path, tree: &Path, mut candidate: Candidate) -> Res<PathB
     candidate.digest = digest;
     let new = inbox.join(format!(".hand-in.new-{}", std::process::id()));
     files::remove(&new)?;
+    // Behind the digest, so that the modes of all that it covers are read here.
+    if !open {
+        channel::all_open(tree)?;
+    }
     let laid = (|| {
         copy(tree, &new.join(TREE))?;
         if bundle::digest(&new.join(TREE)).at(tree.display())? != candidate.digest {
@@ -342,7 +352,7 @@ fn locked(
 ) -> Res<(Vec<String>, Vec<String>)> {
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     let seen: Vec<_> = (channels.iter())
-        .map(|channel| head::look(channel, scratch).at(&channel.source))
+        .map(|channel| head::look_with(channel, key, scratch).at(&channel.source))
         .collect();
     faults.extend(seen.iter().filter_map(|seen| seen.as_ref().err().cloned()));
     for (channel, seen) in channels.iter().zip(&seen) {
@@ -846,6 +856,8 @@ impl Gate<'_> {
                 contract: &candidate.contract,
                 checks: candidate.checks.clone(),
                 tree: &tree,
+                // `hand_in` judged the tree, and each directory of a copy is closed.
+                open: true,
                 from: &candidate.from,
                 holds: candidate.holds.clone(),
                 candidate: Some(channel::Candidate {

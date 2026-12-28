@@ -60,12 +60,13 @@ At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
   kit-store sign CHANNEL.json KEY [KIT ...]      sign the channel's head; each new KIT stands at its newest release
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages 'HOST / HOST ... / *' | --urgent WHY] [--uses N] [--rest MINUTES]
+                 [--stages 'HOST / HOST ... / *' | --urgent WHY] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  sign TREE and lay it in the channel; it holds each REVISION.
                                                  Where a head stands, it goes on trial at the first stage, which
-                                                 is one host. --urgent sends it to every host at once and logs WHY
+                                                 is one host. --urgent sends it to every host at once and logs WHY.
+                                                 --open-closed-files ships entries that are closed to other logins
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages ...] [--uses N] [--rest MINUTES]
+                 [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
   kit-store gate INBOX CHANNEL.json KEY [--expected FILE] [--check PROGRAM [--within SECONDS]]
                                                  ship each candidate that nothing holds, and write the outcome beside
@@ -76,6 +77,8 @@ At the publisher:
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
+                                                 `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
+                                                 channel by a key that is not yours. The fault of the call names it
   kit-store lift CHANNEL.json KEY                end the freeze
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
@@ -202,6 +205,15 @@ fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
     Ok(words.drain(at..at + 2).next_back())
 }
 
+/// The key whose head in the channel gives way to a `stop` or a `freeze`.
+const PAST: &str = "--over-head-of";
+
+/// Whether WORDS have the option NAME, which has no value. It is taken out.
+fn flag(words: &mut Vec<&str>, name: &str) -> bool {
+    let at = words.iter().position(|word| *word == name);
+    at.map(|at| words.remove(at)).is_some()
+}
+
 /// The number behind the option NAME, which is above zero.
 fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
     let text = option(words, name)?;
@@ -214,6 +226,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     let stages = option(&mut words, "--stages")?;
     let uses = count(&mut words, "--uses")?;
     let rest = count(&mut words, "--rest")?;
+    let open = flag(&mut words, "--open-closed-files");
     let urgent = option(&mut words, "--urgent")?;
     if urgent.is_some_and(|why| why.trim().is_empty()) {
         return Err("--urgent: it needs the reason".into());
@@ -232,7 +245,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         rest,
     };
     let plan = within(|scratch| {
-        let look = |channel| head::look(channel, scratch);
+        let look = |channel| head::look_with(channel, Path::new(key), scratch);
         let seen = channels.iter().map(look).collect::<Res<Vec<_>>>()?;
         let all: Vec<_> = seen.iter().collect();
         head::plan(
@@ -252,6 +265,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>(),
             tree: Path::new(tree),
+            open,
             from: from.first().copied().unwrap_or(""),
             holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
             candidate: None,
@@ -275,6 +289,7 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     let stages = option(&mut words, "--stages")?.map(str::to_owned);
     let uses = count(&mut words, "--uses")?;
     let rest = count(&mut words, "--rest")?;
+    let open = flag(&mut words, "--open-closed-files");
     let [inbox, kit, contract, tree, checks, from @ ..] = &words[..] else {
         return usage();
     };
@@ -291,7 +306,7 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
         at: String::new(),
         owed: false,
     };
-    let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
+    let place = gate::hand_in_as(Path::new(inbox), Path::new(tree), candidate, open)?;
     say(&place.display().to_string());
     Ok(ExitCode::SUCCESS)
 }
@@ -324,10 +339,8 @@ fn gate(words: &[&str]) -> Res<ExitCode> {
 fn rotate(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let gone = option(&mut words, "--gone")?.unwrap_or_default();
-    let stolen = words.iter().position(|word| *word == "--stolen");
-    let stolen = stolen.map(|at| words.remove(at)).is_some();
-    let lost = words.iter().position(|word| *word == "--lost");
-    let lost = lost.map(|at| words.remove(at)).is_some();
+    let stolen = flag(&mut words, "--stolen");
+    let lost = flag(&mut words, "--lost");
     let (files, key, new) = match words[..] {
         [files, new] if lost && !stolen => (files, None, new),
         [files, key, new] if !lost => (files, Some(Path::new(key)), new),
@@ -421,8 +434,7 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
 fn owed(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let before = option(&mut words, "--before")?.map(Path::new);
-    let json = words.iter().position(|word| *word == "--json");
-    let json = json.map(|at| words.remove(at)).is_some();
+    let json = flag(&mut words, "--json");
     let [file, files] = words[..] else {
         return usage();
     };
@@ -622,27 +634,38 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 head::advance(&channels, Path::new(key), scratch)
             })?)?;
         }
-        ["freeze", files, key, why, kits @ ..] => {
-            let (channels, why) = (channels(files)?, Some(*why));
-            let key = Path::new(key);
+        ["freeze", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let [files, key, why, kits @ ..] = &words[..] else {
+                return usage();
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
             each(within(|scratch| {
-                head::freeze(&channels, key, why, kits, scratch)
+                head::freeze(&channels, key, Some(why), kits, scratch)
             })?)?;
         }
         ["lift", files, key] => {
             let channels = channels(files)?;
-            let key = Path::new(key);
+            let key = (Path::new(key), None);
             each(within(|scratch| {
                 head::freeze(&channels, key, None, &[], scratch)
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
-        ["stop", files, key, kit, release @ .., why] if release.len() < 2 => {
-            let channels = channels(files)?;
-            let release = release.first().map(|n| n.parse().at("RELEASE"));
-            let of = (*kit, release.transpose()?);
+        ["stop", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let (files, key, kit, release, why) = match words[..] {
+                [files, key, kit, why] => (files, key, kit, None, why),
+                [files, key, kit, release, why] => (files, key, kit, Some(release), why),
+                _ => return usage(),
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
+            let release = release.map(|n| n.parse().at("RELEASE"));
+            let of = (kit, release.transpose()?);
             each(within(|scratch| {
-                head::stop(&channels, Path::new(key), of, why, scratch)
+                head::stop(&channels, key, of, why, scratch)
             })?)?;
         }
         ["forget", files, key, host, why] => {

@@ -120,6 +120,12 @@ to the channel can put bytes there, and a host refuses what the key has not sign
 ships nothing. A later release keeps every check of the earlier ones. The names `hosts`, `keys`, `revisions` and
 `urgent` are places of the channel, and `ship` refuses a kit of such a name.
 
+**A tree with a closed entry does not ship.** Each host lays a release open to every login, so a closed mode is how a publisher says that a
+file stays here. `ship` and `hand-in` refuse a tree with a file that other logins may not read, or a directory below `TREE` that they
+may not read or enter. They name the first five and say how many there are. The mode of `TREE` itself does not count. Take out what must
+stay. `chmod -R o+rX TREE` opens the rest and keeps the digest. A tree that was made at umask 077 needs that. `--open-closed-files` takes
+the tree as it is.
+
 To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
 it to every host at once. `stop` takes back one that is still on trial.
 
@@ -220,7 +226,8 @@ host: that goes by the rules of the cleanup.
 
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
-last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
+last head beside its key and goes on from that, in `KEY.head.*`. A change of the key adds `KEY.before.*`, which names the keys that this
+one replaced. Keep these files together. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
@@ -268,8 +275,9 @@ kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM       
 ```
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
-`TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
-since when and why. For one that waits, `kind` says [who ends the wait](#what-a-release-waits-for):
+`TREE` changes no candidate. The copy keeps no closed mode, so `hand-in` refuses a tree with a closed entry, as `ship` does. It prints
+the candidate's directory. Behind each pass `outcome.json` in it says what the gate did, since when and why. For one that waits, `kind`
+says [who ends the wait](#what-a-release-waits-for):
 
 | `outcome` | What it says | What comes next |
 |---|---|---|
@@ -314,6 +322,9 @@ hands none in, and the pass fails with the kit, the approved digest, and each pa
 that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
+
+An approved tree with a closed entry stays out of the inbox, and each pass fails and names the entry. Behind the `chmod` the next pass
+hands the tree in. The approval holds, since the digest is the same.
 
 A publisher can have rules of his own, such as names of files that may never ship. With `--check PROGRAM` the gate asks the program
 at that path about each candidate that would ship, an owed one too. PROGRAM gets one word, a directory with `candidate.json` and
@@ -397,6 +408,21 @@ Some releases still reach every host at once with no entry:
 
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
 
+**One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
+`ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
+person at that machine does one of these:
+
+- Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
+- Where such a `rotate` was cut off, run it again first.
+- Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
+  the copy beside the key.
+- **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
+  goes over the head by that key and by no other. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
+  is a mistake: the next `advance` of the present publisher lays his head again. Behind a `rotate` that was cut off, run `rotate` to its
+  end and repeat the `stop` or the `freeze` then, since `rotate` can go on from the head ahead of it.
+
+A head by a key that `rotate` replaced gives way to the present publisher's next call, and so does a `head.json` that does not read.
+
 ### On a plan, through the channel
 
 1. Ship `kit-store` to every host first. A host with an earlier build takes nothing behind the change.
@@ -463,7 +489,9 @@ still shows the last head that the key signed. It names each release that stands
 5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
 6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
 7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.
-8. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
+8. Where the lost machine comes back, stop its timers. Its calls end with a fault and write nothing. An earlier build there has no such
+   rule: each of its `advance` lays the old head over the new one, and the next `advance` with `NEW-KEY` lays the new one again.
+9. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
    and start the timer of `gate`. A helper hands a candidate in again only where it had not shipped. `candidate` in each
    `releases/N.json` of the kit names what has. A stopped one that is handed in again ships as a new release.
 

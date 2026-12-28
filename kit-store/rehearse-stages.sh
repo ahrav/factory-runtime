@@ -42,7 +42,7 @@ done
 ship() { # WORD BODY [OPTION ...]: a release whose job writes WORD into its campaign's log and then runs BODY
     t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n%s\n' "$1" "$1" "$2" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool"; "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
+    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
 }
 round() { for n in $hosts; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { for n in $hosts; do printf ' host-%s: %s' "$n" "$(tail -n 1 "$dir/ticks-$n")"; done; echo; }
