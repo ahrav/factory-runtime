@@ -5,7 +5,7 @@ use super::*;
 use std::time::Instant;
 
 impl Fleet {
-    fn gate_with(&self, set: impl FnOnce(&mut Command), more: &[&str]) -> Output {
+    pub fn gate_with(&self, set: impl FnOnce(&mut Command), more: &[&str]) -> Output {
         let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| self.host.path(n));
         let mut command = self.host.command();
         command.args(["gate", &inbox, &channel, &key]).args(more);
@@ -27,7 +27,7 @@ impl Fleet {
     }
 
     /// Makes H1 the first host of TREE, with a rest of one minute behind it.
-    fn hand_page(&self, tree: &str) -> PathBuf {
+    pub fn hand_page(&self, tree: &str) -> PathBuf {
         self.hand_in(
             "page",
             tree,
@@ -113,7 +113,7 @@ fn just_now() -> String {
     now
 }
 
-fn outcome(place: &Path) -> Value {
+pub fn outcome(place: &Path) -> Value {
     json_at(&place.join("outcome.json"))
 }
 
@@ -899,7 +899,7 @@ fn a_ship_signs_only_what_the_channel_still_has_and_never_over_a_later_one() {
 }
 
 /// H1 has the kit `tool` from one channel and H2 from another one. The second value names both files.
-fn two_channels() -> (Fleet, String) {
+pub fn two_channels() -> (Fleet, String) {
     let fleet = Fleet { host: Host::bare() };
     let dir = fleet.host.dir.clone();
     let mut other = json_at(&dir.join("channel.json"));

@@ -23,6 +23,7 @@ mod text;
 mod trial;
 mod units;
 mod urgent;
+mod waits;
 mod words;
 
 use channel::{Channel, Shipment};
@@ -389,7 +390,7 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         .flat_map(late::lays)
         .collect();
     late.sort();
-    tell(&late.into_iter().map(|(_, line)| line).collect::<Vec<_>>());
+    tell(&late.iter().map(late::Lay::line).collect::<Vec<_>>());
     for (channel, host, report) in seen {
         let report = match report {
             Ok(report) => report,

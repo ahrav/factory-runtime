@@ -858,6 +858,16 @@ pub fn holds(top: &Top, join: &Join, release: u64, back: bool) -> Option<String>
     }
 }
 
+/// Any standing word can hold RELEASE. A matching `rest` clears words at or before `rest.at`; only timed `Kind::Hold` words are exempt
+/// among the remaining words.
+pub fn stays(top: &Top, join: &Join, release: u64) -> bool {
+    let words = words(top, &join.campaign).ok().flatten();
+    let words = words.unwrap_or_default();
+    let rest = rest(&words, join, release).map(|rest| rest.at);
+    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| rest < word.at));
+    all.any(|word| !word.timed() || word.kind != Kind::Hold)
+}
+
 /// The latest word that names RELEASE with a line `rest: KIT N`. One with a line that does not read lets nothing by.
 fn rest<'a>(words: &'a [Word], join: &Join, release: u64) -> Option<&'a Word> {
     let names = |(kit, n): &(String, _)| kit.eq_ignore_ascii_case(&join.kit) && *n == Some(release);

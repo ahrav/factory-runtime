@@ -7,7 +7,7 @@ const LEAD: (&str, &str) = ("LEAD.md", "read this\n");
 const TICK_1: (&str, &str) = ("ops/tick", "echo own tick");
 
 /// Release 1 is laid, with `a` and `b`. The host has the link to the campaigns' own directories.
-fn spoken() -> Whole {
+pub fn spoken() -> Whole {
     let whole = Whole::new();
     let said = whole.host.dir.join("said");
     directory(said.join("whole")).unwrap();
@@ -23,7 +23,7 @@ fn spoken() -> Whole {
 
 impl Whole {
     /// Writes the campaign's file NAME, as old as AGO seconds.
-    fn say(&self, name: &str, body: &str, ago: u64) -> PathBuf {
+    pub fn say(&self, name: &str, body: &str, ago: u64) -> PathBuf {
         let path = self.host.dir.join("said/whole").join(name);
         fs::write(&path, body).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
@@ -34,7 +34,7 @@ impl Whole {
     }
 
     /// Ships a release with this text in `a` and the others as release 1 has them.
-    fn next(&self, a: &str) {
+    pub fn next(&self, a: &str) {
         self.ship(&[LEAD, TICK_1, ("a", a), ("b", "1"), ("sub/c", "1")]);
     }
 
@@ -1748,7 +1748,7 @@ fn a_way_back_brings_the_former_list_back_byte_for_byte() {
     );
 }
 
-fn sha256_of(text: &str) -> String {
+pub fn sha256_of(text: &str) -> String {
     let sum = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes());
     sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
