@@ -157,14 +157,6 @@ pub fn entered(dir: &Path) -> Result<()> {
     dir.join(".").metadata().map(|_| ())
 }
 
-/// What closes DIR to others, so that they cannot enter it. The home of this login and what lies above it say nothing by their modes.
-pub fn shuts(dir: &Path) -> Result<Option<String>> {
-    let mode = dir.metadata()?.permissions().mode();
-    let own = homes().iter().any(|home| home.starts_with(dir));
-    let shut = !own && !entered_by_all(mode);
-    Ok(shut.then(|| format!("{} {}", dir.display(), closed_by(mode))))
-}
-
 /// Where the look begins for PATH: at the home of this login, which most hosts close by its mode, or at the root.
 pub fn begin(path: &Path) -> PathBuf {
     let mut homes = homes().into_iter();

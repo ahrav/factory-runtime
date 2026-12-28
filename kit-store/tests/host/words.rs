@@ -2078,63 +2078,39 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
         let out = out.unwrap();
         (out.status.code(), text(&out.stdout))
     };
-    let (status, said) = holds("../link/../hold-lay");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(said.contains("run/link is a link"), "{said}");
     let (status, said) = holds("../../far/hold-lay");
     assert_eq!(status, Some(1), "{said}");
     assert!(said.contains("a set"), "{said}");
     assert_eq!(holds("../hold-lay").0, Some(0));
-    // A directory ahead of a `..` can be closed as well. The way of the call itself is no place of a campaign.
-    directory(run.join("side")).unwrap();
+    // The way up from the directory of the call is no place of a campaign, so its modes say nothing.
     let mode = |name: &str, mode: u32| {
         fs::set_permissions(run.join(name), Permissions::from_mode(mode)).unwrap();
     };
-    mode("side", 0o700);
-    let (status, said) = holds("../side/../hold-lay");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(
-        said.contains("run/side is closed to others (mode 700)"),
-        "{said}"
-    );
-    mode("side", 0o711);
-    assert_eq!(holds("../side/../hold-lay").0, Some(0));
     mode("kit", 0o700);
     assert_eq!(holds("../hold-lay").0, Some(0));
-    // One that goes down first names what it goes through, up to the directory of the call.
-    directory(run.join("kit/build")).unwrap();
-    mode("kit/build", 0o755);
-    let (status, said) = holds("build/../../hold-lay");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(
-        said.contains("run/kit is closed to others (mode 700)"),
-        "{said}"
-    );
     assert_eq!(holds("./../hold-lay").0, Some(0));
-    // The same directory by its name is a place like any other, also from the root on.
-    let by_root = run.join("kit/../hold-lay");
-    let (status, said) = holds(by_root.to_str().unwrap());
-    assert_eq!(status, Some(1), "{said}");
-    assert!(
-        said.contains("run/kit is closed to others (mode 700)"),
-        "{said}"
-    );
-    let (status, said) = holds("../kit/../hold-lay");
-    assert_eq!(status, Some(1), "{said}");
-    assert!(
-        said.contains("run/kit is closed to others (mode 700)"),
-        "{said}"
-    );
     mode("kit", 0o755);
-    // No name, and one through a directory that is not there, lead nowhere, whatever stands in the directory of the call.
+    // A `..` behind a name can lead past a link or a closed directory, so it holds whatever stands there.
+    directory(run.join("side")).unwrap();
+    mode("side", 0o755);
+    let by_root = run.join("kit/../hold-lay");
+    for past in [
+        "../link/../hold-lay",
+        "../side/../hold-lay",
+        "side/../../hold-lay",
+        "missing/../hold-lay",
+        by_root.to_str().unwrap(),
+    ] {
+        let (status, said) = holds(past);
+        assert_eq!(status, Some(1), "{past}: {said}");
+        assert!(said.contains("has a `..` behind a name"), "{past}: {said}");
+    }
+    // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
     fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
-    for nowhere in ["", "missing/../hold-lay"] {
-        let (status, said) = holds(nowhere);
-        assert_eq!(status, Some(0), "{nowhere}: {said}");
-    }
+    assert_eq!(holds("").0, Some(0));
     // A file where the name wants a directory, and a directory that nobody can go through. The kernel says no to each, and so no lay goes by.
     let record = run.join("kit/record");
     fs::write(&record, "run 7\n").unwrap();

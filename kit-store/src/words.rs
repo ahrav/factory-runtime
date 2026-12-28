@@ -573,44 +573,30 @@ impl Word {
     }
 }
 
-/// PLACE from the root on, without `..`. A program of a join can name it from the directory that it runs in. None: nothing can stand there, since
-/// the name is empty or a directory ahead of a `..` in it is not there.
+/// PLACE from the root on. A program of a join can name it from the directory that it runs in, with a `..` for each step up from there. That way is
+/// no place of a campaign: a join runs in its tree, which can be closed. A `..` behind a name can lead past a closed directory or a link, so it is
+/// an error. None: the name is empty.
 fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     if place.as_os_str().is_empty() {
         return Ok(None);
     }
-    let mut all = PathBuf::new();
-    // Whether PLACE only goes up so far, from the directory of the call.
-    let mut goes_up = place.is_relative();
-    if goes_up {
+    let (mut all, mut named) = (PathBuf::new(), false);
+    if place.is_relative() {
         all = std::env::current_dir().at("the directory of this call")?;
     }
     for part in place.components() {
         match part {
+            Component::ParentDir if named => {
+                let place = place.display();
+                return Err(format!("{place} has a `..` behind a name{SHUT}"));
+            }
             Component::ParentDir => {
-                // Behind a link it leads elsewhere than the name says.
-                if all.is_symlink() {
-                    return Err(format!("{} is a link{SHUT}", all.display()));
-                }
-                match modes::entered(&all) {
-                    // The way of the call itself is no place of a campaign: a join runs in its tree, which can be closed.
-                    Ok(()) if goes_up => {}
-                    Ok(()) => {
-                        if let Some(why) = modes::shuts(&all).at(all.display())? {
-                            return Err(format!("{why}{SHUT}"));
-                        }
-                    }
-                    Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
-                    Err(why) => {
-                        return Err(format!("{} does not read: {why}{SHUT}", all.display()));
-                    }
-                }
                 all.pop();
             }
             Component::CurDir => {}
             part => {
                 all.push(part);
-                goes_up = false;
+                named = true;
             }
         }
     }
@@ -750,12 +736,6 @@ pub fn holding(places: &[&Path], changes: Option<Changes>) -> Res<Option<String>
             continue;
         }
         held.push((word.until(), sentence(&word, kind)));
-    }
-    // A directory ahead of a `..` can be closed by now. What lies behind it is then told no more.
-    for place in places {
-        if let Err(why) = absolute(place) {
-            return Ok(Some(why));
-        }
     }
     // The one that ends last says how long the wait is, and one without an end comes ahead of it.
     held.sort_by_key(|(end, _)| (end.is_none(), *end));
