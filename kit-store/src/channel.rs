@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -120,6 +121,9 @@ pub struct Withdrawn {
 struct Envelope {
     body: String,
     signature: String,
+    /// The public key of the signer. Nothing signs this name, so it counts only where the signature is by that key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -428,19 +432,33 @@ impl Channel {
     }
 
     fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
-        let signature = signature(&self.pair(key)?, &body);
-        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        let mut envelope = Envelope {
+            signature: signature(&self.pair(key)?, &body),
+            body,
+            key: Some(self.key.clone()),
+        };
+        let mut sealed = serde_json::to_vec(&envelope).at("description")?;
+        if sealed.len() as u64 > MAX_ENVELOPE {
+            // The text has the room ahead of the name.
+            envelope.key = None;
+            sealed = serde_json::to_vec(&envelope).at("description")?;
+        }
         if sealed.len() as u64 > MAX_ENVELOPE {
             return Err("its description is too long to ship; name fewer revisions".into());
         }
         files::write(to, &sealed, 0o600)
     }
 
-    /// The bytes that VALUE takes in the channel once it is signed.
+    /// The bytes that VALUE takes in the channel once it is signed, where the name of the key gives way.
     pub fn sealed_length(value: &impl Serialize) -> Res<u64> {
         let body = serde_json::to_string(value).at("description")?;
         let signature = "0".repeat(128);
-        let sealed = serde_json::to_vec(&Envelope { body, signature }).at("description")?;
+        let envelope = Envelope {
+            body,
+            signature,
+            key: None,
+        };
+        let sealed = serde_json::to_vec(&envelope).at("description")?;
         Ok(sealed.len() as u64)
     }
 
@@ -478,6 +496,18 @@ impl Channel {
             return Err(format!("{what} is not signed by the publisher"));
         }
         serde_json::from_str(&envelope.body).at(what)
+    }
+
+    /// Another key than this channel's that signed the text which the last read of the object NAME left in SCRATCH, for this channel.
+    pub fn other_signer(&self, name: &str, scratch: &Path) -> Option<String> {
+        let envelope: Envelope = files::read(&scratch.join(name.replace('/', "."))).ok()?;
+        let by = |key: &str| verifies(key, &envelope.body, &envelope.signature);
+        let key = envelope
+            .key
+            .as_ref()
+            .filter(|key| !by(&self.key) && by(key))?;
+        let body: Value = serde_json::from_str(&envelope.body).ok()?;
+        (body["source"] == *self.source).then(|| key.clone())
     }
 
     /// The newest release of KIT, its signature checked. SCRATCH holds the download.
@@ -642,6 +672,9 @@ impl Channel {
             ));
         }
         let digest = bundle::digest(tree).at(tree.display())?;
+        if !wanted.open {
+            all_open(tree)?;
+        }
         if wanted.candidate.is_some_and(|of| of.digest != digest) {
             return Err(format!("{kit}: its tree changed while it was checked"));
         }
@@ -756,6 +789,29 @@ impl Channel {
         Ok(twins)
     }
 
+    /// Ends with a fault where another publisher signed one of the releases OF, which the last read left in SCRATCH. `rotate` signs the releases
+    /// that the head names first and the head last, so for a while they alone show that this machine was replaced. Earlier ones can stay under a
+    /// stolen key for good.
+    fn all_mine(
+        &self,
+        key: &Path,
+        kit: &str,
+        of: impl IntoIterator<Item = u64>,
+        scratch: &Path,
+    ) -> Res<()> {
+        let replaced = head::before(self, key);
+        for n in of {
+            let other = self.other_signer(&format!("{kit}/releases/{n}.json"), scratch);
+            if let Some(other) = other.filter(|other| !replaced.contains(other)) {
+                return Err(format!(
+                    "the key {} signed release {n} of {kit}, so another publisher works in this channel, and this call deletes no archive",
+                    crate::rotate::short(&other)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Lays the publisher's copy of the head where the channel does not show it.
     pub fn show(&self, key: &Path, scratch: &Path) -> Res<()> {
         let _turn = turn(key)?;
@@ -820,14 +876,24 @@ impl Channel {
             .and_then(|row| row.last().0)
             .max(latest)
             .unwrap_or_default();
+        let named = row.into_iter().flat_map(|row| {
+            let trials = row.trials().map(|staged| &staged.release);
+            row.stands
+                .iter()
+                .chain(trials)
+                .map(|named| named.generation)
+        });
+        let named: Vec<_> = named.collect();
         let mut own = self.twins(kit, digest, 1..=last, scratch)?;
+        self.all_mine(key, kit, named.iter().copied(), scratch)?;
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
         // A change of the key signs each release anew, and this key then finds none in use.
-        crate::rotate::stands(self, scratch)?;
+        head::current(self, key, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         again.extend(self.beyond(kit, last, scratch)?);
-        own = self.twins(kit, digest, again, scratch)?;
+        own = self.twins(kit, digest, again.iter().copied(), scratch)?;
+        self.all_mine(key, kit, named.into_iter().chain(again), scratch)?;
         let word = withdrawn(&own, since);
         let used: BTreeSet<_> = (own.iter())
             .filter(|twin| twin.withdrawn.is_none())
@@ -1083,13 +1149,13 @@ impl Channel {
     ) -> Res<Option<String>> {
         // A second call can find all that it would sign done, and it still deletes.
         self.pair(key)?;
+        // The publisher's own copy of the head can be a later one than the channel shows.
+        let (head, _) = head::current(self, key, scratch)?;
         let object = format!("releases/{release}");
         let Some((parcel, version)) = self.parcel(kit, &object, scratch)? else {
             return Ok(None);
         };
         let latest = self.parcel(kit, "latest", scratch)?;
-        // The publisher's own copy of the head can be a later one than the channel shows.
-        let (head, _) = head::current(self, key, scratch)?;
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
         let archive_of = |named: &Named| self.numbered(kit, named, scratch).map(|p| p.archive);
         for staged in row.iter().flat_map(|row| row.trials()) {
@@ -1163,7 +1229,11 @@ impl Channel {
     /// Deletes the object NAME, in a bucket each version of it as well.
     fn purge(&self, name: &str) -> Res<()> {
         let Some((bucket, prefix)) = self.bucket() else {
-            return files::remove(&Path::new(&self.source).join(name));
+            let place = Path::new(&self.source).join(name);
+            // A write that was cut off ahead of its rename left the bytes under a name of its own.
+            let own = |of: &str| place.file_name().is_some_and(|name| name == of);
+            files::clear(files::directory_of(&place), 0, &own);
+            return files::remove(&place);
         };
         let key = format!("{prefix}/{name}");
         let versions = || -> Res<Vec<String>> {
@@ -1450,6 +1520,8 @@ pub struct Shipment<'a> {
     pub contract: &'a str,
     pub checks: BTreeSet<String>,
     pub tree: &'a Path,
+    /// Whether an entry that is closed to other logins ships too.
+    pub open: bool,
     pub from: &'a str,
     pub holds: BTreeSet<String>,
     pub candidate: Option<Candidate<'a>>,
@@ -1557,6 +1629,49 @@ enum Entered {
     Stood(Release, String),
     /// The archive has to go up. The number is that of the last release.
     Send(u64),
+}
+
+/// Refuses a TREE with an entry that is closed to other logins. Each host lays a release open to every login, so a closed mode is the
+/// publisher's word that the entry stays here. The mode of TREE itself is no such word: the call names it, and `mktemp -d` closes it.
+pub fn all_open(tree: &Path) -> Res<()> {
+    let mut shut = Vec::new();
+    closed(tree, "", &mut shut).at(tree.display())?;
+    if shut.is_empty() {
+        return Ok(());
+    }
+    shut.sort();
+    Err(format!(
+        "{0}: {1} of its entries are closed to other logins: {2}. Each host lays a release open to every login, so take out what must \
+         stay here. `chmod -R o+rX {3}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
+         it is with --open-closed-files",
+        tree.display(),
+        shut.len(),
+        crate::lay::list(&shut),
+        in_shell(&tree.to_string_lossy())
+    ))
+}
+
+/// WORD as a shell reads it back, for a command that somebody pastes.
+fn in_shell(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// Each file below DIR that others may not read, and each directory that they may not read or enter.
+fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (seen, name) = (entry.metadata()?, entry.file_name());
+        let mut name = format!("{below}{}", name.to_string_lossy());
+        let mut needs = 0o004;
+        if seen.is_dir() {
+            (name, needs) = (name + "/", 0o005);
+            closed(&entry.path(), &name, shut)?;
+        }
+        if seen.permissions().mode() & needs != needs {
+            shut.push(name);
+        }
+    }
+    Ok(())
 }
 
 /// Whether a file of TREE is the private KEY.

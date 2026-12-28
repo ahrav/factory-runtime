@@ -216,6 +216,47 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
+/// Lays as many kits of WHOLE as the head has room for, one of them under a longer name, so that no byte is left.
+fn fill(fleet: &Fleet, whole: &Value) {
+    let mut own = whole.clone();
+    let kits = own["kits"].as_object_mut().unwrap();
+    kits.retain(|kit, _| kit == "tool");
+    let mut left = 65536 - sealed(fleet, &own);
+    for (kit, row) in whole["kits"].as_object().unwrap() {
+        let mut next = own.clone();
+        next["kits"][kit] = row.clone();
+        let now = sealed(fleet, &next);
+        if now > 65536 {
+            break;
+        }
+        (own, left) = (next, 65536 - now);
+    }
+    let row = own["kits"].as_object_mut().unwrap().remove("kit-0000");
+    own["kits"][format!("kit-0000{}", "a".repeat(left))] = row.unwrap();
+    assert_eq!(sealed(fleet, &own), 65536);
+}
+
+/// The name of the key takes 73 bytes beside the signed text. Rejects an hourly signing that fails for want of that room, and a head
+/// with room that does not name its key.
+#[test]
+fn the_name_of_the_key_gives_way_where_the_head_is_full() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    assert_eq!(json_at(&head)["key"], fleet.old_key());
+    let mut whole = crowded(&fleet, 600, "", false);
+    // The publisher writes no empty field, so the next head has the length of this one.
+    for row in whole["kits"].as_object_mut().unwrap().values_mut() {
+        row.as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
+    }
+    fill(&fleet, &whole);
+    fleet.publish("sign", &[]);
+    assert_eq!(length(&fleet), 65536);
+    assert_eq!(json_at(&head).get("key"), None);
+    assert!(!fleet.pass(1).contains("fault"));
+}
+
 /// An earlier build left a head of 65,536 bytes. Rejects a stop, a freeze and an hourly signing that fail for want of room,
 /// with long reasons in the head, with none, and with short ones between long lists of hosts.
 #[test]
@@ -227,23 +268,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
     ] {
         let fleet = Fleet::new();
         fleet.ship(2, "h1 / *");
-        let whole = crowded(&fleet, 600, why, trials);
-        let mut own = whole.clone();
-        let kits = own["kits"].as_object_mut().unwrap();
-        kits.retain(|kit, _| kit == "tool");
-        let mut left = 65536 - sealed(&fleet, &own);
-        for (kit, row) in whole["kits"].as_object().unwrap() {
-            let mut next = own.clone();
-            next["kits"][kit] = row.clone();
-            let now = sealed(&fleet, &next);
-            if now > 65536 {
-                break;
-            }
-            (own, left) = (next, 65536 - now);
-        }
-        let row = own["kits"].as_object_mut().unwrap().remove("kit-0000");
-        own["kits"][format!("kit-0000{}", "a".repeat(left))] = row.unwrap();
-        assert_eq!(sealed(&fleet, &own), 65536);
+        fill(&fleet, &crowded(&fleet, 600, why, trials));
         fleet.publish("freeze", &["a bad week"]);
         fleet.publish("stop", &["tool", "2", "it loses rows"]);
         assert!(length(&fleet) <= 65536);

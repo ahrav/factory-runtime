@@ -294,7 +294,7 @@ impl End {
             Some(day) => day,
             None => {
                 // Behind midnight that hour lies in the day before.
-                let from = second(wrote)?.checked_sub(BEHIND.as_secs())?;
+                let from = second(wrote)?.saturating_sub(BEHIND.as_secs());
                 from / DAY + u64::from(self.second <= from % DAY)
             }
         };
@@ -1208,6 +1208,8 @@ mod tests {
             (minute(7, 15, 0), (14, 30), minute(7, 14, 30)),
             (minute(7, 15, 0), (14, 0), minute(8, 14, 0)),
             (minute(7, 23, 50), (0, 20), minute(8, 0, 20)),
+            // An archive can date each of its files at the start of 1970.
+            (0, (2, 0), minute(0, 2, 0)),
         ] {
             let end = End {
                 day: None,

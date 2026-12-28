@@ -1,5 +1,6 @@
 //! `gate` ships what a helper hands in with no word of a person, and holds back what it cannot vouch for.
 
+use super::lost::files_in;
 use super::*;
 use std::time::Instant;
 
@@ -19,7 +20,7 @@ impl Fleet {
     }
 
     /// Hands TREE in and gives its place in the inbox.
-    fn hand_in(&self, kit: &str, tree: &str, checks: &str, stages: &[&str]) -> PathBuf {
+    pub fn hand_in(&self, kit: &str, tree: &str, checks: &str, stages: &[&str]) -> PathBuf {
         let inbox = self.host.path("inbox");
         let words = ["hand-in", &inbox, kit, "v1", tree, checks, "a made cure"];
         PathBuf::from(self.host.ok(&[&words[..], stages].concat()).trim())
@@ -40,6 +41,7 @@ impl Fleet {
             &self.host.dir.join(name).join("bin/tool"),
             &format!("echo {name}"),
         );
+        open_all(&self.host.dir.join(name));
         self.host.path(name)
     }
 
@@ -709,7 +711,9 @@ fn one_bad_candidate_costs_no_other_one() {
     let shut = fleet.hand_in("tool", &fleet.draft("shut", "shut"), "reads", &[]);
     fs::set_permissions(&shut, Permissions::from_mode(0o500)).unwrap();
     let tree = fleet.draft("open", "open");
-    fs::copy(fleet.host.dir.join("key"), Path::new(&tree).join("notes")).unwrap();
+    let notes = Path::new(&tree).join("notes");
+    fs::copy(fleet.host.dir.join("key"), &notes).unwrap();
+    fs::set_permissions(&notes, Permissions::from_mode(0o644)).unwrap();
     let key = fleet.hand_page(&tree);
     directory(fleet.host.dir.join("inbox/empty")).unwrap();
     let good = fleet.hand_page(&fleet.draft("good", "good"));
@@ -1098,7 +1102,9 @@ fn an_owed_tree_goes_by_the_file_and_its_refusal_is_told() {
     );
     ended(&place, "shipped", "");
     let tree = fleet.draft("b", "b");
-    fs::copy(fleet.host.dir.join("key"), Path::new(&tree).join("notes")).unwrap();
+    let notes = Path::new(&tree).join("notes");
+    fs::copy(fleet.host.dir.join("key"), &notes).unwrap();
+    fs::set_permissions(&notes, Permissions::from_mode(0o644)).unwrap();
     fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
     assert!(text(&gate().stdout).contains("the private key"));
     let out = gate();
@@ -1535,7 +1541,7 @@ fn a_program_for_the_group_alone_is_handed_in_as_a_program() {
     let tree = fleet.draft("a", "a");
     let tool = Path::new(&tree).join("tool");
     fs::write(&tool, "echo").unwrap();
-    fs::set_permissions(&tool, Permissions::from_mode(0o650)).unwrap();
+    fs::set_permissions(&tool, Permissions::from_mode(0o654)).unwrap();
     let place = fleet.hand_page(&tree);
     fleet.gate();
     ended(&place, "shipped", "");
@@ -2015,10 +2021,15 @@ fn a_candidate_that_a_person_shipped_leaves_no_archive_of_its_own() {
     let tree = fleet.draft("a", "a");
     let place = fleet.hand_page(&tree);
     let archive = left_behind(&fleet, "page", &place);
+    // A write in a directory ends by a rename, and a kill ahead of that leaves this name. No process has the number.
+    let name = archive.file_name().unwrap().to_str().unwrap();
+    let cut = archive.with_file_name(format!(".{name}.new-4194999"));
+    fs::write(&cut, "an archive").unwrap();
     fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
     fleet.gate();
     ended(&place, "shipped", "");
     assert!(!archive.exists());
+    assert!(!cut.exists());
     assert_eq!(count(&fleet, "archives"), 2);
 }
 
@@ -2265,6 +2276,7 @@ fn a_check_that_gives_no_answer_makes_the_candidate_wait() {
 
 /// The first `tar` outlives `gate` and writes `late` to the saved archive path after the second `tar` creates its archive or the loop
 /// reaches 300000 iterations.
+/// Nobody reads its standard error by then, so a message there would end it ahead of `written`.
 #[test]
 fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
     let (fleet, _) = owed::five_pages();
@@ -2280,7 +2292,7 @@ fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
          n=0; until [ -e {written} ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 0; fi\n\
          : > {first}; stat -c %a {inbox}/.pass > {mode}; kill -9 $PPID; n=0\n\
          until [ -e {second} ] || [ $n = 300000 ]; do n=$((n + 1)); echo > \"${{archive%/*}}/late-$n\"; done 2>/dev/null\n\
-         echo late > \"$archive\"; : > {written}"
+         {{ echo late > \"$archive\"; }} 2>/dev/null; : > {written}"
     );
     script(&fleet.host.dir.join("slow-bin/tar"), &tar);
     let path = std::env::var("PATH").unwrap();
@@ -2823,11 +2835,191 @@ fn the_check_is_asked_for_each_channel_of_a_candidate() {
     assert_eq!((releases("channel"), releases("other")), (2, 1));
 }
 
-/// The candidates of the inbox.
+impl Host {
+    /// A call that finds each tree as it is, at any umask of this run.
+    fn plain(&self, words: &[&str]) -> Output {
+        let mut command = Command::new(PROGRAM);
+        command.env("TMPDIR", &self.dir).args(words);
+        command.output().unwrap()
+    }
+}
+
+fn mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+}
+
+/// The words of a `hand-in` and of a `ship` of the page in TREE.
+fn both_roads(fleet: &Fleet, tree: &str, more: &[&str]) -> [Output; 2] {
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|name| fleet.host.path(name));
+    let tail = ["page", "v1", tree, "reads", "--stages", "h1 / *"];
+    [&["hand-in", &inbox][..], &["ship", &channel, &key]]
+        .map(|head| fleet.host.plain(&[head, &tail, more].concat()))
+}
+
 fn candidates(fleet: &Fleet) -> Vec<PathBuf> {
-    let entries = fs::read_dir(fleet.host.dir.join("inbox")).unwrap();
-    let entries = entries.map(|entry| entry.unwrap().path());
-    entries.filter(|path| path.is_dir()).collect()
+    let all = fs::read_dir(fleet.host.dir.join("inbox"));
+    let all = all.into_iter().flatten().flatten();
+    all.map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// One entry of the tree is closed to other logins. Rejects a `hand-in` or a `ship` that lets it by, one that looks at files alone,
+/// one that misses an entry below the first directory, and an option that opens nothing.
+#[test]
+fn a_tree_with_a_closed_entry_goes_in_by_the_option_alone() {
+    let (fleet, _) = owed::five_pages();
+    let shipped = count(&fleet, "archives");
+    let tree = fleet.draft("a", "a");
+    let root = Path::new(&tree);
+    fs::create_dir_all(root.join("notes/deep")).unwrap();
+    fs::write(root.join("notes/deep/list"), "list").unwrap();
+    for (entry, shut, open) in [
+        ("PAGE.md", 0o600, 0o644),
+        ("notes/deep/list", 0o640, 0o644),
+        ("notes/deep/", 0o711, 0o755),
+        ("notes/", 0o754, 0o755),
+    ] {
+        open_all(root);
+        mode(&root.join(entry), shut);
+        for out in both_roads(&fleet, &tree, &[]) {
+            let said = text(&out.stderr);
+            assert!(!out.status.success(), "{entry}: {out:?}");
+            assert!(
+                said.contains(&format!("closed to other logins: {entry}. ")),
+                "{said}"
+            );
+        }
+        mode(&root.join(entry), open);
+    }
+    assert!(candidates(&fleet).is_empty());
+    assert_eq!(
+        (count(&fleet, "archives"), count(&fleet, "releases")),
+        (shipped, 1)
+    );
+    mode(&root.join("PAGE.md"), 0o600);
+    for out in both_roads(&fleet, &tree, &["--open-closed-files"]) {
+        assert!(out.status.success(), "{out:?}");
+    }
+    assert_eq!(
+        (candidates(&fleet).len(), count(&fleet, "releases")),
+        (1, 2)
+    );
+}
+
+/// A tree is made at umask 077. Rejects a refusal that names every file, one that does not say how many there are, and one whose cure
+/// does not work or makes another tree of it.
+#[test]
+fn the_refusal_of_a_tree_made_at_umask_077_names_a_cure_that_works() {
+    let (fleet, _) = owed::five_pages();
+    let made = "umask 077; mkdir -p new/bin; cd new; for n in 1 2 3 4 5 6; do echo $n > $n; done; echo x > bin/x; chmod u+x bin/x";
+    let mut shell = Command::new("sh");
+    shell.args(["-c", made]).current_dir(&fleet.host.dir);
+    assert!(shell.status().unwrap().success());
+    let tree = fleet.host.path("new");
+    let [out, _] = both_roads(&fleet, &tree, &[]);
+    let said = text(&out.stderr);
+    let named = "8 of its entries are closed to other logins: 1, 2, 3, 4, 5 and 3 more. ";
+    assert!(said.contains(named), "{said}");
+    assert!(candidates(&fleet).is_empty());
+    let by_option = both_roads(&fleet, &tree, &["--open-closed-files"]);
+    assert!(by_option[0].status.success(), "{by_option:?}");
+    let cure = said.split('`').find(|word| word.starts_with("chmod "));
+    let cure = Command::new("sh").args(["-c", cure.unwrap()]).status();
+    assert!(cure.unwrap().success());
+    let [out, _] = both_roads(&fleet, &tree, &[]);
+    assert!(out.status.success(), "{out:?}");
+    let digests = candidates(&fleet);
+    let digests = digests
+        .iter()
+        .map(|at| json_at(&at.join("candidate.json"))["digest"].clone());
+    let digests: Vec<_> = digests.collect();
+    assert_eq!((digests.len(), &digests[0]), (2, &digests[1]));
+}
+
+/// `mktemp -d` closes the directory that it makes, and so are most homes. Rejects a rule that looks at TREE itself or above it.
+#[test]
+fn the_mode_of_the_tree_itself_and_above_it_says_nothing() {
+    let (fleet, _) = owed::five_pages();
+    let above = fleet.host.dir.join("above");
+    fs::create_dir(&above).unwrap();
+    let tree = fleet.draft("above/a", "a");
+    mode(Path::new(&tree), 0o700);
+    mode(&above, 0o700);
+    for out in both_roads(&fleet, &tree, &[]) {
+        assert!(out.status.success(), "{out:?}");
+    }
+}
+
+/// A line approves a tree with a closed file. Rejects a gate that opens it with no word of a person, one that is silent about it, and
+/// a cure that needs a second approval.
+#[test]
+fn an_approved_tree_with_a_closed_file_waits_for_its_mode() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("a", "a");
+    let page = Path::new(&tree).join("PAGE.md");
+    mode(&page, 0o600);
+    let day = "2026-12-25T00:00Z";
+    fleet.expect(&[["h1", "one", day, "page", &tree, &just_now()]]);
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    for _ in 0..2 {
+        let out = gate();
+        let said = text(&out.stderr);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            said.contains("page: its approved tree")
+                && said.contains("closed to other logins: PAGE.md. "),
+            "{said}"
+        );
+        assert!(candidates(&fleet).is_empty());
+    }
+    mode(&page, 0o604);
+    let out = gate();
+    assert!(
+        text(&out.stdout).contains("shipped as release 2"),
+        "{out:?}"
+    );
+}
+
+/// An approved tree was refused, and a file of it is closed by the time of its next try. Rejects a gate that opens the file then, and one
+/// that drops the last try ahead of the new one. Another path with the same tree is open, and one is enough.
+#[test]
+fn a_retried_approval_with_a_closed_file_keeps_its_last_try() {
+    let (fleet, _) = owed::five_pages();
+    let [rule, expected] = ["rule", "expected"].map(|name| fleet.host.path(name));
+    let (tree, twin, day) = (
+        fleet.draft("a", "a"),
+        fleet.draft("b", "a"),
+        "2026-12-25T00:00Z",
+    );
+    let (digest, now) = (fleet.digest(&tree), just_now());
+    assert_eq!(fleet.digest(&twin), digest);
+    let [own, other] = [&tree, &twin].map(|tree| format!("{digest}:{tree}"));
+    let first = ["h1", "one", day, "page", &own, &now];
+    fleet.expect(&[first]);
+    let check = fleet.checker(&format!(
+        "[ ! -e {rule} ] || {{ echo it may not ship; exit 1; }}"
+    ));
+    let gate = || fleet.gate_by(&check, &["--expected", &expected]);
+    fs::write(&rule, "").unwrap();
+    gate();
+    let place = candidates(&fleet).remove(0);
+    ended(&place, "refused", "it may not ship");
+    fs::remove_file(&rule).unwrap();
+    change(&place.join("outcome.json"), |outcome| {
+        outcome["since"] = ago(61).into()
+    });
+    mode(&Path::new(&tree).join("PAGE.md"), 0o600);
+    let before = files_in(&place);
+    let said = text(&gate().stderr);
+    let why = format!("page: its approved tree {digest} is not shipped: {tree}: 1 of its entries");
+    assert!(said.contains(&why), "{said}");
+    assert!(files_in(&place) == before && candidates(&fleet).len() == 1);
+    fleet.expect(&[first, ["h2", "two", day, "page", &other, &now]]);
+    let out = gate();
+    assert!(out.status.success(), "{out:?}");
+    ended(&place, "shipped", "");
 }
 
 /// The path of an approved digest is gone, and then another tree stands there. Rejects a gate that hands that tree in, one whose pass

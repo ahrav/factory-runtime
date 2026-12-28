@@ -12,6 +12,7 @@ impl Fleet {
         directory(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
         self.host.mark(&tree);
+        open_all(&tree);
         tree.to_str().unwrap().to_owned()
     }
 
