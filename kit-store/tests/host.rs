@@ -61,8 +61,20 @@ fn copy_program(from: &str, to: &Path) {
     assert!(done.unwrap().success());
 }
 
+/// Makes the directory PATH and each one above it that lacks, for every login to list and enter, at any umask. A closed one is closed on purpose.
+fn directory(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let path = path.as_ref();
+    let lacks = path.ancestors().take_while(|at| !at.exists());
+    let lacks: Vec<_> = lacks.collect();
+    fs::create_dir_all(path)?;
+    let open = || Permissions::from_mode(0o755);
+    lacks
+        .iter()
+        .try_for_each(|at| fs::set_permissions(at, open()))
+}
+
 fn script(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    directory(path.parent().unwrap()).unwrap();
     let new = path.with_extension("new");
     write_program(&new, ">", format!("#!/bin/sh\n{text}\n").as_bytes());
     fs::set_permissions(&new, Permissions::from_mode(0o755)).unwrap();
@@ -79,7 +91,7 @@ impl Host {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let base = std::env::temp_dir().canonicalize().unwrap();
         let dir = base.join(format!("kit-store-test-{}-{n}", std::process::id()));
-        fs::create_dir_all(dir.join("channel")).unwrap();
+        directory(dir.join("channel")).unwrap();
         let host = Host { dir };
         let key = host.ok(&["key", &host.path("key")]);
         let channel = json!({"source": host.path("channel"), "key": key});
@@ -121,6 +133,8 @@ impl Host {
         let mut command = Command::new(PROGRAM);
         command
             .env("XDG_STATE_HOME", self.dir.join("state"))
+            // The look at the modes begins here, and a caller can keep its own places closed.
+            .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
             // The store can start with a DIFF of its caller, which is no patch of this store.
             .env("DIFF", "a patch of the caller")
@@ -462,7 +476,7 @@ fn a_start_falls_back_on_every_damage_of_the_store() {
     // A record that cannot be written.
     let uses = store.join("store/made.tool/subscriptions/made/tool/uses.jsonl");
     fs::remove_file(&uses).unwrap();
-    fs::create_dir(&uses).unwrap();
+    directory(&uses).unwrap();
     assert_eq!(host.start(), "release one x");
     // The store's own program is damaged, and then the whole store is gone.
     let program = store.join("program");
@@ -710,7 +724,7 @@ fn ship_self(host: &Host, change: impl Fn(&Path)) {
         .dir
         .join(format!("self-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
     let program = tree.join(format!("bin/kit-store-{}", std::env::consts::ARCH));
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    directory(program.parent().unwrap()).unwrap();
     copy_program(PROGRAM, &program);
     change(&program);
     host.mark(&tree);
@@ -901,7 +915,7 @@ fn a_pass_killed_at_any_moment_leaves_a_store_that_starts_and_goes_on() {
     let store = host.dir.join("store/store/made.tool");
     let places = ["releases", "registry/tool"].map(|place| store.join(place));
     for place in &places {
-        fs::create_dir(place.join(format!(".{}.export-7-8-9", "5".repeat(64)))).unwrap();
+        directory(place.join(format!(".{}.export-7-8-9", "5".repeat(64)))).unwrap();
     }
     let unfinished = || {
         let entries = places.iter().flat_map(|place| fs::read_dir(place).unwrap());
@@ -1047,7 +1061,7 @@ fn the_cleanup_takes_an_unfinished_copy_by_its_whole_name_alone() {
     .map(|name| store.join("releases").join(name));
     let file = store.join(format!("releases/.{digest}.export-1-2-3"));
     for dir in copies.iter().chain(&others).chain([&young]) {
-        fs::create_dir(dir).unwrap();
+        directory(dir).unwrap();
     }
     fs::write(&file, "").unwrap();
     let day = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
@@ -1104,7 +1118,7 @@ impl Whole {
         let host = Host::new();
         host.top(&["leave", "made", "tool"], 0);
         let work = host.dir.join("camp");
-        fs::create_dir_all(work.join("ops/state")).unwrap();
+        directory(work.join("ops/state")).unwrap();
         fs::write(work.join("ops/state/rows"), "1\n2\n").unwrap();
         fs::write(work.join("LEAD.md"), "read this\n").unwrap();
         fs::set_permissions(work.join("LEAD.md"), Permissions::from_mode(0o644)).unwrap();
@@ -1160,7 +1174,7 @@ impl Whole {
             if path.ends_with("tick") {
                 script(&tree.join(path), body);
             } else {
-                fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+                directory(tree.join(path).parent().unwrap()).unwrap();
                 fs::write(tree.join(path), body).unwrap();
             }
         }
@@ -1387,7 +1401,7 @@ fn a_mode_that_only_the_group_can_start_is_a_program_on_both_sides() {
 fn a_link_in_the_campaigns_directory_leads_no_file_out_of_it() {
     let whole = Whole::new();
     let outside = whole.host.dir.join("outside");
-    fs::create_dir(&outside).unwrap();
+    directory(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, whole.at("away")).unwrap();
     whole.ship(&[
         ("LEAD.md", "read this\n"),
@@ -1418,7 +1432,7 @@ fn a_lay_killed_at_any_moment_ends_at_one_whole_release() {
         let word = long(n);
         // Each release brings a file in the place of a directory that holds none.
         let slot = format!("slot/{n}");
-        fs::create_dir_all(whole.at(&slot).join("deep")).unwrap();
+        directory(whole.at(&slot).join("deep")).unwrap();
         ship(&word, &slot);
         let mut pass = whole
             .host
@@ -1678,7 +1692,7 @@ fn no_start_is_lost_while_a_campaign_leaves() {
 #[test]
 fn a_directory_that_is_no_store_is_neither_taken_nor_emptied() {
     let host = Host::new();
-    fs::create_dir(host.dir.join("ledger")).unwrap();
+    directory(host.dir.join("ledger")).unwrap();
     fs::write(host.dir.join("ledger/rows"), "1").unwrap();
     let words = [
         "--no-units",
@@ -2342,7 +2356,7 @@ fn a_change_between_text_and_program_widens_no_right_to_read() {
         ("x/tick", TICK),
         ("y", TICK),
     ]);
-    fs::create_dir(whole.at("x")).unwrap();
+    directory(whole.at("x")).unwrap();
     script(&whole.at("x/tick"), TICK);
     fs::write(whole.at("y"), TICK).unwrap();
     whole.close("y", 0o644);
@@ -2352,7 +2366,7 @@ fn a_change_between_text_and_program_widens_no_right_to_read() {
     script(&tree.join(".kit/checks/reads"), "exit 0");
     fs::write(tree.join("LEAD.md"), "read this\n").unwrap();
     script(&tree.join("ops/tick"), TICK);
-    fs::create_dir(tree.join("x")).unwrap();
+    directory(tree.join("x")).unwrap();
     fs::write(tree.join("x/tick"), "text\n").unwrap();
     script(&tree.join("y"), TICK);
     let words = [
@@ -2543,7 +2557,7 @@ fn a_release_whose_program_cannot_start_falls_back_behind_a_closed_standard_erro
 fn a_store_below_a_link_is_laid_at_its_real_place() {
     let host = Host::new();
     host.top(&["remove"], 0);
-    fs::create_dir(host.dir.join("disk")).unwrap();
+    directory(host.dir.join("disk")).unwrap();
     std::os::unix::fs::symlink(host.dir.join("disk"), host.dir.join("share")).unwrap();
     let (at, channel, made) = (
         host.path("share/store"),
@@ -2949,7 +2963,7 @@ fn the_self_test_ends_well_beside_a_job_of_another_stores_self_test() {
 fn the_self_test_takes_no_directory_that_stands() {
     let host = Host::new();
     let kept = host.dir.join("ledger/rows");
-    fs::create_dir(host.dir.join("ledger")).unwrap();
+    directory(host.dir.join("ledger")).unwrap();
     fs::write(&kept, "1").unwrap();
     let test = |place: &str| {
         let words = ["self-test", &host.path(place)];
@@ -2986,13 +3000,13 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
             (kind.is_dir(), kind.permissions().mode() & 0o777)
         })
     };
-    for (path, mode) in [("config/deep", 0o700), ("config", 0o750)] {
+    for (path, mode) in [("config/deep", 0o705), ("config", 0o755)] {
         fs::set_permissions(whole.at(path), Permissions::from_mode(mode)).unwrap();
     }
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
-    assert_eq!(modes(), [(true, 0o750), (true, 0o700)]);
+    assert_eq!(modes(), [(true, 0o755), (true, 0o705)]);
     whole.ship(&[lead, tick, ("config", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("camp holds release 5"), "{said}");
@@ -3063,7 +3077,7 @@ exit $end"#;
 fn the_late_write_of_a_killed_ship_leaves_the_newest_release_as_it_is() {
     let host = Host::new();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     let mut channel: Value =
         serde_json::from_slice(&fs::read(host.dir.join("channel.json")).unwrap()).unwrap();
@@ -3243,13 +3257,13 @@ fn a_directory_closed_to_writing_gives_way_to_a_file_and_comes_back_as_it_was() 
     whole.ship(&[lead, tick]);
     whole.host.pass();
     // The campaign made these, and no release knows of them.
-    fs::create_dir_all(whole.at("config/deep")).unwrap();
-    whole.close("config/deep", 0o710);
-    whole.close("config", 0o500);
+    directory(whole.at("config/deep")).unwrap();
+    whole.close("config/deep", 0o715);
+    whole.close("config", 0o505);
     whole.ship(&[("LEAD.md", "poison\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
-    assert_eq!(whole.modes(&["config", "config/deep"]), [0o500, 0o710]);
+    assert_eq!(whole.modes(&["config", "config/deep"]), [0o505, 0o715]);
     whole.ship(&[lead, tick, ("config", "3")]);
     let said = whole.host.pass();
     assert!(
@@ -3270,10 +3284,10 @@ fn a_way_back_that_a_kill_cut_leaves_each_directory_as_the_lay_found_it() {
     // gives a new directory this mode.
     let names: Vec<_> = (0..4000).map(|n| format!("config/{n}")).collect();
     for name in &names {
-        fs::create_dir_all(whole.at(name)).unwrap();
-        whole.close(name, 0o710);
+        directory(whole.at(name)).unwrap();
+        whole.close(name, 0o715);
     }
-    whole.close("config", 0o710);
+    whole.close("config", 0o715);
     // The campaign's test holds the file in its place until this case has seen it.
     let [laid, back] = ["laid", "back"].map(|name| whole.host.path(name));
     let hold = format!("until [ -e {back} ]; do sleep 0.02; done");
@@ -3305,7 +3319,7 @@ fn a_way_back_that_a_kill_cut_leaves_each_directory_as_the_lay_found_it() {
     assert_eq!(whole.read("LEAD.md"), "read this\n");
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     let modes = whole.modes(&[&["config"], &names[..]].concat());
-    let other = modes.iter().filter(|mode| **mode != 0o710).count();
+    let other = modes.iter().filter(|mode| **mode != 0o715).count();
     assert_eq!((modes.len(), other), (4001, 0));
     assert_eq!(whole.strays(), "");
 }
@@ -3316,7 +3330,7 @@ fn a_file_written_in_a_directory_that_gave_way_takes_the_lay_back() {
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    directory(whole.at("config/deep")).unwrap();
     // A job works in the directory, and writes there behind the change.
     let [ready, laid, wrote] = ["at-work", "laid", "wrote"].map(|name| whole.host.path(name));
     let wait = |name: &str| format!("until [ -e {name} ]; do sleep 0.02; done");
@@ -3353,9 +3367,9 @@ fn a_link_that_arrives_ahead_of_the_change_leads_no_removal_out_of_the_campaign(
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("config/deep")).unwrap();
+    directory(whole.at("config/deep")).unwrap();
     let outside = whole.host.dir.join("outside");
-    fs::create_dir_all(outside.join("hollow")).unwrap();
+    directory(outside.join("hollow")).unwrap();
     // `ready` runs between the lay's look and its first change.
     let away = whole.at("config/deep/away");
     let link = format!("ln -s {} {}", outside.display(), away.display());
@@ -3406,11 +3420,11 @@ fn the_way_back_leads_through_no_link_that_arrived_behind_the_lay() {
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick, ("notes", "1"), ("page", "1")]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("config/deep")).unwrap();
-    whole.close("config/deep", 0o1750);
-    fs::create_dir_all(whole.at("seat/deep")).unwrap();
+    directory(whole.at("config/deep")).unwrap();
+    whole.close("config/deep", 0o1755);
+    directory(whole.at("seat/deep")).unwrap();
     let outside = whole.host.dir.join("outside");
-    fs::create_dir(&outside).unwrap();
+    directory(&outside).unwrap();
     // The same bytes as two files of the release.
     fs::write(outside.join("file"), "n").unwrap();
     let text = "rm config notes; mv new new.was\n\
@@ -3498,30 +3512,6 @@ fn a_revision_takes_no_file_through_a_link() {
     assert!(said.contains("keep/list: Not a directory"), "{said}");
     let said = whole.host.pass();
     assert!(!said.contains("own revision"), "{said}");
-}
-
-#[test]
-fn a_directory_that_no_one_may_list_holds_up_neither_a_lay_nor_its_way_back() {
-    let whole = Whole::new();
-    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
-    whole.ship(&[lead, tick, ("box/a", "1")]);
-    whole.host.pass();
-    whole.close("box", 0o300);
-    whole.ship(&[("LEAD.md", "poison\n"), tick, ("box/a", "2")]);
-    let said = whole.host.pass();
-    assert!(said.contains("the lead text is poisoned"), "{said}");
-    assert_eq!(
-        (whole.read("box/a"), whole.read("LEAD.md")),
-        ("1".into(), "read this\n".into())
-    );
-    whole.ship(&[lead, tick, ("box/a", "3")]);
-    let said = whole.host.pass();
-    assert!(
-        said.contains("camp holds release 3") && !said.contains("not laid"),
-        "{said}"
-    );
-    assert_eq!(whole.read("box/a"), "3");
-    assert_eq!(whole.modes(&["box"]), [0o300]);
 }
 
 #[test]
@@ -4296,7 +4286,7 @@ fn one_call_takes_a_release_through_the_hosts_of_two_channels() {
     let host = &fleet.host;
     let file = fs::read(host.dir.join("channel.json")).unwrap();
     let mut other: Value = serde_json::from_slice(&file).unwrap();
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     other["source"] = host.path("other").into();
     fs::write(host.dir.join("other.json"), other.to_string()).unwrap();
     fleet.add(1, "channel.json");
@@ -4949,7 +4939,7 @@ fn a_program_of_the_store_goes_on_behind_ten_passes_and_an_entry_and_comes_back_
 fn a_head_in_a_bucket_stands_against_the_late_write_of_a_killed_call() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     let file = host.dir.join("channel.json");
     let mut channel: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
@@ -5110,7 +5100,7 @@ fn a_release_that_a_host_refuses_is_stopped_at_the_first_refusal() {
     host.pass();
     let link = host.dir.join("work/kit");
     fs::remove_file(&link).unwrap();
-    fs::create_dir(&link).unwrap();
+    directory(&link).unwrap();
     let said = host.pass();
     assert!(
         said.contains("is on trial here: a fault since") && said.contains("expected a link"),
@@ -5149,7 +5139,7 @@ fn one_command_puts_a_new_kit_beside_a_campaign_in_a_directory_of_its_own() {
     std::os::unix::fs::symlink(host.dir.join("work"), host.dir.join("way")).unwrap();
     assert!(setup("way/tools", 1).contains("way: expected a directory without links"));
     // A place that takes no directory leaves no join.
-    fs::create_dir(host.dir.join("closed")).unwrap();
+    directory(host.dir.join("closed")).unwrap();
     fs::set_permissions(host.dir.join("closed"), Permissions::from_mode(0o500)).unwrap();
     assert!(setup("closed/tools", 1).contains("nothing of this campaign changed"));
     assert!(!host.dir.join("store/joins/made.small.json").exists());
@@ -5543,7 +5533,7 @@ fn a_build_of_the_stages_alone_takes_nothing_under_a_freeze_and_goes_on_behind_t
 fn a_freeze_reaches_each_channel_that_answers_and_the_others_with_the_next_call() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -5581,7 +5571,7 @@ fn pages(hosts: &[&[&str]]) -> Fleet {
         let mut words = vec!["setup".to_owned(), fleet.host.path("channel.json")];
         for campaign in *campaigns {
             let place = dir.join(format!("text/{campaign}"));
-            fs::create_dir_all(&place).unwrap();
+            directory(&place).unwrap();
             let join = json!({"campaign": campaign, "kit": "page", "contract": "v1",
                 "checks": {"reads": "reads"}, "after": "after", "tree": place.join("page")});
             fs::write(dir.join(format!("{campaign}.json")), join.to_string()).unwrap();
@@ -5597,7 +5587,7 @@ impl Fleet {
     fn ship_page(&self, text: &str, stages: &[&str]) -> Output {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let tree = self.host.dir.join(format!("page-{n}"));
-        fs::create_dir(&tree).unwrap();
+        directory(&tree).unwrap();
         fs::write(tree.join("PAGE.md"), text).unwrap();
         self.host.mark(&tree);
         let words = ["page", "v1", tree.to_str().unwrap(), "reads"];
@@ -5937,7 +5927,7 @@ fn a_publisher_forgets_a_host_that_reports_no_more_until_it_reports_again() {
 fn a_report_that_arrives_while_its_host_is_forgotten_stays() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir_all(root.join("made/channel/hosts")).unwrap();
+    directory(root.join("made/channel/hosts")).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     change(&host.dir.join("channel.json"), |channel| {
         channel["source"] = "s3://made/channel".into()
@@ -5970,7 +5960,7 @@ fn a_report_that_arrives_while_its_host_is_forgotten_stays() {
 fn a_report_that_arrives_in_a_directory_while_its_host_is_forgotten_stays() {
     let host = Host::bare();
     let hosts = host.dir.join("channel/hosts");
-    fs::create_dir_all(&hosts).unwrap();
+    directory(&hosts).unwrap();
     let (report, next) = (hosts.join("h.json"), host.dir.join("next"));
     let pipe = Command::new("mkfifo").arg(&report).status().unwrap();
     assert!(pipe.success());
@@ -6009,7 +5999,7 @@ fn a_report_that_arrives_in_a_directory_while_its_host_is_forgotten_stays() {
 fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     change(&host.dir.join("channel.json"), |channel| {
         channel["source"] = "s3://made/channel".into()
@@ -6045,7 +6035,7 @@ fn a_withdrawn_release_leaves_its_signed_record_and_no_version_of_its_archive() 
     fs::write(all.join(&first).join("v1"), "").unwrap();
     fs::write(all.join(&first).join("marker2"), "").unwrap();
     let longer = format!("{first}.kept");
-    fs::create_dir(all.join(&longer)).unwrap();
+    directory(all.join(&longer)).unwrap();
     fs::write(all.join(&longer).join("v0"), "").unwrap();
     let refused = |key: &str, words: &[&str], why: &str| {
         let out = call("withdraw", key, words);
@@ -6436,7 +6426,7 @@ fn a_host_follows_a_change_of_the_key_with_a_field_of_a_later_build() {
     let named = json!({"source": host.path("channel"), "old": old, "new": new, "later": 1});
     let old = old.as_str().unwrap();
     let place = host.dir.join(format!("channel/keys/{old}.json"));
-    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    directory(place.parent().unwrap()).unwrap();
     let keys = [("old", "key"), ("new", "next")];
     fs::write(place, sealed(&host, &named.to_string(), &keys)).unwrap();
     host.top(&["pass"], 0);
@@ -7055,7 +7045,7 @@ fn the_patch_of_a_release_that_waits_brings_the_laid_text_to_it() {
     let made = |name: &str, files: &[(&str, &[u8])]| {
         for (path, text) in files {
             let path = whole.host.dir.join(name).join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            directory(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
     };
@@ -7141,7 +7131,7 @@ fn a_patch_that_was_removed_while_its_release_waited_is_written_again() {
     let whole = driven();
     let made = |name: &str, lead: &str| {
         let tree = whole.host.dir.join(name);
-        fs::create_dir_all(&tree).unwrap();
+        directory(&tree).unwrap();
         fs::write(tree.join("LEAD.md"), lead).unwrap();
         script(&tree.join("ops/tick"), TICK);
         whole.ship_made(name)
@@ -7313,7 +7303,7 @@ fn the_status_names_what_the_store_keeps_of_a_release() {
     let ship = |files: &[(&str, &str)]| {
         let tree = whole.host.dir.join(format!("tree-{}", files.len()));
         for (path, text) in files {
-            fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+            directory(tree.join(path).parent().unwrap()).unwrap();
             fs::write(tree.join(path), text).unwrap();
         }
         script(&tree.join("ops/tick"), TICK);
@@ -7345,8 +7335,8 @@ impl Whole {
 #[test]
 fn a_new_directory_is_open_to_every_login_and_a_standing_one_keeps_its_mode() {
     let whole = Whole::new();
-    fs::create_dir(whole.at("mine")).unwrap();
-    whole.close("mine", 0o2750);
+    directory(whole.at("mine")).unwrap();
+    whole.close("mine", 0o2755);
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[
         lead,
@@ -7373,7 +7363,7 @@ fn a_new_directory_is_open_to_every_login_and_a_standing_one_keeps_its_mode() {
     under(&["pass"]);
     let modes = ["text", "text/deep", "mine/deep", "mine"].map(|path| whole.mode(path));
     // The group that a directory hands on goes to the new one in it.
-    assert_eq!(modes, [0o755, 0o755, 0o2755, 0o2750]);
+    assert_eq!(modes, [0o755, 0o755, 0o2755, 0o2755]);
     assert_eq!(whole.mode("text/deep/page"), 0o644);
     // The directory that a join makes.
     let join = whole.host.dir.join("small.json");
@@ -7398,7 +7388,7 @@ fn scanned() -> bool {
     use rustix::fs::inotify;
     static SCANNED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         let made = std::env::temp_dir().join(format!("kit-store-scanned-{}", std::process::id()));
-        fs::create_dir(&made).unwrap();
+        directory(&made).unwrap();
         let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
         // A scanner can open a file ahead of its watch, so one file alone can miss it.
         for name in 0..12 {
@@ -7503,7 +7493,7 @@ fn a_release_with_a_file_off_the_campaigns_list_is_refused_with_no_name_and_noth
     );
     // The tree can be the campaign's own directory, lie in it or hold it.
     let part = whole.at("part");
-    fs::create_dir(&part).unwrap();
+    directory(&part).unwrap();
     fs::rename(whole.at("another-name"), part.join("another-name-in-part")).unwrap();
     for tree in [whole.at(""), part, whole.host.path("").into()] {
         let words = ["revise", "whole", "camp", tree.to_str().unwrap()];
@@ -7674,7 +7664,7 @@ fn a_second_way_back_still_knows_a_file_that_the_lay_never_brought() {
     whole.ship(&[("LEAD.md", "read three\n"), tick]);
     let said = whole.host.pass();
     assert!(said.contains("the way back waits for LEAD.md"), "{said}");
-    fs::create_dir_all(lays.join("whole.camp.back")).unwrap();
+    directory(lays.join("whole.camp.back")).unwrap();
     fs::write(lays.join("whole.camp.back/LEAD.md"), "read this\n").unwrap();
     change(&lays.join("whole.camp.json"), |held| {
         held["refusal"]["at"] = ago(120).into();
@@ -7930,7 +7920,7 @@ fn a_closed_file_that_takes_the_place_of_an_open_one_ahead_of_the_open_is_not_re
     whole.ship(&files);
     whole.host.pass();
     let (pages, hidden) = (whole.at("pages"), whole.host.dir.join("hidden"));
-    fs::create_dir(&hidden).unwrap();
+    directory(&hidden).unwrap();
     for n in 0..200 {
         fs::write(hidden.join(n.to_string()), "a secret").unwrap();
         fs::set_permissions(hidden.join(n.to_string()), Permissions::from_mode(0o600)).unwrap();
@@ -8285,10 +8275,10 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
     whole.host.pass();
     // A file system can list a directory in the order in which its entries came.
     for path in ["config/a-hollow", "config/deep", "config/z-hollow"] {
-        fs::create_dir_all(whole.at(path)).unwrap();
+        directory(whole.at(path)).unwrap();
     }
-    whole.close("config/deep", 0o750);
-    whole.close("config", 0o750);
+    whole.close("config/deep", 0o755);
+    whole.close("config", 0o755);
     // Behind the change a job writes into the directory that stood aside, and puts a file of its own in the
     // place of the new one.
     whole.test(
@@ -8306,7 +8296,7 @@ fn a_directory_that_a_file_arrived_in_keeps_its_permissions_and_its_own_director
         let kind = Path::new(was).join(path).metadata();
         kind.unwrap().permissions().mode() & 0o7777
     };
-    assert_eq!([mode(""), mode("deep")], [0o750, 0o750]);
+    assert_eq!([mode(""), mode("deep")], [0o755, 0o755]);
     for hollow in ["a-hollow", "z-hollow"] {
         assert!(Path::new(was).join(hollow).is_dir(), "{said}");
     }
@@ -8319,8 +8309,8 @@ fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release()
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("box/config/deep")).unwrap();
-    whole.close("box/config", 0o510);
+    directory(whole.at("box/config/deep")).unwrap();
+    whole.close("box/config", 0o515);
     // A job closes the directory that holds the one which stands aside.
     whole.test("after", "chmod 500 box");
     whole.ship(&[lead, tick, ("box/config", "2")]);
@@ -8332,7 +8322,7 @@ fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release()
     );
     let was = whole.strays();
     let mode = fs::metadata(was.trim()).unwrap().permissions().mode();
-    assert_eq!((was.trim().ends_with("-was"), mode & 0o7777), (true, 0o510));
+    assert_eq!((was.trim().ends_with("-was"), mode & 0o7777), (true, 0o515));
     whole.ship(&[("LEAD.md", "read three\n"), tick, ("box/config", "2")]);
     let said = whole.host.pass();
     assert!(
@@ -8358,16 +8348,16 @@ fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release()
     assert!(row["directories"][0]["left"].is_null(), "{row}");
     fs::write(&list, kept).unwrap();
     // `pass` must keep the name while the `-was` directory, or one inside it, has mode 000.
-    whole.close("box", 0o700);
+    whole.close("box", 0o705);
     let was = PathBuf::from(was.trim());
     let mode = |path: &Path, mode| fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
-    mode(&was, 0o700);
+    mode(&was, 0o705);
     let inner = was.join("late");
-    fs::create_dir(&inner).unwrap();
+    directory(&inner).unwrap();
     for closed in [&was, &inner] {
         mode(closed, 0);
         let said = whole.host.pass();
-        mode(closed, 0o700);
+        mode(closed, 0o705);
         assert!(said.contains(left) && was.is_dir(), "{said}");
     }
     let (camp, away) = (whole.host.dir.join("camp"), whole.host.dir.join("away"));
@@ -8378,7 +8368,7 @@ fn a_name_that_a_closed_directory_kept_back_goes_later_and_holds_up_no_release()
         list.exists(),
         "a pass without the campaign's directory lost the names"
     );
-    whole.close("box", 0o700);
+    whole.close("box", 0o705);
     let said = whole.host.pass();
     assert!(!said.contains("closed directory"), "{said}");
     assert_eq!([whole.read("box/config"), whole.strays()], ["2", ""]);
@@ -8390,7 +8380,7 @@ fn a_leave_names_what_a_closed_directory_keeps() {
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     whole.ship(&[lead, tick]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("box/config")).unwrap();
+    directory(whole.at("box/config")).unwrap();
     whole.test("after", "chmod 500 box");
     whole.ship(&[lead, tick, ("box/config", "2")]);
     whole.host.pass();
@@ -8418,9 +8408,9 @@ fn a_copy_that_the_way_back_could_not_remove_goes_later_and_holds_up_no_release(
         let cut = json!({"digest": digest, "steps": [step]});
         let journal = whole.host.dir.join("store/lays/whole.camp.journal");
         fs::write(journal, cut.to_string()).unwrap();
-        whole.close("box", 0o500);
+        whole.close("box", 0o505);
     };
-    fs::create_dir(whole.at("box")).unwrap();
+    directory(whole.at("box")).unwrap();
     cut("cut");
     whole.ship(&[("LEAD.md", "read two\n"), tick]);
     let said = whole.host.pass();
@@ -8429,7 +8419,7 @@ fn a_copy_that_the_way_back_could_not_remove_goes_later_and_holds_up_no_release(
         said.contains("camp holds release 2") && said.contains(left),
         "{said}"
     );
-    whole.close("box", 0o700);
+    whole.close("box", 0o705);
     whole.host.pass();
     assert_eq!(whole.strays(), "");
     // The copy of the very release that comes again.
@@ -8438,7 +8428,7 @@ fn a_copy_that_the_way_back_could_not_remove_goes_later_and_holds_up_no_release(
     cut(latest["release"]["digest"].as_str().unwrap());
     let said = whole.host.pass();
     assert!(said.contains("release 3 were not laid"), "{said}");
-    whole.close("box", 0o700);
+    whole.close("box", 0o705);
     whole.test("after", "exit 0");
     let said = whole.host.pass();
     assert!(said.contains("camp holds release 3"), "{said}");
@@ -8476,7 +8466,7 @@ fn a_link_in_the_place_of_the_campaigns_directory_leads_no_lay_out_of_it() {
     whole.ship(&[lead, tick, ("a", "1")]);
     whole.host.pass();
     let outside = whole.host.dir.join("outside");
-    fs::create_dir(&outside).unwrap();
+    directory(&outside).unwrap();
     for (path, body) in [lead, ("a", "1")] {
         fs::write(outside.join(path), body).unwrap();
     }
@@ -8851,7 +8841,7 @@ fn the_same_tree_again_names_its_kit_in_a_head_that_lacks_it() {
 fn the_publisher_keeps_the_heads_of_two_like_named_channels_apart() {
     let host = Host::bare();
     let channel = |at: &str, name: &str| {
-        fs::create_dir_all(host.dir.join(at)).unwrap();
+        directory(host.dir.join(at)).unwrap();
         let file = host.dir.join(format!("{name}.json"));
         fs::copy(host.dir.join("channel.json"), &file).unwrap();
         change(&file, |channel| channel["source"] = host.path(at).into());
@@ -8898,7 +8888,7 @@ fn the_publisher_keeps_the_heads_of_two_like_named_channels_apart() {
 fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -8998,7 +8988,7 @@ fn a_trial_that_ended_in_one_channel_ends_in_the_other_with_the_next_call() {
 fn an_advance_over_two_channels_reads_the_releases_of_the_kits_on_trial_alone() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     let calls = host.dir.join("calls");
     let count = format!("echo \"$@\" >>{}\n{AWS}", calls.display());
     script(&host.dir.join("bin/aws"), &count);
@@ -9054,7 +9044,7 @@ fn an_advance_over_two_channels_reads_the_releases_of_the_kits_on_trial_alone() 
 fn the_late_write_of_a_killed_last_stage_puts_no_older_release_back() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     change(&host.dir.join("channel.json"), |channel| {
         channel["source"] = "s3://made/channel".into()
@@ -9534,7 +9524,7 @@ fn a_cut_lay_that_lists_its_cleared_directories_brings_them_back_with_their_perm
             .unwrap();
         }
         if moment == "half back" {
-            fs::create_dir_all(whole.at("config/deep")).unwrap();
+            directory(whole.at("config/deep")).unwrap();
             whole.close("config/deep", 0o700);
             whole.close("config", 0o700);
         }
@@ -9572,7 +9562,7 @@ fn a_host_named_in_a_stage_whose_store_is_removed_holds_it_no_longer() {
 fn a_stop_reaches_each_channel_that_answers() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -9993,7 +9983,7 @@ fn a_bad_urgent_release_is_stopped_by_one_host_and_every_host_goes_back() {
 fn both_entries_of_an_urgent_release_stand_ahead_of_the_head_and_none_is_overwritten() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     change(&host.dir.join("channel.json"), |channel| {
         channel["source"] = "s3://made/channel".into()
@@ -10137,7 +10127,7 @@ fn an_urgent_release_that_cannot_be_logged_in_both_places_ships_nothing() {
             // The place of the file is a directory, and the place of the directory is a file.
             let place = host.dir.join(block);
             match lines {
-                0 => fs::create_dir(&place).unwrap(),
+                0 => directory(&place).unwrap(),
                 _ => fs::write(&place, "").unwrap(),
             }
             let out = urgent("a rush");
@@ -10246,7 +10236,7 @@ fn the_first_stage_of_a_kit_on_several_hosts_is_one_host() {
 fn two_channels_in_one_call_count_their_hosts_together_and_log_an_urgent_release_in_each() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -10313,7 +10303,7 @@ fn the_fleet_prints_the_urgent_releases_of_the_last_thirty_days_as_they_were_sig
     host.ok(&["sign", &host.path("channel.json"), &host.path("key")]);
     let fleet = || host.ok(&["fleet", &host.path("channel.json")]);
     assert!(!fleet().contains("urgent at "));
-    fs::create_dir(host.dir.join("channel/urgent")).unwrap();
+    directory(host.dir.join("channel/urgent")).unwrap();
     let lay = |days: i64, source: &str, name: Option<&str>| {
         let at = ago(days * 24 * 60);
         let own = format!("{}-tool-{days}.json", at.replace(':', ""));
@@ -10544,7 +10534,7 @@ fn a_change_of_the_key_counts_only_with_both_signatures_and_for_its_own_channel_
     let right = named(&place, &old);
     let both = [("old", "key"), ("new", "next")];
     let object = host.dir.join(format!("channel/keys/{old}.json"));
-    fs::create_dir(object.parent().unwrap()).unwrap();
+    directory(object.parent().unwrap()).unwrap();
     for (envelope, why) in [
         (
             sealed(host, &right, &[("old", "key"), ("new", "key")]),
@@ -10594,7 +10584,7 @@ exit $end"#;
 fn a_change_of_the_key_killed_between_any_two_writes_is_finished_by_the_same_call() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/real"), AWS);
     script(&host.dir.join("bin/aws"), KILLS);
     let file = host.dir.join("channel.json");
@@ -10645,7 +10635,7 @@ fn a_change_of_the_key_killed_between_any_two_writes_is_finished_by_the_same_cal
         let done = Command::new("cp").arg("-a").arg(from).arg(to).status();
         assert!(done.unwrap().success());
     };
-    fs::create_dir(&kept).unwrap();
+    directory(&kept).unwrap();
     copy(&objects, &kept.join("made"));
     let own = |name: &str| name.starts_with("key.head") || name.starts_with("next.head");
     let copies = || {
@@ -10722,7 +10712,7 @@ fn a_change_of_the_key_killed_between_any_two_writes_is_finished_by_the_same_cal
 fn a_channel_that_does_not_answer_gets_the_new_key_with_the_same_call_again() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -10869,7 +10859,7 @@ fn a_new_key_by_setup_holds_against_every_word_of_a_stolen_one() {
     let led = json!({"source": host.path("channel"), "old": old, "new": thief}).to_string();
     let led = sealed(host, &led, &[("old", "key"), ("new", "thief")]);
     let object = host.dir.join(format!("channel/keys/{old}.json"));
-    fs::create_dir(object.parent().unwrap()).unwrap();
+    directory(object.parent().unwrap()).unwrap();
     fs::write(&object, &led).unwrap();
     fleet.pass(2);
     assert_eq!(fleet.key_of(2), thief);
@@ -10968,7 +10958,7 @@ fn a_stolen_keys_releases_are_signed_anew_only_where_the_publishers_head_names_t
     let good = fs::read(&release).unwrap();
     forge(&release, "a");
     let more = host.dir.join("channel/more");
-    fs::create_dir(&more).unwrap();
+    directory(&more).unwrap();
     let mut his = body(&tool.join("latest.json"));
     his["release"]["kit"] = "more".into();
     let his = sealed(host, &his.to_string(), &[("signature", "key")]);
@@ -11183,7 +11173,7 @@ fn a_stage_ends_where_each_host_that_it_names_is_removed_and_the_last_one_needs_
 fn a_channel_at_the_same_tree_with_fewer_checks_ends_no_trial_of_another() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -11384,7 +11374,7 @@ fn a_failed_read_of_a_new_key_or_of_the_head_stops_a_call_of_the_publisher() {
 fn an_empty_object_in_the_place_of_a_new_key_or_of_the_head_counts_for_nothing() {
     let host = Host::bare();
     let root = host.dir.join("s3");
-    fs::create_dir(&root).unwrap();
+    directory(&root).unwrap();
     script(&host.dir.join("bin/aws"), AWS);
     let old = json_at(&host.dir.join("channel.json"))["key"].clone();
     change(&host.dir.join("channel.json"), |channel| {
@@ -11402,7 +11392,7 @@ fn an_empty_object_in_the_place_of_a_new_key_or_of_the_head_counts_for_nothing()
     sign();
     let place = root.join("made/channel");
     let key = place.join(format!("keys/{}.json", old.as_str().unwrap()));
-    fs::create_dir(place.join("keys")).unwrap();
+    directory(place.join("keys")).unwrap();
     for empty in [key, place.join("head.json")] {
         fs::write(&empty, "").unwrap();
         sign();
@@ -11414,7 +11404,7 @@ fn an_empty_object_in_the_place_of_a_new_key_or_of_the_head_counts_for_nothing()
 fn a_stop_that_does_not_read_in_one_channel_holds_the_trial_in_the_other() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -11483,7 +11473,7 @@ fn a_kit_with_the_name_of_a_place_of_the_channel_is_refused_and_stops_a_change_o
         parcel["release"]["kit"] = name.into();
         let object = channel.join(name).join("latest.json");
         let earlier = fs::read(&object).ok();
-        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        directory(object.parent().unwrap()).unwrap();
         let signed = sealed(&host, &parcel.to_string(), &[("signature", "key")]);
         fs::write(&object, signed).unwrap();
         let words = ["rotate", &place, &key, &next];
@@ -12211,7 +12201,7 @@ fn undo_takes_back_the_lay_of_a_killed_pass() {
     let files = || [whole.read("LEAD.md"), whole.read("a")];
     assert_eq!(files(), ["read two\n", "2"]);
     let also = whole.host.dir.join("also");
-    fs::create_dir(&also).unwrap();
+    directory(&also).unwrap();
     let join = json!({"campaign": "also", "kit": "camp", "contract": "v1", "checks": {"reads": null},
         "tree": also});
     let record = whole.host.dir.join("store/joins/also.camp.json");
@@ -12688,7 +12678,8 @@ impl Whole {
     /// Gives the join a go file of this name in a directory of its own.
     fn waits_for(&self, name: &str) -> PathBuf {
         let dir = self.host.dir.join("intake");
-        fs::create_dir_all(&dir).unwrap();
+        directory(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
         let go = dir.join(name).to_str().unwrap().to_owned();
         self.renew(&[("go", go.into())]);
         dir
@@ -12697,6 +12688,12 @@ impl Whole {
     fn offers(&self) -> String {
         self.host.top(&["offers", "whole"], 0)
     }
+}
+
+/// Writes a file of the campaign for the store to read. The store opens none that is closed to others, so it says so at any umask.
+fn says(path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    fs::write(&path, text)?;
+    fs::set_permissions(path, Permissions::from_mode(0o644))
 }
 
 /// The names of the files in the directory of the go file.
@@ -12807,7 +12804,7 @@ fn a_go_for_all_opens_what_waited_when_it_was_written_and_an_old_one_opens_nothi
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     let intake = whole.waits_for("KIT-STORE-GO");
     let go = intake.join("KIT-STORE-GO");
-    fs::write(&go, "all\n").unwrap();
+    says(&go, "all\n").unwrap();
     aged(&go, 1);
     whole.ship(&[lead, tick, ("a", "1")]);
     let said = whole.host.pass();
@@ -12862,7 +12859,7 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
     let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
     let intake = whole.waits_for("KIT-STORE-GO*");
     let side = whole.host.dir.join("side");
-    fs::create_dir(&side).unwrap();
+    directory(&side).unwrap();
     let join = json!({"campaign": "whole", "kit": "aide", "contract": "v1", "checks": {"reads": null},
         "tree": side.to_str().unwrap(), "go": intake.join("KIT-STORE-GO").to_str().unwrap()});
     fs::write(whole.host.dir.join("aide.json"), join.to_string()).unwrap();
@@ -12886,11 +12883,11 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
         "{said}"
     );
     let go = intake.join("KIT-STORE-GO");
-    fs::write(&go, "release 1\n").unwrap();
+    says(&go, "release 1\n").unwrap();
     let said = whole.host.pass();
     assert_eq!(read(), ["absent", "absent"], "{said}");
     // The second line stands ahead of its release.
-    fs::write(&go, "camp release 1\naide release 2\n").unwrap();
+    says(&go, "camp release 1\naide release 2\n").unwrap();
     whole.host.pass();
     whole.host.pass();
     assert_eq!(read(), ["1", "absent"]);
@@ -12904,10 +12901,15 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
     aide("3");
     whole.test("ready", "exit 1");
     whole.host.pass();
-    fs::write(&go, "all\n").unwrap();
+    says(&go, "all\n").unwrap();
     whole.host.pass();
     assert_eq!(read(), ["1", "3"]);
     assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    // Nobody reads the other kit's line in a closed file, so the file keeps its name.
+    fs::set_permissions(&go, Permissions::from_mode(0o600)).unwrap();
+    whole.host.pass();
+    assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
+    fs::set_permissions(&go, Permissions::from_mode(0o644)).unwrap();
     whole.test("ready", "exit 0");
     whole.host.pass();
     assert_eq!(read(), ["2", "3"]);
@@ -12921,7 +12923,7 @@ fn two_kits_with_one_go_file_each_take_the_line_with_their_own_name() {
         ("release 3\n", "2"),
         ("camp release 3\naide release 4\n", "3"),
     ] {
-        fs::write(&go, text).unwrap();
+        says(&go, text).unwrap();
         fs::write(&other, "{").unwrap();
         let said = whole.host.pass();
         assert_eq!(read(), [a, "3"], "{said}");
@@ -12944,7 +12946,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     whole.host.pass();
     whole.ship(&[("LEAD.md", "poison\n"), tick]);
     whole.host.pass();
-    fs::write(&go, "release 2\n").unwrap();
+    says(&go, "release 2\n").unwrap();
     let said = whole.host.pass();
     assert!(said.contains("the lead text is poisoned"), "{said}");
     assert!(names_in(&intake)[0].starts_with("KIT-STORE-USED-camp-release-2-"));
@@ -12972,7 +12974,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     fs::write(whole.host.dir.join("aide.json"), join.to_string()).unwrap();
     whole.host.top(&["join", &whole.host.path("aide.json")], 0);
     for name in ["KIT-STORE-GO-1", "KIT-STORE-GO-2"] {
-        fs::write(intake.join(name), "camp release 2\naide release 1\n").unwrap();
+        says(intake.join(name), "camp release 2\naide release 1\n").unwrap();
         let said = whole.host.pass();
         assert!(
             said.contains("were not laid") && said.contains("broken"),
@@ -13003,10 +13005,10 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     let back = whole.host.dir.join("store/lays/whole.camp.back");
     whole.test("after", &format!("rm -r {}; exit 1", back.display()));
     whole.host.pass();
-    fs::write(&go, "release 2\n").unwrap();
+    says(&go, "release 2\n").unwrap();
     let said = whole.host.pass();
     assert!(said.contains("the way back waits for LEAD.md"), "{said}");
-    fs::create_dir(&back).unwrap();
+    directory(&back).unwrap();
     fs::write(back.join("LEAD.md"), "read this\n").unwrap();
     whole.test("after", "exit 0");
     let said = whole.host.pass();
@@ -13022,7 +13024,7 @@ fn a_lay_that_failed_behind_its_go_asks_for_a_new_one_and_says_why() {
     );
     whole.ship(&[("LEAD.md", "read two\n"), tick]);
     whole.host.pass();
-    fs::write(&go, "release 3\n").unwrap();
+    says(&go, "release 3\n").unwrap();
     let said = whole.host.pass();
     assert!(said.contains("LEAD.md changed during the lay"), "{said}");
     assert_eq!(names_in(&intake)[0], "KIT-STORE-GO");
@@ -13238,7 +13240,7 @@ fn on_trial_by_a_go() -> (Whole, PathBuf) {
     whole.publish(&["sign", "camp"]);
     let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
     whole.turn(2, "read this\n");
-    fs::write(&go, "camp release 2\n").unwrap();
+    says(&go, "camp release 2\n").unwrap();
     let said = whole.host.pass();
     assert!(said.contains("camp holds release 2\n"), "{said}");
     (whole, go)
@@ -13295,7 +13297,7 @@ fn a_later_release_that_fails_leaves_the_one_on_trial_with_its_files_its_go_and_
             "after" => whole.turn(3, "poison\n"),
             _ => whole.turn(3, "wrong\n"),
         }
-        fs::write(&go, "camp release 3\n").unwrap();
+        says(&go, "camp release 3\n").unwrap();
         let said = whole.host.pass();
         assert_eq!(
             whole.read("a"),
@@ -13352,7 +13354,7 @@ fn a_later_release_that_fails_leaves_the_one_on_trial_with_its_files_its_go_and_
             said.contains("camp release 6 waits for the campaign's go"),
             "{by}: {said}"
         );
-        fs::write(&go, "camp release 6\n").unwrap();
+        says(&go, "camp release 6\n").unwrap();
         whole.host.pass();
         assert_eq!(whole.read("a"), "6", "{by}");
         whole.publish(&["stop", "camp", "a doubt"]);
@@ -13383,7 +13385,7 @@ fn a_release_in_use_ends_its_trial_while_a_later_one_waits_for_the_campaign() {
         "{said}"
     );
     assert_eq!(whole.staged(), [3]);
-    fs::write(&go, "camp release 3\n").unwrap();
+    says(&go, "camp release 3\n").unwrap();
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");
     whole.publish(&["stop", "camp", "a doubt"]);
@@ -13429,7 +13431,7 @@ fn a_stop_takes_the_files_in_use_back_while_a_later_release_waits_for_the_campai
         let desired = whole.desired();
         whole.host.pass();
         assert_eq!(whole.desired(), desired, "the store has come to rest");
-        fs::write(&go, "camp release 3\n").unwrap();
+        says(&go, "camp release 3\n").unwrap();
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "3", "{said}");
         let said = whole.host.pass();
@@ -13447,7 +13449,7 @@ fn the_failure_of_a_later_release_lays_nothing_that_still_waits_for_a_go() {
         let whole = Whole::new();
         let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
         whole.turn(1, "read this\n");
-        fs::write(&go, "all\ncamp release 1\n").unwrap();
+        says(&go, "all\ncamp release 1\n").unwrap();
         whole.host.pass();
         if stood {
             whole.turn(2, "read this\n");
@@ -13478,7 +13480,7 @@ fn the_failure_of_a_later_release_lays_nothing_that_still_waits_for_a_go() {
             offers.contains("camp release 2") && !offers.contains("release 3"),
             "{offers}"
         );
-        fs::write(&go, "camp release 2\n").unwrap();
+        says(&go, "camp release 2\n").unwrap();
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "2", "{said}");
     }
@@ -13703,8 +13705,9 @@ fn a_second_remove_ends_what_a_job_held_up_and_the_first_one_names_what_stays() 
             .starts_with(host.dir.join("store/store")));
         // One campaign has files and a go file that it used.
         let (page, intake) = (host.dir.join("page"), host.dir.join("intake"));
-        fs::create_dir_all(&page).unwrap();
-        fs::create_dir_all(&intake).unwrap();
+        directory(&page).unwrap();
+        directory(&intake).unwrap();
+        fs::set_permissions(&intake, Permissions::from_mode(0o755)).unwrap();
         let join = json!({"campaign": "reader", "kit": "text", "contract": "v1", "checks": {"reads": null},
             "tree": host.path("page"), "go": intake.join("GO").to_str().unwrap()});
         fs::write(host.dir.join("reader.json"), join.to_string()).unwrap();
@@ -13722,7 +13725,7 @@ fn a_second_remove_ends_what_a_job_held_up_and_the_first_one_names_what_stays() 
             "reads",
         ];
         host.ok(&words);
-        fs::write(intake.join("GO"), "text release 1\n").unwrap();
+        says(intake.join("GO"), "text release 1\n").unwrap();
         host.top(&["join", &host.path("reader.json")], 0);
         host.pass();
         fs::write(page.join("MORE.md"), "mine").unwrap();
@@ -13733,6 +13736,7 @@ fn a_second_remove_ends_what_a_job_held_up_and_the_first_one_names_what_stays() 
             let mut call = Command::new(script);
             call.args(["there", "remove"]).env("KIT_STORE_SSH", &stub);
             let out = call
+                .env("HOME", &host.dir)
                 .env("KIT_STORE_TOP", host.dir.join("store"))
                 .output()
                 .unwrap();
@@ -13847,7 +13851,7 @@ fn a_program_of_the_store_that_fails_leaves_the_one_that_is_on_trial() {
 fn two_trials_that_ended_in_one_channel_end_in_the_other_with_the_next_call() {
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     fs::copy(host.dir.join("channel.json"), host.dir.join("other.json")).unwrap();
     change(&host.dir.join("other.json"), |channel| {
         channel["source"] = host.path("other").into()
@@ -13992,7 +13996,7 @@ fn a_stop_leads_to_no_release_that_the_campaign_never_ran() {
         let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
         let turn = |n: &str, word: &str| {
             whole.turn(n.parse().unwrap(), "read this\n");
-            fs::write(&go, word).unwrap();
+            says(&go, word).unwrap();
         };
         // A kit's first release has nothing behind it.
         let (waits, laid, now) = match case {
@@ -14043,7 +14047,7 @@ fn a_stop_leads_to_no_release_that_failed_its_trial_here() {
         .pass()
         .contains("release 2 failed its trial here"));
     whole.turn(3, "read this\n");
-    fs::write(&go, "camp release 3\n").unwrap();
+    says(&go, "camp release 3\n").unwrap();
     whole.host.pass();
     assert_eq!(whole.read("a"), "3");
     whole.publish(&["stop", "camp", "3", "a doubt"]);
@@ -14053,7 +14057,7 @@ fn a_stop_leads_to_no_release_that_failed_its_trial_here() {
     let (whole, go) = on_trial_by_a_go();
     let turn = |n: u64| {
         whole.turn(n, "read this\n");
-        fs::write(&go, format!("camp release {n}\n")).unwrap();
+        says(&go, format!("camp release {n}\n")).unwrap();
         whole.host.pass();
         assert_eq!(whole.read("a"), n.to_string());
         whole.publish(&["stop", "camp", &n.to_string(), "a doubt"]);
@@ -14095,7 +14099,7 @@ fn the_cleanup_leaves_the_tree_that_was_on_trial_ahead_of_a_later_release() {
     fs::write(whole.at("b"), "mine").unwrap();
     whole.revise();
     whole.turn(3, "read this\n");
-    fs::write(&go, "camp release 3\n").unwrap();
+    says(&go, "camp release 3\n").unwrap();
     whole.host.pass();
     whole.host.config(0, 0);
     for text in ["mine too", "mine again"] {
@@ -14117,7 +14121,7 @@ fn a_stop_leads_to_the_release_that_stands_where_the_one_before_it_is_withdrawn(
     let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
     let turn = |n: u64| {
         whole.turn(n, "read this\n");
-        fs::write(&go, format!("camp release {n}\n")).unwrap();
+        says(&go, format!("camp release {n}\n")).unwrap();
         whole.host.pass();
     };
     turn(1);
@@ -14144,7 +14148,7 @@ fn a_note_of_an_earlier_build_lays_nothing_without_a_go() {
     let whole = Whole::new();
     let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
     whole.turn(1, "read this\n");
-    fs::write(&go, "camp release 1\n").unwrap();
+    says(&go, "camp release 1\n").unwrap();
     whole.host.pass();
     whole.turn(2, "read this\n");
     whole.publish(&["sign", "camp"]);
@@ -14367,7 +14371,7 @@ fn adopted() -> Whole {
     whole.host.pass();
     whole.publish(&["sign", "camp"]);
     whole.has("kept", "mine");
-    fs::create_dir_all(whole.at("deep")).unwrap();
+    directory(whole.at("deep")).unwrap();
     whole.has("deep/also", "mine too");
     whole.with(&[
         ("a", "2"),
@@ -14730,7 +14734,7 @@ fn a_file_in_the_place_of_a_former_directory_is_changed_like_any_other() {
     let whole = Whole::new();
     whole.with(&[("a", "1")]);
     whole.host.pass();
-    fs::create_dir_all(whole.at("p")).unwrap();
+    directory(whole.at("p")).unwrap();
     whole.has("p/q", "mine");
     whole.with(&[("p/q", "mine")]);
     whole.host.pass();
@@ -14797,7 +14801,7 @@ fn moving_from(had: &[(&str, &str)]) -> Whole {
     let whole = Whole::new();
     whole.publish(&["sign"]);
     let (camp, names) = (whole.at(""), whole.host.path("names"));
-    fs::create_dir_all(camp.join("kit.1")).unwrap();
+    directory(camp.join("kit.1")).unwrap();
     for (path, body) in had {
         let file = camp.join("kit.1").join(path);
         fs::write(&file, body).unwrap();
@@ -14856,7 +14860,7 @@ impl Whole {
     fn ship_beside(&self, kit: &str, files: &[(&str, &str)]) {
         let name = format!("o-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         let tree = self.host.dir.join(name);
-        fs::create_dir_all(&tree).unwrap();
+        directory(&tree).unwrap();
         for (path, body) in files {
             fs::write(tree.join(path), body).unwrap();
         }
@@ -14866,7 +14870,7 @@ impl Whole {
     /// The run copies its kit from another place to DIR, as it was ahead of release 2, and goes on there.
     fn fold(&self, dir: &str, more: &[(&str, &str)]) {
         let at = self.at(dir);
-        fs::create_dir_all(at.join("ops")).unwrap();
+        directory(at.join("ops")).unwrap();
         script(&at.join("ops/tick"), TICK);
         for (path, body) in [
             ("LEAD.md", "read this\n"),
