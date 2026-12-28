@@ -170,6 +170,41 @@ fn status(top: &Top, json: bool) -> Res<ExitCode> {
     Ok(ExitCode::from(u8::from(!state.faults.is_empty())))
 }
 
+/// The status behind a `setup` or a `join`, and in its last line how the call ended. A fault of the store itself or of one of
+/// JOINED (`CAMPAIGN/KIT`) fails it. One of another join does not: this call has changed nothing there.
+fn ended(top: &Top, joined: &[String]) -> Res<ExitCode> {
+    status(top, false)?;
+    let state = State::of(top);
+    let (laid, _) = top.joins()?;
+    let parts = laid
+        .iter()
+        .filter_map(|laid| Some(pass::part_of(laid.join.as_ref()?)));
+    let others: Vec<_> = parts.filter(|part| !joined.contains(part)).collect();
+    // A fault has the name of its join, by itself or behind other words, such as `channel for CAMPAIGN/KIT`.
+    let of = |name: &str, part: &String| name.split(' ').any(|word| word == part);
+    let elsewhere = |name: &String| others.iter().any(|part| of(name, part));
+    let (besides, own): (Vec<_>, Vec<_>) =
+        (state.faults.iter()).partition(|(name, _)| elsewhere(name));
+    let told = |faults: &[(&String, &(String, String))]| {
+        let told = faults
+            .iter()
+            .map(|(name, (_, why))| format!("{name}: {why}"));
+        shown(&told.collect::<Vec<_>>().join("; ").replace('\n', " | "))
+    };
+    if !besides.is_empty() {
+        say(&format!("not of this call: {}", told(&besides)));
+    }
+    let what = match joined {
+        [] => "the store stands".to_owned(),
+        _ => format!("the store stands, with {}", joined.join(", ")),
+    };
+    say(&match own.is_empty() {
+        true => format!("done: {what}"),
+        false => format!("{what}, and this call FAILED: {}", told(&own)),
+    });
+    Ok(ExitCode::from(u8::from(!own.is_empty())))
+}
+
 /// A directory of this process alone below the shared temporary one. A name that stands is refused.
 fn work() -> Res<PathBuf> {
     let place = std::env::temp_dir().join(format!("kit-store-{}", std::process::id()));
@@ -498,18 +533,18 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 units,
                 archive: Some(archive(&top)?),
             };
-            host::setup(&top, &config, joins)?;
+            let joined = host::setup(&top, &config, joins)?;
             pass::pass(&top)?;
-            return status(&top, false);
+            return ended(&top, &joined);
         }
         ["join", file] => {
             let top = given(top)?;
-            {
+            let joined = {
                 let _turn = top.turn()?;
-                host::join(&top, Path::new(file))?;
-            }
+                host::join(&top, Path::new(file))?
+            };
             pass::pass(&top)?;
-            return status(&top, false);
+            return ended(&top, &[pass::part_of(&joined)]);
         }
         ["leave", campaign, kit] => {
             let top = given(top)?;
