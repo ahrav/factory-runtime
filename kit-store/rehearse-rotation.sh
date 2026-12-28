@@ -16,7 +16,8 @@ end() {
     status=$?
     [ $status -eq 0 ] || { say FAILED; "$program" fleet "$dir/channel.json" || true; }
     for n in $hosts; do s stop "$name-tick-$n.timer" "$name-$n.timer" 2>/dev/null || true; done
-    rm -rf "$units/$name"-*; s daemon-reload
+    s stop "$name-*" 2>/dev/null || true
+    rm -rf "$units/$name"-* "$units/timers.target.wants/$name"-*; s daemon-reload
     s reset-failed "$name-*" 2>/dev/null || true
     for n in $hosts; do [ ! -d "$base-$n" ] || { chmod -R u+rwX "$base-$n"; rm -rf "$base-$n"; }; done
     chmod -R u+rwX "$dir"; rm -rf "$dir"
