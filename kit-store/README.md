@@ -752,8 +752,25 @@ says who ends the wait:
 | `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
 
 The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
-in this order. A release that waits for time at one host and for a hand at another is `hand`. A wait for time that has become a fault of
-its campaign, behind a day by default, is `hand` as well.
+in this order. A release that waits for time at one host and for a hand at another is `hand`.
+
+**`time` and `release` stand only where nothing else is known to hold the release.** Each of these takes their place:
+
+| What the report or the head shows | `kind` |
+|---|---|
+| a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
+| a word of the campaign that stays, also behind a later one with an hour | `campaign` |
+| a word or a go file in a place that is closed to others | `hand` |
+| a count of uses that has stood still for a day | `publisher` |
+| a `FAULT of ours` in `fleet`: a lay that has waited for an hour, or a release that has stood at a stage with hosts behind it for an hour, or for its `--rest` and ten minutes where that is longer | `publisher` |
+| a release that has passed and that no `advance` has moved for that time | `publisher` |
+| any other `time` that has lasted a day, and beside it the `--rest` of a release in use | `unknown` |
+
+A trial with few uses stays `time` at its host while they still come in. Behind an hour at a stage with hosts behind it the release has
+one more wait, with `host` null and the kind `publisher`, as `fleet` calls it a fault then.
+
+**A program that reads the kind waits until it stands in two reads some minutes apart.** A host that passes just then can show a kind that
+its next pass ends, such as `channel` for an archive that is late once.
 
 ```json
 {"kit": "editor", "verdict": "waits", "kind": "hand", "why": ["host-a: ...", "host-b: ..."], "trial": {},
@@ -763,12 +780,14 @@ its campaign, behind a day by default, is `hand` as well.
 ```
 
 `since` is null where no start is known, and `host` is null for a wait of the whole channel, such as a freeze. A frozen release that has
-passed has such a wait too. A release that nothing holds has the kind null and no waits. `why` beside `verdict` has the sentences of
-`advance`. Where several campaigns of one host wait, that sentence is of the first one, and the wait is of the one that needs attention most.
+passed has such a wait too. A release that nothing holds has the kind null and no waits, and so has one that failed, which `advance`
+stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
+one, and the wait is of the one that needs attention most. `late` beside `trials` has each lay that `fleet` calls a `FAULT of ours`, with
+its kind, also of a release that is on trial no more.
 
-Each host puts the kind and its start into its report, as `kind` and `begun` of a trial. For a report by a build ahead of 0.3.24 the
-publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise. `outcome.json` of a candidate that
-waits in the inbox has a `kind` of the same list.
+Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, and the last new use as `moved`. For a report by
+a build ahead of 0.3.24 the publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise.
+`outcome.json` of a candidate that waits in the inbox has a `kind` of the same list.
 
 ### What each campaign is owed
 

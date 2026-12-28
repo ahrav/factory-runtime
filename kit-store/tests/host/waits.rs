@@ -2,6 +2,266 @@
 
 use super::*;
 
+#[test]
+fn a_go_in_a_closed_place_needs_a_hand() {
+    let whole = signed();
+    whole.next("2");
+    whole.waits_for("KIT-STORE-GO");
+    let why = "release 2 waits for the campaign's go";
+    let camp = |kind: &str| whole.host.waits(("camp", 2), kind, kind, why);
+    camp("campaign");
+    let report = whole.host.dir.join("channel/hosts/made-host.json");
+    let lacks = |text: &str| {
+        change(&report, |report| {
+            let asks = &mut report["directories"][0]["refusal"]["asks"];
+            assert_eq!(asks["release"], 2);
+            asks["lacks"] = text.into();
+        });
+    };
+    lacks("KIT-STORE-GO is older than 60 minutes");
+    camp("campaign");
+    lacks("/x/KIT-STORE-GO is closed to others (mode 600), so nobody reads it");
+    camp("hand");
+    lacks("/x is closed to others (mode 700), so nobody reads a go in it");
+    camp("hand");
+    change(&report, |report| {
+        report["directories"][0]["refusal"]["asks"]["given"] = true.into();
+    });
+    camp("campaign");
+}
+
+#[test]
+fn a_long_rest_is_time_for_as_long_as_the_publisher_asked() {
+    let (fleet, _) = owed::five_pages();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1", "--rest", "2880"]);
+    fleet.pass(1);
+    fleet.age(1, 47 * 60);
+    let state = fleet.host.dir.join("store-1/state.json");
+    change(&state, |state| state["reported"] = Value::Null);
+    fleet.pass(1);
+    let why = "2880 minutes without a fault are asked";
+    fleet.host.waits(("page", 2), "time", "time", why);
+}
+
+impl Host {
+    fn faults_of_ours(&self) -> [usize; 2] {
+        let file = self.path("channel.json");
+        let out = self.command().args(["fleet", &file]).output().unwrap();
+        let said = text(&out.stdout);
+        let out = self
+            .command()
+            .args(["fleet", &file, "--json"])
+            .output()
+            .unwrap();
+        let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let rows = |name: &str| all["channels"][0][name].as_array().unwrap().clone();
+        let mut found = [0, 0];
+        let lines = said
+            .lines()
+            .filter_map(|line| line.split_once("FAULT of ours: "));
+        for (_, line) in lines {
+            let words: Vec<_> = line.split(' ').collect();
+            let kinds: Vec<_> = if line.contains(" has not gone on from ") {
+                found[0] += 1;
+                let release = |row: &Value| row["trial"]["release"]["generation"].to_string();
+                let row = |row: &&Value| row["kit"] == words[0] && release(row) == words[2];
+                rows("trials")
+                    .iter()
+                    .filter(row)
+                    .map(|row| row["kind"].clone())
+                    .collect()
+            } else {
+                found[1] += 1;
+                let part =
+                    |row: &Value| format!("{}/{}:", row["campaign"], row["kit"]).replace('"', "");
+                let row = |row: &&Value| {
+                    part(row) == words[1]
+                        && words[3].parse() == Ok(row["release"].as_u64().unwrap())
+                };
+                rows("late")
+                    .iter()
+                    .filter(row)
+                    .map(|row| row["kind"].clone())
+                    .collect()
+            };
+            assert_eq!(kinds.len(), 1, "{line}: {all}");
+            let calm = [json!("time"), json!("release"), Value::Null];
+            assert!(!calm.contains(&kinds[0]), "{line}: {all}");
+        }
+        found
+    }
+}
+
+#[test]
+fn each_fault_of_ours_has_a_kind_that_calls_somebody() {
+    let (fleet, _) = owed::five_pages();
+    let host = &fleet.host;
+    let old = || {
+        let head = host.dir.join("channel/head.json");
+        let mut old = body(&head);
+        let row = &mut old["kits"]["page"];
+        row["staged"]["since"] = ago(120).into();
+        let earlier = row.get_mut("earlier").and_then(Value::as_array_mut);
+        for earlier in earlier.into_iter().flatten() {
+            earlier["since"] = ago(120).into();
+        }
+        sign_head(host, &old);
+    };
+    let second = fleet.draft("second", "second");
+    let stages = ["--stages", "h1 / *", "--rest", "60"];
+    fleet.ship_draft(&second, &stages);
+    fleet.pass(1);
+    assert_eq!(host.faults_of_ours(), [0, 0]);
+    assert_eq!(host.row("page", 2)["kind"], "time");
+    old();
+    assert_eq!(host.faults_of_ours(), [1, 0]);
+    let row = host.row("page", 2);
+    let all = json!([["h1", "time"], [null, "publisher"]]);
+    assert_eq!(kinds(&row), all, "{row}");
+    fleet.ship_draft(&fleet.draft("third", "third"), &stages);
+    fleet.pass(1);
+    old();
+    assert_eq!(host.faults_of_ours(), [2, 0]);
+    let row = host.row("page", 2);
+    let all = json!([["h1", "release"], [null, "publisher"]]);
+    assert_eq!(kinds(&row), all, "{row}");
+    fleet.age(1, 90);
+    fleet.pass(1);
+    assert_eq!(host.row("page", 3)["verdict"], "passed");
+    assert_eq!(host.faults_of_ours()[0], 2);
+
+    let whole = words::spoken();
+    whole.test("ready", "echo a run is at work; exit 1");
+    let late = |text: &str| {
+        whole.next(text);
+        whole.host.pass();
+        let record = whole.host.dir.join("store/lays/whole.camp.json");
+        change(&record, |held| {
+            held["refusal"]["since"] = ago(61).into();
+        });
+        let state = whole.host.dir.join("store/state.json");
+        change(&state, |state| state["reported"] = Value::Null);
+        whole.host.pass();
+        assert_eq!(whole.host.faults_of_ours(), [0, 1]);
+    };
+    late("2");
+    whole.publish(&["sign", "camp"]);
+    late("3");
+    assert_eq!(whole.host.row("camp", 3)["kind"], "publisher");
+}
+
+#[test]
+fn a_release_that_passed_and_goes_nowhere_waits_for_the_publisher() {
+    let (fleet, _) = owed::five_pages();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1", "--rest", "60"]);
+    fleet.pass(1);
+    fleet.age(1, 90);
+    fleet.pass(1);
+    let is = |kind: Value| {
+        let row = fleet.host.row("page", 2);
+        assert_eq!([&row["verdict"], &row["kind"]], [&json!("passed"), &kind]);
+    };
+    is(Value::Null);
+    let head = fleet.host.dir.join("channel/head.json");
+    let mut old = body(&head);
+    old["kits"]["page"]["staged"]["since"] = ago(120).into();
+    sign_head(&fleet.host, &old);
+    is(json!("publisher"));
+}
+
+/// When the host report records a store fault, `kind` identifies the fault class; `why` retains the pass count.
+#[test]
+fn a_trial_of_the_store_is_calm_only_without_a_fault_of_the_store() {
+    let host = Host::new();
+    host.ship("echo release one");
+    ship_self(&host, |program| File::append(program, b"one"));
+    host.pass();
+    let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
+    host.ok(&["sign", &channel, &key, "kit-store", "tool"]);
+    ship_self(&host, |program| File::append(program, b"two"));
+    host.pass();
+    let store =
+        |kind: &str, sentence: &str, why: &str| host.waits(("kit-store", 2), kind, sentence, why);
+    let calm = store("time", "time", "0 of 10 passes since ");
+    let report = host.dir.join("channel/hosts/made-host.json");
+    let whole = fs::read(&report).unwrap();
+    for (part, kind) in [
+        ("own program", "hand"),
+        ("this-host/kit-store", "hand"),
+        ("channel for this-host/kit-store", "channel"),
+        ("cleanup", "hand"),
+        ("made/tool", "time"),
+        ("channel for made/tool", "time"),
+    ] {
+        change(&report, |report| {
+            report["faults"][part] = json!(["2026-12-20T10:00:00.000Z", "a reason"]);
+        });
+        let wait = store(kind, kind, "0 of 10 passes since ");
+        assert_eq!(wait["why"], calm["why"]);
+        fs::write(&report, &whole).unwrap();
+    }
+    host.ship("echo release two");
+    fs::remove_file(host.archive("tool", 2)).unwrap();
+    host.pass();
+    store("channel", "channel", " in channel for made/tool: ");
+}
+
+#[test]
+fn uses_that_stopped_coming_wait_for_the_publisher() {
+    let whole = signed();
+    whole.next("2");
+    whole.host.pass();
+    let count = |used: &str, moved: Value| {
+        whole.test("used", &format!("echo {used}"));
+        let state = whole.host.dir.join("store/state.json");
+        change(&state, |state| {
+            let trial = &mut state["trials"]["whole/camp"];
+            trial["since"] = ago(30 * 24 * 60).into();
+            trial["moved"] = moved.clone();
+            state["reported"] = Value::Null;
+        });
+        whole.host.pass();
+    };
+    let camp = |kind: &str, why: &str| whole.host.waits(("camp", 2), kind, "unknown", why);
+    count("3", json!([3, ago(25 * 60)]));
+    camp("publisher", "3 of 5 uses since ");
+    count("2", json!([3, ago(25 * 60)]));
+    camp("publisher", "2 of 5 uses since ");
+    count("3", json!([3, ago(23 * 60)]));
+    camp("time", "3 of 5 uses since ");
+    count("4", json!([3, ago(25 * 60)]));
+    camp("time", "4 of 5 uses since ");
+    count("0", Value::Null);
+    camp("publisher", "0 of 5 uses since ");
+}
+
+#[test]
+fn a_hold_without_an_end_outlasts_a_later_one_with_an_hour() {
+    let whole = signed();
+    let timed = format!("KIT-STORE-TIMED-UNTIL-{}Z", &ago(-30)[..16]);
+    whole.say("KIT-STORE-HOLD", "", 60);
+    whole.say(&timed, "", 30);
+    whole.next("2");
+    whole.host.pass();
+    let why = format!("keeps the campaign's word: {timed} of ");
+    let camp = |kind: &str, sentence: &str| {
+        whole.host.waits(("camp", 2), kind, sentence, &why);
+    };
+    camp("campaign", "time");
+    whole.say("KIT-STORE-REST", "rest: camp 2\n", 45);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| state["reported"] = Value::Null);
+    whole.host.pass();
+    camp("time", "time");
+    let head = whole.host.dir.join("channel/head.json");
+    let mut old = body(&head);
+    old["kits"]["camp"]["staged"]["since"] = ago(25 * 60).into();
+    sign_head(&whole.host, &old);
+    camp("time", "unknown");
+}
+
 /// `outcome.json` gives a frozen candidate the kind `publisher`, one behind another of its kit `release`, one that waits for an unreadable
 /// report `host`, and one whose check exits with status 2 `unknown`. For a shipped candidate, looking up `kind` yields `Value::Null`.
 #[test]
@@ -77,7 +337,15 @@ fn checks_that_nobody_starts_name_who_holds_them() {
     host.ship("echo release two");
     host.pass();
     let why = "its checks have not ended";
-    host.waits(("tool", 2), "campaign", "unknown", why);
+    let first = host.waits(("tool", 2), "campaign", "unknown", why);
+    std::thread::sleep(Duration::from_millis(5));
+    let made = host.dir.join("said/made");
+    fs::set_permissions(&made, Permissions::from_mode(0o000)).unwrap();
+    host.pass();
+    fs::set_permissions(&made, Permissions::from_mode(0o755)).unwrap();
+    let second = host.waits(("tool", 2), "hand", "unknown", why);
+    host.says_without_faults("tool", 2, "hand");
+    assert_ne!(second["since"], first["since"]);
     fs::remove_file(hold).unwrap();
     host.pass();
     host.waits(("tool", 2), "time", "time", "0 of 5 uses since ");
@@ -119,7 +387,7 @@ impl Host {
         change(&report, |report| {
             for trial in report["trials"].as_array_mut().unwrap() {
                 let trial = trial.as_object_mut().unwrap();
-                for name in ["kind", "begun"] {
+                for name in ["kind", "begun", "moved"] {
                     trial.remove(name);
                 }
             }
@@ -127,6 +395,16 @@ impl Host {
         let row = self.row(kit, release);
         fs::write(&report, whole).unwrap();
         row
+    }
+
+    #[track_caller]
+    fn says_without_faults(&self, kit: &str, release: u64, kind: &str) {
+        let report = self.dir.join("channel/hosts/made-host.json");
+        let whole = fs::read(&report).unwrap();
+        change(&report, |report| report["faults"] = json!({}));
+        let row = self.row(kit, release);
+        fs::write(&report, whole).unwrap();
+        assert_eq!(row["kind"], kind, "{row}");
     }
 
     #[track_caller]
@@ -238,6 +516,73 @@ fn a_release_has_the_kind_of_its_worst_host() {
     assert!(said.contains(&line), "{said}");
 }
 
+#[test]
+fn a_release_that_has_not_arrived_waits_for_who_repairs_the_join() {
+    let whole = moving();
+    whole.points("");
+    whole.with(&[("a", "3"), ("b", "1"), ("c", "1"), ("new", "3")]);
+    whole.host.pass();
+    let why = "it has not arrived";
+    whole.host.waits(("camp", 3), "hand", "unknown", why);
+}
+
+#[test]
+fn checks_that_ran_out_of_time_once_wait_for_the_word_that_stops_their_retry() {
+    let fleet = slow::slow_hosts();
+    let said = fleet.host.dir.join("said/c1");
+    fs::create_dir_all(&said).unwrap();
+    let link = fleet.host.dir.join("store-1/words");
+    std::os::unix::fs::symlink(fleet.host.dir.join("said"), link).unwrap();
+    fleet.ship(2, "h1 / *");
+    slow::stuck(&fleet, 1);
+    fleet.pass(1);
+    let is = |kind: &str| {
+        let row = fleet.host.row("tool", 2);
+        let why = row["why"][0].as_str().unwrap();
+        let once = "h1: its checks ran out of time and are tried once more";
+        assert!(why.starts_with(once), "{row}");
+        assert_eq!(row["kind"], kind, "{row}");
+        let earlier = fleet.host.row_by_sentence("h1", "tool", 2);
+        assert_eq!(earlier["kind"], "unknown", "{earlier}");
+    };
+    is("time");
+    let now = |kind: &str| {
+        let state = fleet.host.dir.join("store-1/state.json");
+        change(&state, |state| state["reported"] = Value::Null);
+        fleet.pass(1);
+        is(kind);
+    };
+    fs::write(said.join("KIT-STORE-HOLD"), "").unwrap();
+    now("campaign");
+    fs::set_permissions(&said, Permissions::from_mode(0o000)).unwrap();
+    now("hand");
+    fs::set_permissions(&said, Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_stop_that_the_host_cannot_keep_needs_a_hand_whatever_ready_says() {
+    let whole = signed();
+    whole.test("ready", "exit 1");
+    for text in ["2", "3"] {
+        whole.next(text);
+        whole.host.pass();
+    }
+    let camp = |kind: &str| {
+        let why = "its files wait: exit status: 1";
+        whole.host.waits(("camp", 3), kind, "unknown", why)
+    };
+    camp("time");
+    whole.publish(&["stop", "camp", "2", "a doubt"]);
+    let checks = whole.host.dir.join("store/checks/whole/camp");
+    fs::set_permissions(&checks, Permissions::from_mode(0o500)).unwrap();
+    let said = whole.host.pass();
+    fs::set_permissions(&checks, Permissions::from_mode(0o700)).unwrap();
+    assert!(said.contains("until the stop is kept"), "{said}");
+    camp("hand");
+}
+
+const LATER: &str = "later 2099-12-26T08:00Z";
+
 fn signed() -> Whole {
     let whole = words::spoken();
     whole.publish(&["sign", "camp"]);
@@ -290,11 +635,11 @@ fn a_campaign_that_changes_its_directory_waits_for_the_next_release() {
     whole.host.pass();
     let camp = |kind: &str, why: &str| whole.host.waits(("camp", 2), kind, kind, why);
     let wait = camp("hand", "a fault since ");
+    whole.host.says_without_faults("camp", 2, "hand");
     let since = wait["since"].as_str().unwrap();
     assert!(wait["why"].as_str().unwrap().contains(since), "{wait}");
 }
 
-/// Release 2 has kind `release` while release 3 is on trial at the same host. Once `stop` ends release 3, the old report yields `unknown`.
 #[test]
 fn an_earlier_release_waits_for_a_later_one_only_while_that_is_on_trial() {
     let both = || {
@@ -312,7 +657,16 @@ fn an_earlier_release_waits_for_a_later_one_only_while_that_is_on_trial() {
     assert_eq!(whole.host.row("camp", 3)["kind"], "time");
     whole.say("KIT-STORE-HOLD", "", 60);
     whole.publish(&["stop", "camp", "3", "a doubt"]);
-    camp("unknown", "unknown", "a later release is in use here");
+    let why = "a later release is in use here";
+    camp("time", "time", why);
+    let report = whole.host.dir.join("channel/hosts/made-host.json");
+    let last = fs::read(&report).unwrap();
+    let serial = &body(&whole.host.dir.join("channel/head.json"))["serial"];
+    for read in [serial, &Value::Null] {
+        change(&report, |report| report["head"] = read.clone());
+        camp("unknown", "unknown", why);
+    }
+    fs::write(&report, last).unwrap();
     whole.host.pass();
     assert_eq!(whole.host.row("camp", 2)["kind"], "campaign");
 
@@ -389,6 +743,20 @@ fn each_reason_of_a_lay_names_who_ends_it() {
     assert!(whole.host.pass().contains("fault since"));
     let wait = camp("hand", "unknown", "a run is at work");
     assert_eq!(wait["since"], since);
+    let hold = "hold-lay: a set until 2099-12-26T08:00Z";
+    for (hours, said, kind) in [
+        (2, "a set", "publisher"),
+        (23, hold, "time"),
+        (25, hold, "unknown"),
+    ] {
+        let ready = format!("echo '{LATER} {said}'; exit 1");
+        whole.test("ready", &ready);
+        change(&record, |held| {
+            held["refusal"]["since"] = ago(hours * 60).into();
+        });
+        whole.host.pass();
+        camp(kind, "unknown", said);
+    }
     change(&record, |held| {
         held["refusal"]["since"] = ago(1).into();
     });
@@ -453,6 +821,7 @@ fn a_host_that_the_channel_fails_waits_for_the_channel() {
     whole.host.pass();
     let camp = |kind: &str, why: &str| whole.host.waits(("camp", 2), kind, kind, why);
     camp("channel", "release 2 did not arrive: ");
+    whole.host.says_without_faults("camp", 2, "channel");
     fs::rename(&away, &archive).unwrap();
     whole.host.pass();
     camp("time", "its files stand since ");
@@ -460,6 +829,7 @@ fn a_host_that_the_channel_fails_waits_for_the_channel() {
     std::thread::sleep(Duration::from_millis(5));
     whole.host.pass();
     camp("channel", "its files stand since ");
+    whole.host.says_without_faults("camp", 2, "channel");
 }
 
 /// While the campaign runs its own revision of release 1, the freeze gives release 2 the wait kind `publisher`. On the host pass after `lift`,

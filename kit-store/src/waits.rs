@@ -2,6 +2,7 @@
 
 use crate::lay;
 use crate::pass::last_line;
+use crate::text::parse_rfc3339;
 use serde::{Deserialize, Serialize};
 
 /// `Ord` ranks the kinds by urgency, so `max` selects the wait of a release that needs attention first.
@@ -21,6 +22,26 @@ pub enum Kind {
     Unknown,
     /// A person who repairs a conflict or a fault.
     Hand,
+}
+
+impl Kind {
+    pub fn calm(self) -> bool {
+        self <= Kind::Release
+    }
+}
+
+pub fn of_fault(part: &str) -> Kind {
+    match part.starts_with("channel for ") {
+        true => Kind::Channel,
+        false => Kind::Hand,
+    }
+}
+
+pub fn begun(why: &str) -> Option<&str> {
+    let (_, rest) = why.split_once(" since ")?;
+    let at = rest.split([',', ' ']).next()?;
+    let at = at.trim_end_matches(':');
+    parse_rfc3339(at).map(|_| at)
 }
 
 impl From<String> for Kind {
@@ -135,17 +156,18 @@ pub fn of(why: &str) -> Kind {
             false => of_lay(lay),
         };
     }
-    let late = "its checks ran out of time and are tried once more: ";
+    let fault = why.strip_prefix("a fault since ");
+    if let Some((at, _)) = fault.and_then(|fault| fault.split_once(": ")) {
+        return of_fault(at.split_once(" in ").map_or(at, |(_, part)| part));
+    }
     let own = "this host runs the program that its setup laid, ";
     let starts = [
         ("its files stand since ", Kind::Time),
         ("it has entered no release since ", Kind::Time),
-        (late, Kind::Time),
         ("the campaign has gone on to another directory", Kind::Time),
         ("a later release is in use here, ", Kind::Release),
         (own, Kind::Publisher),
         ("its join names no program `used` ", Kind::Publisher),
-        ("a fault since ", Kind::Hand),
         ("`used` printed no count: ", Kind::Hand),
     ];
     let back = "this campaign alone goes back to release ";

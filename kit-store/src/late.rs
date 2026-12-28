@@ -3,6 +3,8 @@
 
 use crate::head;
 use crate::pass::{older, STEP};
+use crate::waits::{self, Kind};
+use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -45,25 +47,81 @@ pub fn release(report: &Value, row: &Value) -> Option<u64> {
     Some(number.unwrap_or(generation / STEP))
 }
 
-/// One line for each release that has waited too long in a directory of the host of REPORT, each with the start of its wait.
-pub fn lays(report: &Value) -> Vec<(String, String)> {
-    let rows = |name: &str| report[name].as_array().into_iter().flatten();
-    let host = head::host_of(report);
-    let line = |row: &Value| {
-        let refusal = &row["refusal"];
+/// A `Lay` identifies a directory wait that requires publisher action.
+#[derive(Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct Lay {
+    since: String,
+    host: String,
+    campaign: String,
+    kit: String,
+    release: u64,
+    why: String,
+}
+
+impl Lay {
+    pub fn line(&self) -> String {
+        let Lay {
+            since,
+            host,
+            campaign,
+            kit,
+            release,
+            why,
+        } = self;
+        format!("  FAULT of ours: {host}: {campaign}/{kit}: release {release} has waited since {since}: {why}")
+    }
+}
+
+fn directories(report: &Value) -> impl Iterator<Item = &Value> {
+    report["directories"].as_array().into_iter().flatten()
+}
+
+pub fn lays(report: &Value) -> Vec<Lay> {
+    let lay = |row: &Value| {
         let since = since(row)?;
-        let why = refusal["why"].as_str()?;
+        let why = row["refusal"]["why"].as_str()?;
         // The campaign's own word and its pins hold a lay for as long as the campaign wants.
         if timed(why) || why.starts_with("keeps the campaign's ") || !older(since, LONG) {
             return None;
         }
-        let number = release(report, row)?;
-        let (campaign, kit) = (row["campaign"].as_str()?, row["kit"].as_str()?);
-        let why = why.replace('\n', " | ");
-        let line = format!(
-            "  FAULT of ours: {host}: {campaign}/{kit}: release {number} has waited since {since}: {why}"
-        );
-        Some((since.to_owned(), line))
+        Some(Lay {
+            since: since.to_owned(),
+            host: head::host_of(report).to_owned(),
+            campaign: row["campaign"].as_str()?.to_owned(),
+            kit: row["kit"].as_str()?.to_owned(),
+            release: release(report, row)?,
+            why: why.replace('\n', " | "),
+        })
     };
-    rows("directories").filter_map(line).collect()
+    directories(report).filter_map(lay).collect()
+}
+
+pub fn holds(report: &Value, kit: &str, release: u64) -> Option<Kind> {
+    let ours = |part: &str| part.rsplit_once('/').is_none_or(|(_, own)| own == kit);
+    let faults = report["faults"].as_object().into_iter().flatten();
+    let faults = faults.filter(|(part, _)| ours(part));
+    let faults = faults.map(|(part, _)| waits::of_fault(part));
+    let late = lays(report).into_iter();
+    let late = late.filter(|lay| lay.kit == kit && lay.release == release);
+    faults.chain(late.map(|_| Kind::Publisher)).max()
+}
+
+pub fn rows(report: &Value) -> Vec<Value> {
+    let row = |lay: Lay| {
+        let kind = holds(report, &lay.kit, lay.release);
+        let mut row = serde_json::json!(lay);
+        row["kind"] = serde_json::json!(kind);
+        row
+    };
+    lays(report).into_iter().map(row).collect()
+}
+
+pub fn shut_go(report: &Value, kit: &str, number: u64) -> bool {
+    directories(report).any(|row| {
+        let asks = &row["refusal"]["asks"];
+        let lacks = asks["lacks"].as_str().filter(|_| asks["given"] != true);
+        row["kit"] == kit
+            && release(report, row) == Some(number)
+            && lacks.is_some_and(waits::unread)
+    })
 }

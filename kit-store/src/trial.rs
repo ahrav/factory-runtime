@@ -3,11 +3,12 @@
 
 use crate::deployment::{self, INTERRUPTED_TRIES};
 use crate::files::At;
-use crate::go::Asks;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
-use crate::pass::{base_in, bases, earlier, key_of, observed, older, part_of, State, STEP};
+use crate::pass::{
+    base_in, bases, earlier, key_of, observed, older, part_of, State, PATIENCE, STEP,
+};
 use crate::text::rfc3339;
 use crate::waits::{self, Kind};
 use crate::words;
@@ -53,6 +54,9 @@ pub struct Trial {
     /// A wait uses its supplied start time or, by default, the first observation time in the current run of matching `kind` values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     begun: Option<String>,
+    /// `moved` pairs the highest observed use count with the time that count was first observed. A zero count uses `since`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<(u64, String)>,
     /// The time of this word.
     #[serde(default)]
     at: String,
@@ -82,7 +86,12 @@ impl Trial {
     }
 
     pub fn begun(&self) -> Option<&str> {
-        self.begun.as_deref()
+        self.begun.as_deref().or_else(|| waits::begun(&self.why))
+    }
+
+    pub fn moved(&self) -> Option<&str> {
+        let moved = self.moved.as_ref().map(|(_, at)| at.as_str());
+        moved.or_else(|| self.begun())
     }
 
     pub fn in_use(&self) -> bool {
@@ -154,6 +163,7 @@ impl Look<'_> {
             why: String::new(),
             kind: None,
             begun: None,
+            moved: None,
             at: String::new(),
             since: None,
             ended: BTreeSet::new(),
@@ -174,8 +184,12 @@ impl Look<'_> {
                     self.used(join, staged, generation, &digest, &mut trial)
                 }
                 // The time and the uses without a fault begin anew behind this.
-                Err(short) => {
+                Err(mut short) => {
                     (trial.since, trial.ended) = (None, BTreeSet::new());
+                    trial.moved = None;
+                    if short.kind == Some(Kind::Time) {
+                        short.kind = Some(self.next(join, release));
+                    }
                     Err(short)
                 }
             };
@@ -200,15 +214,12 @@ impl Look<'_> {
         trial
     }
 
-    /// The returned `Kind` identifies who ends the wait for the next pass. A stop fault takes precedence and yields `Kind::Hand`;
-    /// otherwise the campaign's word determines the kind, with `Kind::Time` as the default.
     fn next(&self, join: &Join, release: u64) -> Kind {
-        let stop = format!("stop of {}", part_of(join));
-        if self.state.faults.contains_key(&stop) {
-            return Kind::Hand;
-        }
         let word = words::holds(self.top, join, release, false);
-        word.map_or(Kind::Time, |why| waits::of_lay(&why))
+        match word.map_or(Kind::Time, |why| waits::of_lay(&why)) {
+            Kind::Time if words::stays(self.top, join, release) => Kind::Campaign,
+            kind => kind,
+        }
     }
 
     /// The generation and the digest of RELEASE as the campaign runs it with no fault. None: a later one is in use here.
@@ -272,7 +283,7 @@ impl Look<'_> {
             let own = |desired: u64| desired / STEP == release && !desired.is_multiple_of(STEP);
             let word = self.state.held.get(&part);
             if other.is_some_and(|other| own(other.desired)) {
-                let kind = word.map_or_else(|| self.next(join, release), |why| waits::of(why));
+                let kind = word.map_or(Kind::Time, |why| waits::of(why));
                 let why = format!("the campaign runs its own revision of release {base}");
                 return Err(waits(kind, why));
             }
@@ -280,7 +291,7 @@ impl Look<'_> {
             return Err(match (fault, word) {
                 (Some((at, why)), _) => waits(Kind::Channel, why).since(at),
                 (None, Some(why)) => waits(waits::of(why), why),
-                (None, None) => waits(self.next(join, release), "it has not arrived"),
+                (None, None) => waits(Kind::Time, "it has not arrived"),
             });
         };
         if let Some(misfit) = seen.misfit {
@@ -327,16 +338,10 @@ impl Look<'_> {
             if !refusal.waits && !refusal.both {
                 return Err(failed(format!("its files were not laid: {}", refusal.why)));
             }
-            let shut = |asks: &Asks| asks.lacks.as_deref().is_some_and(waits::unread);
             let kind = match (refusal.asks_for_go(), refusal.both) {
-                (Some(asks), _) if shut(asks) => Kind::Hand,
                 (Some(_), _) => Kind::Campaign,
                 (_, true) => Kind::Hand,
                 _ => waits::of_lay(&refusal.why),
-            };
-            let kind = match fault.is_err() && kind == Kind::Time {
-                true => Kind::Hand,
-                false => kind,
             };
             let asks = refusal.asks.as_ref().map(|asks| &asks.since);
             let since = asks.map_or(&refusal.since, |asks| asks.min(&refusal.since));
@@ -351,10 +356,10 @@ impl Look<'_> {
             (Some(_), Some(digest))
                 if join.tree.is_some() && (held.digest != digest || lacks > 0) =>
             {
-                Err(waits(self.next(join, release), "its files are not laid"))
+                Err(waits(Kind::Time, "its files are not laid"))
             }
             (Some(generation), Some(digest)) => Ok(Some((generation, digest))),
-            _ => Err(waits(self.next(join, release), "its checks have not ended")),
+            _ => Err(waits(Kind::Time, "its checks have not ended")),
         }
     }
 
@@ -398,7 +403,18 @@ impl Look<'_> {
         }
         let said = format!("{} of {uses} {what} since {since}", count.min(uses));
         if count < uses {
-            return Err(waits(Kind::Time, said).since(&since));
+            let last = trial.moved.take();
+            let last = last.filter(|(most, _)| *most > 0 && count <= *most);
+            let (most, at) = last.unwrap_or_else(|| match count {
+                0 => (0, since.clone()),
+                _ => (count, rfc3339(SystemTime::now())),
+            });
+            let kind = match older(&at, PATIENCE) {
+                true => Kind::Publisher,
+                false => Kind::Time,
+            };
+            trial.moved = Some((most, at));
+            return Err(waits(kind, said).since(&since));
         }
         Ok(said)
     }
@@ -430,8 +446,9 @@ impl Look<'_> {
                 at >= since && !lay::waits_by_choice(self.top, part, why)
             });
         if let Some((part, (at, why))) = new {
+            let kind = waits::of_fault(part);
             let why = format!("a fault since {at} in {part}: {why}");
-            return Err(waits(Kind::Hand, why).since(at));
+            return Err(waits(kind, why).since(at));
         }
         if self.me.is_some_and(|me| me == digest) {
             trial.ended.insert(rfc3339(SystemTime::now()));

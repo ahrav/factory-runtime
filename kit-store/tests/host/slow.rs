@@ -3,7 +3,7 @@
 use super::*;
 
 /// Five hosts, of which h1 and h2 have a check that stands still for as long as the file `stuck-N` is there.
-fn slow_hosts() -> Fleet {
+pub fn slow_hosts() -> Fleet {
     let fleet = Fleet::new();
     for n in [1, 2] {
         let dir = fleet.host.dir.display();
@@ -29,7 +29,7 @@ fn renewed(fleet: &Fleet, n: u32) {
     assert!(out.status.success(), "{out:?}");
 }
 
-fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
+pub fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
     let file = fleet.host.dir.join(format!("stuck-{n}"));
     fs::write(&file, "").unwrap();
     file
