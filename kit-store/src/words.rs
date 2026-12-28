@@ -602,8 +602,8 @@ const SHORT: &str = "KITSTORE-";
 const UNSEEN: &str = "it is longer than 64 KiB or in the middle of a write, so nobody can say whether it holds a lay";
 
 /// What follows from a place that keeps others out. The store opens nothing there.
-const SHUT: &str = ", so nobody reads it and it holds each lay. A word of the campaign needs mode 644, below directories that others may list \
-                    and enter, and no link";
+const SHUT: &str = ", so nobody reads it and it holds each lay. A word of the campaign needs mode 644, in a directory that others may list \
+                    and enter, below ones that they may enter, and no link";
 
 /// The ends of the name of a copy that a hand or an editor keeps.
 const COPIES: [&str; 5] = ["-BAK", "-ORIG", "-SAVE", "-SWP", "-OLD"];

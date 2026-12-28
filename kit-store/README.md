@@ -625,11 +625,12 @@ name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP
 and a `REST` with a date to come or with `.bak`, `.orig`, `.save`, `.swp` or `.old` at the end. `KIT-STORE-camp-HOLD` holds nothing, and `status` says so. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
 person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by.
 
-**A word that is closed holds, and nobody opens it.** The text of a file is read where others may read it and may list and enter the campaign's
-directory in this place and the place itself. The store asks these modes ahead of each open. A `FREE` or `REST` at mode 600, or one that is a
+**A word that is closed holds, and nobody opens it.** The text of a file is read where others may read it, may list and enter the campaign's
+directory in this place, and may enter each directory above that one. The store asks these modes ahead of each open. A `FREE` or `REST` at mode 600, or one that is a
 link, frees nothing and holds each lay, since nobody can say what stands in it. A directory at 700 holds each lay with all that lies in it, a way
 back too. `status` names the place that is closed. `kit-store holds PLACE...` keeps the same rule for the places of a run, up to the home of its
-login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way.
+login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way. Below a directory at 711 a file is
+read by its name, and an absent place holds nothing. A PLACE that is a directory at 711 holds, since nobody can list the words in it.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
