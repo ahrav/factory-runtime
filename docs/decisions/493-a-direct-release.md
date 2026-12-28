@@ -1,8 +1,9 @@
 ## 2026-12-28: A communication component has one final release, and its activation is a second word
 
-**Decision:** `ship --direct` gives a named communication component one final signed release. Each host whose store reads this class installs it
-at its next pass under its usual local checks. It has no stages, no trial, no count of uses and no urgent entry. `activate` says later, in
-a signed head of its own, which release may take work. Every other kit keeps its stages, its urgent road and its gate.
+**Decision:** `ship --direct` gives a named communication component one final signed release. Each host that has the kit, and whose store reads
+this class, installs it at its next pass under its usual local checks. It has no stages, no trial, no count of uses and no urgent entry.
+`activate` says later, in a signed head of its own, which release may take work. Every other kit keeps its stages, its urgent road and its
+gate.
 
 **What the class covers**
 
