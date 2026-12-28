@@ -28,8 +28,13 @@ fn read_by_all(mode: u32) -> bool {
     mode & 0o004 != 0
 }
 
-/// Whether others may list and enter a directory of MODE.
+/// Whether others may go through a directory of MODE to a name that they know.
 fn entered_by_all(mode: u32) -> bool {
+    mode & 0o001 != 0
+}
+
+/// Whether others may list and enter a directory of MODE.
+fn listed_by_all(mode: u32) -> bool {
     mode & 0o005 == 0o005
 }
 
@@ -55,7 +60,7 @@ pub fn open(named: &OwnedFd) -> Result<File> {
 pub fn names(dir: &OwnedFd) -> Result<Vec<OsString>> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let open = openat(dir, ".", flags, Mode::empty())?;
-    if !entered_by_all(fstat(&open)?.st_mode) {
+    if !listed_by_all(fstat(&open)?.st_mode) {
         return Err(ErrorKind::PermissionDenied.into());
     }
     let mut names = Vec::new();
@@ -87,8 +92,8 @@ fn homes() -> Vec<PathBuf> {
     home.into_iter().chain(real).collect()
 }
 
-/// PATH, a link in OWN, without links, or None where nothing stands there. The error names a directory on the way that others may not list and
-/// enter, on either side of a link. OWN is a directory of the store, so its own modes and those above it say nothing.
+/// PATH, a link in OWN, without links, or None where nothing stands there. The error names a directory on the way that others may not enter, on
+/// either side of a link. `look` asks whether they may list the last one. OWN is a directory of the store, so its own modes and those above it say nothing.
 pub fn real_from(own: &Path, path: &Path) -> std::result::Result<Option<PathBuf>, String> {
     let own = own.canonicalize();
     let own = own.map_err(|why| format!("{} does not read: {why}", path.display()))?;
@@ -152,6 +157,14 @@ pub fn entered(dir: &Path) -> Result<()> {
     dir.join(".").metadata().map(|_| ())
 }
 
+/// What closes DIR to others, so that they cannot enter it. The home of this login and what lies above it say nothing by their modes.
+pub fn shuts(dir: &Path) -> Result<Option<String>> {
+    let mode = dir.metadata()?.permissions().mode();
+    let own = homes().iter().any(|home| home.starts_with(dir));
+    let shut = !own && !entered_by_all(mode);
+    Ok(shut.then(|| format!("{} {}", dir.display(), closed_by(mode))))
+}
+
 /// Where the look begins for PATH: at the home of this login, which most hosts close by its mode, or at the root.
 pub fn begin(path: &Path) -> PathBuf {
     let mut homes = homes().into_iter();
@@ -159,8 +172,8 @@ pub fn begin(path: &Path) -> PathBuf {
     home.unwrap_or_else(|| "/".into())
 }
 
-/// Looks at PATH, a file or a directory, by the names below FROM on the way to it. A link among them is shut too: it leads to a place that
-/// nobody has looked at.
+/// Looks at PATH, a file or a directory, by the names below FROM on the way to it. A directory on the way has to let others enter, and PATH
+/// itself has to let them list it too. A link among them is shut: it leads to a place that nobody has looked at.
 pub fn look(from: &Path, path: &Path) -> Stands {
     let shut = |at: &Path, why: String| Stands::Shut(format!("{} {why}", at.display()));
     let unread = |at: &Path, why: Errno| shut(at, format!("does not read: {why}"));
@@ -191,7 +204,8 @@ pub fn look(from: &Path, path: &Path) -> Stands {
         };
         let lets = match (FileType::from_raw_mode(mode), parts.peek().is_none()) {
             (FileType::Symlink, _) => return shut(&seen, "is a link".into()),
-            (FileType::Directory, _) => entered_by_all(mode),
+            (FileType::Directory, false) => entered_by_all(mode),
+            (FileType::Directory, true) => listed_by_all(mode),
             (FileType::RegularFile, true) => read_by_all(mode),
             (_, true) => return shut(&seen, "is no regular file".into()),
             (_, false) => return shut(&seen, "is no directory".into()),

@@ -1822,7 +1822,7 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
     mode(&hold, 0o600);
     pass("run/var/hold-lay is closed to others (mode 600)", &[&hold]);
     mode(&hold, 0o644);
-    for (dir, shut) in [("var", 0o700), ("var", 0o711), ("", 0o750)] {
+    for (dir, shut) in [("var", 0o700), ("var", 0o710), ("", 0o750)] {
         mode(&place(dir), shut);
         let name = place(dir);
         let name = name.strip_prefix(&whole.host.dir).unwrap().display();
@@ -1878,6 +1878,121 @@ fn a_word_that_the_campaign_closed_holds_and_nobody_opens_it() {
     }
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
+}
+
+/// A directory that others may enter and not list, above the words of a run. Rejects a store that wants to list it, so that it holds a run
+/// without a word of anybody, one that then passes over the hold below it, one that lists it, and one that reads a closed file there.
+#[test]
+fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    let var = run.join("var");
+    directory(var.join("timed")).unwrap();
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+    };
+    let (hold, timed) = (var.join("hold-lay"), var.join("timed"));
+    let record = timed.join("record");
+    let write = |path: &Path| {
+        fs::write(path, "hold-lay: a set until I say so\n").unwrap();
+        mode(path, 0o644);
+    };
+    let holds = |case: &str, says: Option<&str>| {
+        let mut out = None;
+        let listed = opened_in(&[&run, &var], || {
+            let mut call = whole.host.command();
+            out = Some(call.arg("holds").args([&hold, &timed]).output().unwrap());
+        });
+        let out = out.unwrap();
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert_eq!(out.status.success(), says.is_none(), "{case}: {said}");
+        assert!(said.contains(says.unwrap_or_default()), "{case}: {said}");
+        // The watch also tells of an open below these two, such as the listing of `timed`.
+        let below = timed
+            .metadata()
+            .is_ok_and(|now| now.permissions().mode() & 0o4 != 0);
+        assert!(
+            scanned() || below || !listed,
+            "{case}: the store listed it: {said}"
+        );
+    };
+    let unread = |case: &str, file: &Path| {
+        let opened = opened_in(&[file], || {
+            let mut call = whole.host.command();
+            call.arg("holds").args([&hold, &timed]).output().unwrap();
+        });
+        assert!(scanned() || !opened, "{case}: the store opened it");
+    };
+    for (above, below) in [(0o711, 0o755), (0o755, 0o711), (0o711, 0o711)] {
+        let case = |what: &str| format!("{above:o}/{below:o}, {what}");
+        mode(&run, above);
+        mode(&var, below);
+        mode(&timed, 0o755);
+        holds(&case("nothing"), None);
+        write(&hold);
+        holds(&case("a hold"), Some("hold-lay: its hour does not read"));
+        mode(&hold, 0o600);
+        holds(
+            &case("a closed hold"),
+            Some("var/hold-lay is closed to others (mode 600)"),
+        );
+        unread(&case("a closed hold"), &hold);
+        fs::remove_file(&hold).unwrap();
+        write(&record);
+        holds(&case("a mark"), Some("record: its hour does not read"));
+        fs::remove_file(&record).unwrap();
+        // The words in it cannot be listed, so nobody knows them.
+        mode(&timed, 0o711);
+        holds(
+            &case("a closed list"),
+            Some("var/timed is closed to others (mode 711)"),
+        );
+        mode(&timed, 0o755);
+        fs::rename(&timed, run.join("aside")).unwrap();
+        holds(&case("neither place"), None);
+        fs::rename(run.join("aside"), &timed).unwrap();
+    }
+    for shut in [0o700, 0o744] {
+        mode(&run, 0o755);
+        mode(&var, shut);
+        holds(
+            "no way in",
+            Some(&format!("run/var is closed to others (mode {shut:o})")),
+        );
+    }
+    // The same above the campaign's directory in the store's own place for words, whose names it lists.
+    let said = whole.host.dir.join("said");
+    mode(&said, 0o711);
+    whole.next("2");
+    let word = whole.say("KIT-STORE-HOLD", "", 0);
+    let told = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{told}");
+    assert!(told.contains("KIT-STORE-HOLD"), "{told}");
+    fs::remove_file(word).unwrap();
+    mode(&said.join("whole"), 0o711);
+    let told = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{told}");
+    assert!(
+        told.contains("said/whole is closed to others (mode 711)"),
+        "{told}"
+    );
+    // A file in its place holds too, and it is no fault of the host.
+    fs::rename(said.join("whole"), said.join("kept")).unwrap();
+    says(said.join("whole"), "").unwrap();
+    let told = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{told}");
+    assert!(told.contains("said/whole is no directory"), "{told}");
+    let state = json_at(&whole.host.dir.join("store/state.json"));
+    let faults = state["faults"].as_object().unwrap();
+    assert!(
+        !faults.keys().any(|part| part.starts_with("way back")),
+        "{faults:?}"
+    );
+    fs::remove_file(said.join("whole")).unwrap();
+    fs::rename(said.join("kept"), said.join("whole")).unwrap();
+    mode(&said.join("whole"), 0o755);
+    let told = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{told}");
 }
 
 /// Rejects a store that takes a `FREE` whose text it does not get for one that says nothing more, one that ends a closed mark by its name, and one
@@ -1942,6 +2057,23 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     assert_eq!(status, Some(1), "{said}");
     assert!(said.contains("a set"), "{said}");
     assert_eq!(holds("../hold-lay").0, Some(0));
+    // A directory ahead of a `..` can be closed as well. The way of the call itself is no place of a campaign.
+    directory(run.join("side")).unwrap();
+    let mode = |name: &str, mode: u32| {
+        fs::set_permissions(run.join(name), Permissions::from_mode(mode)).unwrap();
+    };
+    mode("side", 0o700);
+    let (status, said) = holds("../side/../hold-lay");
+    assert_ne!(status, Some(0), "{said}");
+    assert!(
+        said.contains("run/side is closed to others (mode 700)"),
+        "{said}"
+    );
+    mode("side", 0o711);
+    assert_eq!(holds("../side/../hold-lay").0, Some(0));
+    mode("kit", 0o700);
+    assert_eq!(holds("../hold-lay").0, Some(0));
+    mode("kit", 0o755);
     // No name, and one through a directory that is not there, lead nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
     fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
