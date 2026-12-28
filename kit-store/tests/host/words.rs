@@ -1764,6 +1764,24 @@ fn opened_in(places: &[&Path], act: impl FnOnce()) -> bool {
     rustix::io::read(&watch, &mut [0; 4096][..]).is_ok()
 }
 
+/// Whether ACT opens one of the directories DIRS itself, such as to list it. The watch of a directory also tells of what is opened in it.
+fn lists(dirs: &[&Path], act: impl FnOnce()) -> bool {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::NONBLOCK).unwrap();
+    for dir in dirs {
+        inotify::add_watch(&watch, *dir, inotify::WatchFlags::OPEN).unwrap();
+    }
+    act();
+    let mut space = [const { std::mem::MaybeUninit::uninit() }; 65536];
+    let mut told = inotify::Reader::new(&watch, &mut space);
+    while let Ok(event) = told.next() {
+        if event.file_name().is_none() {
+            return true;
+        }
+    }
+    false
+}
+
 /// A word that its own mode or a directory above it closes. Rejects a store that opens it to learn its mode, one that lays under it, and one
 /// that does not say which place is closed.
 #[test]
@@ -1899,22 +1917,21 @@ fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
     };
     let holds = |case: &str, says: Option<&str>| {
         let mut out = None;
-        let listed = opened_in(&[&run, &var], || {
+        let listed = lists(&[&run, &var], || {
             let mut call = whole.host.command();
             out = Some(call.arg("holds").args([&hold, &timed]).output().unwrap());
         });
         let out = out.unwrap();
-        let said = text(&out.stdout) + &text(&out.stderr);
-        assert_eq!(out.status.success(), says.is_none(), "{case}: {said}");
-        assert!(said.contains(says.unwrap_or_default()), "{case}: {said}");
-        // The watch also tells of an open below these two, such as the listing of `timed`.
-        let below = timed
-            .metadata()
-            .is_ok_and(|now| now.permissions().mode() & 0o4 != 0);
-        assert!(
-            scanned() || below || !listed,
-            "{case}: the store listed it: {said}"
+        let said = text(&out.stdout);
+        let status = Some(i32::from(says.is_some()));
+        assert_eq!(
+            out.status.code(),
+            status,
+            "{case}: {said}{}",
+            text(&out.stderr)
         );
+        assert!(said.contains(says.unwrap_or_default()), "{case}: {said}");
+        assert!(scanned() || !listed, "{case}: the store listed it: {said}");
     };
     let unread = |case: &str, file: &Path| {
         let opened = opened_in(&[file], || {
@@ -1952,6 +1969,12 @@ fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
         holds(&case("neither place"), None);
         fs::rename(run.join("aside"), &timed).unwrap();
     }
+    mode(&timed, 0o155);
+    holds(
+        "a list that bars its owner",
+        Some("var/timed does not read"),
+    );
+    mode(&timed, 0o755);
     for shut in [0o700, 0o744] {
         mode(&run, 0o755);
         mode(&var, shut);
@@ -1976,18 +1999,23 @@ fn a_directory_that_can_only_be_entered_hides_no_word_and_holds_nothing() {
         told.contains("said/whole is closed to others (mode 711)"),
         "{told}"
     );
-    // A file in its place holds too, and it is no fault of the host.
+    // One that bars this login holds too, and so does a file in its place. Neither is a fault of the host.
+    let faultless = |told: &str, says: &str| {
+        assert_eq!(whole.read("a"), "1", "{told}");
+        assert!(told.contains(says), "{told}");
+        let state = json_at(&whole.host.dir.join("store/state.json"));
+        let faults = state["faults"].as_object().unwrap();
+        assert!(
+            !faults.keys().any(|part| part.starts_with("way back")),
+            "{faults:?}"
+        );
+    };
+    mode(&said.join("whole"), 0o155);
+    faultless(&whole.host.pass(), "said/whole does not read");
+    mode(&said.join("whole"), 0o711);
     fs::rename(said.join("whole"), said.join("kept")).unwrap();
     says(said.join("whole"), "").unwrap();
-    let told = whole.host.pass();
-    assert_eq!(whole.read("a"), "1", "{told}");
-    assert!(told.contains("said/whole is no directory"), "{told}");
-    let state = json_at(&whole.host.dir.join("store/state.json"));
-    let faults = state["faults"].as_object().unwrap();
-    assert!(
-        !faults.keys().any(|part| part.starts_with("way back")),
-        "{faults:?}"
-    );
+    faultless(&whole.host.pass(), "said/whole is no directory");
     fs::remove_file(said.join("whole")).unwrap();
     fs::rename(said.join("kept"), said.join("whole")).unwrap();
     mode(&said.join("whole"), 0o755);
@@ -2048,41 +2076,63 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
             .args(["holds", place])
             .output();
         let out = out.unwrap();
-        (out.status.code(), text(&[out.stdout, out.stderr].concat()))
+        (out.status.code(), text(&out.stdout))
     };
-    let (status, said) = holds("../link/../hold-lay");
-    assert_ne!(status, Some(0), "{said}");
-    assert!(said.contains("run/link is a link"), "{said}");
     let (status, said) = holds("../../far/hold-lay");
     assert_eq!(status, Some(1), "{said}");
     assert!(said.contains("a set"), "{said}");
     assert_eq!(holds("../hold-lay").0, Some(0));
-    // A directory ahead of a `..` can be closed as well. The way of the call itself is no place of a campaign.
-    directory(run.join("side")).unwrap();
+    // The way up from the directory of the call is no place of a campaign, so its modes say nothing.
     let mode = |name: &str, mode: u32| {
         fs::set_permissions(run.join(name), Permissions::from_mode(mode)).unwrap();
     };
-    mode("side", 0o700);
-    let (status, said) = holds("../side/../hold-lay");
-    assert_ne!(status, Some(0), "{said}");
-    assert!(
-        said.contains("run/side is closed to others (mode 700)"),
-        "{said}"
-    );
-    mode("side", 0o711);
-    assert_eq!(holds("../side/../hold-lay").0, Some(0));
     mode("kit", 0o700);
     assert_eq!(holds("../hold-lay").0, Some(0));
+    assert_eq!(holds("./../hold-lay").0, Some(0));
+    // The directory of the call lets this login through no more. Then nobody knows what the way up leads to.
+    let store = whole.host.command();
+    let mut call = Command::new("sh");
+    call.args(["-c", "chmod 000 . && exec \"$0\" holds ../hold-lay"])
+        .arg(store.get_program())
+        .envs(
+            store
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .current_dir(run.join("kit"));
+    let out = call.output().unwrap();
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        text(&out.stdout).contains("run/kit does not read"),
+        "{said}"
+    );
     mode("kit", 0o755);
-    // No name, and one through a directory that is not there, lead nowhere, whatever stands in the directory of the call.
+    // A `..` behind a name can lead past a link or a closed directory, so it holds whatever stands there.
+    directory(run.join("side")).unwrap();
+    mode("side", 0o755);
+    let by_root = run.join("kit/../hold-lay");
+    for past in [
+        "../link/../hold-lay",
+        "../side/../hold-lay",
+        "side/../../hold-lay",
+        "missing/../hold-lay",
+        by_root.to_str().unwrap(),
+        "/../hold-lay",
+    ] {
+        let (status, said) = holds(past);
+        assert_eq!(status, Some(1), "{past}: {said}");
+        assert!(
+            said.contains("not at the head of a relative name"),
+            "{past}: {said}"
+        );
+    }
+    // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
     fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
-    for nowhere in ["", "missing/../hold-lay"] {
-        let (status, said) = holds(nowhere);
-        assert_eq!(status, Some(0), "{nowhere}: {said}");
-    }
+    assert_eq!(holds("").0, Some(0));
     // A file where the name wants a directory, and a directory that nobody can go through. The kernel says no to each, and so no lay goes by.
     let record = run.join("kit/record");
     fs::write(&record, "run 7\n").unwrap();
@@ -2092,7 +2142,8 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     assert_eq!(holds("record").0, Some(0));
     for barred in ["record/", "record/.", "record/../record", "shut/../record"] {
         let (status, said) = holds(barred);
-        assert_ne!(status, Some(0), "{barred}: {said}");
+        assert_eq!(status, Some(1), "{barred}: {said}");
+        assert!(said.contains("it holds each lay"), "{barred}: {said}");
     }
     // The campaign's link goes through a file.
     let own = whole.host.dir.join("said/whole");
