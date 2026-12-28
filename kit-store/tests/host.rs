@@ -1968,6 +1968,26 @@ fn a_program_meets_a_closed_pipe_as_its_caller_does() {
     }
 }
 
+/// An earlier build learns the setting from the launcher alone, and a host can go back to one. Rejects a launcher that never says it.
+#[test]
+fn the_launcher_tells_an_earlier_build_that_its_caller_ignores_a_closed_pipe() {
+    let host = Host::new();
+    host.ship(SIGNALS);
+    host.pass();
+    let program = host.dir.join("store/program");
+    fs::remove_file(&program).unwrap();
+    script(&program, "[ \"$1\" = version ] || echo \"$2\"");
+    let says = |caller: &str| {
+        let out = Command::new("sh")
+            .args(["-c", caller, &host.path("work/tool")])
+            .output();
+        text(&out.unwrap().stdout) == "--ignore-pipe"
+    };
+    // The kernel can rewrite the file between two reads of the shell, so a single start can miss the line.
+    assert!((0..10).any(|_| says("trap '' PIPE; \"$0\"")));
+    assert!(!(0..10).any(|_| says("\"$0\"")));
+}
+
 /// The launcher relies on `run` to preserve the inherited `SIGPIPE` disposition.
 #[test]
 fn the_store_sees_by_itself_whether_its_caller_ignores_a_closed_pipe() {
