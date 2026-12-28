@@ -5,6 +5,7 @@ mod channel;
 mod check;
 mod deployment;
 mod diff;
+mod direct;
 mod durable;
 mod earlier;
 mod files;
@@ -67,6 +68,14 @@ At the publisher:
                                                  Where a head stands, it goes on trial at the first stage, which
                                                  is one host. --urgent sends it to every host at once and logs WHY.
                                                  --open-closed-files ships entries that are closed to other logins
+  kit-store manifest CHANNEL.json KIT CONTRACT TREE CHECK[,CHECK ...] DRAFT
+                                                 the text of the next direct release of a communication component, for
+                                                 the two roles that look at it. DRAFT is what its author says of it
+  kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM] --direct MANIFEST
+                 --looked FILE --looked FILE [--fence 'HOST WHY' ...] [--open-closed-files]
+                                                 sign that text and its release. Each host with the kit installs it, and
+                                                 it takes no work until `activate`. Each FILE is the result of one role.
+                                                 HOST goes without it
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
@@ -256,7 +265,90 @@ fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
     text.map(number).transpose()
 }
 
+/// The checks in one word, with commas between them.
+fn listed(checks: &str) -> BTreeSet<String> {
+    checks.split(',').map(str::to_owned).collect()
+}
+
+/// Takes each place of the option NAME and its value out of WORDS.
+fn options<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Vec<&'a str>> {
+    let mut found = Vec::new();
+    while let Some(value) = option(words, name)? {
+        found.push(value);
+    }
+    Ok(found)
+}
+
+/// The text of a direct release for the two roles, to standard output.
+fn manifest(words: &[&str]) -> Res<ExitCode> {
+    let [file, kit, contract, tree, checks, said] = *words else {
+        return usage();
+    };
+    let channel = one(file)?;
+    let asked = direct::Asked {
+        kit,
+        contract,
+        checks: listed(checks),
+        tree: Path::new(tree),
+    };
+    let text = within(|scratch| direct::draft(&channel, &asked, Path::new(said), scratch))?;
+    io::stdout()
+        .write_all(text.as_bytes())
+        .at("standard output")?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The one channel of a call for communication components, since a manifest names its channel.
+fn one(file: &str) -> Res<Channel> {
+    match channels(file)?.pop() {
+        Some(channel) if !file.contains(',') => Ok(channel),
+        _ => Err("a direct release goes to one channel by each call, since its manifest names the channel".into()),
+    }
+}
+
+fn ship_direct(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let manifest = option(&mut words, "--direct")?.unwrap_or_default();
+    let looked = options(&mut words, "--looked")?;
+    let looked = looked.into_iter().map(|file| files::read(Path::new(file)));
+    let looked = looked.collect::<Res<Vec<_>>>()?;
+    let fenced = direct::fences(&options(&mut words, "--fence")?)?;
+    let open = flag(&mut words, "--open-closed-files");
+    if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
+        return Err(format!("{word}: --direct takes no such option"));
+    }
+    let [file, key, kit, contract, tree, checks, from @ ..] = &words[..] else {
+        return usage();
+    };
+    let ([] | [_]) = from else {
+        return Err(
+            "a direct release holds no revision. A campaign with one keeps it at the activation"
+                .into(),
+        );
+    };
+    let channel = one(file)?;
+    let wanted = direct::Shipped {
+        asked: direct::Asked {
+            kit,
+            contract,
+            checks: listed(checks),
+            tree: Path::new(tree),
+        },
+        manifest: Path::new(manifest),
+        looked,
+        from: from.first().copied().unwrap_or(""),
+        fenced,
+        open,
+    };
+    let said = within(|scratch| direct::ship(&channel, Path::new(key), wanted, scratch))?;
+    tell(&said.lines().map(str::to_owned).collect::<Vec<_>>());
+    Ok(ExitCode::SUCCESS)
+}
+
 fn ship(words: &[&str]) -> Res<ExitCode> {
+    if words.contains(&"--direct") {
+        return ship_direct(words);
+    }
     let mut words = words.to_vec();
     let stages = option(&mut words, "--stages")?;
     let uses = count(&mut words, "--uses")?;
@@ -295,10 +387,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         let wanted = Shipment {
             kit,
             contract,
-            checks: checks
-                .split(',')
-                .map(str::to_owned)
-                .collect::<BTreeSet<_>>(),
+            checks: listed(checks),
             tree: Path::new(tree),
             open,
             from: from.first().copied().unwrap_or(""),
@@ -331,7 +420,7 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     let candidate = gate::Candidate {
         kit: (*kit).to_owned(),
         contract: (*contract).to_owned(),
-        checks: checks.split(',').map(str::to_owned).collect(),
+        checks: listed(checks),
         from: from.first().copied().unwrap_or("").to_owned(),
         holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
         stages,
@@ -658,6 +747,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["key", file] => say(&channel::make_key(Path::new(file))?),
         ["ship", rest @ ..] => return ship(rest),
+        ["manifest", rest @ ..] => return manifest(rest),
         ["sign", files, key, kits @ ..] => {
             let channels = channels(files)?;
             tell(&within(|scratch| {

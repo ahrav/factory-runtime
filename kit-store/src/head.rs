@@ -4,6 +4,7 @@
 //! it in ordinary work, and takes it back where one of them has not.
 
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
+use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
@@ -67,9 +68,11 @@ fn parsed(mut value: Value) -> Res<Head> {
         kits.retain(|kit, _| kit == SELF);
     }
     let mut head: Head = serde_json::from_value(value.clone()).at("the channel's head")?;
+    let mut direct = head.kits.values().flat_map(|row| &row.direct);
+    let later = direct.find_map(|direct| direct.more.keys().next().cloned());
     head.unknown = match needs > FORM {
         true => Some("needs".into()),
-        false => lost(&value, &serde_json::to_value(&head).at("head")?),
+        false => lost(&value, &serde_json::to_value(&head).at("head")?).or(later),
     };
     Ok(head)
 }
@@ -147,7 +150,7 @@ impl Frozen {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct Named {
     pub generation: u64,
     pub digest: String,
@@ -192,6 +195,50 @@ pub struct Row {
     /// The stops ahead of that one since a release last stood.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Back>,
+    /// The final releases of a communication component. An earlier build passes over it and stays at `stands`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Direct>,
+}
+
+/// A release with the SHA-256 of its manifest.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct Sealed {
+    pub release: Named,
+    pub manifest: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Direct {
+    /// The release that each host installs. It takes no work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installs: Option<Sealed>,
+    /// The hosts that go without it, each with the reason.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fenced: BTreeMap<String, String>,
+    /// The fields of a later build. This kit waits for that build then, at a host and at the publisher.
+    #[serde(flatten)]
+    pub more: BTreeMap<String, Value>,
+}
+
+impl Direct {
+    /// Each final release that the head names.
+    pub fn sealed(&self) -> impl Iterator<Item = &Sealed> {
+        self.installs.iter()
+    }
+
+    /// What `fleet` says of it.
+    fn sentences(&self) -> Vec<String> {
+        let number = |sealed: &Sealed| sealed.release.generation;
+        let installs = self.installs.as_ref().map(|sealed| {
+            format!(
+                "release {} is final. Each host installs it, and it takes no work yet",
+                number(sealed)
+            )
+        });
+        let fenced = self.fenced.iter();
+        let fenced = fenced.map(|(host, why)| format!("goes without {host}: {why}"));
+        installs.into_iter().chain(fenced).collect()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -318,6 +365,8 @@ impl Row {
     pub fn last(&self) -> (Option<u64>, bool) {
         let given = self.stands.iter().map(|named| named.generation);
         let given = given.chain(self.trials().map(|staged| staged.release.generation));
+        let direct = self.direct.iter().flat_map(Direct::sealed);
+        let given = given.chain(direct.map(|sealed| sealed.release.generation));
         let last = given.chain(self.halts().map(|back| back.of)).max();
         (last, last.is_some_and(|last| self.stops_at(last)))
     }
@@ -331,8 +380,10 @@ impl Row {
     /// Each release that a host or a later call reads by its number, with its tree where the head names that.
     pub fn names(&self) -> Vec<(u64, Option<String>)> {
         let stands = self.stands.as_ref().map(|named| named.digest.clone());
+        let direct = self.direct.iter().flat_map(Direct::sealed);
         let mut all: Vec<_> = (self.stands.iter())
             .chain(self.trials().map(|staged| &staged.release))
+            .chain(direct.map(|sealed| &sealed.release))
             .map(|named| (named.generation, Some(named.digest.clone())))
             .collect();
         all.extend(self.halts().map(|back| (back.of, None)));
@@ -439,6 +490,7 @@ impl Row {
             earlier: later,
             back: Some(stop(of)),
             stops: named.into_iter().chain(stops).collect(),
+            direct: self.direct.clone(),
         }
     }
 
@@ -1213,6 +1265,10 @@ pub fn plan(
         uses,
         rest,
     } = *wanted;
+    let mut heads = all.iter().map(|seen| seen.head.as_ref());
+    if let Some(why) = heads.find_map(|head| direct::refusal(head, kit)) {
+        return Err(why);
+    }
     let (mut reports, mut with, mut unread) = (Vec::new(), Vec::new(), "");
     let mut without = Vec::new();
     let mut default = Some(REST);
@@ -2176,6 +2232,14 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             said.push(format!("  {sentence}"));
         }
         for (kit, row) in &head.kits {
+            if let Some(direct) = &row.direct {
+                said.extend(
+                    direct
+                        .sentences()
+                        .iter()
+                        .map(|line| format!("  {kit} {line}")),
+                );
+            }
             let stops = row.halts();
             said.extend(stops.map(|stop| {
                 let said = stop.sentence().replacen("Release", "release", 1);

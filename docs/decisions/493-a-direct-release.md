@@ -22,7 +22,7 @@ it, and an old one that somebody lays back counts for nothing. `rotate` signs it
 
 | Field | What it says |
 |---|---|
-| `source`, `kit`, `release`, `digest`, `archive` | the channel, the number, the exact tree and its archive |
+| `source`, `kit`, `release`, `digest`, `contract`, `checks` | the channel, the number, the exact tree, and what each host tests it by |
 | `speaks`, `hears` | the version of the messages that it sends, and the first and last one that it accepts |
 | `with` | each other component that it needs, and the least version which that one has to speak |
 | `state` | the first and last form of the stored state that it reads, and the one that it writes |

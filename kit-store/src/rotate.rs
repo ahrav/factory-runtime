@@ -4,6 +4,8 @@
 //! object too, so there the hosts get the new key by `setup`, outside the channel.
 
 use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
+use crate::direct;
+use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named};
 use crate::host::{Config, Top};
@@ -573,10 +575,44 @@ fn again(
             Err(why) => faults.push(why.into()),
         }
     }
+    for sealed in row
+        .iter()
+        .flat_map(|row| &row.direct)
+        .flat_map(head::Direct::sealed)
+    {
+        let what = format!(
+            "{kit}: the manifest of release {}",
+            sealed.release.generation
+        );
+        match vouched(way, key, kit, sealed, scratch) {
+            Ok(()) => said.push(format!("{what} is under the new key")),
+            Err(why) => faults.push(format!("{what}: {why}")),
+        }
+    }
     if let Some(stands) = row.and_then(|row| row.stands.as_ref()) {
         newest(way, kit, stands, scratch)?;
     }
     Ok(most)
+}
+
+/// Signs the manifest that the head names as SEALED with the new key, its text byte for byte. The sum in the head tells the publisher's own
+/// text from each other one that the old key signed.
+fn vouched(way: &Way, key: &Path, kit: &str, sealed: &head::Sealed, scratch: &Path) -> Res<()> {
+    let name = direct::object(kit, sealed.release.generation);
+    let read = |channel: &Channel| -> Res<Option<String>> {
+        let Some((text, version)) = channel.text(&name, &name, scratch)? else {
+            return Err("it is absent".into());
+        };
+        let (_, sum) = sha256(text?.as_bytes()).at(&name)?;
+        Ok((sum == sealed.manifest).then_some(version))
+    };
+    if let Ok(Some(_)) = read(&way.new) {
+        return Ok(());
+    }
+    let version = read(&way.old)?.ok_or("it is another one than the head names")?;
+    let file = scratch.join(name.replace('/', "."));
+    way.new.seal_again(key, &file)?;
+    lay(&way.new, &file, &name, When::Still(version))
 }
 
 // The release that stands is the newest one for a build that reads no head.

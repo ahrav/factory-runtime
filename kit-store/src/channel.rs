@@ -4,9 +4,10 @@
 //! there. Only the holder of the private key can make a release that a host takes.
 
 use crate::deployment::{self, bundle};
+use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
-use crate::head::{self, Head, Named, Plan, Staged, ALL};
+use crate::head::{self, Direct, Head, Named, Plan, Staged, ALL};
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
 use crate::trees::{self, Trees};
@@ -30,7 +31,7 @@ pub const MAX_REPORT: u64 = 256 * 1024;
 /// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
 const MOST: usize = 2000;
 /// The channel uses these names for entries alongside its kits.
-pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
+pub const PLACES: [&str; 5] = ["communication", "hosts", "keys", "revisions", "urgent"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Channel {
@@ -105,6 +106,27 @@ pub struct Parcel {
 }
 
 impl Parcel {
+    /// The record of RELEASE, whose archive has this sum and length.
+    pub fn of(
+        release: Release,
+        (archive, bytes): (String, u64),
+        source: &str,
+        from: &str,
+    ) -> Parcel {
+        Parcel {
+            release,
+            archive,
+            bytes,
+            source: source.to_owned(),
+            from: from.to_owned(),
+            urgent: None,
+            holds: BTreeSet::new(),
+            withdrawn: None,
+            candidate: None,
+            more: BTreeMap::new(),
+        }
+    }
+
     /// Whether this is release N of KIT in CHANNEL. A writer of the channel can lay each signed release under each number.
     fn stands_at(&self, channel: &Channel, kit: &str, n: u64) -> bool {
         let own = &self.release;
@@ -209,7 +231,7 @@ fn run(command: &mut Command) -> Res<Vec<u8>> {
 }
 
 // The same tree gives the same archive.
-fn pack(tree: &Path, archive: &Path) -> Res<()> {
+pub fn pack(tree: &Path, archive: &Path) -> Res<()> {
     run(Command::new("tar")
         .args(["--zstd", "--sort=name", "--owner=0", "--group=0"])
         .args(["--numeric-owner", "--mode=u+w", "--mtime=@0", "-cf"])
@@ -260,7 +282,7 @@ impl From<Miss> for String {
 }
 
 /// What an object must be for a write of it to count.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum When {
     Always,
     Absent,
@@ -496,7 +518,23 @@ impl Channel {
         Ok(version.map(|version| (self.opened(&file, what), version)))
     }
 
+    /// The signed text of the object NAME byte for byte, with its version, for a reader that knows its sum.
+    pub fn text(
+        &self,
+        name: &str,
+        what: &str,
+        scratch: &Path,
+    ) -> Res<Option<(Res<String>, String)>> {
+        let file = scratch.join(name.replace('/', "."));
+        let version = self.get(name, &file, MAX_ENVELOPE)?;
+        Ok(version.map(|version| (self.signed_text(&file, what), version)))
+    }
+
     fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str) -> Res<T> {
+        serde_json::from_str(&self.signed_text(file, what)?).at(what)
+    }
+
+    fn signed_text(&self, file: &Path, what: &str) -> Res<String> {
         if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
             return Err(format!("{what} is no signed release"));
         }
@@ -504,7 +542,7 @@ impl Channel {
         if !verifies(&self.key, &envelope.body, &envelope.signature) {
             return Err(format!("{what} is not signed by the publisher"));
         }
-        serde_json::from_str(&envelope.body).at(what)
+        Ok(envelope.body)
     }
 
     /// Another key than this channel's that signed the text which the last read of the object NAME left in SCRATCH, for this channel.
@@ -932,10 +970,12 @@ impl Channel {
             .max(latest)
             .unwrap_or_default();
         let named = row.into_iter().flat_map(|row| {
+            let direct = row.direct.iter().flat_map(Direct::sealed);
             let trials = row.trials().map(|staged| &staged.release);
             row.stands
                 .iter()
                 .chain(trials)
+                .chain(direct.map(|sealed| &sealed.release))
                 .map(|named| named.generation)
         });
         let named: Vec<_> = named.collect();
@@ -981,6 +1021,9 @@ impl Channel {
         let holds = &wanted.holds;
         let _turn = turn(key)?;
         let (mut head, over) = head::current(self, key, scratch)?;
+        if let Some(why) = direct::refusal(head.as_ref(), kit) {
+            return Err(why);
+        }
         // Where the head names the kit, its newest release is of no concern here.
         let latest = match head.as_ref().is_some_and(|h| h.kits.contains_key(kit)) {
             true => Ok(None),
@@ -1220,6 +1263,18 @@ impl Channel {
                 return Err(format!(
                     "{kit}: release {} is on trial with this archive. `stop` it first",
                     staged.release.generation
+                ));
+            }
+        }
+        for sealed in row
+            .iter()
+            .flat_map(|row| &row.direct)
+            .flat_map(Direct::sealed)
+        {
+            if archive_of(&sealed.release)? == parcel.archive {
+                return Err(format!(
+                    "{kit}: release {} is a final one with this archive, and each host installs it. `stop` it first",
+                    sealed.release.generation
                 ));
             }
         }
