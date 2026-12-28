@@ -1112,7 +1112,7 @@ fn take(
         )?;
     }
     if stopped.is_some() {
-        // A store takes no release with fewer checks. The verifier passes one that has no test here now.
+        // The join can ask by now for a check that came with the stopped release. The verifier passes one that has no test here now.
         description.checks.extend(target.checks);
         files::save(&back_file(top, &key_of(join)), &description.generation)?;
     }

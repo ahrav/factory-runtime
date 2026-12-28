@@ -178,7 +178,6 @@ fn publishing_keeps_one_cumulative_target() {
     for (generation, field, value) in [
         (2, "checks", json!(BOTH)),
         (3, "digest", json!("a".repeat(64))),
-        (4, "checks", json!(READ)),
         (4, "kit", json!("other")),
         // Compatible, with no tree in the registry: the worker could install nothing.
         (4, "digest", json!("a".repeat(64))),
@@ -261,6 +260,35 @@ fn only_a_matching_exercise_releases_new_calls_and_old_pins_stay_valid() {
     assert_eq!(ready.failed, None);
     assert_eq!(run(&c.tree()), json!(BOTH));
     assert_eq!(run(&old), json!(READ));
+}
+
+/// A release behind a stopped one lacks the check that came with that one. Rejects a store that refuses it for a campaign which never asked for
+/// that check, one that gives it to a campaign which does, and one that forgets the former release there.
+#[test]
+fn a_later_release_can_name_fewer_checks_than_the_one_before_it() {
+    let c = Campaign::new();
+    c.subscribe(
+        "asks/editor",
+        &json!({"contract":"v1","checks":BOTH}).to_string(),
+    );
+    let stopped = c.release(3, BOTH);
+    assert!(c.publish(&stopped));
+    for campaign in ["sample", "asks"] {
+        assert!(on_target(&c.pass(campaign).unwrap()));
+    }
+    let next = c.release(4, READ);
+    let told = [("asks", false), ("sample", true)];
+    let told = told.map(|(campaign, taken)| (campaign.to_owned(), taken));
+    for _ in 0..2 {
+        assert_eq!(c.outcomes(&next), Some(BTreeMap::from(told.clone())));
+    }
+    assert!(c.reconcile());
+    assert_eq!(c.pin().unwrap().generation, 4);
+    let kept = c.pass("asks").unwrap();
+    assert_eq!((kept.incompatible, kept.installed), (Some(4), Some(3)));
+    assert_eq!(pin(&c.root, &c.key("asks")).unwrap().generation, 3);
+    // A number that went by comes back for neither.
+    assert_eq!(c.outcomes(&stopped), None);
 }
 
 #[test]
