@@ -132,7 +132,9 @@ impl Host {
     }
 
     fn command(&self) -> Command {
-        let closed = self.dir.metadata().unwrap().permissions().mode() & 0o005 == 0;
+        // This file has the mode that the umask of the run gives.
+        let made = self.dir.join("channel.json").metadata();
+        let closed = made.is_ok_and(|made| made.permissions().mode() & 0o004 == 0);
         let mut command = match closed {
             true => Command::new(self.dir.join("opens")),
             false => Command::new(PROGRAM),
