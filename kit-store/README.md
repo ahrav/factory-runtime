@@ -354,7 +354,8 @@ release has. A later look lists the releases of the kit and reads those that are
 further host adds the read of its report. The first pass without that file reads each release once, and so does the first one behind a change of the key. The file can be removed at any time.
 [The decision](../docs/decisions/475-the-cost-of-a-pass.md) has the numbers.
 
-An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
+An urgent release goes by hand, with `ship --urgent`, once [the two-role check](../docs/decisions/493-the-two-role-check.md) passed its
+tree. The gate removes the tree of a candidate that was shipped at once, and
 each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one
 ships nothing twice:
 
@@ -457,11 +458,12 @@ Whoever holds the key runs code on each host. Change it on a plan, and at once w
 
 **One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
 `ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
-person at that machine does one of these:
+session at that machine does one of these:
 
 - Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
 - Where such a `rotate` was cut off, run it again first.
-- Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
+- Where nobody changed the key, someone wrote that head into the channel. Once
+  [two roles](../docs/decisions/493-the-two-role-check.md) passed it, remove `head.json` there and run the call again. It goes on from
   the copy beside the key.
 - **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
   goes over the head by that key and by no other. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
@@ -486,7 +488,8 @@ Each host looks for a change at each pass. It saves the new key and refuses all 
 host that was away through two changes follows both. A freeze stays, and a release on trial stays on trial.
 
 `rotate` changes nothing while a report shows an earlier build, a host that cannot read `keys/`, or no word for 20 minutes.
-It names those hosts. `--gone "HOST HOST"` goes on without them. A host with this build still follows when it returns; one
+It names those hosts. `--gone "HOST HOST"` goes on without them, behind
+[the two-role check](../docs/decisions/493-the-two-role-check.md). A host with this build still follows when it returns; one
 with an earlier build needs `setup` with the new `CHANNEL.json`. The reports are unsigned, so this check finds an
 oversight and no lie.
 
@@ -528,7 +531,8 @@ still shows the last head that the key signed. It names each release that stands
 4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
    shows, it changes nothing and names the host, since a stop or a freeze can be missing. Bring the later `head.json` back from
-   the bucket's earlier versions, or name the host in `--gone`. A report that does not read holds the call in the same way.
+   the bucket's earlier versions, or name the host in `--gone` once
+   [the two-role check](../docs/decisions/493-the-two-role-check.md) passed that. A report that does not read holds the call in the same way.
    Where the call ends with a fault, `CHANNEL.json` still names the old key. Run the same call again, and it signs what is left.
    Where you find a later `head.json` behind a call with `--gone`, bring it back, copy `OLD.json` over `CHANNEL.json`, and run the
    call without `--gone`. Where that head says something else than the last one by `NEW-KEY`, the call changes nothing. It names each
@@ -568,7 +572,7 @@ new build is tried within a day. `setup PROGRAM` names another build. `setup` co
 
 **What a reader checks** is one date in one file: `good_until` in `~/.local/share/kit-drill/outcome.json` lies ahead. A drill that
 passed sets it two weeks ahead, and one that failed sets it to its own end. So a failed drill, two weeks without one that passed, a
-missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 needs a person:
+missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 is an item of the keeper of the channel:
 
 ```sh
 ssh HOST cat .local/share/kit-drill/outcome.json | jq -es '.[0].good_until > (now | todate)'
@@ -845,7 +849,7 @@ says who ends the wait:
 | `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
 | `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
 | `unknown` | nobody knows: no rule fits the reason, or it has more than one end | yes, for a look |
-| `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
+| `hand` | the agent role that holds the campaign: it joins two changes of one file, or repairs a fault. A word of the campaign that nobody can read is a hold, and [the two-role check](../docs/decisions/493-the-two-role-check.md) passes its opening | yes |
 
 The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
 in this order. A release that waits for time at one host and for a hand at another is `hand`.
@@ -924,7 +928,7 @@ prints the digest of a tree.
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
-The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for a person, and the others for time.
+The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for the agent role that holds the campaign, and the others for time.
 
 A campaign leaves the list by its last field alone. A `-` there counts as empty. `--before EARLIER` takes an earlier
 `EXPECTED`: a line that is in it and gone from the present file stays in the list as `unknown`. A line of the same campaign and
@@ -937,8 +941,9 @@ the process, the release and, where the campaign's own program started, the reas
 
 ### The campaign's go and the list of offers
 
-A campaign that decides itself when a release comes in has a `go` in its join. Each release then waits until the go file has
-one of these as a whole line:
+A campaign that decides itself when a release comes in has a `go` in its join. A program of the campaign writes the go file once the condition
+that it stands for is true. Where a go would wait for somebody's approval, the join names that condition in `ready` instead. Each release waits
+until the go file has one of these as a whole line:
 
 | Line | Opens |
 |---|---|

@@ -19,7 +19,10 @@
   and a rehearsal on made hosts at the head that lands.
 - The session that keeps the live channel ships it and turns it on. It does so when the build stands on the first
   host, the rehearsal passed on that build, and the way to turn it off was tried on made hosts.
-- When one of the three fails, the program stays off, and an issue names the failure and the session that cures it.
+- A [direct release](493-a-direct-release.md) of a communication component has no first host. The same session ships it and turns it on by
+  `activate`. It does so when [the two-role check](493-the-two-role-check.md) passed the exact manifest and the activation, the rehearsal
+  passed on that build, and the way back was tried on made hosts, behind a first write of its state too.
+- When one of these conditions fails, the program stays off, and an issue names the failure and the session that cures it.
 - The author opens an issue with the label `live-step` when the build is ready. The issue closes when the program is
   on. A timer reads these issues. One that is open for four hours goes by letter to the queue's keepers, and the
   second keeper assigns the step to a session that is at work. A draft that stood still for four hours goes too.

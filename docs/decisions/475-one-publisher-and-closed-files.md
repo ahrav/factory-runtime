@@ -38,12 +38,12 @@ head by one of those gives way as before.
   earlier and give the same fault. The delete of an archive behind a failed upload asks again under the turn of the key. Without that a
   recovery at that moment cost the archive of the release in use. `rotate` signs the releases ahead of the head, so that delete looks at the
   signer of each release too.
-- **A person can go over the head of one named key.** Somebody can sign a test head into the wrong channel, and then the call that
-  matters in an emergency fails. `stop` and `freeze` take `--over-head-of OTHER-KEY`, and the fault prints that word with the first
+- **A call by hand goes over the head of one named key, and waits for nobody.** Somebody can sign a test head into the wrong channel, and
+  then the call that matters in an emergency fails. `stop` and `freeze` take `--over-head-of OTHER-KEY`, and the fault prints that word with the first
   letters of the key, so one more call does it. The word names the key, since a plain flag can stand in a script or in a watch that
   freezes by itself. On a machine that was replaced such a flag would write over each later publisher. The key of a head that does not
   exist yet is known to nobody. `advance`, `gate`, `lift`, `sign`, `ship` and `withdraw` do not take the word, since each of them can
-  wait for a person.
+  wait for the two-role check.
 - **`rotate` keeps its rules.** It is a call by hand that is meant to change the key.
 
 **What the name costs with older builds:** the builds 0.3.0, 0.3.13 and the one ahead of this were tried as host and as publisher. They
@@ -55,8 +55,9 @@ head and no release grows too long.
 - A head by another key without a name gives way as before. An earlier build signed it, or the head was within 73 bytes of the limit.
 - A lost machine with an earlier build has no such check. It fights with the new one until its timers stop.
 - A writer of the channel can make a key and sign a head with it. No rule in the channel tells that head from the one behind a
-  `rotate --lost`, so the calls ask a person. He could hold a freeze and a stop back from the hosts before this rule as well.
-- A person at a machine that was replaced can name the present key. Its timers then write until the next `advance` of the present publisher,
+  `rotate --lost`, so the calls wait for [the two-role check](493-the-two-role-check.md) on the removal of `head.json`. He could hold a
+  freeze and a stop back from the hosts before this rule as well.
+- A call by hand at a machine that was replaced can name the present key. Its timers then write until the next `advance` of the present publisher,
   and stop again behind that.
 - A new key that an earlier build put in place has no note, and neither has one that was moved without its files. A head by the old key then
   stops it, with the same way on.
