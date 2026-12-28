@@ -88,11 +88,13 @@ pass) # PROGRAM: the unit's ExecStart.
     echo "build $("$program" version) $(sha256sum < "$program" | cut -d ' ' -f 1)"
     sweep
     # HOME and XDG_RUNTIME_DIR direct the rehearsals to their own systemd user manager.
+    unset DBUS_SESSION_BUS_ADDRESS $(compgen -e XDG_)
     export HOME=$made XDG_RUNTIME_DIR=$made/run TMPDIR=$made/tmp
-    unset DBUS_SESSION_BUS_ADDRESS XDG_CONFIG_HOME XDG_STATE_HOME
     mkdir -p "$TMPDIR" "$HOME/.config/systemd/user"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     printf '[Unit]\nDescription=The made hosts of a drill\n' > "$HOME/.config/systemd/user/basic.target"
+    # Every manager of a login starts this unit, and its rules can name files outside of HOME.
+    ln -s /dev/null "$HOME/.config/systemd/user/systemd-tmpfiles-setup.service"
     systemd --user --unit=basic.target & manager=$!
     until s show-environment > /dev/null 2>&1; do kill -0 $manager; sleep 0.1; done
     "$here/rehearse-loss.sh" "$program"
