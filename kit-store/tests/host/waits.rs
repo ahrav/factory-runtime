@@ -1329,3 +1329,55 @@ fn a_host_of_another_channel_waits_for_what_holds_that_channel() {
     assert_eq!(kinds(&row), both, "{row}");
     assert_eq!(row["kind"], "channel", "{row}");
 }
+
+fn closed(path: &Path, mode: u32) {
+    fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+}
+
+/// Each way in which a campaign closes a word of its own.
+#[test]
+fn a_real_word_that_the_campaign_closed_needs_a_hand() {
+    let timed = format!("KIT-STORE-TIMED-UNTIL-{}Z", &ago(-600)[..16]);
+    let names = [
+        "KIT-STORE-HOLD",
+        "KIT-STORE-FREE-a",
+        "KIT-STORE-REST-a",
+        &timed,
+    ];
+    for name in names {
+        let whole = signed();
+        closed(&whole.say(name, "rest: camp 2\n", 60), 0o600);
+        whole.next("2");
+        whole.host.pass();
+        let row = whole.host.row("camp", 2);
+        assert_eq!(row["kind"], "hand", "{name}: {row}");
+        let row = whole.host.row_by_sentence("made-host", "camp", 2);
+        assert_eq!(row["kind"], "hand", "{name} by its sentence: {row}");
+    }
+    let whole = signed();
+    let words = whole.host.dir.join("said/whole");
+    closed(&words, 0o700);
+    whole.next("2");
+    whole.host.pass();
+    let row = whole.host.row("camp", 2);
+    assert_eq!(row["kind"], "hand", "{row}");
+    closed(&words, 0o755);
+    whole.host.pass();
+    assert_eq!(whole.host.row("camp", 2)["kind"], "time");
+
+    let whole = signed();
+    let run = whole.host.dir.join("run");
+    fs::create_dir_all(&run).unwrap();
+    closed(&run, 0o755);
+    let record = run.join("hold-lay");
+    fs::write(&record, "run 7\n").unwrap();
+    closed(&record, 0o600);
+    whole.test(
+        "ready",
+        &format!("\"$KIT_STORE\" holds {}", record.display()),
+    );
+    whole.next("2");
+    whole.host.pass();
+    let row = whole.host.row("camp", 2);
+    assert_eq!(row["kind"], "hand", "{row}");
+}
