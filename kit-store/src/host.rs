@@ -739,11 +739,17 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         said.extend(crate::lay::stays(top, join));
         said.extend(crate::go::stays(join));
         if let Some(to) = kept.as_ref().map(|kept| kept.join("former")) {
-            let (copied, lost) = crate::lay::hand_back(top, join, &to)?;
+            let (copied, owed, lost) = crate::lay::hand_back(top, join, &to)?;
             said.extend((!lost.is_empty()).then(|| {
                 format!(
                     "{campaign}: the store keeps no former text of these, which the campaign closed or has off its list: {}",
                     lost.join(", ")
+                )
+            }));
+            said.extend(owed.iter().map(|copy| {
+                format!(
+                    "{campaign}: a file was closed as its release left it out. Its text of before the kit lies in {}",
+                    copy.display()
                 )
             }));
             said.extend((copied > 0).then(|| {

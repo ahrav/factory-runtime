@@ -14682,14 +14682,21 @@ fn the_former_text_of_a_file_that_is_closed_as_its_release_leaves_it_out_stays()
         .flatten()
         .map(|copy| fs::read_to_string(copy.path()).unwrap());
     assert!(was.any(|text| text == "mine"), "{said}");
-    // It outlasts the next lay, and a `leave` hands it to the campaign once the file is open again.
-    whole.with(&[("a", "5")]);
+    // It outlasts each later lay, and none puts it over a file that the campaign has at this place since. A `leave` hands it over.
+    fs::remove_file(whole.at("kept")).unwrap();
+    says(whole.at("kept"), "anew").unwrap();
+    whole.with(&[("a", "5"), ("kept", "anew")]);
     whole.host.pass();
-    whole.close("kept", 0o644);
+    whole.with(&[("a", "6")]);
+    whole.host.pass();
+    assert_eq!(
+        (whole.read("a"), whole.read("kept")),
+        ("6".into(), "anew".into())
+    );
     whole.host.top(&["leave", "whole", "camp"], 0);
     let mut find = Command::new("find");
     let found = find.arg(whole.host.dir.join("state"));
-    let found = found.args(["-path", "*/former/kept"]).output().unwrap();
+    let found = found.args(["-path", "*/former-1/kept"]).output().unwrap();
     let copy = text(&found.stdout);
     assert_eq!(fs::read_to_string(copy).unwrap(), "mine");
 }

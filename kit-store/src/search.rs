@@ -246,6 +246,11 @@ impl Look<'_> {
         self.search.closes(path) || given.is_ok_and(|path| self.search.closes(&path))
     }
 
+    /// Whether the name of the place in the join leads to another open directory than at the beginning.
+    fn moved(&self) -> bool {
+        (self.open)(self.place.0).is_some_and(|(real, _)| real != self.place.1)
+    }
+
     /// Reads what lies in AT, the directory DIR. Each entry is named in the directory that was looked at, whatever comes to stand at its path.
     fn walk(&mut self, at: &OwnedFd, dir: &Path) {
         // What others may not list and enter stays closed, with all that lies in it. A place of the join that is closed so was not looked at.
@@ -324,6 +329,12 @@ impl Look<'_> {
                         if place == dir {
                             return self.walk(&now, dir);
                         }
+                        self.again = true;
+                        return;
+                    }
+                    // The new place can lack this directory.
+                    None if self.changed < 8 && self.moved() => {
+                        self.changed += 1;
                         self.again = true;
                         return;
                     }
@@ -544,26 +555,32 @@ mod tests {
                 "{place}, {closed}: {found:?}"
             );
         }
-        // The campaign leads the link elsewhere during the look. What it leads to now is read, and the look is whole.
+        // The campaign leads the link elsewhere during the look. What it leads to now is read, and the look is whole. The new place can lack the
+        // directory that was being read.
         lay("next/tool.sh", sum, 0o644);
-        fs::set_permissions(root.join("next"), fs::Permissions::from_mode(0o755)).unwrap();
-        let (moved, asked) = (root.join("moved"), Cell::new(0));
-        std::os::unix::fs::symlink(root.join("tools"), &moved).unwrap();
-        let turning = |place: &Path| {
-            asked.set(asked.get() + 1);
-            if asked.get() == 2 {
-                fs::remove_file(&moved).unwrap();
-                std::os::unix::fs::symlink(root.join("next"), &moved).unwrap();
-            }
-            open(place)
-        };
-        let search = Search {
-            places: vec![moved.clone()],
-            closed: Vec::new(),
-        };
-        let found = look(&search, sums.clone(), &kit, String::new(), turning);
-        assert!(!found.cut && asked.get() > 2);
-        assert_eq!(found.hits[0].0, at("next/tool.sh:1"));
+        lay("deep/in/tool.sh", sum, 0o644);
+        for dir in ["next", "deep", "deep/in"] {
+            fs::set_permissions(root.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for former in ["tools", "deep"] {
+            let (moved, asked) = (root.join(format!("moved-{former}")), Cell::new(0));
+            std::os::unix::fs::symlink(root.join(former), &moved).unwrap();
+            let turning = |place: &Path| {
+                asked.set(asked.get() + 1);
+                if asked.get() == 2 {
+                    fs::remove_file(&moved).unwrap();
+                    std::os::unix::fs::symlink(root.join("next"), &moved).unwrap();
+                }
+                open(place)
+            };
+            let search = Search {
+                places: vec![moved.clone()],
+                closed: Vec::new(),
+            };
+            let found = look(&search, sums.clone(), &kit, String::new(), turning);
+            assert!(!found.cut && asked.get() > 2, "{former}: {found:?}");
+            assert_eq!(found.hits[0].0, at("next/tool.sh:1"));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }

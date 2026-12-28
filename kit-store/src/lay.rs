@@ -182,6 +182,10 @@ pub struct Record {
     /// Each file that stood there ahead of the kit and that a lay changed, as it was. Its bytes lie in `Places::was`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     was: BTreeMap<String, Entry>,
+    /// The same of each file that was closed when its release left it out. Nobody could say whose text stood there, so `leave` alone hands the copy
+    /// over. A later file at that path is the campaign's, and no lay puts this text over it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owed: Vec<(String, Entry)>,
     /// The files that the last lay left to the campaign, since the release has them no more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     let_go: Vec<String>,
@@ -292,7 +296,9 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
         .was
         .iter()
         .filter(|(path, was)| held.files.get(*path) != Some(*was));
-    let former = former.map(|(path, _)| path.clone()).collect();
+    let former = former.map(|(path, _)| path);
+    let former = former.chain(held.owed.iter().map(|(path, _)| path));
+    let former = former.cloned().collect();
     for (path, entry) in held.files.into_iter().chain(held.left_out) {
         if !open.holds(&path) {
             continue;
@@ -1480,7 +1486,9 @@ pub fn lay(
         if was.is_some() && now.as_ref().is_some_and(Entry::closed) {
             unread.insert(path.clone());
         }
-        let vacant = to.is_some() && spot.is_some_and(|spot| vacant(&spot.held, spot.name).is_ok());
+        // Nobody lists a directory that lies below a closed one.
+        let empty = |spot: &Spot| !spot.behind && vacant(&spot.held, spot.name).is_ok();
+        let vacant = to.is_some() && spot.is_some_and(empty);
         let stands = mode.is_some() && !vacant;
         if let Some(was) = was {
             let_go.extend(stands.then(|| path.clone()));
@@ -1856,12 +1864,11 @@ pub fn lay(
     let before = before.filter(|path| new.contains_key(*path) || beyond.contains(path));
     let laid = steps.iter().filter(|step| step.to.is_some());
     let brought = before.chain(laid.map(|step| &step.path)).filter(unlisted);
-    // The copy of a former text that an earlier lay could not give back.
-    let owed = |path: &&String| {
-        let known = held.files.contains_key(*path) || held.left_out.contains_key(*path);
-        !known && !held.beyond.contains(*path)
-    };
-    unread.extend(held.was.keys().filter(owed).cloned());
+    let mut owed = held.owed;
+    for path in unread {
+        let one = held.was.get(&path).map(|was| (path, was.clone()));
+        owed.extend(one.filter(|one| !owed.contains(one)));
+    }
     let gone = held.was.clone();
     let (mut made, mut was) = (held.made, held.was);
     for step in &steps {
@@ -1879,15 +1886,11 @@ pub fn lay(
     let stepped: BTreeSet<_> = steps.iter().map(|step| &step.path).collect();
     let taken_in =
         |path: &String| edited.contains(path) && !own.contains_key(path) && !stepped.contains(path);
-    was.retain(|path, _| {
-        (new.contains_key(path) && !taken_in(path))
-            || beyond.contains(path)
-            || unread.contains(path)
-    });
+    was.retain(|path, _| (new.contains_key(path) && !taken_in(path)) || beyond.contains(path));
     let gone = gone
         .into_iter()
         .filter(|(path, last)| was.get(path).is_none_or(|was| was.0 != last.0));
-    let gone: Vec<_> = gone.collect();
+    let gone: Vec<_> = gone.filter(|one| !owed.contains(one)).collect();
     let mut used = held.went;
     used.extend(went);
     let brought = brought.cloned().collect();
@@ -1900,6 +1903,7 @@ pub fn lay(
         left_out: still_out,
         made,
         was,
+        owed,
         let_go,
         forgotten: held.forgotten,
         brought,
@@ -2349,6 +2353,7 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
             || held.beyond.contains(*path)
             || held.left_out.contains_key(*path)
             || held.forgotten.contains(*path)
+            || held.owed.iter().any(|(owed, _)| owed == *path)
     };
     let unknown = paths.iter().filter(|path| !named(path)).count();
     if unknown > 0 {
@@ -2367,18 +2372,20 @@ pub fn forget_paths(top: &Top, join: &Join, paths: BTreeSet<String>) -> Res<usiz
 /// Deletes the store's own copy of the former text of each path that was taken out. The record names the copy until it is gone, so
 /// the next look ends what a kill cut, and what `forget-paths` of an earlier build left.
 fn drop_withheld(places: &Places, held: &mut Record) -> Res<()> {
-    if !held.was.keys().any(|path| held.forgotten.contains(path)) {
+    let owed = held.owed.iter().map(|(path, was)| (path, was));
+    let all = held.was.iter().chain(owed);
+    let gone: Vec<_> = all
+        .filter(|(path, _)| held.forgotten.contains(*path))
+        .collect();
+    if gone.is_empty() {
         return Ok(());
     }
-    for (path, was) in held
-        .was
-        .iter()
-        .filter(|(path, _)| held.forgotten.contains(*path))
-    {
+    for (path, was) in gone {
         files::remove(&places.was_of(path, &was.0)?)?;
         files::remove(&places.was_before_0_3_10(path)?)?;
     }
     held.was.retain(|path, _| !held.forgotten.contains(path));
+    held.owed.retain(|(path, _)| !held.forgotten.contains(path));
     files::save(&places.record, held)
 }
 
@@ -2458,10 +2465,11 @@ fn withheld(dir: &Path, path: &str) -> bool {
 }
 
 /// Copies the former bytes of each file of the campaign that reads otherwise now below TO, and none of a file that the campaign
-/// has off its list, had taken out, or closed. The answer says how many, and which of those had another text that is lost here.
-pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)> {
+/// has off its list, had taken out, or closed. Each copy of `Record::owed` goes into a directory of its own beside TO. The answer says how many,
+/// names the ones of `Record::owed`, and says which had another text that is lost here.
+pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<PathBuf>, Vec<String>)> {
     let (places, Some(dir)) = (places(top, join), &join.tree) else {
-        return Ok((0, Vec::new()));
+        return Ok((0, Vec::new(), Vec::new()));
     };
     undo(dir, &places)?;
     let held = files::optional::<Record>(&places.record)?.unwrap_or_default();
@@ -2481,7 +2489,20 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)>
             copied += 1;
         }
     }
-    Ok((copied, lost))
+    let mut owed = Vec::new();
+    for (n, (path, was)) in held.owed.iter().enumerate() {
+        if !open.holds(path) || withheld(dir, path) {
+            lost.push(path.clone());
+            continue;
+        }
+        if let Some((copy, _)) = places.former(path, was)? {
+            let to = to.with_file_name(format!("former-{}", n + 1)).join(path);
+            files::directory(to.parent().unwrap_or(&to))?;
+            fs::copy(&copy, &to).at(to.display())?;
+            owed.push(to);
+        }
+    }
+    Ok((copied, owed, lost))
 }
 
 /// Forgets the lay. The files stay as they are and are the campaign's own from then on. The answer names what a closed
