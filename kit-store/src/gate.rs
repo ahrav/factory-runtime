@@ -9,6 +9,7 @@ use crate::lay;
 use crate::owed::{self, Approved, State};
 use crate::pass::{copy, moment};
 use crate::text::rfc3339;
+use crate::waits::Kind;
 use rustix::fs::{renameat_with, RenameFlags, CWD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,6 +39,8 @@ const LONG: Duration = Duration::from_secs(3600);
 /// A candidate that lacks its join for so long is refused, so a wrong name fails the pass for a day at most.
 const UNJOINED: Duration = Duration::from_secs(24 * 3600);
 const FROZEN: &str = "it is frozen";
+/// `judge` prefixes `AHEAD` with the name of the earlier candidate held for the same kit.
+const AHEAD: &str = " of the same kit is ahead of it";
 pub const WITHIN: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -75,6 +78,8 @@ enum Word {
 struct Outcome {
     outcome: Word,
     why: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
     /// The first pass with this outcome.
     since: String,
     /// The number of the release in each channel.
@@ -92,6 +97,16 @@ type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
 
 fn waits(why: impl Into<String>) -> (Word, String) {
     (Word::Waits, why.into())
+}
+
+fn kind_of(why: &str) -> Kind {
+    let ahead = why.strip_suffix(AHEAD);
+    match () {
+        () if why.starts_with(FROZEN) => Kind::Publisher,
+        () if ahead.is_some_and(|name| !name.contains(' ')) => Kind::Release,
+        () if why.contains(" is not known: ") => Kind::Host,
+        () => Kind::Unknown,
+    }
 }
 
 fn refused(why: impl Into<String>) -> (Word, String) {
@@ -471,10 +486,12 @@ fn locked(
             faults.push(format!("{name} has waited since {since}: {why}"));
         }
         let asked = gate.asked.take() && outcome == Word::Waits;
-        if asked || same.is_none_or(|last| last.why != why) {
+        let kind = (outcome == Word::Waits).then(|| kind_of(&why));
+        if asked || same.is_none_or(|last| last.why != why || last.kind != kind) {
             let outcome = Outcome {
                 outcome,
                 why,
+                kind,
                 since,
                 releases,
                 asked: asked.then(|| rfc3339(SystemTime::now())),
@@ -777,7 +794,7 @@ impl Gate<'_> {
             }
         }
         if let Some(ahead) = ahead {
-            return Err(waits(format!("{ahead} of the same kit is ahead of it")));
+            return Err(waits(format!("{ahead}{AHEAD}")));
         }
         if let Some(why) = left.iter().find_map(|place| place.frozen.clone()) {
             return Err(waits(why));

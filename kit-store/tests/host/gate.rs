@@ -8,7 +8,7 @@ use std::time::Instant;
 mod first;
 
 impl Fleet {
-    fn gate_with(&self, set: impl FnOnce(&mut Command), more: &[&str]) -> Output {
+    pub fn gate_with(&self, set: impl FnOnce(&mut Command), more: &[&str]) -> Output {
         let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| self.host.path(n));
         let mut command = self.host.command();
         command.args(["gate", &inbox, &channel, &key]).args(more);
@@ -30,7 +30,7 @@ impl Fleet {
     }
 
     /// Makes H1 the first host of TREE, with a rest of one minute behind it.
-    fn hand_page(&self, tree: &str) -> PathBuf {
+    pub fn hand_page(&self, tree: &str) -> PathBuf {
         self.hand_in(
             "page",
             tree,
@@ -464,7 +464,7 @@ fn a_gate_that_is_killed_at_any_call_ships_each_candidate_once() {
     // The gate knows its own copy of the head by the key, so each round starts from a copy of all of it.
     let state = ["s3", "inbox", "key", "key.pub"];
     let kept = dir.join("kept");
-    fs::create_dir(&kept).unwrap();
+    directory(&kept).unwrap();
     let copy = |from: &Path, to: &Path| {
         let all = fs::read_dir(from).unwrap().flatten();
         for entry in all.filter(|entry| {
@@ -631,7 +631,7 @@ fn an_owed_tree_is_handed_in_by_the_timer() {
 fn a_hand_in_that_was_killed_leaves_no_candidate() {
     let (fleet, _) = owed::five_pages();
     let cut = fleet.host.dir.join("inbox/.hand-in.new-4194305");
-    fs::create_dir_all(cut.join("tree")).unwrap();
+    directory(cut.join("tree")).unwrap();
     assert_eq!(fleet.gate(), "");
     assert!(!cut.exists());
 }
@@ -719,7 +719,7 @@ fn one_bad_candidate_costs_no_other_one() {
     fs::copy(fleet.host.dir.join("key"), &notes).unwrap();
     fs::set_permissions(&notes, Permissions::from_mode(0o644)).unwrap();
     let key = fleet.hand_page(&tree);
-    fs::create_dir(fleet.host.dir.join("inbox/empty")).unwrap();
+    directory(fleet.host.dir.join("inbox/empty")).unwrap();
     let good = fleet.hand_page(&fleet.draft("good", "good"));
     let out = fleet.gate_with(|_| {}, &[]);
     fs::set_permissions(&shut, Permissions::from_mode(0o700)).unwrap();
@@ -903,11 +903,11 @@ fn a_ship_signs_only_what_the_channel_still_has_and_never_over_a_later_one() {
 }
 
 /// H1 has the kit `tool` from one channel and H2 from another one. The second value names both files.
-fn two_channels() -> (Fleet, String) {
+pub fn two_channels() -> (Fleet, String) {
     let fleet = Fleet { host: Host::bare() };
     let dir = fleet.host.dir.clone();
     let mut other = json_at(&dir.join("channel.json"));
-    fs::create_dir(dir.join("other")).unwrap();
+    directory(dir.join("other")).unwrap();
     other["source"] = fleet.host.path("other").into();
     fs::write(dir.join("other.json"), other.to_string()).unwrap();
     fleet.add(1, "channel.json");
@@ -958,7 +958,7 @@ fn a_candidate_of_two_channels_follows_what_became_of_it_in_the_first() {
         let before = heads();
         let place = fleet.hand_in("tool", &fleet.tool("two"), "says", &["--stages", "h1 / *"]);
         let kept = dir.join("kept");
-        fs::create_dir(&kept).unwrap();
+        directory(&kept).unwrap();
         let copy = |from: &Path, to: &Path| {
             let done = Command::new("cp")
                 .arg("-a")
@@ -1353,7 +1353,7 @@ fn no_archive_of_a_withdrawn_tree_stays_behind_an_upload() {
         fs::set_permissions(&archives, Permissions::from_mode(0o755)).unwrap();
         assert!(!out.status.success(), "{out:?}");
         fs::remove_file(place.join("sent")).unwrap();
-        fs::create_dir(place.join("sent")).unwrap();
+        directory(place.join("sent")).unwrap();
         assert!(!fleet.gate_with(|_| {}, &[]).status.success());
         ended(&place, "waits", "/sent: ");
         fs::remove_dir(place.join("sent")).unwrap();
@@ -1665,7 +1665,7 @@ fn a_candidate_keeps_its_tree_until_its_outcome_is_written() {
     let tree = fleet.draft("a", "a");
     fleet.ship_draft(&tree, &["--stages", "h1 / *"]);
     let place = fleet.hand_page(&tree);
-    fs::create_dir(place.join("outcome.json")).unwrap();
+    directory(place.join("outcome.json")).unwrap();
     assert!(!fleet.gate_with(|_| {}, &[]).status.success());
     assert!(place.join("tree").exists());
     fs::remove_dir(place.join("outcome.json")).unwrap();
@@ -2280,6 +2280,7 @@ fn a_check_that_gives_no_answer_makes_the_candidate_wait() {
 
 /// The first `tar` outlives `gate` and writes `late` to the saved archive path after the second `tar` creates its archive or the loop
 /// reaches 300000 iterations.
+/// Nobody reads its standard error by then, so a message there would end it ahead of `written`.
 #[test]
 fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
     let (fleet, _) = owed::five_pages();
@@ -2295,7 +2296,7 @@ fn a_killed_pass_and_its_last_command_leave_nothing_to_the_next_one() {
          n=0; until [ -e {written} ] || [ $n = 100 ]; do sleep 0.1; n=$((n + 1)); done; exit 0; fi\n\
          : > {first}; stat -c %a {inbox}/.pass > {mode}; kill -9 $PPID; n=0\n\
          until [ -e {second} ] || [ $n = 300000 ]; do n=$((n + 1)); echo > \"${{archive%/*}}/late-$n\"; done 2>/dev/null\n\
-         echo late > \"$archive\"; : > {written}"
+         {{ echo late > \"$archive\"; }} 2>/dev/null; : > {written}"
     );
     script(&fleet.host.dir.join("slow-bin/tar"), &tar);
     let path = std::env::var("PATH").unwrap();
