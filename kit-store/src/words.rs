@@ -1102,4 +1102,29 @@ mod tests {
         assert_eq!(word.hold().as_deref(), Some(" a grade until 23:59"));
         fs::remove_file(file).unwrap();
     }
+
+    /// Rejects an hour that passed ahead of midnight and is taken for the next one behind it, so that its hold lasts a day more.
+    #[test]
+    fn an_hour_is_the_first_one_from_an_hour_ahead_of_its_word() {
+        let minute = |day: u64, hour: u64, minute: u64| (day * 24 + hour) * 60 + minute;
+        let time = |minutes: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(minutes * 60);
+        for (wrote, (hour, past), ends) in [
+            (minute(7, 0, 7), (23, 37), minute(6, 23, 37)),
+            (minute(7, 0, 7), (23, 7), minute(7, 23, 7)),
+            (minute(7, 0, 7), (0, 37), minute(7, 0, 37)),
+            (minute(7, 15, 0), (14, 30), minute(7, 14, 30)),
+            (minute(7, 15, 0), (14, 0), minute(8, 14, 0)),
+            (minute(7, 23, 50), (0, 20), minute(8, 0, 20)),
+        ] {
+            let end = End {
+                day: None,
+                second: minute(0, hour, past) * 60,
+            };
+            assert_eq!(
+                end.at(time(wrote)),
+                Some(time(ends)),
+                "{wrote} {hour}:{past}"
+            );
+        }
+    }
 }

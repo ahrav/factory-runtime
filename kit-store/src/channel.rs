@@ -642,6 +642,9 @@ impl Channel {
             ));
         }
         let digest = bundle::digest(tree).at(tree.display())?;
+        if wanted.candidate.is_some_and(|of| of.digest != digest) {
+            return Err(format!("{kit}: its tree changed while it was checked"));
+        }
         let since = match wanted.candidate {
             Some(of) => of.at.to_owned(),
             None => rfc3339(SystemTime::now()),
@@ -703,6 +706,9 @@ impl Channel {
             }
             let name = format!("{kit}/archives/{archive}.tar.zst");
             self.put(file, &name, When::Always)?;
+            if let Some(why) = wanted.again.and_then(|again| again()) {
+                return Err(format!("{kit}: {why}"));
+            }
             let sent = Sent {
                 archive: archive.to_owned(),
                 bytes,
@@ -1451,6 +1457,9 @@ pub struct Shipment<'a> {
     pub note: Option<&'a Path>,
     /// The other channels that the same tree goes to. A `withdraw` in one of them counts here too.
     pub beside: &'a [Known<'a>],
+    /// After each successful `put`, `ship` calls `again` if present. If `again` returns `Some(reason)`, `ship` returns an error
+    /// containing `reason`.
+    pub again: Option<&'a dyn Fn() -> Option<String>>,
     /// Why the tree is not to ship any more, asked ahead of the signature.
     pub still: Option<&'a dyn Fn() -> Option<String>>,
 }
@@ -1460,6 +1469,8 @@ pub struct Shipment<'a> {
 pub struct Candidate<'a> {
     pub name: &'a str,
     pub at: &'a str,
+    /// `ship` returns an error if the tree's computed digest differs from `digest`.
+    pub digest: &'a str,
 }
 
 /// The releases TWINS of one tree in CHANNEL, where LAST was the last one.

@@ -1,7 +1,8 @@
 ## 2026-12-26: The publisher keeps a list of the campaigns that it expects
 
 **Decision:** `owed` reads a file of expected campaigns, and no program adds a row to it or takes one out. The approved tree is
-in that file by its place or its digest, with the time of the approval.
+in that file by its digest, its place or both, with the time of the approval. [An approval names its
+tree](475-an-approval-names-its-tree.md) says what each form approves.
 
 A tree counts as owed only where its approval is later than the last release. An earlier one, or one with no time, is `unknown`,
 since a program that ships owed trees by itself would put an old tree over a later release.
