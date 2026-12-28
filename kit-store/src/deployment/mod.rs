@@ -148,12 +148,12 @@ impl Release {
         )
     }
 
+    // A stop can take back a release with a check that came with it alone, so a later one can have fewer names. Each
+    // subscription holds the names that it asks for itself: `compatible` refuses a release that lacks one.
     fn follows(&self, previous: &Release) -> io::Result<()> {
         require(
-            self == previous
-                || (self.generation > previous.generation
-                    && self.checks.is_superset(&previous.checks)),
-            "stale, conflicting or incomplete generation",
+            self == previous || self.generation > previous.generation,
+            "stale or conflicting generation",
         )
     }
 
@@ -525,7 +525,7 @@ fn reconcile_target(
 }
 
 /// Names `release`, which the store's `record` holds, as the target of one subscription. It waits for
-/// no installation under way, and a clock that runs goes on. Every release covers the earlier checks.
+/// no installation under way, and a clock that runs goes on.
 fn publish(
     root: &Path,
     key: &Subscription,
