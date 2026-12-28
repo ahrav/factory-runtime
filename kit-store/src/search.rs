@@ -293,9 +293,9 @@ impl Look<'_> {
             let program = file && short && (ends || mode & 0o001 != 0);
             if program && read_by_all(mode) && !old && !self.kit.contains(&path) {
                 // The campaign can have moved the directory into a closed one since the look at it.
-                let same = |(_, now): (PathBuf, OwnedFd)| {
+                let same = |(place, now): (PathBuf, OwnedFd)| {
                     let id = |of: &OwnedFd| fstat(of).map(|stat| (stat.st_dev, stat.st_ino));
-                    id(&now).is_ok_and(|now| id(at) == Ok(now))
+                    place == dir && id(&now).is_ok_and(|now| id(at) == Ok(now))
                 };
                 // By the name that the join gives the place, so that the way to a link in it is asked too.
                 let (given, real) = &self.place;

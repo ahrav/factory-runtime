@@ -408,9 +408,15 @@ struct Journal {
     steps: Vec<Step>,
 }
 
+/// The number of a file, the time of its last write in seconds and nanoseconds, and its length.
+type Mark = (u64, i64, u64, i64);
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Step {
     path: String,
+    /// The copy that this step brings to the place. An earlier build noted none.
+    #[serde(default)]
+    laid: Option<Mark>,
     from: Option<Entry>,
     to: Option<Entry>,
     /// The permissions of `from`.
@@ -724,6 +730,12 @@ impl<'a> Spot<'a> {
         statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW).map(|stat| stat.st_mode)
     }
 
+    /// The number of the entry NAME beside this one and the time of its last write. A rename changes neither.
+    fn mark(&self, name: &str) -> Result<Mark, Errno> {
+        let stat = statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        Ok((stat.st_ino, stat.st_mtime, stat.st_mtime_nsec, stat.st_size))
+    }
+
     fn kind(&self, name: &str) -> Result<FileType, Errno> {
         self.mode(name).map(FileType::from_raw_mode)
     }
@@ -880,13 +892,8 @@ fn sync_beside<'a>(dir: &Path, paths: impl Iterator<Item = &'a String>) -> Res<(
         .collect();
     for parent in changed {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let synced = enter(dir, parent, false).and_then(|(held, behind)| {
-            // Nobody opens a closed directory, also not to bring its names to the disk.
-            let own = match behind {
-                true => Err(Errno::ACCESS),
-                false => openat(held, ".", flags, Mode::empty()),
-            };
-            match own {
+        let synced = enter(dir, parent, false).and_then(|(held, _)| {
+            match openat(held, ".", flags, Mode::empty()) {
                 // The owner may name a file in it and may not read it, so its file system is synced whole.
                 Err(Errno::ACCESS) => openat(CWD, dir, flags, Mode::empty()).and_then(syncfs),
                 held => held.and_then(fsync),
@@ -974,26 +981,12 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
         return finish(dir, places, &journal);
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
-    let (mut still, mut over) = (Vec::new(), Vec::new());
     for step in journal.steps.iter().rev() {
-        match take_back(dir, places, step, &journal, &mut left) {
-            Ok(()) => over.push(step.clone()),
-            Err(why) => {
-                stuck.push(why);
-                still.push(step.clone());
-            }
+        if let Err(why) = take_back(dir, places, step, &journal, &mut left) {
+            stuck.push(why);
         }
     }
     if !stuck.is_empty() {
-        // A step that is over goes from the journal. What the campaign writes there from now on is its own, whatever it reads.
-        settle(dir, &over)?;
-        keep(places, left)?;
-        still.reverse();
-        let journal = Journal {
-            steps: still,
-            ..journal
-        };
-        files::save(&places.journal, &journal)?;
         return Err(format!("the way back waits for {}", list(&stuck)));
     }
     // The way back stays until what it restored is on disk.
@@ -1004,14 +997,17 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
     tidy(dir, places)
 }
 
-/// What a way back that has not ended waits for, where the campaign closed a directory behind the lay. It says nothing on the release.
-fn shut_out(dir: &Path, places: &Places) -> Option<String> {
-    let journal = files::optional::<Journal>(&places.journal).ok()??;
-    let mut paths = journal.steps.iter().map(|step| &step.path);
-    let path = paths.find(|path| modes::behind(dir, path))?;
-    Some(format!(
-        "the way back waits for {path}, since its directory is closed to others"
-    ))
+/// What stands at SPOT behind a lay. In a directory that the campaign has closed since, nobody opens the file: the very file that the lay brought is
+/// the release's, by its number and the time of its last write, and any other is the campaign's.
+fn now(spot: &Spot, step: &Step) -> Option<Entry> {
+    if !spot.behind {
+        return spot.seen(step.known());
+    }
+    match spot.mark(spot.name) {
+        Err(Errno::NOENT) => None,
+        Ok(mark) if step.laid.as_ref() == Some(&mark) => step.to.clone(),
+        _ => Some(Entry(CLOSED.into(), false)),
+    }
 }
 
 /// Takes one step of a lay back. A way back that was cut off does it again and goes on from what stands.
@@ -1023,29 +1019,6 @@ fn take_back(
     left: &mut Left,
 ) -> Res<()> {
     let (path, digest) = (&step.path, &journal.digest);
-    if !journal.staging && modes::behind(dir, path) {
-        // The lay went into no closed directory, so the campaign closed this one behind the first look. Nobody opens a file there to see whose text
-        // it has. The names alone say whether this step was done: a staged copy went to its place by a rename.
-        let spot = Spot::of(dir, path, false);
-        let name = match step.to {
-            Some(_) => staged(path, digest),
-            None => path.rsplit('/').next().unwrap_or(path).to_owned(),
-        };
-        return match spot {
-            // Two renames put a file in the place of a directory, so the first one can be done alone.
-            Ok(spot)
-                if spot.kind(&name).is_ok()
-                    && (!step.vacant || spot.kind(&aside(path, digest)).is_err()) =>
-            {
-                if step.to.is_some() && discard(&spot, &name).is_err() {
-                    left.insert((path.clone(), name));
-                }
-                Ok(())
-            }
-            // The journal and the former text stay until the directory is open again.
-            _ => Err(format!("{path}, since its directory is closed to others")),
-        };
-    }
     let spot = match Spot::of(dir, path, step.from.is_some()) {
         // The new file went with its directory, or a link has that directory's place.
         Err(Errno::NOENT | Errno::NOTDIR) if step.from.is_none() => return Ok(()),
@@ -1058,7 +1031,7 @@ fn take_back(
         let laid = !journal.staging && spot.kind(&staged) == Err(Errno::NOENT);
         if !laid {
             left.insert((path.clone(), staged));
-        } else if step.to.is_some() && spot.seen(step.known()) == step.to {
+        } else if step.to.is_some() && now(&spot, step) == step.to {
             spot.remove(spot.name).at(path)?;
         }
         if step.vacant && spot.kind(&aside) == Ok(FileType::Directory) {
@@ -1077,7 +1050,7 @@ fn take_back(
     if discard(&spot, &staged).is_err() {
         left.insert((path.clone(), staged.clone()));
     }
-    let now = spot.seen(step.known());
+    let now = now(&spot, step);
     let theirs = match (&now, spot.kind(spot.name)) {
         (Some(_), _) => now != step.to,
         (None, Err(Errno::NOENT)) => false,
@@ -1358,15 +1331,7 @@ pub fn lay(
     let places = places(top, join);
     let number = told(top, &key_of(join), generation);
     files::directory(&top.at("lays"))?;
-    if let Err(why) = undo(dir, &places) {
-        let shut = shut_out(dir, &places).ok_or(why)?;
-        // The release that failed here stays one that failed.
-        let held: Record = files::optional(&places.record)?.unwrap_or_default();
-        let last = held
-            .refusal
-            .filter(|last| last.generation == generation && !last.waits);
-        return last.map_or(Ok(Lay::Waits(shut)), |last| Err(last.why));
-    }
+    undo(dir, &places)?;
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
     let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
@@ -1499,6 +1464,7 @@ pub fn lay(
                 restored.insert(path.clone(), copy);
                 former_modes.extend(had.map(|had| (path.clone(), had)));
                 steps.push(Step {
+                    laid: None,
                     vacant: false,
                     path: path.clone(),
                     mode: mode.map(|mode| mode & 0o7777),
@@ -1540,6 +1506,7 @@ pub fn lay(
                 dropped.push(path.clone());
             }
             steps.push(Step {
+                laid: None,
                 vacant,
                 path: path.clone(),
                 mode: now.as_ref().and(mode).map(|mode| mode & 0o7777),
@@ -1731,6 +1698,7 @@ pub fn lay(
     };
     files::save(&places.journal, &journal)?;
     let laid = (|| -> Res<Option<String>> {
+        let mut marks = Vec::new();
         for step in &steps {
             if let Some(Entry(_, program)) = &step.to {
                 let path = &step.path;
@@ -1746,8 +1714,15 @@ pub fn lay(
                     Err(_) if !open.holds(path) => return Ok(Some(left_out(1))),
                     spot => spot.at(path)?,
                 };
-                stage(&from, &spot, &staged(path, digest), *program, mode).at(path)?;
+                let copy = staged(path, digest);
+                stage(&from, &spot, &copy, *program, mode).at(path)?;
+                marks.push(Some(spot.mark(&copy).at(path)?));
+            } else {
+                marks.push(None);
             }
+        }
+        for (step, mark) in journal.steps.iter_mut().zip(marks) {
+            step.laid = mark;
         }
         // A way back takes a missing copy for a file that was laid, so each name stands on the disk ahead of this word.
         settle(dir, &steps)?;
@@ -1811,20 +1786,8 @@ pub fn lay(
             held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
             files::save(&places.record, &held)?;
         }
-        let back = undo(dir, &places);
-        let shut = back.is_err().then(|| shut_out(dir, &places)).flatten();
-        // A closed directory says nothing on the release, and it takes nothing from what `after` said.
-        let more = |why: String| {
-            shut.as_ref()
-                .map_or(why.clone(), |shut| format!("{why}, and {shut}"))
-        };
-        if shut.is_none() {
-            back?;
-        }
-        return match laid {
-            Ok(why) => Ok(Lay::Waits(more(why.unwrap_or_default()))),
-            Err(why) => Err(more(why)),
-        };
+        undo(dir, &places)?;
+        return laid.map(|why| Lay::Waits(why.unwrap_or_default()));
     }
     // A change that this release leaves as it was goes on resting.
     let changed_at = if kept == held.changed {

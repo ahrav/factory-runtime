@@ -3476,76 +3476,58 @@ fn a_revision_takes_no_file_through_a_link() {
 }
 
 /// `after` closes a directory of the kit and fails. Rejects a store that opens what lies there to see whose text it has, and one that gives up the
-/// way back and leaves half a release.
+/// way back and leaves half a release. What another hand wrote there meanwhile stays.
 #[test]
-fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_waits_until_it_is_open() {
-    let whole = Whole::new();
-    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
-    whole.ship(&[lead, tick, ("box/a", "1"), ("box/tool", "1")]);
-    whole.host.pass();
-    whole.test("after", "chmod 700 box; exit 3");
-    whole.ship(&[
-        ("LEAD.md", "read two\n"),
-        tick,
-        ("box/a", "2"),
-        ("box/new", "2"),
-    ]);
-    let said = whole.host.pass();
-    assert!(said.contains("the way back waits for box/"), "{said}");
-    assert!(said.contains("its directory is closed to others"), "{said}");
-    assert_eq!(whole.read("LEAD.md"), "read this\n");
-    let opened = watched(&[whole.at("box/a"), whole.at("box")]);
-    let state = whole.host.dir.join("store/state.json");
-    change(&state, |state| state["read_at"] = ago(20).into());
-    whole.host.pass();
-    assert!(scanned() || !opened());
-    // What is back already is the campaign's again, and no later pass takes it back once more.
-    fs::write(whole.at("LEAD.md"), "read two\n").unwrap();
-    change(&state, |state| state["read_at"] = ago(20).into());
-    whole.host.pass();
-    assert_eq!(whole.read("LEAD.md"), "read two\n");
-    whole.test("after", "exit 3");
-    whole.close("box", 0o755);
-    let state = whole.host.dir.join("store/state.json");
-    change(&state, |state| state["read_at"] = ago(20).into());
-    let said = whole.host.pass();
-    let all = ["box/a", "box/tool", "box/new"].map(|path| whole.read(path));
-    assert_eq!(all, ["1", "1", "absent"], "{said}");
-    assert_eq!(whole.strays(), "");
-}
-
-/// The campaign closes a directory between the copies of a lay and their renames, as a kill there shows it. Rejects a store that calls this wait a
-/// failure of the release, which would stop it for every host.
-#[test]
-fn a_directory_that_is_closed_behind_a_lay_is_no_word_on_the_release() {
-    let whole = counted();
-    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
-    whole.ship(&[lead, tick, ("box/a", "1")]);
-    whole.host.pass();
-    whole.publish(&["sign", "camp"]);
-    let lays = whole.host.dir.join("store/lays");
-    let record = json_at(&lays.join("whole.camp.json"));
-    let from = record["files"]["box/a"].clone();
-    whole.ship(&[lead, tick, ("box/a", "2")]);
-    // Half of the lay of release 2: its file has its place, and the way back has the former one.
-    let mut to = from.clone();
-    to[0] = sum_of("2").into();
-    let step = json!({"path": "box/a", "from": from, "to": to, "mode": 0o644});
-    let journal = json!({"digest": "0123456789ab".repeat(6)[..64], "steps": [step]});
-    fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
-    directory(lays.join("whole.camp.back/box")).unwrap();
-    fs::write(lays.join("whole.camp.back/box/a"), "1").unwrap();
-    fs::write(whole.at("box/a"), "2").unwrap();
-    whole.close("box", 0o700);
-    let said = whole.host.pass();
-    assert!(said.contains("the way back waits for box/a"), "{said}");
-    assert!(!said.contains("failed its trial"), "{said}");
-    let said = whole.publish(&["advance"]);
-    assert!(!said.contains("is stopped"), "{said}");
-    whole.close("box", 0o755);
-    let said = whole.host.pass();
-    assert_eq!(whole.read("box/a"), "2", "{said}");
-    assert!(said.contains("camp holds release 2"), "{said}");
+fn a_way_back_into_a_directory_that_was_closed_behind_the_lay_opens_no_file_in_it() {
+    for mine in [false, true] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[
+            lead,
+            tick,
+            ("box/a", "1"),
+            ("box/tool", "1"),
+            ("box/b", "1"),
+        ]);
+        whole.host.pass();
+        let write = if mine { "echo mine > box/b; " } else { "" };
+        let go = whole.host.path("go-on");
+        let at = whole.host.path("closed");
+        let wait = format!(": > {at}; until [ -e {go} ]; do sleep 0.02; done");
+        whole.test("after", &format!("{write}chmod 700 box; {wait}; exit 3"));
+        whole.ship(&[
+            ("LEAD.md", "read two\n"),
+            tick,
+            ("box/a", "2"),
+            ("box/b", "2"),
+            ("box/new", "2"),
+        ]);
+        let store = whole.host.path("store");
+        let mut pass = whole.host.command().args(["pass", &store]).spawn().unwrap();
+        while !Path::new(&at).exists() {
+            assert!(pass.try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let files = ["box/a", "box/b", "box/new"].map(|path| whole.at(path));
+        for (n, file) in files.iter().enumerate() {
+            // The kernel tells the end of a file as well, so each one lives on under another name.
+            fs::hard_link(file, whole.host.dir.join(format!("held-{n}"))).unwrap();
+        }
+        let opened = watched(&files);
+        fs::write(&go, "").unwrap();
+        assert!(pass.wait().unwrap().success());
+        assert!(scanned() || !opened());
+        let all = ["LEAD.md", "box/a", "box/tool", "box/new"].map(|path| whole.read(path));
+        assert_eq!(all, ["read this\n", "1", "1", "absent"]);
+        assert_eq!(whole.read("box/b"), if mine { "mine\n" } else { "1" });
+        assert_eq!(whole.modes(&["box"]), [0o700]);
+        assert!(!whole
+            .host
+            .dir
+            .join("store/lays/whole.camp.journal")
+            .exists());
+        assert_eq!(whole.strays(), "");
+    }
 }
 
 /// Rejects a store that sums or replaces a file below a directory which the campaign closed to others since the lay, and one that such a
