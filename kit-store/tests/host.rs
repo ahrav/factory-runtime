@@ -3475,6 +3475,43 @@ fn a_revision_takes_no_file_through_a_link() {
     assert!(!said.contains("own revision"), "{said}");
 }
 
+/// A lay of a build that noted none of its copies was cut off, and the campaign has closed a directory since. Rejects a store that calls this a
+/// failure of the release that it would lay now, which would stop it for every host, and one that lets the former text go.
+#[test]
+fn a_cut_lay_of_an_earlier_build_in_a_closed_directory_holds_up_its_own_host_alone() {
+    let whole = counted();
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[lead, tick, ("box/a", "1")]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    let lays = whole.host.dir.join("store/lays");
+    let record = json_at(&lays.join("whole.camp.json"));
+    let from = record["files"]["box/a"].clone();
+    whole.ship(&[lead, tick, ("box/a", "2")]);
+    let mut to = from.clone();
+    to[0] = sum_of("2").into();
+    let step = json!({"path": "box/a", "from": from, "to": to, "mode": 0o644});
+    let journal = json!({"digest": "0123456789ab".repeat(6)[..64], "steps": [step]});
+    fs::write(lays.join("whole.camp.journal"), journal.to_string()).unwrap();
+    directory(lays.join("whole.camp.back/box")).unwrap();
+    fs::write(lays.join("whole.camp.back/box/a"), "1").unwrap();
+    fs::write(whole.at("box/a"), "2").unwrap();
+    whole.close("box", 0o700);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("box/a, since its directory is closed"),
+        "{said}"
+    );
+    assert!(!said.contains("failed its trial"), "{said}");
+    assert!(lays.join("whole.camp.back/box/a").is_file());
+    let said = whole.publish(&["advance"]);
+    assert!(!said.contains("is stopped"), "{said}");
+    whole.close("box", 0o755);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("box/a"), "2", "{said}");
+    assert!(said.contains("camp holds release 2"), "{said}");
+}
+
 /// `after` closes a directory of the kit and fails. Rejects a store that opens what lies there to see whose text it has, and one that gives up the
 /// way back and leaves half a release. What another hand wrote there meanwhile stays.
 #[test]

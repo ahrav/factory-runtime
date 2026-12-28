@@ -184,6 +184,8 @@ struct Look<'a> {
     open: &'a dyn Fn(&Path) -> Option<(PathBuf, OwnedFd)>,
     /// How many directories took the place of one that was being read.
     changed: u32,
+    /// The place of the join leads elsewhere by now, so it is read anew.
+    again: bool,
 }
 
 /// Reads the open programs in the places of SEARCH. SUMS has the first `SIGNS` of the old sum of each file that the release changes, with
@@ -206,20 +208,26 @@ pub fn look(
         found: Found::default(),
         open: &open,
         changed: 0,
+        again: false,
     };
     for place in search.places.iter().filter(|_| !sums.is_empty()) {
-        // The files of the kit are known by their place without links.
-        let Some((real, named)) = open(place) else {
-            look.found.cut = true;
-            continue;
-        };
-        let mut above = place.ancestors().chain(real.ancestors());
-        if above.any(|dir| search.closes(dir)) {
-            look.found.cut = true;
-            continue;
+        loop {
+            // The files of the kit are known by their place without links.
+            let Some((real, named)) = open(place) else {
+                look.found.cut = true;
+                break;
+            };
+            let mut above = place.ancestors().chain(real.ancestors());
+            if above.any(|dir| search.closes(dir)) {
+                look.found.cut = true;
+                break;
+            }
+            look.place = (place, real.clone());
+            look.walk(&named, &real);
+            if !std::mem::take(&mut look.again) {
+                break;
+            }
         }
-        look.place = (place, real.clone());
-        look.walk(&named, &real);
     }
     let found = look.found;
     Found {
@@ -273,7 +281,12 @@ impl Look<'_> {
             if kind == Ok(FileType::Directory) {
                 if !PASSED.contains(&&*name) && !self.closed(&path) {
                     match openat(at, own, NAME | OFlags::DIRECTORY, Mode::empty()) {
-                        Ok(below) => self.walk(&below, &path),
+                        Ok(below) => {
+                            self.walk(&below, &path);
+                            if self.again {
+                                return;
+                            }
+                        }
                         Err(error) => self.found.cut |= error != Errno::NOENT,
                     }
                 }
@@ -305,10 +318,14 @@ impl Look<'_> {
                 let below = dir.strip_prefix(real).unwrap_or(Path::new(""));
                 match (self.open)(&given.join(below)) {
                     Some(now) if same(&now) => self.read(at, own, &path),
-                    // Another open directory has its place, so that one is read from its beginning.
-                    Some((place, now)) if place == dir && self.changed < 8 => {
+                    // Another open directory has its place, or the place of the join leads elsewhere. That one is read from its beginning.
+                    Some((place, now)) if self.changed < 8 => {
                         self.changed += 1;
-                        return self.walk(&now, dir);
+                        if place == dir {
+                            return self.walk(&now, dir);
+                        }
+                        self.again = true;
+                        return;
                     }
                     _ => self.found.cut = true,
                 }
@@ -527,6 +544,26 @@ mod tests {
                 "{place}, {closed}: {found:?}"
             );
         }
+        // The campaign leads the link elsewhere during the look. What it leads to now is read, and the look is whole.
+        lay("next/tool.sh", sum, 0o644);
+        fs::set_permissions(root.join("next"), fs::Permissions::from_mode(0o755)).unwrap();
+        let (moved, asked) = (root.join("moved"), Cell::new(0));
+        std::os::unix::fs::symlink(root.join("tools"), &moved).unwrap();
+        let turning = |place: &Path| {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::remove_file(&moved).unwrap();
+                std::os::unix::fs::symlink(root.join("next"), &moved).unwrap();
+            }
+            open(place)
+        };
+        let search = Search {
+            places: vec![moved.clone()],
+            closed: Vec::new(),
+        };
+        let found = look(&search, sums.clone(), &kit, String::new(), turning);
+        assert!(!found.cut && asked.get() > 2);
+        assert_eq!(found.hits[0].0, at("next/tool.sh:1"));
         fs::remove_dir_all(root).unwrap();
     }
 }

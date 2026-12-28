@@ -414,9 +414,9 @@ type Mark = (u64, i64, u64, i64);
 #[derive(Clone, Deserialize, Serialize)]
 struct Step {
     path: String,
-    /// The copy that this step brings to the place. An earlier build noted none.
+    /// The copy that this step brings to the place, with its mode. An earlier build noted none.
     #[serde(default)]
-    laid: Option<Mark>,
+    laid: Option<(Mark, u32)>,
     from: Option<Entry>,
     to: Option<Entry>,
     /// The permissions of `from`.
@@ -730,10 +730,11 @@ impl<'a> Spot<'a> {
         statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW).map(|stat| stat.st_mode)
     }
 
-    /// The number of the entry NAME beside this one and the time of its last write. A rename changes neither.
-    fn mark(&self, name: &str) -> Result<Mark, Errno> {
+    /// The entry NAME beside this one, with its mode. A rename changes nothing of it.
+    fn mark(&self, name: &str) -> Result<(Mark, u32), Errno> {
         let stat = statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        Ok((stat.st_ino, stat.st_mtime, stat.st_mtime_nsec, stat.st_size))
+        let mark = (stat.st_ino, stat.st_mtime, stat.st_mtime_nsec, stat.st_size);
+        Ok((mark, stat.st_mode))
     }
 
     fn kind(&self, name: &str) -> Result<FileType, Errno> {
@@ -1000,17 +1001,19 @@ fn undo(dir: &Path, places: &Places) -> Res<()> {
 /// What stands at SPOT behind a lay. In a directory that the campaign has closed since, nobody opens the file: the very file that the lay brought is
 /// the release's, by its number and the time of its last write, and any other is the campaign's.
 fn now(spot: &Spot, step: &Step) -> Res<Option<Entry>> {
+    let (mark, mode) = match spot.mark(spot.name) {
+        Err(Errno::NOENT) => return Ok(None),
+        // Where the entry cannot be looked at, the way back and the former text wait for that. A directory can bar its owner alone.
+        found => found.at(&step.path)?,
+    };
     if !spot.behind {
         return Ok(spot.seen(step.known()));
     }
-    let mark = match spot.mark(spot.name) {
-        Err(Errno::NOENT) => return Ok(None),
-        // Where the entry cannot be looked at, the way back and the former text wait for that.
-        mark => mark.at(&step.path)?,
-    };
-    let mode = spot.mode(spot.name).at(&step.path)?;
     let sum = match (&step.laid, &step.to) {
-        (Some(laid), Some(to)) if *laid == mark && !closed(mode) => to.0.clone(),
+        // A file that the lay itself brought with a closed mode is no file that the campaign closed.
+        (Some((laid, had)), Some(to)) if *laid == mark && (*had == mode || !closed(mode)) => {
+            to.0.clone()
+        }
         // A lay of an earlier build noted nothing, so nobody can say whose file it is until the directory is open again.
         (None, Some(_)) => {
             return Err(format!(
@@ -1348,7 +1351,15 @@ pub fn lay(
     let places = places(top, join);
     let number = told(top, &key_of(join), generation);
     files::directory(&top.at("lays"))?;
-    undo(dir, &places)?;
+    // An earlier build noted none of its copies, so its way back can have to wait until the campaign opens a directory. That says nothing on this release.
+    let unmarked = files::optional::<Journal>(&places.journal)?.is_some_and(|journal| {
+        let none = |step: &Step| step.to.is_some() && step.laid.is_none();
+        !journal.staging && journal.steps.iter().any(none)
+    });
+    match undo(dir, &places) {
+        Err(why) if unmarked => return Ok(Lay::Waits(why)),
+        done => done?,
+    }
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let noted = held.next.take_if(|(next, _)| next == digest);
     let noted = noted.or(held.used.take_if(|(used, _)| used == digest));
