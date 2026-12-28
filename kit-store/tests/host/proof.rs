@@ -122,7 +122,7 @@ impl Host {
         archive
     }
 
-    fn archive(&self, kit: &str, n: u64) -> PathBuf {
+    pub fn archive(&self, kit: &str, n: u64) -> PathBuf {
         let said = body(&self.dir.join(format!("channel/{kit}/releases/{n}.json")));
         let sum = said["archive"].as_str().unwrap();
         self.dir

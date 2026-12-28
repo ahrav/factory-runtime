@@ -269,7 +269,7 @@ kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM       
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
 `TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
-since when and why:
+since when and why. For one that waits, `kind` says [who ends the wait](#what-a-release-waits-for):
 
 | `outcome` | What it says | What comes next |
 |---|---|---|
@@ -706,6 +706,41 @@ sample editor: runs release N. release N+1 failed 3 times since TIME: ... no suc
 sample editor: runs release N. release N+2 does not fit: it lacks the checks starts
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
+
+### What a release waits for
+
+`fleet CHANNEL.json --json` gives each release on trial its `waits`, one for each host, and one `kind` for the whole release. The kind
+says who ends the wait:
+
+| `kind` | Who ends it | Needs somebody |
+|---|---|---|
+| `time` | the clock, more uses, the next pass, or the campaign's present work | no |
+| `release` | the end of a later release that is on trial at the same host | no |
+| `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
+| `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
+| `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
+| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
+| `unknown` | nobody knows: no rule fits the reason, or it has more than one end | yes, for a look |
+| `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
+
+The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
+in this order. A release that waits for time at one host and for a hand at another is `hand`. A wait for time that has become a fault of
+its campaign, behind a day by default, is `hand` as well.
+
+```json
+{"kit": "editor", "verdict": "waits", "kind": "hand", "why": ["host-a: ...", "host-b: ..."], "trial": {},
+ "waits": [
+  {"host": "host-a", "kind": "time", "why": "host-a: 3 of 5 uses since TIME", "since": "TIME"},
+  {"host": "host-b", "kind": "hand", "why": "host-b: its files wait: the campaign and this release both changed ...", "since": "TIME"}]}
+```
+
+`since` is null where no start is known, and `host` is null for a wait of the whole channel, such as a freeze. A frozen release that has
+passed has such a wait too. A release that nothing holds has the kind null and no waits. `why` beside `verdict` has the sentences of
+`advance`. Where several campaigns of one host wait, that sentence is of the first one, and the wait is of the one that needs attention most.
+
+Each host puts the kind and its start into its report, as `kind` and `begun` of a trial. For a report by a build ahead of 0.3.24 the
+publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise. `outcome.json` of a candidate that
+waits in the inbox has a `kind` of the same list.
 
 ### What each campaign is owed
 

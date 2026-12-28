@@ -298,15 +298,20 @@ fn note_base(top: &Top, key: &Subscription, generation: u64, release: u64) -> Re
     files::save(&top.checks(&key.campaign, &key.kit).join("bases"), &all)
 }
 
-/// Returns true when a lay that waits since `since` is a fault. `why` is how `ready` ended. The last line that `ready` printed
-/// can start `PATIENCE` at a later date (`later DATE REASON`) or rule the fault out (`keeps REASON`).
-fn overdue(since: &str, why: &str) -> bool {
+/// Returns the last nonblank line of the output in `exit status: STATUS: OUTPUT`, or of `why` where it starts with `keeps `. Any other
+/// form yields `None`.
+pub fn last_line(why: &str) -> Option<&str> {
     let said = why.strip_prefix("exit status: ");
     let said = said.and_then(|end| Some(end.split_once(": ")?.1));
     // The store says this of a word of the campaign that stands.
     let said = said.or(Some(why).filter(|why| why.starts_with("keeps ")));
-    let last = said.and_then(|said| said.lines().rfind(|line| !line.trim().is_empty()));
-    let mut words = last.unwrap_or_default().split_whitespace();
+    said?.lines().rfind(|line| !line.trim().is_empty())
+}
+
+/// Returns true when a lay that waits since `since` is a fault. `why` is how `ready` ended. The last line that `ready` printed
+/// can start `PATIENCE` at a later date (`later DATE REASON`) or rule the fault out (`keeps REASON`).
+fn overdue(since: &str, why: &str) -> bool {
+    let mut words = last_line(why).unwrap_or_default().split_whitespace();
     let from = match [words.next(), words.next(), words.next()] {
         [Some("keeps"), Some(_), _] => return false,
         [Some("later"), Some(date), Some(_)] => moment(date),

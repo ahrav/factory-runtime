@@ -3,11 +3,14 @@
 
 use crate::deployment::{self, INTERRUPTED_TRIES};
 use crate::files::At;
+use crate::go::Asks;
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
 use crate::pass::{base_in, bases, earlier, key_of, observed, older, part_of, State, STEP};
 use crate::text::rfc3339;
+use crate::waits::{self, Kind};
+use crate::words;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -44,6 +47,12 @@ pub struct Trial {
     pub release: u64,
     pub verdict: Verdict,
     pub why: String,
+    /// `kind` identifies who ends the wait. When the field is absent, `Trial::kind` infers it from `why`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
+    /// A wait uses its supplied start time or, by default, the first observation time in the current run of matching `kind` values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    begun: Option<String>,
     /// The time of this word.
     #[serde(default)]
     at: String,
@@ -62,15 +71,62 @@ pub struct Trial {
     passed: Option<String>,
 }
 
-/// Why a release has not passed: it waits, or it failed.
-type Short = (Verdict, String);
+impl Trial {
+    /// `at` is the timestamp of the report containing the trial.
+    pub fn kind(&self, at: &str) -> Kind {
+        let kind = self.kind.unwrap_or_else(|| waits::of(&self.why));
+        match self.at.as_str() < at {
+            true => kind.max(Kind::Channel),
+            false => kind,
+        }
+    }
 
-fn waits(why: impl Into<String>) -> Short {
-    (Verdict::Waits, why.into())
+    pub fn begun(&self) -> Option<&str> {
+        self.begun.as_deref()
+    }
+
+    pub fn in_use(&self) -> bool {
+        self.since.is_some()
+    }
+}
+
+/// `Short` carries the outcome of one evaluation before the trial update resolves `begun` across passes.
+struct Short {
+    verdict: Verdict,
+    why: String,
+    kind: Option<Kind>,
+    begun: Option<String>,
+}
+
+impl Short {
+    fn of(verdict: Verdict, why: impl Into<String>) -> Short {
+        Short {
+            verdict,
+            why: why.into(),
+            kind: None,
+            begun: None,
+        }
+    }
+
+    fn since(self, at: &str) -> Short {
+        let begun = Some(at.to_owned());
+        Short { begun, ..self }
+    }
+}
+
+fn waits(kind: Kind, why: impl Into<String>) -> Short {
+    Short {
+        kind: Some(kind),
+        ..Short::of(Verdict::Waits, why)
+    }
+}
+
+fn unread(why: String) -> Short {
+    waits(Kind::Host, why)
 }
 
 fn failed(why: impl Into<String>) -> Short {
-    (Verdict::Failed, why.into())
+    Short::of(Verdict::Failed, why)
 }
 
 /// The end of a pass, from which it looks at each release on trial.
@@ -96,6 +152,8 @@ impl Look<'_> {
             release,
             verdict: Verdict::Waits,
             why: String::new(),
+            kind: None,
+            begun: None,
             at: String::new(),
             since: None,
             ended: BTreeSet::new(),
@@ -110,7 +168,8 @@ impl Look<'_> {
             }
             let keeps = passed && seen.is_ok();
             let later = "a later release is in use here, and this one waits for its end";
-            let word = match seen.and_then(|seen| seen.ok_or_else(|| waits(later))) {
+            let later = || waits(Kind::Release, later);
+            let word = match seen.and_then(|seen| seen.ok_or_else(later)) {
                 Ok((generation, digest)) => {
                     self.used(join, staged, generation, &digest, &mut trial)
                 }
@@ -121,15 +180,35 @@ impl Look<'_> {
                 }
             };
             let word = match (word, &trial.passed) {
-                (Err((Verdict::Waits, _)), Some(why)) if keeps => Ok(why.clone()),
+                (Err(short), Some(why)) if keeps && short.verdict == Verdict::Waits => {
+                    Ok(why.clone())
+                }
                 (word, _) => word,
             };
-            let (verdict, why) = word.map_or_else(|short| short, |why| (Verdict::Passed, why));
-            trial.verdict = verdict;
-            trial.at = rfc3339(SystemTime::now());
-            trial.why = why.replace('\n', " | ").chars().take(500).collect();
+            let passed = |why| Short::of(Verdict::Passed, why);
+            let short = word.map_or_else(|short| short, passed);
+            let now = rfc3339(SystemTime::now());
+            let last = trial.begun.take().filter(|_| trial.kind == short.kind);
+            let begun = short.kind.map(|_| short.begun.or(last));
+            trial.begun = begun.map(|begun| begun.unwrap_or_else(|| now.clone()));
+            trial.kind = short.kind;
+            trial.verdict = short.verdict;
+            trial.at = now;
+            let why = short.why.replace('\n', " | ");
+            trial.why = why.chars().take(500).collect();
         }
         trial
+    }
+
+    /// The returned `Kind` identifies who ends the wait for the next pass. A stop fault takes precedence and yields `Kind::Hand`;
+    /// otherwise the campaign's word determines the kind, with `Kind::Time` as the default.
+    fn next(&self, join: &Join, release: u64) -> Kind {
+        let stop = format!("stop of {}", part_of(join));
+        if self.state.faults.contains_key(&stop) {
+            return Kind::Hand;
+        }
+        let word = words::holds(self.top, join, release, false);
+        word.map_or(Kind::Time, |why| waits::of_lay(&why))
     }
 
     /// The generation and the digest of RELEASE as the campaign runs it with no fault. None: a later one is in use here.
@@ -143,32 +222,34 @@ impl Look<'_> {
         if let Some(left) = left.filter(|l| l.to.generation < release && release <= l.of) {
             return Err(match release == left.from {
                 true => failed(&*left.why),
-                false => waits(&*left.why),
+                false => waits(Kind::Publisher, &*left.why).since(&left.at),
             });
         }
-        let bases = bases(self.top, &key).map_err(waits)?;
+        let bases = bases(self.top, &key).map_err(unread)?;
         let mine = |generation: u64| base_in(&bases, generation) == release;
-        let seen = observed(self.top, &key).map_err(waits)?;
+        let seen = observed(self.top, &key).map_err(unread)?;
         let held = lay::record(self.top, join)
-            .map_err(waits)?
+            .map_err(unread)?
             .unwrap_or_default();
         let lacks = held.lacks();
         if lacks > 0 && mine(held.generation) {
-            return Err(waits(format!(
+            let why = format!(
                 "{lacks} of its files are left out of the directory that the campaign went on to"
-            )));
+            );
+            return Err(waits(Kind::Publisher, why));
         }
         // The store judges the faults of its own program by itself.
         // Where nobody knows which directory the campaign runs in, no file of the release is known to stand there.
         if self.state.moves.contains_key(&part) {
-            return Err(waits("the campaign has gone on to another directory"));
+            let why = "the campaign has gone on to another directory";
+            return Err(waits(Kind::Time, why));
         }
         let place = format!("directory of {part}");
         let fault = self.state.faults.get(&part);
         let fault = fault.or_else(|| self.state.faults.get(&place));
         let fault = fault.filter(|_| join.campaign != HOST);
         let fault = fault.map_or(Ok(()), |(at, why)| {
-            Err(waits(format!("a fault since {at}: {why}")))
+            Err(waits(Kind::Hand, format!("a fault since {at}: {why}")).since(at))
         });
         let (seen, other) = match seen {
             Some(seen) if mine(seen.desired) => (Some(seen), None),
@@ -189,14 +270,18 @@ impl Look<'_> {
                 };
             }
             let own = |desired: u64| desired / STEP == release && !desired.is_multiple_of(STEP);
+            let word = self.state.held.get(&part);
             if other.is_some_and(|other| own(other.desired)) {
-                return Err(waits(format!(
-                    "the campaign runs its own revision of release {base}"
-                )));
+                let kind = word.map_or_else(|| self.next(join, release), |why| waits::of(why));
+                let why = format!("the campaign runs its own revision of release {base}");
+                return Err(waits(kind, why));
             }
             let fault = self.state.faults.get(&format!("channel for {part}"));
-            let why = fault.map(|(_, why)| why).or(self.state.held.get(&part));
-            return Err(waits(why.map_or("it has not arrived", String::as_str)));
+            return Err(match (fault, word) {
+                (Some((at, why)), _) => waits(Kind::Channel, why).since(at),
+                (None, Some(why)) => waits(waits::of(why), why),
+                (None, None) => waits(self.next(join, release), "it has not arrived"),
+            });
         };
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
@@ -212,7 +297,7 @@ impl Look<'_> {
                 return Err(match failure.slow {
                     // Its host ended each pass in the middle of the checks, so nobody has their answer. A release that ends the pass by itself
                     // does so at its first host too, and more slow hosts than passed ones stop it.
-                    0 if failure.interrupted => (
+                    0 if failure.interrupted => Short::of(
                         Verdict::Slow,
                         format!(
                             "its checks were cut {} times in a row: {why}",
@@ -220,10 +305,12 @@ impl Look<'_> {
                         ),
                     ),
                     0 => failed(why),
-                    1 => waits(format!(
-                        "its checks ran out of time and are tried once more: {why}"
-                    )),
-                    times => (
+                    1 => waits(
+                        Kind::Time,
+                        format!("its checks ran out of time and are tried once more: {why}"),
+                    )
+                    .since(&failure.since),
+                    times => Short::of(
                         Verdict::Slow,
                         format!("its checks ran out of time {times} times in a row: {why}"),
                     ),
@@ -237,10 +324,23 @@ impl Look<'_> {
             if let Some(why) = refusal.asks_for_go().and_then(|asks| asks.failed.as_ref()) {
                 return Err(failed(format!("its files were not laid: {why}")));
             }
-            return Err(match refusal.waits || refusal.both {
-                true => waits(format!("its files wait: {}", refusal.why)),
-                false => failed(format!("its files were not laid: {}", refusal.why)),
-            });
+            if !refusal.waits && !refusal.both {
+                return Err(failed(format!("its files were not laid: {}", refusal.why)));
+            }
+            let shut = |asks: &Asks| asks.lacks.as_deref().is_some_and(waits::unread);
+            let kind = match (refusal.asks_for_go(), refusal.both) {
+                (Some(asks), _) if shut(asks) => Kind::Hand,
+                (Some(_), _) => Kind::Campaign,
+                (_, true) => Kind::Hand,
+                _ => waits::of_lay(&refusal.why),
+            };
+            let kind = match fault.is_err() && kind == Kind::Time {
+                true => Kind::Hand,
+                false => kind,
+            };
+            let asks = refusal.asks.as_ref().map(|asks| &asks.since);
+            let since = asks.map_or(&refusal.since, |asks| asks.min(&refusal.since));
+            return Err(waits(kind, format!("its files wait: {}", refusal.why)).since(since));
         }
         fault?;
         match (
@@ -251,10 +351,10 @@ impl Look<'_> {
             (Some(_), Some(digest))
                 if join.tree.is_some() && (held.digest != digest || lacks > 0) =>
             {
-                Err(waits("its files are not laid"))
+                Err(waits(self.next(join, release), "its files are not laid"))
             }
             (Some(generation), Some(digest)) => Ok(Some((generation, digest))),
-            _ => Err(waits("its checks have not ended")),
+            _ => Err(waits(self.next(join, release), "its checks have not ended")),
         }
     }
 
@@ -278,10 +378,12 @@ impl Look<'_> {
         } else if join.used.is_some() {
             let store = self.top.store(&join.campaign, &join.kit);
             let tree = store.join("releases").join(digest);
-            let said = lay::used(self.top, join, &tree, generation, &since).map_err(waits)?;
+            let said = lay::used(self.top, join, &tree, generation, &since);
+            let said = said.map_err(|why| waits(Kind::Hand, why))?;
             let said = said.map_err(failed)?;
             let last = said.lines().last().unwrap_or_default();
-            (last.trim().parse()).map_err(|_| waits(format!("`used` printed no count: {last}")))?
+            let none = || waits(Kind::Hand, format!("`used` printed no count: {last}"));
+            last.trim().parse().map_err(|_| none())?
         } else if join.tree.is_some() {
             return rested(&since, staged.rest);
         } else {
@@ -296,7 +398,7 @@ impl Look<'_> {
         }
         let said = format!("{} of {uses} {what} since {since}", count.min(uses));
         if count < uses {
-            return Err(waits(said));
+            return Err(waits(Kind::Time, said).since(&since));
         }
         Ok(said)
     }
@@ -312,6 +414,7 @@ impl Look<'_> {
     ) -> Result<u64, Short> {
         if earlier(self.top, digest) {
             return Err(waits(
+                Kind::Publisher,
                 "this host runs the program that its setup laid, a later build than this release",
             ));
         }
@@ -327,7 +430,8 @@ impl Look<'_> {
                 at >= since && !lay::waits_by_choice(self.top, part, why)
             });
         if let Some((part, (at, why))) = new {
-            return Err(waits(format!("a fault since {at} in {part}: {why}")));
+            let why = format!("a fault since {at} in {part}: {why}");
+            return Err(waits(Kind::Hand, why).since(at));
         }
         if self.me.is_some_and(|me| me == digest) {
             trial.ended.insert(rfc3339(SystemTime::now()));
@@ -335,9 +439,10 @@ impl Look<'_> {
         }
         let count = trial.ended.len() as u64;
         if count >= uses && !trial.entered && !older(since, PROVEN) {
-            return Err(waits(format!(
+            let why = format!(
                 "it has entered no release since {since}, and two hours without one count too"
-            )));
+            );
+            return Err(waits(Kind::Time, why).since(since));
         }
         Ok(count)
     }
@@ -346,9 +451,9 @@ impl Look<'_> {
     /// one counts, and it has to end well. A program that a launcher started leaves no word on how it ended.
     fn ends(&self, join: &Join, since: &str, release: u64) -> Result<Vec<String>, Short> {
         let store = self.top.store(&join.campaign, &join.kit);
-        let bases = bases(self.top, &key_of(join)).map_err(waits)?;
+        let bases = bases(self.top, &key_of(join)).map_err(unread)?;
         let starts = deployment::starts(&store, &key_of(join)).at("uses.jsonl");
-        let mut starts = starts.map_err(waits)?;
+        let mut starts = starts.map_err(unread)?;
         starts.retain(|start| start.at.as_str() >= since);
         if let Some(why) = starts.iter().find_map(|start| start.fallback.as_ref()) {
             return Err(failed(format!(
@@ -364,7 +469,7 @@ impl Look<'_> {
         let mut last = BTreeMap::new();
         for unit in join.units.keys().filter(|_| self.config.units) {
             let said = systemctl(&["show", "-p", "ExecMainPID", "-p", "Result", unit]);
-            let said = said.map_err(waits)?;
+            let said = said.map_err(unread)?;
             let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
             let result = value("Result=").unwrap_or_default().to_owned();
             last.insert(
@@ -391,6 +496,7 @@ impl Look<'_> {
 fn rested(since: &str, rest: Option<u64>) -> Result<String, Short> {
     let Some(minutes) = rest else {
         return Err(waits(
+            Kind::Publisher,
             "its join names no program `used` that counts the jobs on it, and its publisher named no --rest",
         ));
     };
@@ -398,7 +504,7 @@ fn rested(since: &str, rest: Option<u64>) -> Result<String, Short> {
         "its files stand since {since}, {minutes} minutes without a fault are asked, and nothing counts its uses"
     );
     if !older(since, Duration::from_secs(minutes * 60)) {
-        return Err(waits(said));
+        return Err(waits(Kind::Time, said).since(since));
     }
     Ok(said)
 }

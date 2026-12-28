@@ -22,6 +22,7 @@ mod text;
 mod trial;
 mod units;
 mod urgent;
+mod waits;
 mod words;
 
 use channel::{Channel, Shipment};

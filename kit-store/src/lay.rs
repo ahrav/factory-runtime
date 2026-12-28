@@ -46,6 +46,8 @@ pub const META: &str = ".kit/";
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
+/// The record keeps the first 2,000 Unicode scalar values of `why`.
+pub const REASON: usize = 2000;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
@@ -2195,7 +2197,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         since,
         at: now,
         attempts: attempts.saturating_add(1),
-        why: why.chars().take(2000).collect(),
+        why: why.chars().take(REASON).collect(),
         waits,
         both,
         diff: diff.map(str::to_owned),
@@ -2454,6 +2456,16 @@ pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
         shorten(report);
         taken = length(report)?;
     }
+    // `bound` removes `kind` and `begun` from each trial only if `report` still exceeds `limit` bytes after shortening.
+    if taken > limit as usize {
+        let trials = report["trials"].as_array_mut().into_iter().flatten();
+        for trial in trials.filter_map(serde_json::Value::as_object_mut) {
+            for name in ["kind", "begun"] {
+                trial.remove(name);
+            }
+        }
+        taken = length(report)?;
+    }
     let mut left = (limit as usize).saturating_sub(taken);
     let rows = report["directories"].as_array_mut().into_iter().flatten();
     for (row, marks) in rows.zip(marks) {
@@ -2630,4 +2642,24 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         Err(why) => said += &format!(". What a lay left does not read: {why}"),
     }
     Some(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_past_its_bound_gives_up_the_kinds_and_keeps_the_sentences() {
+        let begun = "2026-12-28T00:00:00.000Z";
+        let trial = serde_json::json!({"why": "a reason", "kind": "time", "begun": begun});
+        let bounded = |limit: u64| {
+            let mut report = serde_json::json!({"trials": vec![&trial; 100]});
+            bound(&mut report, limit).unwrap();
+            report["trials"].take()
+        };
+        let all = |trial: &serde_json::Value| serde_json::json!(vec![trial; 100]);
+        assert!(bounded(1 << 18) == all(&trial));
+        let short = serde_json::json!({"why": "a reason"});
+        assert!(bounded(12_000) == all(&short));
+    }
 }
