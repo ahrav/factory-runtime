@@ -300,9 +300,10 @@ The gate refuses a candidate for one of these reasons:
 The list of open files comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where
 the report of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
 goes on, and so does one whose campaigns there had no list by the last whole report. A kit that a channel's head does not name waits while a host was never read there, since that host
-can have it. The first release of a kit waits for each host in `--stages` that has not reported a join of it.
+can have it. The first release of a kit waits for the join of the host at which `--stages` begins.
 
-The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
+The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone, and one that waits
+for a join holds up none. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
 ships it once. Where the candidate is refused instead and no head names that release any more, `why` says its number. Its archive stays in the channel
@@ -394,13 +395,18 @@ It needs no key and no call by the publisher. A helper does this:
 **The joins say where it goes.** The gate ships it into each channel with a host that reports a join of the kit, and into no other. A
 helper names hosts and no channel, since the channels' files are the publisher's.
 
-**The order of steps 1 and 3 is free.** A candidate ahead of its join waits, and it ships by itself in the first pass behind the host's
-report. It also waits until each host in `--stages` has a join. So name there the hosts that get the kit now, in all channels, and leave the
-later ones to `*`. A wait of more than an hour makes the pass fail, as any other. Where the kit or a host has a wrong name, take the
-candidate's directory out of the inbox and hand the tree in again.
+**The order of steps 1 and 3 is free.** A candidate waits until a host has reported a join of the kit, and until the host at which `--stages`
+begins has one. It ships by itself in the first pass behind that report. After an hour each pass fails and names it. After a day it is
+`refused`, so a wrong name fails the passes for a day at most. Hand the tree in again behind the join then. A candidate that waits so holds
+no later one back: with a wrong host in `--stages`, hand the same tree in with the right one. That one ships, and the next pass refuses the
+first.
 
-**It goes through its stages as any release.** A host that joins while it is on trial gets it at `*`, or once it stands. A channel whose first
-host joins behind the shipment gets the next release. To bring this one there now, hand the same tree in again with
+**It goes through its stages as any release.** A later stage can name a host without a join. The release goes to it when its turn comes, and
+the stage waits there: `advance` and `fleet` say `no word on this release yet`. It goes on once the host has joined and used it, or once
+its store was removed or forgotten. The host has to report in a channel where the kit goes, and the candidate is refused otherwise. A host that joins
+while the release is on trial gets it at `*`, or once it stands.
+
+**A channel whose first host joins behind the shipment gets the next release.** To bring this one there now, hand the same tree in again with
 `--stages "NEW-HOST / *"`. The other channels then keep the release that they have. An approval in `EXPECTED` brings it there by itself.
 
 **A stop of it leads to no earlier release.** Where it failed its checks, the campaign's own programs go on, and no other host has seen it. Where
@@ -973,6 +979,9 @@ Hosts run different builds of the store for days, so each build meets files that
   with its former `ready` ahead of a host's way back to one. The same build refuses a join with `search` or `ends`.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
   A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
+- **A gate that goes back to a build without the wait for a join,** such as 0.3.21, looks at each waiting candidate anew. One without
+  `--stages` goes to `*` where the call has one channel, so each host that joins takes it at once. With several channels it is refused. So take such
+  candidates out of the inbox first. What that build refused stays refused under a later one, so hand it in again.
 - **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
   until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
 

@@ -11,10 +11,12 @@ a program was asked for each of its checks. `fleet` and `owed` read right during
 
 - **Without a join the candidate waits.** With several channels it was refused, with the advice to `sign` the kit, and `sign` takes
   no kit without a release. With one channel it went to `*`, so each host that joined later took it at once and it had no first host.
-- **A first release waits for each host that `--stages` names.** The joins of two hosts come one after the other. A pass between them
-  refused the tree, since the first host was not known in the other channel, or it left a channel out.
-- **A wait of more than an hour fails the pass,** by the rule for each wait. A wrong name of a kit or a host shows up that way, an hour later
-  than a refusal would.
+- **A first release waits for the join of the host at which `--stages` begins.** Where the host of another channel joined first, a pass
+  refused the tree, since its own channel did not have the kit yet. A later stage meets its host when it gets there, as with each release.
+- **A candidate that waits for a join holds no later one back.** A wrong host in `--stages` would else keep the right candidate behind it
+  until a person clears the inbox. The later one ships, and the first is refused then as an earlier word.
+- **Such a wait fails the pass after an hour and ends after a day.** The unit would else stay failed for good and hide the next fault. The day
+  counts from the first pass that missed the join, and another wait in between leaves that time. The refusal says what was missing.
 - **A candidate names no channel.** A helper knows the hosts of his campaign. The files of the channels are the publisher's, and
   `--stages` has the hosts already.
 - **The first tree of a kit is a `hand-in`, also where it is approved.** The file of expected campaigns has no contract and no checks. A

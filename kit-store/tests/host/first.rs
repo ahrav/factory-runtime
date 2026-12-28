@@ -130,8 +130,8 @@ fn a_tree_ahead_of_its_join_waits_and_ships_by_itself_behind_it() {
         let name = first.file_name().unwrap().to_str().unwrap();
         assert!(!good, "{said}");
         assert!(said.contains(&format!("{name} has waited since")), "{said}");
-        // The second one waits for the first.
-        assert_eq!(said.matches(" has waited since ").count(), 1, "{said}");
+        // Each of them waits for the join itself.
+        assert_eq!(said.matches(" has waited since ").count(), 2, "{said}");
         enroll(&fleet, 1);
         let (good, said) = by(&fleet, &files, &[]);
         assert!(good, "{said}");
@@ -142,26 +142,182 @@ fn a_tree_ahead_of_its_join_waits_and_ships_by_itself_behind_it() {
 }
 
 /// The host of the other channel has the kit first. Rejects a gate that ships there alone, since the channel of `h1` would then stay without
-/// the release, one that refuses the tree, and one that holds a later release back by this rule.
+/// the release, one that begins at a host which reports no join, and one that holds a later release back by this rule.
 #[test]
-fn a_first_release_waits_for_each_host_that_its_stages_name() {
+fn a_first_release_waits_for_the_join_of_the_host_that_it_begins_at() {
     let (fleet, files) = new(&[2]);
     let stages = ["--stages", "h1 / h2 / *"];
     let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &stages);
     by(&fleet, &files, &[]);
-    ended(
-        &place,
-        "waits",
-        "whether h1 takes this kit is not known: --stages names it",
-    );
+    let why = "whether h1 takes this kit is not known: --stages begins there";
+    ended(&place, "waits", why);
     assert!(row(&fleet, "other").is_null());
     enroll(&fleet, 1);
     by(&fleet, &files, &[]);
     assert_eq!(went(&place).len(), 2, "{}", outcome(&place));
-    let later = ["--stages", "h1 / h3 / *"];
-    let place = fleet.hand_in("tool", &tree(&fleet, "two"), "says", &later);
+    let to_h3 = ["--stages", "h3 / *"];
+    let place = fleet.hand_in("tool", &tree(&fleet, "two"), "says", &to_h3);
     by(&fleet, &files, &[]);
     ended(&place, "shipped", "");
+    // The host reports in the channel of `h1`.
+    let (fleet, files) = new(&[1]);
+    let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &to_h3);
+    by(&fleet, &files, &[]);
+    ended(&place, "waits", "whether h3 takes this kit is not known: ");
+    enroll(&fleet, 3);
+    by(&fleet, &files, &[]);
+    assert_eq!(went(&place), [("channel".to_owned(), 1)]);
+}
+
+/// Rejects a gate that holds a first release back for the host of a later stage, an `advance` that passes over that stage, and one that stays
+/// there for a store that was removed. A later host of a channel without the kit is not known to the gate.
+#[test]
+fn a_later_stage_waits_for_the_join_of_its_host() {
+    for joins in [true, false] {
+        let (fleet, _) = new(&[1]);
+        let stages = ["--stages", "h1 / h3 / *"];
+        let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &stages);
+        fleet.gate();
+        ended(&place, "shipped", "");
+        let use_at = |n: u32| {
+            fleet.pass(n);
+            assert_eq!(fleet.work(n, 5), "release one x");
+            fleet.pass(n);
+            fleet.advance()
+        };
+        let said = use_at(1);
+        assert!(said.contains("tool release 1 goes on to h3"), "{said}");
+        fleet.pass(3);
+        let waits = "tool release 1 waits at h1 h3: h3: no word on this release yet";
+        let said = fleet.advance();
+        assert!(said.contains(waits), "{said}");
+        let said = match joins {
+            true => {
+                enroll(&fleet, 3);
+                use_at(3)
+            }
+            false => {
+                assert!(fleet.on(3, &["remove"]).status.success());
+                fleet.advance()
+            }
+        };
+        assert!(said.contains("tool release 1 goes on to *"), "{said}");
+    }
+    let (fleet, files) = new(&[1]);
+    let stages = ["--stages", "h1 / h2 / *"];
+    let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &stages);
+    by(&fleet, &files, &[]);
+    ended(&place, "refused", "--stages: no host h2 has reported here");
+}
+
+/// The first candidate names a host that nobody has, and the second one the right host. Rejects a gate where the first one holds the second
+/// one back, and one that keeps it behind the release.
+#[test]
+fn a_wrong_host_holds_no_later_candidate_back() {
+    let (fleet, files) = new(&[1]);
+    let one = tree(&fleet, "one");
+    let wrong = fleet.hand_in("tool", &one, "says", &["--stages", "h11 / *"]);
+    let right = fleet.hand_in("tool", &one, "says", &["--stages", "h1 / *"]);
+    by(&fleet, &files, &[]);
+    ended(&wrong, "waits", "whether h11 takes this kit is not known: ");
+    assert_eq!(went(&right), [("channel".to_owned(), 1)]);
+    by(&fleet, &files, &[]);
+    ended(&wrong, "refused", "release 1 is the candidate tool-");
+}
+
+/// Rejects a gate whose passes fail for good since a candidate waits for a join that never comes, one that counts or refuses another wait,
+/// and one where another wait begins the day anew.
+#[test]
+fn a_candidate_that_lacks_its_join_for_a_day_is_refused() {
+    let day = |hours: i64| ago(hours * 60);
+    let lacks = |place: &Path| outcome(place)["unjoined"].clone();
+    let (fleet, files) = new(&[1]);
+    let one = tree(&fleet, "one");
+    // One without a join goes ahead, and its wait says nothing on the next one.
+    let other = fleet.hand_in("other", &one, "says", &[]);
+    let place = fleet.hand_in("tool", &one, "says", &["--stages", "h3 / *"]);
+    fleet.publish("freeze", &["a bad week"]);
+    by(&fleet, &files, &[]);
+    ended(&place, "waits", "it is frozen");
+    assert!(lacks(&place).is_null());
+    ended(&other, "waits", "who takes this kit is not known: ");
+    fs::remove_dir_all(other).unwrap();
+    let file = place.join("outcome.json");
+    change(&file, |outcome| outcome["since"] = day(50).into());
+    fleet.publish("lift", &[]);
+    by(&fleet, &files, &[]);
+    ended(&place, "waits", "and is refused after a day");
+    assert!(lacks(&place).is_string());
+    change(&file, |outcome| outcome["unjoined"] = day(23).into());
+    let since = lacks(&place);
+    fleet.publish("freeze", &["a bad week"]);
+    by(&fleet, &files, &[]);
+    ended(&place, "waits", "it is frozen");
+    fleet.publish("lift", &[]);
+    let (good, said) = by(&fleet, &files, &[]);
+    assert!(!good && said.contains(" has waited since "), "{said}");
+    assert_eq!(lacks(&place), since);
+    // A freeze is no wait for a join, however long that one has lasted.
+    fleet.publish("freeze", &["a bad week"]);
+    change(&file, |outcome| outcome["unjoined"] = day(25).into());
+    by(&fleet, &files, &[]);
+    ended(&place, "waits", "it is frozen");
+    fleet.publish("lift", &[]);
+    let (good, said) = by(&fleet, &files, &[]);
+    assert!(good, "{said}");
+    ended(
+        &place,
+        "refused",
+        "whether h3 takes this kit is not known: ",
+    );
+    ended(&place, "refused", "A `hand-in` behind the join ships it");
+    enroll(&fleet, 3);
+    assert_eq!(by(&fleet, &files, &[]), (true, String::new()));
+    let place = fleet.hand_in("tool", &one, "says", &["--stages", "h3 / *"]);
+    by(&fleet, &files, &[]);
+    assert_eq!(went(&place), [("channel".to_owned(), 1)]);
+
+    // No host has the kit at all.
+    let (fleet, files) = new(&[]);
+    let place = fleet.hand_in("tool", &tree(&fleet, "one"), "says", &[]);
+    by(&fleet, &files, &[]);
+    let file = place.join("outcome.json");
+    change(&file, |outcome| outcome["unjoined"] = day(25).into());
+    let (good, said) = by(&fleet, &files, &[]);
+    assert!(good, "{said}");
+    ended(&place, "refused", "who takes this kit is not known: ");
+}
+
+/// A pass ends between two channels, and the first host leaves the kit then. Rejects a gate that waits for its join in the second channel,
+/// since the first one has the release already.
+#[test]
+fn a_first_release_that_reached_one_channel_reaches_the_other_one_too() {
+    let (fleet, files) = new(&[1, 2]);
+    let dir = fleet.host.dir.clone();
+    let own = fs::read_dir(&dir).unwrap().map(|file| file.unwrap().path());
+    let own = own.filter(|file| file.to_string_lossy().contains("/key.head"));
+    let own = own.filter(|file| fs::read_to_string(file).unwrap().contains("/other\""));
+    let heads: Vec<_> = own.chain([dir.join("other/head.json")]).collect();
+    let before: Vec<_> = heads.iter().map(|file| fs::read(file).unwrap()).collect();
+    let stages = ["--stages", "h1 / *"];
+    let one = tree(&fleet, "one");
+    let place = fleet.hand_in("tool", &one, "says", &stages);
+    by(&fleet, &files, &[]);
+    assert_eq!(went(&place).len(), 2);
+    for (file, bytes) in heads.iter().zip(before) {
+        fs::write(file, bytes).unwrap();
+    }
+    fs::remove_dir_all(dir.join("other/tool")).unwrap();
+    fs::remove_file(place.join("outcome.json")).unwrap();
+    let mut copy = Command::new("cp");
+    let copied = copy.args(["-a", &one]).arg(place.join("tree")).status();
+    assert!(copied.unwrap().success());
+    assert!(fleet.on(1, &["leave", "c1", "tool"]).status.success());
+    fleet.pass(1);
+    by(&fleet, &files, &[]);
+    let both = ["channel", "other"].map(|name| (name.to_owned(), 1));
+    assert_eq!(went(&place), both, "{}", outcome(&place));
+    assert_eq!(row(&fleet, "other")["staged"]["hosts"], json!(["h1"]));
 }
 
 /// H3 and H2 join while the archive goes up. Rejects a first release that H3 takes ahead of its end at H1, and a second `hand-in` of the

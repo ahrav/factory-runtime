@@ -35,6 +35,8 @@ const STAYS: Duration = Duration::from_secs(30 * 24 * 3600);
 const AGAIN: Duration = Duration::from_secs(3600);
 /// A longer wait is a fault of the pass, so that its caller learns of it. A freeze is somebody's word and is none.
 const LONG: Duration = Duration::from_secs(3600);
+/// A candidate that lacks its join for so long is refused, so a wrong name fails the pass for a day at most.
+const UNJOINED: Duration = Duration::from_secs(24 * 3600);
 const FROZEN: &str = "it is frozen";
 pub const WITHIN: Duration = Duration::from_secs(120);
 
@@ -81,6 +83,9 @@ struct Outcome {
     /// When the gate last asked the check about this candidate, which still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked: Option<String>,
+    /// When a pass first found that this candidate lacks a join. It stays through another wait in between.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unjoined: Option<String>,
 }
 
 type Verdict = Result<BTreeMap<String, u64>, (Word, String)>;
@@ -191,6 +196,8 @@ struct Gate<'a> {
     /// `unstarted` collects distinct reasons for check startup failures.
     unstarted: RefCell<BTreeSet<String>>,
     asked: Cell<bool>,
+    /// The candidate waits for a join. `locked` says for how long it may.
+    unjoined: Cell<bool>,
     channels: &'a [Channel],
     seen: Vec<Res<Seen>>,
     key: &'a Path,
@@ -350,6 +357,7 @@ fn locked(
         check,
         unstarted: RefCell::default(),
         asked: Cell::default(),
+        unjoined: Cell::default(),
         channels,
         seen,
         key,
@@ -422,15 +430,30 @@ fn locked(
         };
         let ahead = held.get(&candidate.kit);
         let queued = ahead.is_some();
+        gate.unjoined.set(false);
         let verdict = gate.judge(&name, &dir, &candidate, ahead);
         faults.extend(files::remove(&scratch.join(COPY)).err());
+        let unjoined = gate.unjoined.get();
+        let first = last.as_ref().and_then(|last| last.unjoined.clone());
+        let first = first.or_else(|| unjoined.then(|| rfc3339(SystemTime::now())));
+        let verdict = verdict.map_err(|(word, why)| match &first {
+            Some(first) if unjoined && older(first, UNJOINED) => refused(format!(
+                "{why}. It has waited for that join since {first}. A `hand-in` behind the join ships it"
+            )),
+            Some(_) if unjoined => (
+                word,
+                format!("{why}. It ships by itself behind that join, and is refused after a day"),
+            ),
+            _ => (word, why),
+        });
         let verdict = gate.cleanse(&dir, &candidate, verdict);
         let verdict = verdict.map_err(|told| gate.advised(&name, &candidate, told));
         let (outcome, why, releases) = match verdict {
             Ok(releases) => (Word::Shipped, String::new(), releases),
             Err((outcome, why)) => (outcome, why, BTreeMap::new()),
         };
-        if outcome == Word::Waits {
+        // A wrong name can be what keeps this one, and a later candidate has the right one then.
+        if outcome == Word::Waits && !unjoined {
             held.entry(candidate.kit.clone()).or_insert(name.clone());
         }
         said.push(match outcome {
@@ -455,6 +478,7 @@ fn locked(
                 since,
                 releases,
                 asked: asked.then(|| rfc3339(SystemTime::now())),
+                unjoined: first.filter(|_| outcome == Word::Waits),
             };
             if let Err(why) = files::save(&dir.join(OUTCOME), &outcome) {
                 // The next pass ships the tree again where the release that has it does not carry this name.
@@ -675,13 +699,36 @@ impl Gate<'_> {
         }
         if mine.is_empty() {
             let all = self.channels.iter().map(|channel| channel.source.as_str());
-            return Err(waits(format!(
-                "who takes this kit is not known: no head names it, and no host has reported a join of it in {}. The first release \
-                 ships by itself once a host has. Where the kit has another name, take this candidate out of the inbox",
+            return Err(self.lacks(format!(
+                "who takes this kit is not known: no head names it, and no host has reported a join of it in {}",
                 all.collect::<Vec<_>>().join(" or ")
             )));
         }
         Ok(mine)
+    }
+
+    /// The first release of a kit waits for the join of the host that it begins at. A later stage meets its host when it gets there.
+    fn joined(&self, seen: &[&Seen], candidate: &Candidate) -> Result<(), (Word, String)> {
+        let has = |host: &str| {
+            seen.iter().any(|seen| {
+                let mut reports = seen.reports.iter().flatten().chain(seen.before());
+                reports
+                    .any(|r| head::host_of(r) == host && seen.has(r, &candidate.kit) == Some(true))
+            })
+        };
+        let stages = candidate.stages.as_deref().unwrap_or(head::ALL).split('/');
+        let mut first = stages.take(1).flat_map(str::split_whitespace);
+        match first.find(|host| *host != head::ALL && !has(host)) {
+            None => Ok(()),
+            Some(host) => Err(self.lacks(format!(
+                "whether {host} takes this kit is not known: --stages begins there, and it has reported no join of the kit"
+            ))),
+        }
+    }
+
+    fn lacks(&self, why: String) -> (Word, String) {
+        self.unjoined.set(true);
+        waits(why)
     }
 
     /// Whether KIT is in CHANNEL, which shows no head.
@@ -737,7 +784,7 @@ impl Gate<'_> {
         }
         let seen: Vec<_> = chosen.iter().map(|(_, seen)| *seen).collect();
         if releases.is_empty() && left.iter().all(|place| place.last.is_none()) {
-            joined(&seen, candidate)?;
+            self.joined(&seen, candidate)?;
         }
         let tree = dir.join(TREE);
         let digest = bundle::digest(&tree).map_err(|why| {
@@ -1120,29 +1167,6 @@ fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> 
         }
     }
     Ok(())
-}
-
-/// The first release of a kit waits for each host that its stages name. A stage lasts until each of its hosts has the kit, and a channel
-/// whose first host joins behind the shipment lacks the release.
-fn joined(seen: &[&Seen], candidate: &Candidate) -> Result<(), (Word, String)> {
-    let has = |host: &str| {
-        seen.iter().any(|seen| {
-            let mut reports = seen.reports.iter().flatten().chain(seen.before());
-            reports.any(|r| head::host_of(r) == host && seen.has(r, &candidate.kit) == Some(true))
-        })
-    };
-    let stages = candidate.stages.iter().flat_map(|stages| stages.split('/'));
-    let named = stages.flat_map(str::split_whitespace);
-    let absent: BTreeSet<_> = named.filter(|n| *n != head::ALL && !has(n)).collect();
-    if absent.is_empty() {
-        return Ok(());
-    }
-    Err(waits(format!(
-        "whether {} takes this kit is not known: --stages names it, and no join of the kit is reported there. The first release ships by \
-         itself once each such host has one. To begin without it, take this candidate out of the inbox and hand the tree in with other \
-         stages",
-        absent.into_iter().collect::<Vec<_>>().join(" or ")
-    )))
 }
 
 /// Refuses a tree with a file that a campaign has not opened to the store, by the last report of each host. Where that one does not read,
