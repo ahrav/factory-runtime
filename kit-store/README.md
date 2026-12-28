@@ -631,7 +631,7 @@ link, frees nothing and holds each lay, since nobody can say what stands in it. 
 back too. `status` names the place that is closed. `kit-store holds PLACE...` keeps the same rule for the places of a run, up to the home of its
 login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way. Below a directory at 711 a file is
 read by its name, and an absent place holds nothing. A PLACE that is a directory at 711 holds, since nobody can list the words in it. A relative PLACE can begin with `..`, from the directory of the
-call. A `..` behind a name holds, since it can lead past a closed directory.
+call. A `..` anywhere else holds, since it can lead past a closed directory.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.

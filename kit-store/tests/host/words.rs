@@ -2089,6 +2089,24 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     mode("kit", 0o700);
     assert_eq!(holds("../hold-lay").0, Some(0));
     assert_eq!(holds("./../hold-lay").0, Some(0));
+    // The directory of the call lets this login through no more. Then nobody knows what the way up leads to.
+    let store = whole.host.command();
+    let mut call = Command::new("sh");
+    call.args(["-c", "chmod 000 . && exec \"$0\" holds ../hold-lay"])
+        .arg(store.get_program())
+        .envs(
+            store
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .current_dir(run.join("kit"));
+    let out = call.output().unwrap();
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        text(&out.stdout).contains("run/kit does not read"),
+        "{said}"
+    );
     mode("kit", 0o755);
     // A `..` behind a name can lead past a link or a closed directory, so it holds whatever stands there.
     directory(run.join("side")).unwrap();
@@ -2100,10 +2118,14 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
         "side/../../hold-lay",
         "missing/../hold-lay",
         by_root.to_str().unwrap(),
+        "/../hold-lay",
     ] {
         let (status, said) = holds(past);
         assert_eq!(status, Some(1), "{past}: {said}");
-        assert!(said.contains("has a `..` behind a name"), "{past}: {said}");
+        assert!(
+            said.contains("not at the head of a relative name"),
+            "{past}: {said}"
+        );
     }
     // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");

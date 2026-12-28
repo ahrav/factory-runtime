@@ -574,32 +574,32 @@ impl Word {
 }
 
 /// PLACE from the root on. A program of a join can name it from the directory that it runs in, with a `..` for each step up from there. That way is
-/// no place of a campaign: a join runs in its tree, which can be closed. A `..` behind a name can lead past a closed directory or a link, so it is
-/// an error. None: the name is empty.
+/// no place of a campaign: a join runs in its tree, which can be closed to others, and the kernel has to let this login through it. A `..` anywhere
+/// else can lead past a closed directory or a link, so it is an error. None: the name is empty.
 fn absolute(place: &Path) -> Res<Option<PathBuf>> {
     if place.as_os_str().is_empty() {
         return Ok(None);
     }
-    let (mut all, mut named) = (PathBuf::new(), false);
+    let up = |part: &Component| matches!(part, Component::ParentDir | Component::CurDir);
+    let mut below = place.components().skip_while(up);
+    if below.clone().any(|part| part == Component::ParentDir) {
+        let place = place.display();
+        return Err(format!(
+            "{place} has a `..` that is not at the head of a relative name{SHUT}"
+        ));
+    }
+    let mut all = PathBuf::new();
     if place.is_relative() {
         all = std::env::current_dir().at("the directory of this call")?;
-    }
-    for part in place.components() {
-        match part {
-            Component::ParentDir if named => {
-                let place = place.display();
-                return Err(format!("{place} has a `..` behind a name{SHUT}"));
-            }
-            Component::ParentDir => {
+        for part in place.components().take_while(up) {
+            if part == Component::ParentDir {
+                let unread = |why| format!("{} does not read: {why}{SHUT}", all.display());
+                modes::entered(&all).map_err(unread)?;
                 all.pop();
-            }
-            Component::CurDir => {}
-            part => {
-                all.push(part);
-                named = true;
             }
         }
     }
+    all.extend(&mut below);
     Ok(Some(all))
 }
 
