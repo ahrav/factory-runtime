@@ -487,7 +487,7 @@ impl Gate<'_> {
             faults.extend(listed.faults);
             return approvals;
         }
-        let owed = owed::owed(self.channels, &[], file, None, self.scratch);
+        let owed = owed::owed(self.channels, Some(self.key), &[], file, None, self.scratch);
         for why in owed.faults {
             // A channel that did not answer the look above does not answer here either.
             if !faults.iter().any(|fault| why.contains(fault.as_str())) {
@@ -775,7 +775,8 @@ impl Gate<'_> {
         let mut beside = Vec::new();
         for (channel, last) in done {
             let of = (candidate.digest.as_str(), candidate.at.as_str());
-            let (known, word) = channel.known(kit, of, last, self.scratch).map_err(waits)?;
+            let known = channel.known(self.key, kit, of, last, self.scratch);
+            let (known, word) = known.map_err(waits)?;
             beside.push(known);
             if let Some(why) = word {
                 return Err(refused(partly(&releases, why)));

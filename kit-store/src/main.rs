@@ -19,6 +19,7 @@ mod pass;
 mod rotate;
 mod search;
 mod text;
+mod trees;
 mod trial;
 mod units;
 mod urgent;
@@ -445,7 +446,7 @@ fn owed(words: &[&str]) -> Res<ExitCode> {
         }
     }
     let file = Path::new(file);
-    let owed = within(|scratch| Ok(owed::owed(&read, &unread, file, before, scratch)))?;
+    let owed = within(|scratch| Ok(owed::owed(&read, None, &unread, file, before, scratch)))?;
     if json {
         say(&serde_json::to_string(&owed).at("owed")?);
     } else {

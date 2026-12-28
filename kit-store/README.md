@@ -227,7 +227,7 @@ host: that goes by the rules of the cleanup.
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
 last head beside its key and goes on from that, in `KEY.head.*`. A change of the key adds `KEY.before.*`, which names the keys that this
-one replaced. Keep these files together. `fleet` says LATE
+one replaced. Keep these files together. `KEY.trees.*` only saves reads, so leave it behind where the publisher moves. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
@@ -343,6 +343,12 @@ gets an equal part. At the end of its part PROGRAM is killed with its process gr
 a call comes behind the other kits in the next pass, so no kit is kept out for good. Keep SECONDS far below the `TimeoutStartSec` of
 the unit. PROGRAM starts in an empty directory with `HOME`, `PATH` and `TMPDIR` alone. The gate gives it no path of the key. A pass
 with nothing to ship starts no PROGRAM.
+
+**The calls of a pass stay level as releases add up.** For a channel in a bucket the gate and `ship` keep in `KEY.trees.*` which tree each
+release has. A later look lists the releases of the kit and reads those that are new, that changed, or that have the tree it looks for. With
+200 releases of a kit in two channels of one host each, a pass that ships starts `aws` 70 times and one without a candidate 6 times. Each
+further host adds the read of its report. The first pass without that file reads each release once, and so does the first one behind a change of the key. The file can be removed at any time.
+[The decision](../docs/decisions/475-the-cost-of-a-pass.md) has the numbers.
 
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
 each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one

@@ -9,6 +9,7 @@ use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Staged, ALL};
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
+use crate::trees::{self, Trees};
 use crate::urgent;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use serde::de::DeserializeOwned;
@@ -101,6 +102,14 @@ pub struct Parcel {
     pub candidate: Option<Handed>,
     #[serde(flatten)]
     more: BTreeMap<String, Value>,
+}
+
+impl Parcel {
+    /// Whether this is release N of KIT in CHANNEL. A writer of the channel can lay each signed release under each number.
+    fn stands_at(&self, channel: &Channel, kit: &str, n: u64) -> bool {
+        let own = &self.release;
+        self.source == channel.source && own.kit == kit && own.generation == n
+    }
 }
 
 /// A candidate by its name in the inbox, and when it was handed in or approved.
@@ -308,7 +317,7 @@ impl Channel {
         run(&mut command)
     }
 
-    fn bucket(&self) -> Option<(&str, &str)> {
+    pub fn bucket(&self) -> Option<(&str, &str)> {
         let rest = self.source.strip_prefix("s3://")?;
         Some(rest.split_once('/').unwrap_or((rest, "")))
     }
@@ -733,7 +742,7 @@ impl Channel {
         let bytes = file.metadata().at("archive")?.len();
         // A `withdraw` can take the archive away ahead of the signature, so it goes up again then.
         for _ in 0..3 {
-            let (known, word) = self.known(kit, (digest, since), last, scratch)?;
+            let (known, word) = self.known(key, kit, (digest, since), last, scratch)?;
             if let Some(word) = word {
                 return Err(format!("{kit}: {word}"));
             }
@@ -766,27 +775,63 @@ impl Channel {
         ))
     }
 
-    /// Each of the releases OF that has the tree DIGEST.
+    /// Each of the releases OF that has the tree DIGEST. With KEY a release is passed over where a listing shows it in the version that an
+    /// earlier look read with another tree. Without KEY each one is read.
     fn twins(
         &self,
+        key: Option<&Path>,
         kit: &str,
         digest: &str,
         of: impl IntoIterator<Item = u64>,
         scratch: &Path,
     ) -> Res<Vec<Parcel>> {
-        let of: Vec<_> = of.into_iter().collect();
+        let mut of: Vec<_> = of.into_iter().collect();
+        if let Some(key) = key {
+            let still = self.still(kit, digest, trees::of(self, key, kit), &of);
+            of.retain(|n| still.get(n).is_none_or(|(_, tree)| tree == digest));
+        }
         let one = |n: &u64| {
             let name = format!("{kit}/releases/{n}.json");
             // No host takes a record that the present key has not signed.
             let seen = self.seen::<Parcel>(&name, &name, scratch)?;
-            let parcel = seen.and_then(|(parcel, _)| parcel.ok());
-            Ok(parcel.filter(|parcel| parcel.release.digest == digest))
+            Ok(seen.and_then(|(parcel, version)| Some((*n, version, parcel.ok()?))))
         };
-        let mut twins = Vec::new();
-        for read in eight(&of, one) {
-            twins.extend(read?);
+        let read = eight(&of, one);
+        if let Some(key) = key {
+            // A record that stands in the place of another one is read at each look.
+            let own = |(n, _, parcel): &&(u64, String, Parcel)| parcel.stands_at(self, kit, *n);
+            let own = read.iter().flatten().flatten().filter(own);
+            let tree = |(n, version, parcel): &(u64, String, Parcel)| {
+                (*n, (version.clone(), parcel.release.digest.clone()))
+            };
+            trees::keep(self, key, kit, own.map(tree).collect());
         }
+        let mut twins = Vec::new();
+        for read in read {
+            twins.extend(read?.map(|(_, _, parcel)| parcel));
+        }
+        twins.retain(|twin| twin.release.digest == digest);
         Ok(twins)
+    }
+
+    /// Those of KNOWN whose version stands in the channel now, by one listing. A listing takes a call for each thousand releases. So the
+    /// answer is empty where it would save a look for DIGEST at the releases OF no more calls than that, and also where it fails.
+    pub fn still(&self, kit: &str, digest: &str, mut known: Trees, of: &[u64]) -> Trees {
+        let other = |n: &&u64| known.get(n).is_some_and(|(_, tree)| tree != digest);
+        let saves = of.iter().filter(other).count() > of.len() / 1000 + 1;
+        let Some((bucket, prefix)) = self.bucket().filter(|_| saves) else {
+            return Trees::new();
+        };
+        let below = format!("{prefix}/{kit}/releases/");
+        let shown = self.listing(bucket, &["--prefix", &below], "Contents", of.len() + MOST);
+        let shown = shown.unwrap_or_default();
+        let version = |object: &Value| {
+            let name = object["Key"].as_str()?.strip_prefix(&below)?;
+            Some((name.to_owned(), object["ETag"].as_str()?.to_owned()))
+        };
+        let shown: BTreeMap<_, _> = shown.iter().filter_map(version).collect();
+        known.retain(|n, (version, _)| shown.get(&format!("{n}.json")) == Some(version));
+        known
     }
 
     /// Ends with a fault where another publisher signed one of the releases OF, which the last read left in SCRATCH. `rotate` signs the releases
@@ -837,13 +882,14 @@ impl Channel {
     /// The releases that have the tree DIGEST, where LAST is the last one, and the word of a `withdraw` from SINCE on.
     pub fn known(
         &self,
+        key: &Path,
         kit: &str,
         (digest, since): (&str, &str),
         last: u64,
         scratch: &Path,
     ) -> Res<(Known<'_>, Option<String>)> {
         let past = self.beyond(kit, last, scratch)?;
-        let twins = self.twins(kit, digest, (1..=last).chain(past), scratch)?;
+        let twins = self.twins(Some(key), kit, digest, (1..=last).chain(past), scratch)?;
         let word = withdrawn(&twins, since);
         let twins = twins.iter().map(|twin| twin.release.generation).collect();
         Ok((
@@ -875,7 +921,7 @@ impl Channel {
             .and_then(|row| row.last().0)
             .max(latest)
             .unwrap_or_default();
-        let mut own = self.twins(kit, digest, 1..=last, scratch)?;
+        let mut own = self.twins(Some(key), kit, digest, 1..=last, scratch)?;
         self.all_mine(key, kit, 1..=last, scratch)?;
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
@@ -883,7 +929,7 @@ impl Channel {
         head::current(self, key, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         again.extend(self.beyond(kit, last, scratch)?);
-        own = self.twins(kit, digest, again.iter().copied(), scratch)?;
+        own = self.twins(None, kit, digest, again.iter().copied(), scratch)?;
         self.all_mine(key, kit, again, scratch)?;
         let word = withdrawn(&own, since);
         let used: BTreeSet<_> = (own.iter())
@@ -1326,7 +1372,7 @@ impl Channel {
         if !after.is_empty() {
             words.extend(["--start-after", &start]);
         }
-        let all = self.listing(bucket, &words, "Contents")?;
+        let all = self.listing(bucket, &words, "Contents", MOST)?;
         let name = |object: &Value| {
             let name = object["Key"].as_str()?.strip_prefix(&below)?;
             // A place can have an object of its own name, which is no report.
@@ -1335,7 +1381,7 @@ impl Channel {
         Ok(all.iter().filter_map(name).collect())
     }
 
-    fn listing(&self, bucket: &str, words: &[&str], kind: &str) -> Res<Vec<Value>> {
+    fn listing(&self, bucket: &str, words: &[&str], kind: &str, most: usize) -> Res<Vec<Value>> {
         let (mut rows, mut token) = (Vec::new(), None::<String>);
         loop {
             let mut call = vec!["s3api", "list-objects-v2", "--bucket", bucket];
@@ -1350,8 +1396,8 @@ impl Channel {
             let whole = said["KeyCount"] == count("Contents") + count("CommonPrefixes");
             let next = said["NextContinuationToken"].as_str().map(str::to_owned);
             rows.extend(said[kind].as_array().into_iter().flatten().cloned());
-            if rows.len() > MOST {
-                return Err(format!("{} has more than {MOST} rows", what()));
+            if rows.len() > most {
+                return Err(format!("{} has more than {most} rows", what()));
             }
             match (said["IsTruncated"].as_bool(), next) {
                 (Some(false), _) if whole => return Ok(rows),
@@ -1377,7 +1423,7 @@ impl Channel {
             Some((bucket, prefix)) => {
                 let below = format!("{prefix}/");
                 let words = ["--prefix", &below, "--delimiter", "/"];
-                let all = self.listing(bucket, &words, "CommonPrefixes")?;
+                let all = self.listing(bucket, &words, "CommonPrefixes", MOST)?;
                 let name = |place: &Value| {
                     let name = place["Prefix"].as_str()?.strip_prefix(&below)?;
                     Some(name.trim_end_matches('/').to_owned())
@@ -1554,7 +1600,7 @@ impl Known<'_> {
         let past = self.channel.beyond(kit, self.last, scratch)?;
         let of: BTreeSet<_> = self.twins.iter().copied().chain(past).collect();
         Ok(withdrawn(
-            &self.channel.twins(kit, digest, of, scratch)?,
+            &self.channel.twins(None, kit, digest, of, scratch)?,
             since,
         ))
     }

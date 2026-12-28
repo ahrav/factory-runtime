@@ -14,6 +14,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/cost.rs"]
+mod cost;
 #[path = "host/gate.rs"]
 mod gate;
 #[path = "host/limits.rs"]
@@ -2989,7 +2991,7 @@ if [ "$2" = list-objects-v2 ]; then
   if [ -n "$by" ]; then
     cd "$root/$b/$p"; ls -d */ | sed "s|.*|{\"Prefix\": \"$p&\"}|" > "$root/rows"; kind=CommonPrefixes
   else
-    [ ! -d "$root/$b/$p" ] || (cd "$root/$b"; LC_ALL=C ls -d "$p" "$p"* | LC_ALL=C awk -v after="$after" '$0 > after' | sed 's/.*/{"Key": "&"}/') > "$root/rows"; kind=Contents
+    [ ! -d "$root/$b/$p" ] || (cd "$root/$b"; echo "0 0 $p"; LC_ALL=C ls -d "$p"* | xargs -d '\n' cksum 2>/dev/null) | LC_ALL=C awk -v after="$after" '{ v = $1 $2; sub(/^[0-9]+ [0-9]+ /, "") } $0 > after { printf "{\"ETag\": \"\\\"%s\\\"\", \"Key\": \"%s\"}\n", v, $0 }' > "$root/rows"; kind=Contents
   fi
   size=$(cat "$root/page" 2>/dev/null || echo 1000); all=$(wc -l < "$root/rows"); n=$((all < size ? all : size)); more=false next=
   if [ "$all" -gt "$size" ]; then more=true; next=$(sed -n "${size}s/.*: \"\(.*\)\"}/\1/p" "$root/rows"); fi

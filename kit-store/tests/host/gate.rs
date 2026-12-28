@@ -113,7 +113,7 @@ fn just_now() -> String {
     now
 }
 
-fn outcome(place: &Path) -> Value {
+pub fn outcome(place: &Path) -> Value {
     json_at(&place.join("outcome.json"))
 }
 
@@ -126,7 +126,7 @@ fn heads(fleet: &Fleet) -> Vec<(Vec<u8>, PathBuf)> {
 }
 
 #[track_caller]
-fn ended(place: &Path, word: &str, why: &str) {
+pub fn ended(place: &Path, word: &str, why: &str) {
     let outcome = outcome(place);
     assert_eq!(outcome["outcome"], word, "{outcome}");
     assert!(outcome["why"].as_str().unwrap().contains(why), "{outcome}");
