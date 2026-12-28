@@ -36,7 +36,8 @@ head by one of those gives way as before.
   change hands the earlier notes on.
 - **The check stands in `head::current`,** which each of these calls reads ahead of its first write. `ship` and `gate` look at the head
   earlier and give the same fault. The delete of an archive behind a failed upload asks again under the turn of the key. Without that a
-  recovery at that moment cost the archive of the release in use.
+  recovery at that moment cost the archive of the release in use. `rotate` signs the releases ahead of the head, so that delete looks at the
+  signer of each release too.
 - **A person can go over the head of one named key.** Somebody can sign a test head into the wrong channel, and then the call that
   matters in an emergency fails. `stop` and `freeze` take `--over-head-of OTHER-KEY`, and the fault prints that word with the first
   letters of the key, so one more call does it. The word names the key, since a plain flag can stand in a script or in a watch that
@@ -60,6 +61,9 @@ head and no release grows too long.
 - A new key that an earlier build put in place has no note, and neither has one that was moved without its files. A head by the old key then
   stops it, with the same way on.
 - Two machines with one key are not told apart.
+- A `rotate --lost` back to a key that signed this channel before leaves two keys that each count as replaced by the other. The README asks
+  for a new key each time, and hosts refuse the head of one that they left.
+- A `freeze` over the head between two runs of one `rotate` can be lost in the second. The fault and the README say to repeat it.
 - `rotate` by hand on the machine that came back still goes on from its own copy.
 
 **What would change it:** a signing service that holds the one key.

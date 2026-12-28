@@ -629,7 +629,7 @@ fn beside(channel: &Channel, key: &Path, word: &str) -> Res<PathBuf> {
 }
 
 /// The keys in whose place `rotate` put KEY. A record that does not read names none.
-fn before(channel: &Channel, key: &Path) -> BTreeSet<String> {
+pub fn before(channel: &Channel, key: &Path) -> BTreeSet<String> {
     let keys = beside(channel, key, "before").and_then(|file| files::optional(&file));
     keys.ok().flatten().unwrap_or_default()
 }
@@ -654,7 +654,8 @@ fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> 
     }
     Some(format!(
         "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
-         under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first. \
+         under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first, and \
+         then repeat each `stop` and `freeze` that went ahead of its end. \
          Where nobody changed the key, remove {HEAD} from the channel and run this call again. A `stop` or a `freeze` that cannot wait for \
          that goes over the head with --over-head-of {other}"
     ))

@@ -815,9 +815,15 @@ fn the_word_for_one_head_lets_no_replaced_machine_stay() {
 }
 
 /// The recovery ends while a pass of the old machine clears up an upload. Rejects a pass that then finds no release by its own key and
-/// deletes the archive of the one that stands.
+/// deletes the archive of the one that stands. A recovery signs the
+/// releases first, so the head can still be by the old key then.
 #[test]
 fn a_recovery_during_a_pass_of_the_old_machine_costs_no_archive() {
+    recovered_during_a_pass(true);
+    recovered_during_a_pass(false);
+}
+
+fn recovered_during_a_pass(ended: bool) {
     let (fleet, root) = limits::bucket(1000);
     let [channel, key, next, inbox] =
         ["channel.json", "key", "next", "inbox"].map(|name| fleet.host.path(name));
@@ -842,6 +848,9 @@ fn a_recovery_during_a_pass_of_the_old_machine_costs_no_archive() {
     ok(&["key", &next]);
     ok(&["rotate", &channel, &next, "--lost"]);
     fs::rename(&live, root.join("next")).unwrap();
+    if !ended {
+        fs::copy(kept.join("head.json"), root.join("next/head.json")).unwrap();
+    }
     copy(&kept, &live);
     copy(&named, Path::new(&channel));
     let archives = fs::read_dir(live.join("tool/archives")).unwrap().flatten();
@@ -861,7 +870,7 @@ fn a_recovery_during_a_pass_of_the_old_machine_costs_no_archive() {
     assert!(archive.exists());
     let why = json_at(&place.join("outcome.json"))["why"].clone();
     assert!(
-        why.as_str().unwrap().contains("signed the channel's head"),
+        why.as_str().unwrap().contains("signed release 1 of tool"),
         "{why}"
     );
 }

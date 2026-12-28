@@ -789,6 +789,28 @@ impl Channel {
         Ok(twins)
     }
 
+    /// Ends with a fault where another publisher signed one of the releases OF, which the last read left in SCRATCH. `rotate` signs the releases
+    /// ahead of the head, so for a while they alone show that this machine was replaced.
+    fn all_mine(
+        &self,
+        key: &Path,
+        kit: &str,
+        of: impl IntoIterator<Item = u64>,
+        scratch: &Path,
+    ) -> Res<()> {
+        let replaced = head::before(self, key);
+        for n in of {
+            let other = self.other_signer(&format!("{kit}/releases/{n}.json"), scratch);
+            if let Some(other) = other.filter(|other| !replaced.contains(other)) {
+                return Err(format!(
+                    "the key {} signed release {n} of {kit}, so another publisher works in this channel, and this call deletes no archive",
+                    crate::rotate::short(&other)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Lays the publisher's copy of the head where the channel does not show it.
     pub fn show(&self, key: &Path, scratch: &Path) -> Res<()> {
         let _turn = turn(key)?;
@@ -854,13 +876,15 @@ impl Channel {
             .max(latest)
             .unwrap_or_default();
         let mut own = self.twins(kit, digest, 1..=last, scratch)?;
+        self.all_mine(key, kit, 1..=last, scratch)?;
         // The reads above take long and hold up no `stop`. What can have changed since is read again.
         let _turn = turn(key)?;
         // A change of the key signs each release anew, and this key then finds none in use.
         head::current(self, key, scratch)?;
         let mut again: Vec<_> = own.iter().map(|twin| twin.release.generation).collect();
         again.extend(self.beyond(kit, last, scratch)?);
-        own = self.twins(kit, digest, again, scratch)?;
+        own = self.twins(kit, digest, again.iter().copied(), scratch)?;
+        self.all_mine(key, kit, again, scratch)?;
         let word = withdrawn(&own, since);
         let used: BTreeSet<_> = (own.iter())
             .filter(|twin| twin.withdrawn.is_none())
@@ -1609,12 +1633,18 @@ pub fn all_open(tree: &Path) -> Res<()> {
     shut.sort();
     Err(format!(
         "{0}: {1} of its entries are closed to other logins: {2}. Each host lays a release open to every login, so take out what must \
-         stay here. `chmod -R o+rX {0}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
+         stay here. `chmod -R o+rX {3}` opens the rest, as a tree that was made at umask 077 needs. `ship` and `hand-in` take the tree as \
          it is with --open-closed-files",
         tree.display(),
         shut.len(),
-        crate::lay::list(&shut)
+        crate::lay::list(&shut),
+        in_shell(&tree.to_string_lossy())
     ))
+}
+
+/// WORD as a shell reads it back, for a command that somebody pastes.
+fn in_shell(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// Each file below DIR that others may not read, and each directory that they may not read or enter.
