@@ -8,7 +8,7 @@ use crate::head::{self, Frozen, Head, Named, Row, Seen};
 use crate::host::{HOST, SELF};
 use crate::late;
 use crate::lay;
-use crate::pass::{moment, QUIET};
+use crate::pass::{moment, QUIET, STEP};
 use crate::text::rfc3339;
 use crate::trees::{self, Trees};
 use serde::Serialize;
@@ -323,15 +323,15 @@ fn rows<'a>(report: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
     report[name].as_array().into_iter().flatten()
 }
 
-struct Join<'a> {
-    report: &'a Value,
+pub struct Join<'a> {
+    pub report: &'a Value,
     campaign: Option<&'a Value>,
-    directory: Option<&'a Value>,
-    line: Option<&'a str>,
+    pub directory: Option<&'a Value>,
+    pub line: Option<&'a str>,
 }
 
 impl<'a> Join<'a> {
-    fn of(report: &'a Value, campaign: &str, kit: &str) -> Join<'a> {
+    pub fn of(report: &'a Value, campaign: &str, kit: &str) -> Join<'a> {
         let mine = |row: &Value| row["campaign"] == campaign && row["kit"] == kit;
         let start = format!("{campaign} {kit}: ");
         // The store's own join names itself in no other way until its first release arrives.
@@ -353,7 +353,7 @@ impl<'a> Join<'a> {
         self.campaign.is_some() || self.directory.is_some() || self.line.is_some()
     }
 
-    fn holds(&self) -> Option<(u64, &'a str)> {
+    pub fn holds(&self) -> Option<(u64, &'a str)> {
         let (row, digest) = match (self.directory, self.campaign) {
             (Some(row), _) => (row, "digest"),
             (None, Some(row)) => (row, "exercised_digest"),
@@ -361,6 +361,18 @@ impl<'a> Join<'a> {
         };
         let release = row["release"].as_u64().filter(|release| *release > 0)?;
         Some((release, row[digest].as_str()?))
+    }
+
+    /// Whether it had another release ahead of the present one.
+    pub fn ran_before(&self) -> bool {
+        self.campaign.is_some_and(|row| row["previous"].is_u64())
+    }
+
+    /// Whether what it has is the campaign's own revision of the release.
+    pub fn own(&self) -> bool {
+        let number = |row: Option<&Value>, name: &str| row?[name].as_u64();
+        let has = number(self.directory, "generation").or(number(self.campaign, "exercised"));
+        has.is_some_and(|has| has % STEP != 0)
     }
 
     fn says(&self, words: &str) -> bool {

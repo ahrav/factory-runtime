@@ -4,8 +4,9 @@
 # A good release goes from stage to stage. A bad one passes its checks, fails the first host's ordinary job, and is
 # taken back while the other four go on with the last good one. A freeze then holds the next release on every host,
 # also where someone puts the older head back or takes it away, until it is lifted. An urgent fix then reaches every
-# host at its next pass, and the log beside the key and the one in the channel name it. The script starts the passes
-# itself, one behind the other, so it takes about two minutes. It touches no store and no unit but its own.
+# host at its next pass, and the log beside the key and the one in the channel name it. It stands then, and a stop with its
+# number leads each host back to the release ahead of it, while `advance` names the host whose timer rests. The script starts
+# the passes itself, one behind the other, so it takes about two minutes. It touches no store and no unit but its own.
 set -euo pipefail
 program=$(readlink -f "$1") name=kit-stages-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
@@ -85,5 +86,14 @@ why='the last release loses rows'
 ship fix '' --urgent "$why" --uses 3; round; sleep 3; say "an urgent fix reached every host at the next pass:"; runs; everywhere fix
 say "its line in the log beside the key:"; grep -F "\"why\":\"$why\"" "$key.urgent.jsonl"
 say "the fleet reads it from the channel:"; "$program" fleet "$dir/channel.json" | grep -F "urgent at" | grep -F "$why"
+last=$(jq -r ".body | fromjson | .kits.made.staged.release.generation" "$head")
+until_advance "release $last stands"; stands() { jq -r ".body | fromjson | .kits.made.stands.generation" "$head"; }
+"$program" stop "$dir/channel.json" "$key" made "$last" "it loses rows too" | sed "s/^/         /"
+say "the channel names release $(stands), and release $last stood"; [ "$(stands)" -lt "$last" ]
+for n in 1 2 3 4; do "$base-$n/program" pass "$base-$n"; done; sleep 3
+say "the hosts behind the stop, but for the one that makes no pass:"; runs
+"$program" advance "$dir/channel.json" "$key" | grep -F "at their last report ahead of the stop: host-5" | sed "s/^/         /"
+round; sleep 3; say "its next pass leads it back too:"; runs; ! everywhere fix
+"$program" advance "$dir/channel.json" "$key" | { ! grep -F "release $last"; }
 for n in $hosts; do "$base-$n/program" --top "$base-$n" remove > /dev/null; done
 sleep 3; say "the stores are removed:"; runs
