@@ -1,0 +1,568 @@
+//! What a pass costs in starts of `aws`, and that the list of read releases beside the key saves starts and changes no answer.
+
+use super::gate::{ended, outcome};
+use super::*;
+use std::time::Instant;
+
+/// A made bucket with RELEASES releases of `tool` in each of CHANNELS channels. The last one stands at the host of its channel. The second
+/// value names the files of the channels.
+fn grown(releases: u64, channels: usize) -> (Fleet, String) {
+    let (fleet, root) = limits::bucket(1000);
+    let given = json_at(&fleet.host.dir.join("channel.json"));
+    let (key, tree) = (fleet.host.path("key"), fleet.tool("one"));
+    let ok = |words: &[&str]| {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{words:?}: {out:?}");
+    };
+    let mut files = Vec::new();
+    for (host, name) in [("h1", "channel"), ("h2", "other")]
+        .into_iter()
+        .take(channels)
+    {
+        let (file, live) = (
+            fleet.host.path(&format!("{name}.json")),
+            root.join("made").join(name),
+        );
+        let mut own = given.clone();
+        own["source"] = format!("s3://made/{name}").into();
+        fs::write(&file, own.to_string()).unwrap();
+        fs::create_dir_all(live.join("hosts")).unwrap();
+        let join = |name| json!({"subscription": {"campaign": name, "kit": "tool"}});
+        let joins = ["one", "two", "three"].map(join);
+        let report = json!({"host": host, "at": ago(1), "lines": [], "key": "none", "frozen": null,
+            "campaigns": joins});
+        fs::write(live.join(format!("hosts/{host}.json")), report.to_string()).unwrap();
+        ok(&["ship", &file, &key, "tool", "v1", &tree, "says"]);
+        ok(&["sign", &file, &key, "tool"]);
+        let mut last = body(&live.join("tool/releases/1.json"));
+        for n in 2..=releases {
+            last["release"]["generation"] = n.into();
+            last["release"]["digest"] = format!("{n:064x}").into();
+            last["archive"] = format!("{n:064x}").into();
+            lay(&fleet, name, &format!("tool/releases/{n}"), &last);
+        }
+        lay(&fleet, name, "tool/latest", &last);
+        let mut head = body(&live.join("head.json"));
+        head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+        head["kits"]["tool"]["stands"] =
+            json!({"generation": releases, "digest": last["release"]["digest"]});
+        lay(&fleet, name, "head", &head);
+        files.push(file);
+    }
+    let bin = fleet.host.dir.join("bin");
+    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+    hook(&fleet, "");
+    (fleet, files.join(","))
+}
+
+/// Signs BODY as the object NAME of CHANNEL in the made bucket.
+fn lay(fleet: &Fleet, channel: &str, name: &str, body: &Value) {
+    let place = format!("s3/made/{channel}/{name}.json");
+    sign_at(&fleet.host, &place, body);
+}
+
+/// Counts each start of `aws` from here on, and runs ACT ahead of it. A limit on the files of its caller ends here.
+fn hook(fleet: &Fleet, act: &str) {
+    let count = "ulimit -S -f unlimited; echo \"$*\" >> \"$MADE_S3/calls\"";
+    let run = "exec \"${0%/*}/real\" \"$@\"";
+    script(
+        &fleet.host.dir.join("bin/aws"),
+        &format!("{count}\n{act}\n{run}"),
+    );
+}
+
+/// The answer of the call WORDS and its starts of `aws`.
+fn counted(fleet: &Fleet, words: &[&str]) -> (Output, usize) {
+    let calls = fleet.host.dir.join("s3/calls");
+    fs::write(&calls, "").unwrap();
+    let out = fleet.cloud(words);
+    (out, fs::read_to_string(calls).unwrap().lines().count())
+}
+
+fn gate(fleet: &Fleet, files: &str, more: &[&str]) -> (Output, usize) {
+    let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+    counted(fleet, &[&["gate", &inbox, files, &key], more].concat())
+}
+
+fn hand(fleet: &Fleet, name: &str) -> PathBuf {
+    fleet.hand_in("tool", &fleet.tool(name), "says", &["--stages", "h1 / *"])
+}
+
+/// The calls of `aws` and the seconds of each kind of publishing call, with RELEASES releases in each of CHANNELS channels.
+fn costs(releases: u64, channels: usize) -> Vec<(&'static str, usize, f64)> {
+    let (fleet, files) = grown(releases, channels);
+    let costs = std::cell::RefCell::new(Vec::new());
+    let timed = |what: &'static str, act: &dyn Fn() -> (Output, usize)| {
+        let begun = Instant::now();
+        let (out, calls) = act();
+        assert!(out.status.success(), "{what}: {out:?}");
+        costs
+            .borrow_mut()
+            .push((what, calls, begun.elapsed().as_secs_f64()));
+    };
+    timed(IDLE, &|| gate(&fleet, &files, &[]));
+    for what in [FIRST, "a pass that ships"] {
+        let place = hand(&fleet, &what.replace(' ', "-"));
+        timed(what, &|| gate(&fleet, &files, &[]));
+        ended(&place, "shipped", "");
+    }
+    let (key, tree) = (fleet.host.path("key"), fleet.tool("hand"));
+    let words = ["ship", &files, &key, "tool", "v1", &tree, "says"];
+    let words = [&words[..], &["says so", "--stages", "h1 / *"]].concat();
+    timed("`ship` by hand", &|| counted(&fleet, &words));
+    let place = hand(&fleet, "refused");
+    let check = refuses_behind_the_upload(&fleet);
+    timed("a candidate that is refused behind its upload", &|| {
+        gate(&fleet, &files, &["--check", &check])
+    });
+    ended(&place, "refused", "may-ship refuses it");
+    // An approval counts from a time behind the last release.
+    std::thread::sleep(Duration::from_secs(1));
+    let tree = fleet.tool("approved");
+    fleet.expect(&[["h1", "one", SINCE, "tool", &tree, &ago(0)]]);
+    let words = ["--expected", &fleet.host.path("expected")];
+    let each = |words: &[&str]| {
+        for file in files.split(',') {
+            ok(&fleet, &[&[words[0], file, &key], &words[1..]].concat());
+        }
+    };
+    each(&["freeze", "a bad week"]);
+    gate(&fleet, &files, &words);
+    timed("an approved tree waits", &|| gate(&fleet, &files, &words));
+    each(&["lift"]);
+    timed("an approved tree ships", &|| gate(&fleet, &files, &words));
+    let head = body(&fleet.host.dir.join("s3/made/channel/head.json"));
+    let last = &head["kits"]["tool"]["staged"]["release"]["generation"];
+    assert!(last.as_u64() >= Some(releases + 4), "{head}");
+    costs.into_inner()
+}
+
+const IDLE: &str = "a pass without a candidate";
+const FIRST: &str = "the first pass that ships";
+const SINCE: &str = "2026-12-25T00:00Z";
+
+/// A check that lets a candidate go up and refuses it then.
+fn refuses_behind_the_upload(fleet: &Fleet) -> String {
+    let [check, asked] = ["may-ship", "asked"].map(|name| fleet.host.path(name));
+    let _ = fs::remove_dir(&asked);
+    script(
+        Path::new(&check),
+        &format!("mkdir {asked} || {{ echo no; exit 1; }}"),
+    );
+    check
+}
+
+#[track_caller]
+fn ok(fleet: &Fleet, words: &[&str]) {
+    let out = fleet.cloud(words);
+    assert!(out.status.success(), "{words:?}: {out:?}");
+}
+
+/// Prints the table of docs/decisions/475-the-cost-of-a-pass.md:
+/// `cargo test -p kit-store --test host cost::table -- --ignored --nocapture`.
+#[test]
+#[ignore = "it measures and rejects nothing"]
+fn table() {
+    for (channels, releases) in [1, 2]
+        .into_iter()
+        .flat_map(|c| [1, 50, 200, 1000].map(|n| (c, n)))
+    {
+        for (what, calls, seconds) in costs(releases, channels) {
+            println!("{channels} | {releases} | {what} | {calls} | {seconds:.1} s");
+        }
+    }
+}
+
+/// Rejects a publisher that reads each release again. That took three calls for each release and channel, and more for an approved tree.
+#[test]
+fn the_calls_of_a_pass_stay_level_as_releases_add_up() {
+    for channels in [1, 2] {
+        let [few, many] = [20, 200].map(|releases| costs(releases, channels));
+        for ((what, few, _), (_, many, _)) in few.into_iter().zip(many) {
+            let most = match what {
+                IDLE => 3 * channels,
+                // This one reads each release once.
+                FIRST => few + 180 * channels,
+                _ => few,
+            };
+            assert!(
+                many <= most,
+                "{channels} channels, {what}: {few} and {many}"
+            );
+        }
+    }
+}
+
+/// Ships one more release by a pass, which then knows the tree of each release up to it.
+fn learn(fleet: &Fleet, files: &str) -> usize {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    let place = hand(fleet, &format!("next-{next}"));
+    let (out, calls) = gate(fleet, files, &[]);
+    assert!(out.status.success(), "{out:?}");
+    ended(&place, "shipped", "");
+    calls
+}
+
+/// The files with the trees of the read releases.
+fn lists(fleet: &Fleet) -> Vec<PathBuf> {
+    let files = fs::read_dir(&fleet.host.dir).unwrap().flatten();
+    let files = files.map(|file| file.path());
+    let mut own: Vec<_> = files
+        .filter(|file| file.to_str().unwrap().contains("/key.trees."))
+        .collect();
+    own.sort();
+    own
+}
+
+/// Lays release N of CHANNEL with TREE, withdrawn at AT.
+fn withdrawn(fleet: &Fleet, channel: &str, n: u64, tree: &str, at: &str) {
+    let digest = fleet.host.ok(&["digest", tree]);
+    let place = format!("s3/made/{channel}/tool/releases/{n}.json");
+    let mut own = body(&fleet.host.dir.join(place));
+    own["release"]["digest"] = digest.trim().into();
+    own["withdrawn"] = json!({"at": at, "why": "a secret"});
+    lay(fleet, channel, &format!("tool/releases/{n}"), &own);
+}
+
+/// The answer of the gate on TREE, which release 5 has and which was withdrawn.
+#[track_caller]
+fn finds_release_5(fleet: &Fleet, files: &str, tree: &str) {
+    let place = fleet.hand_in("tool", tree, "says", &["--stages", "h1 / *"]);
+    let (out, _) = gate(fleet, files, &[]);
+    assert!(out.status.success(), "{out:?}");
+    ended(
+        &place,
+        "refused",
+        "release 5 has this tree and was withdrawn",
+    );
+}
+
+/// The file approves the tree of an earlier release, or of the last one, which was stopped. Each pass looks for it from the last release
+/// back. Rejects a listing that costs more calls than it saves.
+#[test]
+fn a_look_for_an_approved_tree_makes_no_more_calls_than_one_that_knows_no_release() {
+    let (fleet, files) = grown(8, 1);
+    learn(&fleet, &files);
+    let key = fleet.host.path("key");
+    ok(&fleet, &["stop", &files, &key, "tool", "9", "a doubt"]);
+    let list = lists(&fleet).remove(0);
+    let kept = fs::read(&list).unwrap();
+    let words = ["--expected", &fleet.host.path("expected")];
+    let reads = |rows: &[[&str; 6]]| {
+        fleet.expect(rows);
+        let (out, knows) = gate(&fleet, &files, &words);
+        fs::remove_file(&list).unwrap();
+        let (bare, knows_none) = gate(&fleet, &files, &words);
+        fs::write(&list, &kept).unwrap();
+        assert_eq!((out.status, out.stderr), (bare.status, bare.stderr));
+        assert!(knows <= knows_none, "{rows:?}: {knows} and {knows_none}");
+        knows_none
+    };
+    let row = |campaign, tree| ["h1", campaign, SINCE, "tool", tree, SINCE];
+    let trees = &json_at(&list)["kits"]["tool"];
+    let tree = |n: usize| trees[n.to_string()][1].as_str().unwrap();
+    for n in [2, 3, 4, 5, 6, 7, 9] {
+        assert_eq!(reads(&[row("one", tree(n))]), 6 + 10 - n);
+    }
+    // The first two rows have read the releases 9 and 8, so a listing saves the third one nothing.
+    let rows = [row("one", tree(9)), row("two", "-"), row("three", tree(7))];
+    assert_eq!(reads(&rows), 6 + 3);
+}
+
+/// Release 21 alone has the tree and the archive of the candidate, and three later ones follow it. Rejects a look that passes over it: the
+/// refusal would take the archive of release 21 out of the channel.
+#[test]
+fn a_refused_candidate_costs_an_old_release_of_its_tree_no_archive() {
+    let (fleet, files) = grown(20, 1);
+    let place = hand(&fleet, "twin");
+    gate(&fleet, &files, &[]);
+    ended(&place, "shipped", "");
+    for _ in 0..3 {
+        learn(&fleet, &files);
+    }
+    let live = fleet.host.dir.join("s3/made/channel/tool");
+    let place = hand(&fleet, "twin");
+    let check = refuses_behind_the_upload(&fleet);
+    gate(&fleet, &files, &["--check", &check]);
+    ended(&place, "refused", "may-ship refuses it");
+    let sum = body(&live.join("releases/21.json"))["archive"].clone();
+    let archive = format!("archives/{}.tar.zst", sum.as_str().unwrap());
+    assert!(live.join(archive).exists());
+    assert_eq!(fs::read_dir(live.join("archives")).unwrap().count(), 5);
+}
+
+/// Release 5 has the tree and is withdrawn while the archive goes up, so behind the last listing. Rejects a gate that signs the tree.
+#[test]
+fn a_withdrawal_between_the_listing_and_the_signature_counts() {
+    let (fleet, files) = grown(20, 1);
+    let tree = fleet.tool("twin");
+    let digest = fleet.host.ok(&["digest", &tree]);
+    let place = "tool/releases/5";
+    let mut own = body(&fleet.host.dir.join(format!("s3/made/channel/{place}.json")));
+    own["release"]["digest"] = digest.trim().into();
+    lay(&fleet, "channel", place, &own);
+    learn(&fleet, &files);
+    let key = fleet.host.path("key");
+    let act = format!(
+        "case \"$*\" in *\"s3 cp\"*archives*) {PROGRAM} withdraw {files} {key} tool 5 'a secret' >&2 || exit 1\n\
+         echo went >> \"$MADE_S3/went\" ;; esac"
+    );
+    hook(&fleet, &act);
+    let place = hand(&fleet, "twin");
+    gate(&fleet, &files, &[]);
+    ended(
+        &place,
+        "refused",
+        "release 5 has this tree and was withdrawn",
+    );
+    assert!(fleet.host.dir.join("s3/went").exists());
+}
+
+/// Rejects a look that goes by the number of a release alone, and one that takes a record in the place of another for a known one.
+#[test]
+fn another_record_under_an_old_number_is_read() {
+    let (fleet, files) = grown(20, 1);
+    learn(&fleet, &files);
+    let tree = fleet.tool("twin");
+    withdrawn(&fleet, "channel", 5, &tree, &ago(-60));
+    finds_release_5(&fleet, &files, &tree);
+    // `owed` ends at a number that holds another release, since that place can have had the approved tree.
+    let live = fleet.host.dir.join("s3/made/channel/tool/releases");
+    let own = fs::read(live.join("7.json")).unwrap();
+    fs::copy(live.join("9.json"), live.join("7.json")).unwrap();
+    learn(&fleet, &files);
+    std::thread::sleep(Duration::from_secs(1));
+    let tree = fleet.tool("approved");
+    fleet.expect(&[["h1", "one", SINCE, "tool", &tree, &ago(0)]]);
+    let words = ["--expected", &fleet.host.path("expected")];
+    let (out, _) = gate(&fleet, &files, &words);
+    let said = text(&[out.stdout, out.stderr].concat());
+    assert!(
+        said.contains("releases/7 holds release 9") && !said.contains("shipped"),
+        "{said}"
+    );
+    fs::write(live.join("7.json"), own).unwrap();
+    let (out, _) = gate(&fleet, &files, &words);
+    let said = text(&out.stdout);
+    assert!(said.contains(": shipped as release 23"), "{out:?}");
+}
+
+/// Each list here says that release 5 has another tree. Rejects a gate that believes the list of another channel or of another key, and
+/// one that ends at a list which is broken or closed.
+#[test]
+fn a_list_that_is_broken_closed_or_of_another_channel_or_key_changes_no_answer() {
+    let (fleet, files) = grown(20, 1);
+    let tree = fleet.tool("twin");
+    withdrawn(&fleet, "channel", 5, &tree, &ago(-60));
+    learn(&fleet, &files);
+    let list = lists(&fleet).remove(0);
+    let good = json_at(&list);
+    let whole = |list: &Path| {
+        let mode = list.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let now = json_at(list);
+        assert_eq!(
+            (&now["source"], &now["key"]),
+            (&good["source"], &good["key"])
+        );
+        assert_eq!(now["kits"]["tool"]["5"], good["kits"]["tool"]["5"]);
+    };
+    whole(&list);
+    let other = "0".repeat(64);
+    for how in ["broken", "closed", "source", "key"] {
+        let mut lies = good.clone();
+        lies["kits"]["tool"]["5"][1] = other.as_str().into();
+        if good[how].is_string() {
+            lies[how] = other.as_str().into();
+        }
+        let text = lies.to_string();
+        let end = if how == "broken" {
+            text.len() / 2
+        } else {
+            text.len()
+        };
+        fs::write(&list, &text[..end]).unwrap();
+        if how == "closed" {
+            fs::set_permissions(&list, Permissions::from_mode(0o000)).unwrap();
+        }
+        finds_release_5(&fleet, &files, &tree);
+        whole(&list);
+    }
+    // A list that is gone is made again.
+    fs::remove_file(&list).unwrap();
+    finds_release_5(&fleet, &files, &tree);
+    whole(&list);
+}
+
+/// Rejects a look that takes the first page for the whole listing, one that ends at 2,000 releases, and a gate that ends at a listing which
+/// breaks off.
+#[test]
+fn a_listing_in_pages_is_read_whole_and_one_that_breaks_off_costs_reads_alone() {
+    let (fleet, files) = grown(20, 1);
+    let tree = fleet.tool("twin");
+    withdrawn(&fleet, "channel", 5, &tree, &ago(-60));
+    learn(&fleet, &files);
+    let level = learn(&fleet, &files);
+    fs::write(fleet.host.dir.join("s3/page"), "7").unwrap();
+    // Three looks, each with four pages for one.
+    assert_eq!(learn(&fleet, &files), level + 9);
+    finds_release_5(&fleet, &files, &tree);
+    hook(
+        &fleet,
+        "case \"$*\" in *list-objects-v2*tool/releases/*) echo '{\"IsTruncated\": true}'; exit ;; esac",
+    );
+    finds_release_5(&fleet, &files, &tree);
+    assert!(learn(&fleet, &files) > level + 60);
+    let (fleet, files) = grown(2100, 1);
+    learn(&fleet, &files);
+    assert_eq!(learn(&fleet, &files), level + 6);
+}
+
+/// A limit on the length of a file kills the gate in the middle of the write of its list, with none there and with one. Rejects a write in
+/// the place of the last list, a second shipment, and an unfinished copy that stays.
+#[test]
+fn a_gate_that_is_killed_in_the_write_of_its_list_ships_once_and_leaves_no_copy() {
+    let (fleet, files) = grown(200, 1);
+    let bin = fleet.host.path("bin");
+    let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
+    let [inbox, key] = ["inbox", "key"].map(|name| fleet.host.path(name));
+    for (at, name) in ["none", "one"].into_iter().enumerate() {
+        let before: Vec<_> = lists(&fleet).iter().map(|f| fs::read(f).unwrap()).collect();
+        assert_eq!(before.len(), at);
+        let place = hand(&fleet, name);
+        let limit = "ulimit -S -f 8; ulimit -S -c 0; exec \"$@\"";
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", limit, "sh", PROGRAM, "gate", &inbox, &files, &key])
+            .env("PATH", &path)
+            .env("MADE_S3", fleet.host.dir.join("s3"))
+            .env("MADE_HOLD", "none")
+            .env("MADE_RACE", "none");
+        let out = command.output().unwrap();
+        // SIGXFSZ
+        assert_eq!(out.status.signal(), Some(25), "{out:?}");
+        let copies = || {
+            let files = fs::read_dir(&fleet.host.dir).unwrap().flatten();
+            let names = files.map(|file| file.file_name().into_string().unwrap());
+            names.filter(|name| name.starts_with(".key.trees.")).count()
+        };
+        assert_eq!(copies(), 1);
+        let now: Vec<_> = lists(&fleet).iter().map(|f| fs::read(f).unwrap()).collect();
+        assert!(now == before);
+        let (out, _) = gate(&fleet, &files, &[]);
+        assert!(out.status.success(), "{out:?}");
+        ended(&place, "shipped", "");
+        assert_eq!(outcome(&place)["releases"]["s3://made/channel"], 201 + at);
+        assert_eq!((copies(), lists(&fleet).len()), (0, 1));
+        json_at(&lists(&fleet)[0]);
+    }
+}
+
+/// Release 5 of the second channel alone has the tree. Rejects one list for two channels, and a list for a channel that starts no `aws`.
+#[test]
+fn each_channel_has_a_list_of_its_own() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    assert!(lists(&fleet).is_empty());
+    let (fleet, files) = grown(20, 2);
+    let tree = fleet.tool("twin");
+    withdrawn(&fleet, "other", 5, &tree, &ago(-60));
+    learn(&fleet, &files);
+    let own = lists(&fleet);
+    let mut sources: Vec<_> = own.iter().map(|f| json_at(f)["source"].clone()).collect();
+    sources.sort_by_key(Value::to_string);
+    assert_eq!(sources, ["s3://made/channel", "s3://made/other"]);
+    finds_release_5(&fleet, &files, &tree);
+    // Each lies in the place of the other.
+    let aside = fleet.host.dir.join("aside");
+    fs::rename(&own[0], &aside).unwrap();
+    fs::rename(&own[1], &own[0]).unwrap();
+    fs::rename(&aside, &own[1]).unwrap();
+    finds_release_5(&fleet, &files, &tree);
+}
+
+/// A recovery on another machine signs the releases anew while a pass of this one clears up its upload, and the head is still by the old
+/// key. Rejects a pass that takes a release for its own by the number, and one that notes a release of another publisher as read.
+#[test]
+fn a_release_that_another_publisher_signed_anew_is_seen_at_each_pass() {
+    let (fleet, files) = grown(20, 1);
+    learn(&fleet, &files);
+    let root = fleet.host.dir.join("s3");
+    let live = root.join("made/channel/tool/releases");
+    let copy = |from: &Path, to: &Path| {
+        let done = Command::new("cp").arg("-a").arg(from).arg(to).status();
+        assert!(done.unwrap().success());
+    };
+    let (kept, named) = (root.join("kept"), root.join("named"));
+    copy(&root.join("made/channel"), &kept);
+    copy(Path::new(&files), &named);
+    let next = fleet.host.path("next");
+    ok(&fleet, &["key", &next]);
+    ok(&fleet, &["rotate", &files, &next, "--lost"]);
+    fs::rename(&live, root.join("next")).unwrap();
+    fs::remove_dir_all(root.join("made/channel")).unwrap();
+    copy(&kept, &root.join("made/channel"));
+    copy(&named, Path::new(&files));
+    let swap = "case \"$*\" in *\"s3 cp\"*archives*) cp \"$MADE_S3\"/next/* \"$MADE_S3/made/channel/tool/releases/\" ;; esac";
+    hook(&fleet, swap);
+    let place = hand(&fleet, "refused");
+    let check = refuses_behind_the_upload(&fleet);
+    for _ in 0..2 {
+        gate(&fleet, &files, &["--check", &check]);
+        ended(
+            &place,
+            "waits",
+            "of tool, so another publisher works in this channel",
+        );
+    }
+}
+
+/// The new key gets the name of the old one, and its list stands there still. Rejects a publisher that goes on by it.
+#[test]
+fn a_change_of_the_key_costs_one_more_read_of_each_release() {
+    let (fleet, files) = grown(20, 1);
+    let tree = fleet.tool("twin");
+    withdrawn(&fleet, "channel", 5, &tree, &ago(-60));
+    learn(&fleet, &files);
+    let level = learn(&fleet, &files);
+    let next = fleet.host.path("next");
+    ok(&fleet, &["key", &next]);
+    ok(
+        &fleet,
+        &[
+            "rotate",
+            &files,
+            &fleet.host.path("key"),
+            &next,
+            "--gone",
+            "h1",
+        ],
+    );
+    let own = fs::read_dir(&fleet.host.dir).unwrap().flatten();
+    for file in own.map(|file| file.path()) {
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if let Some(rest) = name.strip_prefix("next") {
+            fs::rename(&file, file.with_file_name(format!("key{rest}"))).unwrap();
+        }
+    }
+    let first = learn(&fleet, &files);
+    assert!(first > level + 20, "{first} and {level}");
+    assert_eq!(learn(&fleet, &files), level);
+    finds_release_5(&fleet, &files, &tree);
+}
+
+/// Release 9 does not answer the first look. Rejects a look that then forgets each release that it read.
+#[test]
+fn a_look_that_breaks_off_keeps_what_it_read() {
+    let (fleet, files) = grown(20, 1);
+    let away = fleet.host.dir.join("s3/away");
+    fs::write(&away, "releases/9.json").unwrap();
+    let place = hand(&fleet, "late");
+    gate(&fleet, &files, &[]);
+    ended(&place, "waits", "Timeout");
+    fs::remove_file(away).unwrap();
+    let (_, calls) = gate(&fleet, &files, &[]);
+    ended(&place, "shipped", "");
+    assert_eq!(calls, learn(&fleet, &files) + 1);
+}

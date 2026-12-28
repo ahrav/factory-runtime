@@ -101,7 +101,7 @@ fn a_status_names_every_file_that_a_way_back_left() {
     whole.with(&[]);
     whole.host.pass();
     let names: Vec<_> = (0..12).map(|n| format!("own/{n:02}")).collect();
-    fs::create_dir(whole.at("own")).unwrap();
+    directory(whole.at("own")).unwrap();
     for name in &names {
         whole.has(name, "mine");
     }
@@ -216,6 +216,47 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
+/// Lays as many kits of WHOLE as the head has room for, one of them under a longer name, so that no byte is left.
+fn fill(fleet: &Fleet, whole: &Value) {
+    let mut own = whole.clone();
+    let kits = own["kits"].as_object_mut().unwrap();
+    kits.retain(|kit, _| kit == "tool");
+    let mut left = 65536 - sealed(fleet, &own);
+    for (kit, row) in whole["kits"].as_object().unwrap() {
+        let mut next = own.clone();
+        next["kits"][kit] = row.clone();
+        let now = sealed(fleet, &next);
+        if now > 65536 {
+            break;
+        }
+        (own, left) = (next, 65536 - now);
+    }
+    let row = own["kits"].as_object_mut().unwrap().remove("kit-0000");
+    own["kits"][format!("kit-0000{}", "a".repeat(left))] = row.unwrap();
+    assert_eq!(sealed(fleet, &own), 65536);
+}
+
+/// The name of the key takes 73 bytes beside the signed text. Rejects an hourly signing that fails for want of that room, and a head
+/// with room that does not name its key.
+#[test]
+fn the_name_of_the_key_gives_way_where_the_head_is_full() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    assert_eq!(json_at(&head)["key"], fleet.old_key());
+    let mut whole = crowded(&fleet, 600, "", false);
+    // The publisher writes no empty field, so the next head has the length of this one.
+    for row in whole["kits"].as_object_mut().unwrap().values_mut() {
+        row.as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
+    }
+    fill(&fleet, &whole);
+    fleet.publish("sign", &[]);
+    assert_eq!(length(&fleet), 65536);
+    assert_eq!(json_at(&head).get("key"), None);
+    assert!(!fleet.pass(1).contains("fault"));
+}
+
 /// An earlier build left a head of 65,536 bytes. Rejects a stop, a freeze and an hourly signing that fail for want of room,
 /// with long reasons in the head, with none, and with short ones between long lists of hosts.
 #[test]
@@ -227,23 +268,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
     ] {
         let fleet = Fleet::new();
         fleet.ship(2, "h1 / *");
-        let whole = crowded(&fleet, 600, why, trials);
-        let mut own = whole.clone();
-        let kits = own["kits"].as_object_mut().unwrap();
-        kits.retain(|kit, _| kit == "tool");
-        let mut left = 65536 - sealed(&fleet, &own);
-        for (kit, row) in whole["kits"].as_object().unwrap() {
-            let mut next = own.clone();
-            next["kits"][kit] = row.clone();
-            let now = sealed(&fleet, &next);
-            if now > 65536 {
-                break;
-            }
-            (own, left) = (next, 65536 - now);
-        }
-        let row = own["kits"].as_object_mut().unwrap().remove("kit-0000");
-        own["kits"][format!("kit-0000{}", "a".repeat(left))] = row.unwrap();
-        assert_eq!(sealed(&fleet, &own), 65536);
+        fill(&fleet, &crowded(&fleet, 600, why, trials));
         fleet.publish("freeze", &["a bad week"]);
         fleet.publish("stop", &["tool", "2", "it loses rows"]);
         assert!(length(&fleet) <= 65536);
@@ -264,7 +289,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
 pub fn bucket(page: u32) -> (Fleet, PathBuf) {
     let fleet = Fleet { host: Host::bare() };
     let root = fleet.host.dir.join("s3");
-    fs::create_dir_all(root.join("made/channel/hosts")).unwrap();
+    directory(root.join("made/channel/hosts")).unwrap();
     fs::write(root.join("page"), page.to_string()).unwrap();
     script(&fleet.host.dir.join("bin/aws"), AWS);
     change(&fleet.host.dir.join("channel.json"), |channel| {
@@ -596,7 +621,7 @@ fn a_former_file_that_the_build_before_kept_comes_back() {
     let old = was.join(sum_of("kept"));
     assert_eq!(fs::read_to_string(&old).unwrap(), "mine");
     fs::remove_dir_all(&was).unwrap();
-    fs::create_dir(&was).unwrap();
+    directory(&was).unwrap();
     fs::write(&old, "mine").unwrap();
     fs::set_permissions(&old, Permissions::from_mode(0o600)).unwrap();
     whole.with(&[("a", "4")]);
@@ -660,7 +685,7 @@ fn a_leave_keeps_no_former_text_of_a_file_that_the_campaign_withholds() {
                 let record = whole.host.dir.join("store/lays/whole.camp.json");
                 let before = json_at(&record);
                 let kept = whole.host.dir.join("kept.was");
-                fs::create_dir(&kept).unwrap();
+                directory(&kept).unwrap();
                 for copy in fs::read_dir(&was).unwrap().map(Result::unwrap) {
                     fs::copy(copy.path(), kept.join(copy.file_name())).unwrap();
                 }

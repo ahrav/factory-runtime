@@ -36,7 +36,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
 /// What the release brings for the store itself. It is not laid.
@@ -46,6 +46,8 @@ pub const META: &str = ".kit/";
 const AS_STANDS: &str = ".kit/as-stands";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
+/// The record keeps the first 2,000 Unicode scalar values of `why`.
+pub const REASON: usize = 2000;
 /// The time of a campaign's own test behind a lay, and of the one ahead of it.
 const AFTER: Duration = Duration::from_secs(120);
 const READY: Duration = Duration::from_secs(30);
@@ -1115,32 +1117,55 @@ fn ask_with(
     let own = scratch.join("asked");
     files::remove(&own)?;
     files::directory(&own)?;
-    let log = scratch.join("asked.log");
-    let out = File::create(&log).at(log.display())?;
-    let mut child = Command::new(script)
-        .current_dir(dir)
-        .env("GENERATION", generation.to_string())
-        .env("TREE", tree)
-        .env("SINCE", since)
-        .env("KIT_STORE_READS_GO", "1")
-        .env_remove("DIFF")
-        .envs(diff.map(|file| ("DIFF", file)))
-        .env_remove("CHANGES")
-        .env_remove("REST")
-        .envs(more.iter().copied())
-        .env("TMPDIR", &own)
+    let (ended, last) = bounded(
+        Command::new(script)
+            .current_dir(dir)
+            .env("GENERATION", generation.to_string())
+            .env("TREE", tree)
+            .env("SINCE", since)
+            .env("KIT_STORE_READS_GO", "1")
+            .env_remove("DIFF")
+            .envs(diff.map(|file| ("DIFF", file)))
+            .env_remove("CHANGES")
+            .env_remove("REST")
+            .envs(more.iter().copied())
+            .env("TMPDIR", &own),
+        &scratch.join("asked.log"),
+        limit,
+        lines,
+    )?;
+    files::remove(&own)?;
+    Ok(match ended {
+        Ok(status) if status.success() => Ok(last),
+        Ok(status) => Err(format!("{status}: {last}")),
+        Err(why) => Err(format!("{why}: {last}")),
+    })
+}
+
+/// `bounded` redirects stdout and stderr to `log`. When it observes the child's exit, or that elapsed time exceeds `limit`, it
+/// attempts to send SIGKILL to the child's process group. It returns the exit status or the stop reason, along with up to the
+/// last LINES lines of the output. A failed spawn is an error.
+pub fn bounded(
+    command: &mut Command,
+    log: &Path,
+    limit: Duration,
+    lines: usize,
+) -> Res<(Result<ExitStatus, String>, String)> {
+    let program = PathBuf::from(command.get_program());
+    let out = File::create(log).at(log.display())?;
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(out.try_clone().at("log")?)
         .stderr(out)
         .process_group(0)
         .spawn()
-        .at(script.display())?;
-    let until = Instant::now() + limit;
+        .at(program.display())?;
+    let begun = Instant::now();
     let group = Pid::from_child(&child);
     let look = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
     let stopped = loop {
         if waitid(WaitId::Pid(group), look)
-            .at(script.display())?
+            .at(program.display())?
             .is_some()
         {
             break None;
@@ -1148,28 +1173,23 @@ fn ask_with(
         if log.metadata().is_ok_and(|seen| seen.len() > SAID) {
             break Some(format!("more than {} MiB of output", SAID / 1024 / 1024));
         }
-        if Instant::now() > until {
-            break Some(format!("no end within {} s", limit.as_secs()));
+        if begun.elapsed() > limit {
+            break Some(format!("no end within {} s", limit.as_secs_f64()));
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     // Nothing that the test started may go on behind its end, where it could write over a way back. The
     // unread end of the test keeps the group's number its own until here.
     let _ = kill_process_group(group, Signal::KILL);
-    let ended = child.wait().at(script.display())?;
-    files::remove(&own)?;
-    let status = stopped.unwrap_or_else(|| ended.to_string());
-    let said = tail(&log).unwrap_or_default();
+    let ended = child.wait().at(program.display())?;
+    let said = tail(log).unwrap_or_default();
     let said = String::from_utf8_lossy(&said);
     // The first line of a longer output can be the end of a line.
     let cut = log.metadata().is_ok_and(|seen| seen.len() > LAST);
     let said = format!("{}{said}", if cut { "..." } else { "" });
     let last: Vec<_> = said.trim_end().lines().collect();
     let last = last[last.len().saturating_sub(lines)..].join("\n");
-    Ok(match status.as_str() {
-        "exit status: 0" => Ok(last),
-        _ => Err(format!("{status}: {last}")),
-    })
+    Ok((stopped.map_or(Ok(ended), Err), last))
 }
 
 fn tail(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -2177,7 +2197,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         since,
         at: now,
         attempts: attempts.saturating_add(1),
-        why: why.chars().take(2000).collect(),
+        why: why.chars().take(REASON).collect(),
         waits,
         both,
         diff: diff.map(str::to_owned),
@@ -2436,6 +2456,29 @@ pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
         shorten(report);
         taken = length(report)?;
     }
+    let sizes: Vec<_> = marks.iter().map(|marks| marks.to_string().len()).collect();
+    let fits = |taken: usize| {
+        let mut left = (limit as usize).saturating_sub(taken);
+        let mut fits = 0;
+        for size in &sizes {
+            if let Some(rest) = left.checked_sub(*size) {
+                (left, fits) = (rest, fits + 1);
+            }
+        }
+        fits
+    };
+    // When the report fits, additional `marks` take priority over `kind`, `begun`, and `moved`.
+    let mut bare = report.clone();
+    let trials = bare["trials"].as_array_mut().into_iter().flatten();
+    for trial in trials.filter_map(serde_json::Value::as_object_mut) {
+        for name in ["kind", "begun", "moved", "until"] {
+            trial.remove(name);
+        }
+    }
+    let short = length(&bare)?;
+    if taken > limit as usize || fits(short) > fits(taken) {
+        (*report, taken) = (bare, short);
+    }
     let mut left = (limit as usize).saturating_sub(taken);
     let rows = report["directories"].as_array_mut().into_iter().flatten();
     for (row, marks) in rows.zip(marks) {
@@ -2612,4 +2655,34 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         Err(why) => said += &format!(". What a lay left does not read: {why}"),
     }
     Some(said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_past_its_bound_gives_up_the_kinds_and_keeps_the_sentences() {
+        let begun = "2026-12-28T00:00:00.000Z";
+        let trial = serde_json::json!({"why": "a reason", "kind": "time", "begun": begun, "moved": [3, begun]});
+        let marks = serde_json::json!("m".repeat(20_000));
+        let made = |opens: &serde_json::Value| serde_json::json!({"trials": vec![&trial; 100], "directories": [{"opens": opens}]});
+        let bare = serde_json::to_vec_pretty(&made(&serde_json::Value::Null)).unwrap();
+        let bare = bare.len() + 4096 + 256;
+        let bounded = |limit: usize| {
+            let mut report = made(&marks);
+            bound(&mut report, limit as u64).unwrap();
+            let trials = report["trials"].as_array().unwrap();
+            assert!(trials.iter().all(|trial| trial["why"] == "a reason"));
+            let kinds = trials.iter().filter(|trial| trial.get("kind").is_some());
+            let moved = trials.iter().filter(|trial| trial.get("moved").is_some());
+            let kinds = [kinds.count(), moved.count()];
+            (kinds, report["directories"][0]["opens"] == marks)
+        };
+        let list = marks.to_string().len();
+        assert_eq!(bounded(bare + list), ([100, 100], true));
+        assert_eq!(bounded(bare + list - 1), ([0, 0], true));
+        assert_eq!(bounded(bare), ([100, 100], false));
+        assert_eq!(bounded(bare - 1), ([0, 0], false));
+    }
 }

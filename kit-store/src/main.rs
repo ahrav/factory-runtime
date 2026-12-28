@@ -14,14 +14,17 @@ mod head;
 mod host;
 mod late;
 mod lay;
+mod modes;
 mod owed;
 mod pass;
 mod rotate;
 mod search;
 mod text;
+mod trees;
 mod trial;
 mod units;
 mod urgent;
+mod waits;
 mod words;
 
 use channel::{Channel, Shipment};
@@ -36,6 +39,7 @@ use std::num::NonZeroU64;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 use text::shown;
 
 const USAGE: &str = "usage:
@@ -58,20 +62,25 @@ At the publisher:
   kit-store key FILE                             make the private key FILE and print the public half
   kit-store sign CHANNEL.json KEY [KIT ...]      sign the channel's head; each new KIT stands at its newest release
   kit-store ship CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages 'HOST / HOST ... / *' | --urgent WHY] [--uses N] [--rest MINUTES]
+                 [--stages 'HOST / HOST ... / *' | --urgent WHY] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  sign TREE and lay it in the channel; it holds each REVISION.
                                                  Where a head stands, it goes on trial at the first stage, which
-                                                 is one host. --urgent sends it to every host at once and logs WHY
+                                                 is one host. --urgent sends it to every host at once and logs WHY.
+                                                 --open-closed-files ships entries that are closed to other logins
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
-                 [--stages ...] [--uses N] [--rest MINUTES]
+                 [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
-  kit-store gate INBOX CHANNEL.json KEY [--expected FILE]
+  kit-store gate INBOX CHANNEL.json KEY [--expected FILE] [--check PROGRAM [--within SECONDS]]
                                                  ship each candidate that nothing holds, and write the outcome beside
                                                  it; a timer calls this. It hands in the approved trees of FILE that
-                                                 are younger than the last release
+                                                 are younger than the last release. PROGRAM gets the directory of each
+                                                 candidate that would ship: 0 ships it, 1 refuses it with the words of
+                                                 PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
+                                                 `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
+                                                 channel by a key that is not yours. The fault of the call names it
   kit-store lift CHANNEL.json KEY                end the freeze
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...'] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
@@ -81,6 +90,7 @@ At the publisher:
                                                  force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases of the last 30 days,
                                                  and the last report of every host
+  kit-store digest TREE                          the digest of TREE, as an approval and a release name it
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
                                                  EARLIER has and EXPECTED lost stays in the list
@@ -197,6 +207,15 @@ fn option<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Option<&'a str>> {
     Ok(words.drain(at..at + 2).next_back())
 }
 
+/// The key whose head in the channel gives way to a `stop` or a `freeze`.
+const PAST: &str = "--over-head-of";
+
+/// Whether WORDS have the option NAME, which has no value. It is taken out.
+fn flag(words: &mut Vec<&str>, name: &str) -> bool {
+    let at = words.iter().position(|word| *word == name);
+    at.map(|at| words.remove(at)).is_some()
+}
+
 /// The number behind the option NAME, which is above zero.
 fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
     let text = option(words, name)?;
@@ -209,6 +228,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     let stages = option(&mut words, "--stages")?;
     let uses = count(&mut words, "--uses")?;
     let rest = count(&mut words, "--rest")?;
+    let open = flag(&mut words, "--open-closed-files");
     let urgent = option(&mut words, "--urgent")?;
     if urgent.is_some_and(|why| why.trim().is_empty()) {
         return Err("--urgent: it needs the reason".into());
@@ -227,7 +247,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         rest,
     };
     let plan = within(|scratch| {
-        let look = |channel| head::look(channel, scratch);
+        let look = |channel| head::look_with(channel, Path::new(key), scratch);
         let seen = channels.iter().map(look).collect::<Res<Vec<_>>>()?;
         let all: Vec<_> = seen.iter().collect();
         head::plan(
@@ -247,11 +267,13 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
                 .map(str::to_owned)
                 .collect::<BTreeSet<_>>(),
             tree: Path::new(tree),
+            open,
             from: from.first().copied().unwrap_or(""),
             holds: from.iter().skip(1).map(|d| (*d).to_owned()).collect(),
             candidate: None,
             note: None,
             beside: &[],
+            again: None,
             still: None,
         };
         let (release, word) =
@@ -269,6 +291,7 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
     let stages = option(&mut words, "--stages")?.map(str::to_owned);
     let uses = count(&mut words, "--uses")?;
     let rest = count(&mut words, "--rest")?;
+    let open = flag(&mut words, "--open-closed-files");
     let [inbox, kit, contract, tree, checks, from @ ..] = &words[..] else {
         return usage();
     };
@@ -285,18 +308,41 @@ fn hand_in(words: &[&str]) -> Res<ExitCode> {
         at: String::new(),
         owed: false,
     };
-    let place = gate::hand_in(Path::new(inbox), Path::new(tree), candidate)?;
+    let place = gate::hand_in_as(Path::new(inbox), Path::new(tree), candidate, open)?;
     say(&place.display().to_string());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn gate(words: &[&str]) -> Res<ExitCode> {
+    let mut words = words.to_vec();
+    let expected = option(&mut words, "--expected")?.map(Path::new);
+    let seconds = count(&mut words, "--within")?;
+    let check = option(&mut words, "--check")?;
+    let [inbox, files, key] = words[..] else {
+        return usage();
+    };
+    if seconds.is_some() && check.is_none() {
+        return Err("--within is the time of a --check, and this call has none".into());
+    }
+    let check = check.map(|program| -> Res<_> {
+        Ok(gate::Check {
+            program: std::path::absolute(program).at("--check")?,
+            within: seconds.map_or(gate::WITHIN, Duration::from_secs),
+        })
+    });
+    let check = check.transpose()?;
+    let channels = channels(files)?;
+    let (inbox, key) = (Path::new(inbox), Path::new(key));
+    let check = check.as_ref();
+    each(gate::pass(inbox, &channels, key, expected, check)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn rotate(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let gone = option(&mut words, "--gone")?.unwrap_or_default();
-    let stolen = words.iter().position(|word| *word == "--stolen");
-    let stolen = stolen.map(|at| words.remove(at)).is_some();
-    let lost = words.iter().position(|word| *word == "--lost");
-    let lost = lost.map(|at| words.remove(at)).is_some();
+    let stolen = flag(&mut words, "--stolen");
+    let lost = flag(&mut words, "--lost");
     let (files, key, new) = match words[..] {
         [files, new] if lost && !stolen => (files, None, new),
         [files, key, new] if !lost => (files, Some(Path::new(key)), new),
@@ -345,7 +391,7 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         .flat_map(late::lays)
         .collect();
     late.sort();
-    tell(&late.into_iter().map(|(_, line)| line).collect::<Vec<_>>());
+    tell(&late.iter().map(late::Lay::line).collect::<Vec<_>>());
     for (channel, host, report) in seen {
         let report = match report {
             Ok(report) => report,
@@ -390,8 +436,7 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
 fn owed(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
     let before = option(&mut words, "--before")?.map(Path::new);
-    let json = words.iter().position(|word| *word == "--json");
-    let json = json.map(|at| words.remove(at)).is_some();
+    let json = flag(&mut words, "--json");
     let [file, files] = words[..] else {
         return usage();
     };
@@ -403,7 +448,7 @@ fn owed(words: &[&str]) -> Res<ExitCode> {
         }
     }
     let file = Path::new(file);
-    let owed = within(|scratch| Ok(owed::owed(&read, &unread, file, before, scratch)))?;
+    let owed = within(|scratch| Ok(owed::owed(&read, None, &unread, file, before, scratch)))?;
     if json {
         say(&serde_json::to_string(&owed).at("owed")?);
     } else {
@@ -591,27 +636,38 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 head::advance(&channels, Path::new(key), scratch)
             })?)?;
         }
-        ["freeze", files, key, why, kits @ ..] => {
-            let (channels, why) = (channels(files)?, Some(*why));
-            let key = Path::new(key);
+        ["freeze", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let [files, key, why, kits @ ..] = &words[..] else {
+                return usage();
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
             each(within(|scratch| {
-                head::freeze(&channels, key, why, kits, scratch)
+                head::freeze(&channels, key, Some(why), kits, scratch)
             })?)?;
         }
         ["lift", files, key] => {
             let channels = channels(files)?;
-            let key = Path::new(key);
+            let key = (Path::new(key), None);
             each(within(|scratch| {
                 head::freeze(&channels, key, None, &[], scratch)
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
-        ["stop", files, key, kit, release @ .., why] if release.len() < 2 => {
-            let channels = channels(files)?;
-            let release = release.first().map(|n| n.parse().at("RELEASE"));
-            let of = (*kit, release.transpose()?);
+        ["stop", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let past = option(&mut words, PAST)?;
+            let (files, key, kit, release, why) = match words[..] {
+                [files, key, kit, why] => (files, key, kit, None, why),
+                [files, key, kit, release, why] => (files, key, kit, Some(release), why),
+                _ => return usage(),
+            };
+            let (channels, key) = (channels(files)?, (Path::new(key), past));
+            let release = release.map(|n| n.parse().at("RELEASE"));
+            let of = (kit, release.transpose()?);
             each(within(|scratch| {
-                head::stop(&channels, Path::new(key), of, why, scratch)
+                head::stop(&channels, key, of, why, scratch)
             })?)?;
         }
         ["forget", files, key, host, why] => {
@@ -641,19 +697,12 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             return Ok(ExitCode::from(u8::from(!faults.is_empty())));
         }
         ["owed", rest @ ..] => return owed(rest),
-        ["hand-in", rest @ ..] => return hand_in(rest),
-        ["gate", inbox, files, key, rest @ ..] => {
-            let expected = match rest {
-                [] => None,
-                ["--expected", file] => Some(Path::new(file)),
-                _ => return usage(),
-            };
-            let channels = channels(files)?;
-            let (inbox, key) = (Path::new(inbox), Path::new(key));
-            each(within(|scratch| {
-                gate::pass(inbox, &channels, key, expected, scratch)
-            })?)?;
+        ["digest", tree] => {
+            let tree = std::fs::canonicalize(tree).at(tree)?;
+            say(&deployment::bundle::digest(&tree).at(tree.display())?);
         }
+        ["hand-in", rest @ ..] => return hand_in(rest),
+        ["gate", rest @ ..] => return gate(rest),
         ["help" | "--help" | "-h"] => say(USAGE),
         _ => return usage(),
     }
@@ -663,9 +712,10 @@ fn run(args: &[&str]) -> Res<ExitCode> {
 
 /// Becomes a program of the release. The words for that program pass as they are, in any encoding.
 fn start(words: &[OsString]) -> Res<ExitCode> {
+    // `--ignore-pipe` reports that the caller ignores SIGPIPE; otherwise `start` checks the inherited SIGPIPE disposition.
     let (words, pipe) = match words.split_first() {
         Some((first, rest)) if first == "--ignore-pipe" => (rest, BrokenPipe::IsAnError),
-        _ => (words, BrokenPipe::Ends),
+        _ => (words, BrokenPipe::of_the_caller()),
     };
     let text = |at: usize| words.get(at).and_then(|w| w.to_str());
     let (Some(top), Some(campaign), Some(kit)) = (words.first(), text(1), text(2)) else {

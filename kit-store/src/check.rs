@@ -202,11 +202,14 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
             contract: "v1",
             checks: BTreeSet::from(["says".to_owned()]),
             tree: &tree,
+            // `files::directory` closes each directory of it.
+            open: true,
             from: "self-test",
             holds: BTreeSet::new(),
             candidate: None,
             note: None,
             beside: &[],
+            again: None,
             still: None,
         };
         channel

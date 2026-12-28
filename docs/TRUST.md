@@ -11,7 +11,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 | The publisher's machine is lost with the key | `rotate --lost` goes on from the head in the channel, with each stop and freeze, and `setup` brings the new key to each host | An older head in the channel, where no host has reported a later one. What only that machine held (docs/decisions) |
 | The publisher's key is stolen, or lost ahead of a change | `setup` brings a new key to each host by another road | A thief runs code at each host until then |
 | Releases have to stop now | One command freezes the channel, and one lifts the freeze | A host that a writer of the channel holds on an earlier head |
-| A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
+| A helper hands in a wrong tree | The gate checks its digest, its checks, its stages and the files that it would take in, asks the publisher's own check, and ships it to one host first | Under one login a helper can read the key and sign without the gate |
 | A repair cannot wait for the stages | `ship --urgent` reaches every host at once and is logged first | A bad urgent release reaches every host as well |
 
 The rest of this part says each of these in full.
@@ -49,6 +49,10 @@ the present key signed.
   the channel then says what is in force. A writer of the channel can show an older head there, without the last stop or freeze. The
   hosts report the greatest serial that they saw, and `rotate` changes nothing below that. The reports are unsigned, so a writer who
   changes them too is not found. This call is for a key that is lost and not stolen: a thief could have signed that head himself.
+- **A head by another key stops the publisher.** An envelope names the key of its signer. Nothing signs that name, so it counts only where the
+  signature is by that key. A publisher that finds such a head writes nothing, since it can be the head of the one that replaced it. A
+  writer of the channel can make a key and lay a head by it, and each call of the publisher then ends with a fault until a person removes
+  `head.json`. A `stop` and a `freeze` go over it where the person names that key. Such a writer could hold each host on its present release before this rule as well.
 - **The head is signed by the key that signs the releases,** and by it alone the publisher says which host
   takes what. `advance` runs by a timer, so the key lies open to the login that runs it. The publisher signs
   from its own copy of the last head, and never on top of what the channel shows where that is older.

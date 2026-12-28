@@ -8,9 +8,10 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::late;
-use crate::pass::{older, STEP};
+use crate::pass::{older, PATIENCE, STEP};
 use crate::text::{parse_rfc3339, rfc3339};
-use crate::trial::{Trial, Verdict};
+use crate::trial::{Trial, Verdict, STILL};
+use crate::waits::{self, Kind, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,6 +94,10 @@ fn known(head: Option<Head>) -> Res<Option<Head>> {
 }
 
 impl Head {
+    fn freeze_of(&self, kit: &str) -> Option<&Frozen> {
+        self.frozen.as_ref().filter(|frozen| frozen.covers(kit))
+    }
+
     /// Why this build does not read the whole head, where a later one signed it.
     pub fn unread(&self) -> Option<String> {
         known(Some(self.clone())).err()
@@ -101,7 +106,7 @@ impl Head {
     /// When the freeze covers `kit`, the refusal directs the publisher to `lift` the freeze and refreeze the other
     /// covered kits before shipping `kit`.
     pub fn refusal(&self, kit: &str) -> Option<String> {
-        let frozen = self.frozen.as_ref().filter(|frozen| frozen.covers(kit))?;
+        let frozen = self.freeze_of(kit)?;
         let all = frozen.kits.contains(ALL);
         let covered = self.kits.keys().filter(|_| all).chain(&frozen.kits);
         let others: BTreeSet<_> = covered
@@ -628,17 +633,54 @@ fn over(shown: &Option<(Res<Head>, String)>) -> When {
     version.map_or(When::Absent, When::Still)
 }
 
+/// The file beside KEY that holds WORD for CHANNEL.
+pub fn beside(channel: &Channel, key: &Path, word: &str) -> Res<PathBuf> {
+    let name = key.file_name().unwrap_or_default().to_string_lossy();
+    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
+    Ok(key.with_file_name(format!("{name}.{word}.{sum}")))
+}
+
+/// The keys in whose place `rotate` put KEY. A record that does not read names none.
+pub fn before(channel: &Channel, key: &Path) -> BTreeSet<String> {
+    let keys = beside(channel, key, "before").and_then(|file| files::optional(&file));
+    keys.ok().flatten().unwrap_or_default()
+}
+
+/// Notes that KEY takes the place of OLD, whose file is OLD_KEY where it is not lost, and of each key ahead of that. A head by one of them
+/// can come back, and the publisher's own copy then lies over it.
+pub fn takes_over(channel: &Channel, key: &Path, old: &str, old_key: Option<&Path>) -> Res<()> {
+    let mut keys = before(channel, key);
+    keys.insert(old.to_owned());
+    keys.extend(old_key.into_iter().flat_map(|key| before(channel, key)));
+    files::save(&beside(channel, key, "before")?, &keys)
+}
+
+/// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace, and that
+/// is not PAST, which a person named.
+fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> Option<String> {
+    let other = channel.other_signer(HEAD, scratch)?;
+    let replaced = before(channel, key).contains(&other);
+    let [other, own] = [&other, &channel.key].map(|key| crate::rotate::short(key));
+    if replaced || past.map(crate::rotate::short).as_ref() == Some(&other) {
+        return None;
+    }
+    Some(format!(
+        "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
+         under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first, and \
+         then repeat each `stop` and `freeze` that went ahead of its end. \
+         Where nobody changed the key, remove {HEAD} from the channel and run this call again. A `stop` or a `freeze` that cannot wait for \
+         that goes over the head with --over-head-of {other}"
+    ))
+}
+
 // If a channel writer restores an older head, the publisher uses its saved head as the signing baseline.
 // Several channels can share the second name, so a head under it counts where its source is this channel.
 fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
     let name = key.file_name().unwrap_or_default().to_string_lossy();
     let shared: String = channel.source.chars().map(plain).collect();
-    let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
-    Ok(
-        [format!("{name}.head.{sum}"), format!("{name}.head{shared}")]
-            .map(|name| key.with_file_name(name)),
-    )
+    let shared = key.with_file_name(format!("{name}.head{shared}"));
+    Ok([beside(channel, key, "head")?, shared])
 }
 
 /// The last head that the publisher signed for CHANNEL.
@@ -662,8 +704,23 @@ fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
 
 /// The last head that the publisher signed, and how a write of the next one replaces what the channel shows.
 pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Head>, When)> {
+    current_past(channel, key, None, scratch)
+}
+
+/// The same for a call by hand, to which a head by the key PAST gives way as well. No timer gets that word: it names the one key that a
+/// person has seen there, so it opens nothing for the head of a later publisher.
+fn current_past(
+    channel: &Channel,
+    key: &Path,
+    past: Option<&str>,
+    scratch: &Path,
+) -> Res<(Option<Head>, When)> {
     let shown = shown(channel, scratch)?;
     crate::rotate::stands(channel, scratch)?;
+    // Garbage gives way to the publisher's own copy, and the head of another publisher does not.
+    if matches!(shown, Some((Err(_), _))) {
+        theirs(channel, key, past, scratch).map_or(Ok(()), Err)?;
+    }
     let own = saved(channel, key)?;
     let when = over(&shown);
     let shown = match shown {
@@ -1084,6 +1141,11 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     })
 }
 
+/// The same for a call that holds KEY, which learns what to do about the head of another publisher.
+pub fn look_with(channel: &Channel, key: &Path, scratch: &Path) -> Res<Seen> {
+    look(channel, scratch).map_err(|why| theirs(channel, key, None, scratch).unwrap_or(why))
+}
+
 /// `look_at_all` reads the parcels of each kit that a channel shows on trial. `judge` compares the shipments of two channels by them.
 fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
     let look = |channel| look(channel, scratch);
@@ -1254,8 +1316,37 @@ pub fn plan(
 enum Stage {
     /// With a sentence on each host that stays behind, since the checks ran out of time there alone.
     Passed(Vec<String>),
-    Waits(Vec<String>),
+    Waits(Vec<Wait>),
     Failed(String),
+}
+
+/// A release waiting on later releases at the same host becomes `Kind::Publisher` when the chain age exceeds `CHAIN` plus the longest `rest` among them.
+const CHAIN: Duration = Duration::from_secs(3 * 24 * 3600);
+
+fn rest_of(staged: &Staged) -> Duration {
+    let minutes = u32::try_from(staged.rest.unwrap_or(0)).unwrap_or(u32::MAX);
+    Duration::from_secs(60).saturating_mul(minutes)
+}
+
+fn overdue(staged: &Staged) -> bool {
+    // The 600-second grace period gives `advance` time to run after the publisher's requested rest.
+    let rest = rest_of(staged).saturating_add(Duration::from_secs(600));
+    older(&staged.since, late::LONG.max(rest))
+}
+
+fn stuck(staged: &Staged, judged: &Stage) -> Option<String> {
+    if !overdue(staged) {
+        return None;
+    }
+    match judged {
+        Stage::Waits(waits) if !waits.iter().all(|wait| late::timed(&wait.said)) => {
+            Some(waits::said(waits).join("; "))
+        }
+        Stage::Passed(_) => Some(
+            "it has passed there, and a freeze or an `advance` that does not run holds it".into(),
+        ),
+        _ => None,
+    }
 }
 
 pub fn age(report: &Value) -> Option<Duration> {
@@ -1272,6 +1363,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     let mut waits: Vec<_> = all
         .iter()
         .filter_map(|seen| seen.as_ref().err().cloned())
+        .map(|why| Wait::of(Kind::Channel, why))
         .collect();
     let (mut found, mut passed, mut slow) = (false, 0, Vec::new());
     let mut stood = false;
@@ -1283,6 +1375,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     for (n, seen) in all.iter().enumerate() {
         let Ok(seen) = seen else { continue };
         let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
+        let frozen = seen.head.as_ref().and_then(|head| head.freeze_of(kit));
+        let frozen = frozen.is_some();
         // Each channel counts its releases by itself, so two channels compare what they shipped.
         let same = |release: u64| match (parcel(at, own), parcel(n, release)) {
             _ if n == at => release == own,
@@ -1301,10 +1395,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             // An unread release can be the one on trial, and this channel has stopped it.
             if let Some(back) = stopped.find(|back| n != at && parcel(n, back.of).is_none()) {
                 let source = seen.head.as_ref().map_or("", |head| &head.source);
-                waits.push(format!(
-                    "{source}: its stopped release {} does not read",
-                    back.of
-                ));
+                let why = format!("{source}: its stopped release {} does not read", back.of);
+                waits.push(Wait::of(Kind::Channel, why));
             }
             if row.stands.as_ref().is_some_and(|s| same(s.generation)) {
                 (found, stood) = (true, true);
@@ -1328,7 +1420,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let one = everyone && seen.last.get(host).is_some_and(has);
             if absent.remove(host.as_str()) || one {
                 found = true;
-                waits.push(format!("{host}: its report does not read: {why}"));
+                let why = format!("its report does not read: {why}");
+                waits.push(Wait::at(host, Kind::Host, &why));
             }
         }
         for report in seen.reports.iter().flatten() {
@@ -1355,32 +1448,88 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let late = trials.iter().find(late);
             passed +=
                 usize::from(trials.iter().any(|t| t.verdict == Verdict::Passed) && late.is_none());
-            let open = trials.iter().find(|t| t.verdict == Verdict::Waits);
-            if !reads {
-                waits.push(format!(
-                    "{host}: its store reads no head and takes no release on trial"
-                ));
+            let open = || trials.iter().filter(|t| t.verdict == Verdict::Waits);
+            let at = report["at"].as_str().unwrap_or_default();
+            let number = release.unwrap_or_default();
+            let last = |kind: Kind, stale: bool| match late::holds(report, kit) {
+                Some(other) if kind.calm() => other,
+                None if kind == Kind::Time && stale => Kind::Unknown,
+                _ => kind,
+            };
+            let serials = report["head"].as_u64().zip(seen.head.as_ref());
+            let behind = serials.is_some_and(|(read, head)| read < head.serial);
+            let later = row.iter().flat_map(|row| row.trials());
+            let later = later.filter(|other| Some(other.release.generation) > release);
+            let later: Vec<_> = later.filter(|other| other.lists(host)).collect();
+            let oldest = later.iter().map(|other| other.since.as_str()).min();
+            let longest = later.iter().copied().chain([staged]).map(rest_of).max();
+            let chained = CHAIN.saturating_add(longest.unwrap_or_default());
+            let later = later.iter().map(|other| (n, other.release.generation));
+            let later: Vec<_> = later.collect();
+            let kind = |trial: &Trial| {
+                let rest = rest_of(staged);
+                let chain = trial.begun().into_iter().chain(oldest).min();
+                let kind = match trial.kind(at) {
+                    Kind::Release if later.is_empty() && behind => Kind::Time,
+                    // A release wait needs a later generation listing the host to remain `Kind::Release`.
+                    Kind::Release if later.is_empty() => Kind::Unknown,
+                    Kind::Release if chain.is_none_or(|at| older(at, chained)) => Kind::Publisher,
+                    Kind::Campaign if late::shut_go(report, kit, number) => Kind::Hand,
+                    kind => kind,
+                };
+                let bound = match trial.in_use() || trial.moved().is_some() {
+                    true => STILL.saturating_add(rest),
+                    false => PATIENCE,
+                };
+                let from = trial.moved().or(trial.begun()).unwrap_or(&staged.since);
+                match last(kind, waits::stale(from, trial.until().as_deref(), bound)) {
+                    // A freeze makes the publisher responsible for `Kind::Time` and `Kind::Release` waits when `trial.in_use()` is false.
+                    kind if kind.calm() && frozen && !trial.in_use() => Kind::Publisher,
+                    kind => kind,
+                }
+            };
+            let wait = if !reads {
+                let why = "its store reads no head and takes no release on trial";
+                Wait::at(host, Kind::Host, why)
             } else if age.is_none_or(|age| age >= crate::pass::QUIET) {
-                let at = report["at"].as_str().unwrap_or_default();
-                waits.push(format!("{host}: no report since {at}"));
+                let since = age.map(|_| at);
+                Wait::at(host, Kind::Host, &format!("no report since {at}")).since(since)
             } else if let Some(why) = unread {
-                waits.push(format!("{host}: the record of a join does not read: {why}"));
+                let since = report["faults"]["joins"][0].as_str();
+                let why = format!("the record of a join does not read: {why}");
+                Wait::at(host, Kind::Host, &why).since(since)
             } else if trials.is_empty() {
-                waits.push(format!("{host}: no word on this release yet"));
-            } else if let Some(trial) = open {
-                waits.push(format!("{host}: {}", trial.why));
-            } else if let Some(trial) = late {
+                let kind = match seen.has(report, kit) {
+                    Some(false) => Kind::Hand,
+                    _ if older(&staged.since, crate::pass::QUIET) => Kind::Unknown,
+                    _ => last(Kind::Time, false),
+                };
+                Wait::at(host, kind, "no word on this release yet").since(Some(&staged.since))
+            } else if let Some(first) = open().next() {
+                let worst = open().rev().max_by_key(|trial| kind(trial));
+                let worst = worst.unwrap_or(first);
+                let mut wait = Wait::at(host, kind(worst), &worst.why).since(worst.begun());
+                wait.said = format!("{host}: {}", first.why);
+                if wait.kind == Kind::Release {
+                    wait.later = later;
+                }
+                wait
+            } else {
                 // The word of a slow host counts as each other word does: from a fresh report in which every join reads.
-                slow.push(format!("{host}: {}", trial.why));
-            }
+                slow.extend(late.map(|trial| format!("{host}: {}", trial.why)));
+                continue;
+            };
+            waits.push(wait);
         }
     }
     let left = absent.len();
     absent.retain(|host| !all.iter().flatten().any(|s| s.removed.contains_key(*host)));
     let settled = absent.len() < left && !staged.then.is_empty() && !everyone;
-    waits.extend(absent.iter().map(|host| format!("{host}: no report")));
+    let silent = |host: &&str| Wait::at(host, Kind::Host, "no report");
+    waits.extend(absent.iter().map(silent));
     if !found && !settled && absent.is_empty() {
-        waits.push(format!("no host with {kit} has reported"));
+        let why = format!("no host with {kit} has reported");
+        waits.push(Wait::of(Kind::Host, why));
     }
     // A release that is slow for good is so at most hosts. It stops, and one that others run well goes on without the slow ones. Where it
     // stands in another channel, the hosts of all of them have decided that, and those of the other one say no word on it any more.
@@ -1480,7 +1629,8 @@ fn step(
             let moved = match judged(kit, &staged) {
                 Stage::Waits(waits) => {
                     let hosts = names(&staged.hosts);
-                    said.push(format!("{name} waits at {hosts}: {}", waits.join("; ")));
+                    let waits = waits::said(&waits).join("; ");
+                    said.push(format!("{name} waits at {hosts}: {waits}"));
                     continue;
                 }
                 Stage::Failed(why) => stop_row(channel, key, kit, &mut new, release, &why, scratch)
@@ -1567,7 +1717,7 @@ fn go_on(
 /// that does not answer holds up no other. Its head stands beside the key, and the next `advance` lays it there.
 pub fn freeze(
     channels: &[Channel],
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
     scratch: &Path,
@@ -1575,7 +1725,7 @@ pub fn freeze(
     let _turn = turn(key)?;
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match freeze_one(channel, key, why, kits, scratch) {
+        match freeze_one(channel, (key, past), why, kits, scratch) {
             Ok(word) => said.push(format!("{}: {word}", channel.source)),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
@@ -1585,7 +1735,7 @@ pub fn freeze(
 
 fn freeze_one(
     channel: &Channel,
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
     scratch: &Path,
@@ -1593,7 +1743,10 @@ fn freeze_one(
     // If `shown` fails and `saved` supplies a head, the freeze path returns the read error only after saving the
     // updated head with `head.serial` incremented.
     let (head, over) = match shown(channel, scratch) {
-        Ok(_) => current(channel, key, scratch).map(|(head, over)| (head, Ok(over)))?,
+        Ok(_) => {
+            let (head, over) = current_past(channel, key, past, scratch)?;
+            (head, Ok(over))
+        }
         Err(why) => match saved(channel, key).and_then(known)? {
             None => return Err(why),
             head => (head, Err(why)),
@@ -1697,7 +1850,7 @@ pub fn withdraw(
 /// tree.
 pub fn stop(
     channels: &[Channel],
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     (kit, release): (&str, Option<u64>),
     why: &str,
     scratch: &Path,
@@ -1709,7 +1862,7 @@ pub fn stop(
         .flat_map(|n| channels.iter().map(move |c| (*n, c)))
     {
         // A channel that does not answer says so below.
-        let head = current(channel, key, scratch)
+        let head = current_past(channel, key, past, scratch)
             .ok()
             .and_then(|(head, _)| head);
         let row = head.as_ref().and_then(|head| head.kits.get(kit));
@@ -1737,7 +1890,7 @@ pub fn stop(
     };
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match stop_one(channel, key, kit, which, why, scratch) {
+        match stop_one(channel, (key, past), kit, which, why, scratch) {
             Ok(word) => said.extend(word.map(|word| format!("{}: {kit} {word}", channel.source))),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
@@ -1751,13 +1904,13 @@ pub fn stop(
 
 fn stop_one(
     channel: &Channel,
-    key: &Path,
+    (key, past): (&Path, Option<&str>),
     kit: &str,
     which: impl Fn(&Row) -> Res<Option<u64>>,
     why: &str,
     scratch: &Path,
 ) -> Res<Option<String>> {
-    let (head, over) = current(channel, key, scratch)?;
+    let (head, over) = current_past(channel, key, past, scratch)?;
     let mut head = head.unwrap_or_default();
     let Some(row) = head.kits.get_mut(kit) else {
         return Ok(None);
@@ -1852,9 +2005,101 @@ fn again(
     Ok(parcel.release.generation)
 }
 
+struct Judged<'a> {
+    at: usize,
+    kit: &'a str,
+    staged: &'a Staged,
+    word: &'static str,
+    why: Vec<String>,
+    waits: Vec<Wait>,
+    late: bool,
+}
+
+impl Judged<'_> {
+    fn kind(&self) -> Option<Kind> {
+        self.waits.iter().map(|wait| wait.kind).max()
+    }
+
+    fn data(&self) -> Value {
+        serde_json::json!({"kit": self.kit, "trial": self.staged, "verdict": self.word, "why": self.why,
+            "kind": self.kind(), "late": self.late, "waits": self.waits})
+    }
+}
+
+fn rows(all: &[Res<Seen>]) -> Vec<Judged<'_>> {
+    let mut rows = Vec::new();
+    for (at, seen) in all.iter().enumerate() {
+        let Some(head) = seen.as_ref().ok().and_then(|seen| seen.head.as_ref()) else {
+            continue;
+        };
+        let trials = head.kits.iter();
+        let trials = trials.flat_map(|(kit, row)| row.trials().map(move |staged| (kit, staged)));
+        for (kit, staged) in trials {
+            let judged = judge(all, at, kit, staged);
+            let stuck = stuck(staged, &judged);
+            let late = stuck.is_some() && !staged.then.is_empty();
+            let (word, why, mut waits) = match judged {
+                Stage::Passed(behind) => ("passed", behind, Vec::new()),
+                Stage::Failed(why) => ("failed", vec![why], Vec::new()),
+                Stage::Waits(waits) => ("waits", waits::said(&waits), waits),
+            };
+            let frozen = head.freeze_of(kit).filter(|_| word != "failed");
+            let frozen = frozen.map(|frozen| {
+                let why = format!("it is {}", frozen.sentence());
+                Wait::of(Kind::Publisher, why).since(Some(&frozen.at))
+            });
+            // For a passed release, the freeze wait takes precedence over the stuck wait.
+            let stuck = stuck.filter(|_| word == "passed");
+            let stuck = stuck.map(|why| Wait::of(Kind::Publisher, why).since(Some(&staged.since)));
+            waits.extend(frozen.or(stuck));
+            rows.push(Judged {
+                at,
+                kit,
+                staged,
+                word,
+                why,
+                waits,
+                late,
+            });
+        }
+    }
+    settle(&mut rows);
+    rows
+}
+
+fn settle(rows: &mut [Judged]) {
+    let mut known = BTreeMap::new();
+    let key = |row: &Judged| (row.at, row.kit.to_owned(), row.staged.release.generation);
+    loop {
+        let open = |row: &Judged| !known.contains_key(&key(row));
+        let ready = |row: &Judged| {
+            let mut later = row.waits.iter().flat_map(|wait| &wait.later);
+            later.all(|(at, n)| known.contains_key(&(*at, row.kit.to_owned(), *n)))
+        };
+        let next = rows.iter().rposition(|row| open(row) && ready(row));
+        let Some(next) = next.or_else(|| rows.iter().rposition(open)) else {
+            return;
+        };
+        let row = &mut rows[next];
+        let kit = row.kit;
+        for wait in &mut row.waits {
+            let later = wait.later.iter().map(|(at, n)| (*at, kit.to_owned(), *n));
+            let later = later.map(|key| known.get(&key).copied().unwrap_or(Kind::Unknown));
+            wait.kind = later.max().filter(|kind| !kind.calm()).unwrap_or(wait.kind);
+        }
+        let failed = row.word == "failed" && overdue(row.staged);
+        let kind = row.kind().unwrap_or(match failed {
+            true => Kind::Unknown,
+            false => Kind::Time,
+        });
+        known.insert(key(row), kind);
+    }
+}
+
 /// What `fleet` says of each channel, as data. The second value names each input that did not read.
 pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
     let all = look_at_all(channels, scratch);
+    let rows = rows(&all);
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
@@ -1873,20 +2118,17 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
             .collect();
         faults.extend(unread.iter().map(|why| format!("{source}: {why}")));
         faults.extend(seen.head.as_ref().and_then(Head::unread));
-        let kits = seen.head.iter().flat_map(|head| &head.kits);
-        let trials = kits.flat_map(|(kit, row)| row.trials().map(move |staged| (kit, staged)));
-        let trials = trials.map(|(kit, staged)| {
-            let (word, why) = match judge(&all, at, kit, staged) {
-                Stage::Passed(behind) => ("passed", behind),
-                Stage::Failed(why) => ("failed", vec![why]),
-                Stage::Waits(waits) => ("waits", waits),
-            };
-            serde_json::json!({"kit": kit, "trial": staged, "verdict": word, "why": why})
-        });
+        let trials = rows.iter().filter(|row| row.at == at).map(Judged::data);
+        let here = seen.reports.iter().flatten();
+        let here = here.filter(|report| !report["removed"].is_string());
+        let head = seen.head.as_ref();
+        let frozen = |kit: &str| head.is_some_and(|head| head.freeze_of(kit).is_some());
+        let late = here.flat_map(|report| late::rows(report, frozen));
         said.push(serde_json::json!({
             "source": source,
             "head": seen.head,
             "trials": trials.collect::<Vec<_>>(),
+            "late": late.collect::<Vec<_>>(),
             "reports": seen.reports.iter().flatten().collect::<Vec<_>>(),
             "removed": seen.removed.values().collect::<Vec<_>>(),
             "unread": unread,
@@ -1956,7 +2198,9 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         false => format!("it goes on without {}", behind.join("; ")),
                     },
                     Stage::Failed(why) => format!("it failed at {why}"),
-                    Stage::Waits(waits) => format!("it waits for {}", waits.join("; ")),
+                    Stage::Waits(waits) => {
+                        format!("it waits for {}", waits::said(waits).join("; "))
+                    }
                 };
                 said.push(format!(
                     "  {kit} release {release} is on trial at {} since {}, then at {}: {what}",
@@ -1968,25 +2212,12 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         then.join(" / ")
                     }
                 ));
-                // The rest that the publisher asked for is no wait, and `advance` comes a few minutes behind it.
-                let rest = staged.rest.unwrap_or(0).saturating_add(10);
-                let rest =
-                    Duration::from_secs(60).saturating_mul(u32::try_from(rest).unwrap_or(u32::MAX));
-                let long = !then.is_empty() && older(&staged.since, late::LONG.max(rest));
-                let why = match judged {
-                    Stage::Waits(waits) if !waits.iter().all(|why| late::timed(why)) => waits.join("; "),
-                    Stage::Passed(_) => {
-                        "it has passed there, and a freeze or an `advance` that does not run holds it".into()
-                    }
-                    _ => continue,
-                };
-                if long {
+                if let Some(why) = stuck(staged, &judged).filter(|_| !then.is_empty()) {
                     said.push(format!(
                         "  FAULT of ours: {kit} release {release} has not gone on from {} since {}, so no host behind it \
-                         has it: {}",
+                         has it: {why}",
                         names(&staged.hosts),
                         staged.since,
-                        why
                     ));
                 }
             }

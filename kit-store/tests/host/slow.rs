@@ -3,7 +3,7 @@
 use super::*;
 
 /// Five hosts, of which h1 and h2 have a check that stands still for as long as the file `stuck-N` is there.
-fn slow_hosts() -> Fleet {
+pub fn slow_hosts() -> Fleet {
     let fleet = Fleet::new();
     for n in [1, 2] {
         let dir = fleet.host.dir.display();
@@ -29,7 +29,7 @@ fn renewed(fleet: &Fleet, n: u32) {
     assert!(out.status.success(), "{out:?}");
 }
 
-fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
+pub fn stuck(fleet: &Fleet, n: u32) -> PathBuf {
     let file = fleet.host.dir.join(format!("stuck-{n}"));
     fs::write(&file, "").unwrap();
     file
@@ -327,7 +327,7 @@ fn a_release_that_stands_in_one_channel_is_not_stopped_in_the_other_by_its_slow_
     let fleet = Fleet { host: Host::bare() };
     let host = &fleet.host;
     let mut other = json_at(&host.dir.join("channel.json"));
-    fs::create_dir(host.dir.join("other")).unwrap();
+    directory(host.dir.join("other")).unwrap();
     other["source"] = host.path("other").into();
     fs::write(host.dir.join("other.json"), other.to_string()).unwrap();
     let both = format!("{},{}", host.path("channel.json"), host.path("other.json"));

@@ -10,6 +10,7 @@ use crate::late;
 use crate::lay;
 use crate::pass::{moment, QUIET};
 use crate::text::rfc3339;
+use crate::trees::{self, Trees};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,8 +40,35 @@ pub struct Expected {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Approved {
     Newest,
-    Tree { digest: String, at: Option<String> },
+    Tree {
+        digest: String,
+        at: Option<String>,
+        /// The digest is the one of what stands at the path. Otherwise the file has it.
+        read: bool,
+    },
     Unread,
+}
+
+impl Approved {
+    /// The tree that is approved, in whatever form the file names it. The empty one does not read.
+    pub fn digest(&self) -> Option<&str> {
+        match self {
+            Approved::Newest => None,
+            Approved::Tree { digest, .. } => Some(digest),
+            Approved::Unread => Some(""),
+        }
+    }
+
+    /// Whether two lines of one campaign approve one tree. Two paths can part later, and so can a digest
+    /// and what stands at its path, so they do not agree.
+    fn agrees(&self, other: &Approved) -> bool {
+        let place = |approved: &Approved| match approved {
+            Approved::Tree { at, read, .. } => at.clone().map(|at| (at, *read)),
+            _ => None,
+        };
+        let places = place(self).zip(place(other));
+        self.digest() == other.digest() && places.is_none_or(|(one, two)| one == two)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -199,12 +227,6 @@ pub fn expected(file: &Path) -> Listed {
             _ if ended => Approved::Newest,
             "-" => Approved::Newest,
             _ if ahead => Approved::Unread,
-            digest if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Approved::Tree {
-                    digest: digest.to_ascii_lowercase(),
-                    at: None,
-                }
-            }
             place if place.starts_with('/') => {
                 // A home can be a link, and a digest takes no path through one.
                 let real = || bundle::digest(&fs::canonicalize(place)?);
@@ -213,6 +235,7 @@ pub fn expected(file: &Path) -> Listed {
                     Ok(digest) => Approved::Tree {
                         digest: digest.clone(),
                         at: Some(place.to_owned()),
+                        read: true,
                     },
                     Err(why) => {
                         fault(format!("the approved tree does not read: {why}"));
@@ -221,10 +244,31 @@ pub fn expected(file: &Path) -> Listed {
                 }
             }
             other => {
-                fault(format!(
-                    "{other:?} is no digest of a tree and no absolute path"
-                ));
-                Approved::Unread
+                let (digest, place) = match other.split_once(':') {
+                    Some((digest, place)) => (digest, Some(place)),
+                    None => (other, None),
+                };
+                let whole = digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+                let wrong = match place {
+                    None if !whole => Some("is no digest of a tree and no absolute path"),
+                    Some(_) if !whole => {
+                        Some("has no digest of 64 hexadecimal characters ahead of its colon")
+                    }
+                    Some(place) if !place.starts_with('/') => {
+                        Some("has no absolute path behind its digest")
+                    }
+                    _ => None,
+                };
+                if let Some(why) = wrong {
+                    fault(format!("{other:?} {why}"));
+                    Approved::Unread
+                } else {
+                    Approved::Tree {
+                        digest: digest.to_ascii_lowercase(),
+                        at: place.map(str::to_owned),
+                        read: false,
+                    }
+                }
             }
         };
         let row = Expected {
@@ -243,11 +287,16 @@ pub fn expected(file: &Path) -> Listed {
             Some(_) if row.ended => {}
             // Which of the two words counts is not known.
             Some(at)
-                if rows[at].approved != row.approved || rows[at].approved_at != row.approved_at =>
+                if !rows[at].approved.agrees(&row.approved)
+                    || rows[at].approved_at != row.approved_at =>
             {
                 rows[at].approved = Approved::Unread;
                 let both = rows[at].approved_at.zip(row.approved_at);
                 rows[at].approved_at = both.map(|(one, other)| one.max(other));
+            }
+            // Both approve one tree, so the path of the one that has a path stays.
+            Some(at) if matches!(rows[at].approved, Approved::Tree { at: None, .. }) => {
+                rows[at] = row;
             }
             Some(_) => {}
         }
@@ -333,6 +382,9 @@ struct Look<'a> {
     unread: &'a [String],
     scratch: &'a Path,
     parcels: BTreeMap<(usize, String, u64), Res<Option<Parcel>>>,
+    key: Option<&'a Path>,
+    read: BTreeMap<(usize, String), Trees>,
+    still: BTreeMap<(usize, String), Trees>,
     faults: BTreeSet<String>,
 }
 
@@ -342,11 +394,37 @@ impl Look<'_> {
         if !self.parcels.contains_key(&key) {
             let object = format!("releases/{release}");
             let read = self.channels[at].parcel(kit, &object, self.scratch);
+            if let Ok(Some((parcel, version))) = &read {
+                let trees = self.read.entry((at, kit.to_owned())).or_default();
+                trees.insert(release, (version.clone(), parcel.release.digest.clone()));
+            }
             let parcel = read.map(|seen| seen.map(|(parcel, _)| parcel));
             self.faults.extend(parcel.clone().err());
             self.parcels.insert(key.clone(), parcel);
         }
         self.parcels[&key].clone()
+    }
+
+    /// The releases of KIT up to LAST that an earlier look read with another tree than DIGEST, each in the version that stands there now.
+    fn others(&mut self, at: usize, kit: &str, digest: &str, last: u64) -> BTreeSet<u64> {
+        let place = (at, kit.to_owned());
+        if !self.still.contains_key(&place) {
+            let (channel, key) = (&self.channels[at], self.key);
+            let known = key.map_or_else(Trees::new, |key| trees::of(channel, key, kit));
+            // The look ends at the approved tree, and each release is read once.
+            let mut same = known.iter().rev().filter(|(_, (_, tree))| tree == digest);
+            let first = same.next().map_or(1, |(n, _)| n + 1);
+            let unread = |n: &u64| !self.parcels.contains_key(&(at, kit.to_owned(), *n));
+            let of: Vec<_> = (first..=last).filter(unread).collect();
+            let still = channel.still(kit, digest, known, &of);
+            if still.is_empty() {
+                return BTreeSet::new();
+            }
+            self.still.insert(place.clone(), still);
+        }
+        let others = self.still[&place].iter();
+        let others = others.filter(|(_, (_, tree))| tree != digest);
+        others.map(|(n, _)| *n).collect()
     }
 
     /// The channels in which HOST has reported or was removed, the one that says most of the join first. The second value of each
@@ -527,7 +605,8 @@ impl Look<'_> {
         if let Some(named) = force.find(|named| named.digest == *digest) {
             return Ok(named.clone());
         }
-        for release in (1..=last).rev() {
+        let others = self.others(at, kit, digest, last);
+        for release in (1..=last).rev().filter(|n| !others.contains(n)) {
             let parcel = self.parcel(at, kit, release).ok().flatten();
             let Some(parcel) = parcel else {
                 let why = format!(
@@ -791,8 +870,10 @@ fn late(seen: &Seen) -> Option<String> {
 }
 
 /// UNREAD names each channel whose own file does not read. A host that only such a channel has is then unknown.
+/// With KEY the look uses what the publisher has read of the releases before, and adds to it.
 pub fn owed(
     channels: &[Channel],
+    key: Option<&Path>,
     unread: &[String],
     file: &Path,
     before: Option<&Path>,
@@ -871,13 +952,16 @@ pub fn owed(
         unread,
         scratch,
         parcels: BTreeMap::new(),
+        key,
+        read: BTreeMap::new(),
+        still: BTreeMap::new(),
         faults: BTreeSet::new(),
     };
     let line = |row: Expected, (word, release): (Word, Option<u64>)| {
         let (state, since, why) = word;
         let approved_at = row.approved_at.map(rfc3339);
         let (approved, tree) = match row.approved {
-            Approved::Tree { digest, at } => (Some(digest), at),
+            Approved::Tree { digest, at, .. } => (Some(digest), at),
             _ => (None, None),
         };
         Line {
@@ -920,6 +1004,11 @@ pub fn owed(
         key(a).cmp(&key(b))
     });
     faults.extend(look.faults);
+    for ((at, kit), read) in look.read {
+        if let Some(key) = key {
+            trees::keep(&channels[at], key, &kit, read);
+        }
+    }
     Owed {
         complete: faults.is_empty(),
         faults,

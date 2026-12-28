@@ -16,7 +16,8 @@ end() {
     status=$?
     [ $status -eq 0 ] || { say FAILED; "$program" fleet "$dir/channel.json" || true; }
     for n in $hosts; do s stop "$name-tick-$n.timer" "$name-$n.timer" 2>/dev/null || true; done
-    rm -rf "$units/$name"-*; s daemon-reload
+    s stop "$name-*" 2>/dev/null || true
+    rm -rf "$units/$name"-* "$units/timers.target.wants/$name"-*; s daemon-reload
     s reset-failed "$name-*" 2>/dev/null || true
     for n in $hosts; do [ ! -d "$base-$n" ] || { chmod -R u+rwX "$base-$n"; rm -rf "$base-$n"; }; done
     chmod -R u+rwX "$dir"; rm -rf "$dir"
@@ -45,7 +46,7 @@ rest
 ship() { # KEY WORD: a release for every host, whose job writes WORD into its campaign's log
     t=$dir/tree-$2; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n' "$2" "$2" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool"; "$program" ship "$channel" "$dir/$1" made v1 "$t" says rehearsal "${@:3}"
+    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$program" ship "$channel" "$dir/$1" made v1 "$t" says rehearsal "${@:3}"
 }
 round() { for n in "$@"; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { # WHAT and a word for each host: prints what each host runs, and ends the script where one runs another

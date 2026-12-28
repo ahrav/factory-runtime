@@ -15,7 +15,7 @@ end() {
     [ $status -eq 0 ] || { say FAILED; "$top/program" status "$top" 2>&1 || true
         journalctl --user -u "$name*" -n 30 --no-pager -o cat || true; }
     s stop "$tick.timer" "$name.timer" 2>/dev/null || true
-    rm -rf "$units/$name".* "$units/$name"-*; s daemon-reload
+    rm -rf "$units/$name".* "$units/$name"-* "$units/timers.target.wants/$name"[.-]*; s daemon-reload
     [ ! -d "$top" ] || { chmod -R u+rwX "$top"; rm -rf "$top"; }
     chmod -R u+rwX "$dir"; rm -rf "$dir"
     exit $status
@@ -41,7 +41,7 @@ printf '{"campaign":"made","kit":"%s","contract":"v1","checks":{"says":"says"},"
 
 ship() { # WORD BODY: a release whose tool runs BODY
     t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"; printf '#!/bin/sh\n%s\n' "$2" > "$t/bin/tool"; chmod 755 "$t/bin/tool"
-    "$program" ship "$dir/channel.json" "$key" "$kit" v1 "$t" says "rehearsal"
+    chmod -R o+rX "$t"; "$program" ship "$dir/channel.json" "$key" "$kit" v1 "$t" says "rehearsal"
 }
 good() { echo "[ \"\$1\" != probe ] || { echo release $1; exit; }; echo \"release $1 \$1 \$2\" >> $log"; }
 until_log() { # TEXT SECONDS: wait for a tick that says TEXT
@@ -98,7 +98,7 @@ ship_self() { # WORD: this build as a release of the store. The words bad and la
     if [ -n "$fault" ]; then cp "$program" "$t/bin/real"
         printf '#!/bin/sh\ncase "$1 $2" in %s) echo fails in use >&2; exit 5 ;; esac\nexec "$(dirname "$(readlink -f "$0")")/real" "$@"\n' "$fault" > "$p"
     else cp "$program" "$p"; echo "$1" >> "$p"; fi
-    chmod 755 "$p"; "$program" ship "$dir/channel.json" "$key" kit-store v1 "$t" self-test "rehearsal"
+    chmod 755 "$p"; chmod -R o+rX "$t"; "$program" ship "$dir/channel.json" "$key" kit-store v1 "$t" self-test "rehearsal"
 }
 own() { readlink "$top/program"; }
 was=$(own)

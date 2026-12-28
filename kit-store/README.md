@@ -120,6 +120,12 @@ to the channel can put bytes there, and a host refuses what the key has not sign
 ships nothing. A later release keeps every check of the earlier ones. The names `hosts`, `keys`, `revisions` and
 `urgent` are places of the channel, and `ship` refuses a kit of such a name.
 
+**A tree with a closed entry does not ship.** Each host lays a release open to every login, so a closed mode is how a publisher says that a
+file stays here. `ship` and `hand-in` refuse a tree with a file that other logins may not read, or a directory below `TREE` that they
+may not read or enter. They name the first five and say how many there are. The mode of `TREE` itself does not count. Take out what must
+stay. `chmod -R o+rX TREE` opens the rest and keeps the digest. A tree that was made at umask 077 needs that. `--open-closed-files` takes
+the tree as it is.
+
 To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
 it to every host at once. `stop` takes back one that is still on trial.
 
@@ -220,7 +226,8 @@ host: that goes by the rules of the cleanup.
 
 A head lasts for 72 hours, and `advance` signs it anew each hour. A host that has seen a head takes nothing without
 a valid one: it runs on with what it has, and `status` says why and since when. The publisher keeps a copy of its
-last head beside its key and goes on from that, whatever the channel shows. Keep the two together. `fleet` says LATE
+last head beside its key and goes on from that, in `KEY.head.*`. A change of the key adds `KEY.before.*`, which names the keys that this
+one replaced. Keep these files together. `KEY.trees.*` only saves reads, so leave it behind where the publisher moves. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
@@ -264,17 +271,18 @@ minutes stay out of the head until then.
 
 ```sh
 kit-store hand-in INBOX editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"   # a helper, with no key
-kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED                                                   # the timer
+kit-store gate INBOX CHANNEL.json KEY --expected EXPECTED --check PROGRAM                                   # the timer
 ```
 
 Each channel of the call needs a head, which `sign` makes. `hand-in` lays a copy of the tree in `INBOX`, so a later change of
-`TREE` changes no candidate. It prints the candidate's directory. Behind each pass `outcome.json` in it says what the gate did,
-since when and why:
+`TREE` changes no candidate. The copy keeps no closed mode, so `hand-in` refuses a tree with a closed entry, as `ship` does. It prints
+the candidate's directory. Behind each pass `outcome.json` in it says what the gate did, since when and why. For one that waits, `kind`
+says [who ends the wait](#what-a-release-waits-for):
 
 | `outcome` | What it says | What comes next |
 |---|---|---|
 | `shipped` | it is on trial, under the number in `releases` | `advance` moves it on, as any release |
-| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, or an earlier candidate of the kit waits | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
+| `waits` | the kit is frozen, the head has no room, a channel or the report of a host with this kit and a list of open files does not read, an earlier candidate of the kit waits, or the publisher's own `--check` gave no answer | each later pass tries again. A wait of more than an hour makes the pass fail, unless a freeze is its cause |
 | `refused` | it cannot go as it is, and `why` names what is missing | hand it in again behind the repair |
 
 The gate refuses a candidate for one of these reasons:
@@ -286,33 +294,73 @@ The gate refuses a candidate for one of these reasons:
 - one of its files is the private key;
 - a release with the same tree was withdrawn behind the `hand-in`. Its archive then leaves the channel again;
 - it has a file that is not on a campaign's list of open files, whether or not one stands there. The host reports the list as
-  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named.
+  short sums of the paths. A host whose build reports none, or whose lists are too long for its report (4,000 paths), is named;
+- the publisher's own `--check` refuses it.
 
-The last one comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where the report
-of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
+The list of open files comes ahead of the host's own refusal, which stays. A join without a list opens every file, as before. Where
+the report of a host does not read, a kit whose campaign has a list there waits, since the list can have changed. A candidate of another kit
 goes on, and so does one whose campaigns there had no list by the last whole report. With several channels a kit that a channel's head does not name waits while a host was never read there, since that host
 can have it.
 
 The candidates of one kit go in the order of their `hand-in`. One that waits holds up the later ones of its kit alone. The gate
 holds the turn of the key only while it signs, so a `stop`, a `freeze` and an `advance` go through while an archive goes up. The
 gate reads the head again behind that. Each release names its candidate. A pass that was killed finds its release by that name and
-ships it once.
+ships it once. Where the candidate is refused instead and no head names that release any more, `why` says its number. Its archive stays in the channel
+until `withdraw` takes it out. The withdrawal refuses the tree for this `hand-in` or approval. To ship it after all, hand it in by a
+call.
+
+The gate packs each release from a copy of the candidate that it made for itself, so a change in the inbox does not ship. It holds
+one such copy at a time, below `.pass` in the inbox. So the disk of the inbox needs room for the copy and its archive together, which
+is about twice the size of a tree that does not compress. Each pass removes `.pass` at its end, and what a killed one left at its
+start.
 
 With `--expected` the gate also hands in each tree that `owed` calls `owed`. Such a tree gets the contract and the checks of the
 last release. It goes to the first host in `EXPECTED` where it is owed, and then to all. Where the lines have a digest and
-no path, the gate names the kit and hands none in. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
+no path, the gate names the kit and hands none in. Where a line has both, the gate reads the path as it hands the tree in. If another
+tree stands there, or the path does not read, it tries the other paths that the file has for this digest. If none has the tree, it
+hands none in, and the pass fails with the kit, the approved digest, and each path with the digest or the error found there. Two lines that approve two trees at one time make neither `owed`, and the pass fails. An owed tree
 that was refused is tried again behind an hour, and each pass fails until it ships or the file approves another one. A candidate
 that waits with the same tree is the one that ships it. A tree that
 the file approves no more is refused. It waits where a line of the file does not read, since that line can approve it.
 
+An approved tree with a closed entry stays out of the inbox, and each pass fails and names the entry. Behind the `chmod` the next pass
+hands the tree in. The approval holds, since the digest is the same.
+
+A publisher can have rules of his own, such as names of files that may never ship. With `--check PROGRAM` the gate asks the program
+at that path about each candidate that would ship, an owed one too. PROGRAM gets one word, a directory with `candidate.json` and
+`tree/`:
+
+| PROGRAM ends with | The candidate |
+|---|---|
+| status 0 | goes on |
+| status 1 | is `refused`, and `why` has the last lines that PROGRAM printed |
+| another status or a signal, or it does not end in time | `waits`, and the next pass asks again |
+| no start, since it is missing or cannot run | `waits`, and the pass fails at once and names PROGRAM |
+
+That directory is the copy from which the release is packed, so a tree that PROGRAM changed waits. The gate asks ahead of the upload,
+and once more behind the upload to each channel, so a rule that changes while an archive goes up still counts. A `stop`, a `freeze`
+and an `advance` go through during each call. The calls for one candidate have 120 seconds together, or `--within SECONDS`, and each
+gets an equal part. At the end of its part PROGRAM is killed with its process group, and the next kit goes on. A kit that waits behind
+a call comes behind the other kits in the next pass, so no kit is kept out for good. Keep SECONDS far below the `TimeoutStartSec` of
+the unit. PROGRAM starts in an empty directory with `HOME`, `PATH` and `TMPDIR` alone. The gate gives it no path of the key. A pass
+with nothing to ship starts no PROGRAM.
+
+**The calls of a pass stay level as releases add up.** For a channel in a bucket the gate and `ship` keep in `KEY.trees.*` which tree each
+release has. A later look lists the releases of the kit and reads those that are new, that changed, or that have the tree it looks for. With
+200 releases of a kit in two channels of one host each, a pass that ships starts `aws` 70 times and one without a candidate 6 times. Each
+further host adds the read of its report. The first pass without that file reads each release once, and so does the first one behind a change of the key. The file can be removed at any time.
+[The decision](../docs/decisions/475-the-cost-of-a-pass.md) has the numbers.
+
 An urgent release goes by hand, with `ship --urgent`. The gate removes the tree of a candidate that was shipped at once, and
-each finished candidate behind 30 days. A timer such as this one runs it:
+each finished candidate behind 30 days. A timer such as this one runs it. `TimeoutStartSec` ends a pass that hangs, and a killed one
+ships nothing twice:
 
 ```ini
 # kit-gate.service
 [Service]
 Type=oneshot
-ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv
+TimeoutStartSec=20min
+ExecStart=%h/bin/kit-store gate %h/kit-inbox %h/channel.json %h/publisher.key --expected %h/expected.tsv --check %h/bin/may-ship
 
 # kit-gate.timer
 [Timer]
@@ -365,6 +413,21 @@ Some releases still reach every host at once with no entry:
 ## Change the publisher's key
 
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
+
+**One key signs a channel.** Each signed object names the key that signed it. Where another key signed the channel's head, `advance`, `sign`,
+`ship`, `freeze`, `lift`, `stop`, `withdraw` and `gate` write nothing in that channel. They end with a fault that names both keys, and the
+person at that machine does one of these:
+
+- Where `rotate` put the channel under the other key, this machine is no longer the publisher. Stop its timers and work with that key.
+- Where such a `rotate` was cut off, run it again first.
+- Where nobody changed the key, someone wrote that head into the channel. Remove `head.json` there and run the call again. It goes on from
+  the copy beside the key.
+- **Where a release has to stop now,** repeat the `stop` or the `freeze` with `--over-head-of OTHER-KEY`, as the fault says it. The call then
+  goes over the head by that key and by no other. `advance`, `gate` and the rest do not take the word. On a machine that was replaced it
+  is a mistake: the next `advance` of the present publisher lays his head again. Behind a `rotate` that was cut off, run `rotate` to its
+  end and repeat the `stop` or the `freeze` then, since `rotate` can go on from the head ahead of it.
+
+A head by a key that `rotate` replaced gives way to the present publisher's next call, and so does a `head.json` that does not read.
 
 ### On a plan, through the channel
 
@@ -419,7 +482,7 @@ still shows the last head that the key signed. It names each release that stands
    one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`. Put the one for
    this machine on its `PATH` as `kit-store`.
 2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on a host that is on the present key prints the channel's file, which holds no secret. Save it
-   as `CHANNEL.json`, and a second time as `OLD.json`: `fleet OLD.json` still reads the log of urgent releases that the old key signed.
+   as `CHANNEL.json`, and a second time as `OLD.json`: `kit-store fleet OLD.json` still reads the log of urgent releases that the old key signed.
 3. `kit-store key NEW-KEY`.
 4. `kit-store rotate CHANNEL.json NEW-KEY --lost`. It goes on from the head in the channel, signs that head and each release anew,
    and writes the new key into `CHANNEL.json`. It prints the freeze that stays. Where a host has seen a later head than the channel
@@ -432,7 +495,9 @@ still shows the last head that the key signed. It names each release that stands
 5. Repeat each `stop` and `freeze` whose call had failed at the channel. It stood beside the lost key alone.
 6. `kit-store/on-host.sh HOST setup CHANNEL.json` for each host. The campaigns, the freeze and the stops stay.
 7. `kit-store fleet CHANNEL.json`, until each host is on the present key. Then start the timer of `advance`, and ship.
-8. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
+8. Where the lost machine comes back, stop its timers. Its calls end with a fault and write nothing. An earlier build there has no such
+   rule: each of its `advance` lays the old head over the new one, and the next `advance` with `NEW-KEY` lays the new one again.
+9. The inbox of `gate` and the file of expected campaigns are gone too. Bring `EXPECTED` back from its copy on a second machine,
    and start the timer of `gate`. A helper hands a candidate in again only where it had not shipped. `candidate` in each
    `releases/N.json` of the kit names what has. A stopped one that is handed in again ships as a new release.
 
@@ -445,6 +510,47 @@ from the loss to the new key on each host, and 20 to 31 s to a first new release
 
 If the machine can be in other hands, its holder can still sign for each host that step 6 has not reached. Take its rights to the
 channel away first, and read what step 4 prints: a head or a release that you did not sign counts as yours here.
+
+### The drill of a lost publisher
+
+A second machine runs this recovery each day, with made hosts, a made channel and made keys. It needs a store,
+`jq`, and a login whose units run without a session (`loginctl enable-linger`). Call this there, from a checkout:
+
+```sh
+kit-store/drill.sh setup     # lay the timer, and run the first drill; it takes about two minutes
+kit-store/drill.sh run       # one more drill now, such as behind a repair
+kit-store/drill.sh remove    # take the timer and all of its files away
+```
+
+Each drill takes the build that the store of that login runs at that time through `rehearse-loss.sh` and `rehearse-rotation.sh`. So a
+new build is tried within a day. `setup PROGRAM` names another build. `setup` copies the scripts, so call it again where they change.
+
+**What a reader checks** is one date in one file: `good_until` in `~/.local/share/kit-drill/outcome.json` lies ahead. A drill that
+passed sets it two weeks ahead, and one that failed sets it to its own end. So a failed drill, two weeks without one that passed, a
+missing file and a machine that does not answer all read the same. The publisher's watch can call this, and any status but 0 needs a person:
+
+```sh
+ssh HOST cat .local/share/kit-drill/outcome.json | jq -es '.[0].good_until > (now | todate)'
+```
+
+| Field | What it holds |
+|---|---|
+| `outcome`, `at` | `passed` or `failed`, and when the drill ended. `running` while one is at work, and when it began |
+| `build`, `sum` | the number and the SHA-256 of the build |
+| `seconds` | from the loss to the first new release on all five hosts |
+| `why` | how the unit ended and the last lines ahead of the failure. `log` beside the file has the whole text |
+
+A drill at work holds the `good_until` of the one before it for an hour at most, so a machine that goes down in the middle reads as bad by
+then. A failure stays one until a drill has passed.
+
+The unit runs a user manager of systemd for itself, with a `HOME` below `~/.local/share/kit-drill`. Each made host, unit and key lies there.
+The login's own systemd has one unit and one timer of the drill, and a drill never reloads it. The unit removes that `HOME` at each end, also
+behind a kill and the time limit of 30 minutes, and each drill begins with the same removal. A drill has the lowest priority in the
+login's `background.slice`.
+
+**A rehearsal by hand uses the login's own systemd.** `rehearse-loss.sh` and `rehearse-rotation.sh` each reload it about 44 times. A reload
+arms each `OnActiveSec=` anew, so other timers of the login start too often or too late meanwhile: a store's pass came each 23 s in the
+place of 60, and a job that was set for 30 s ran after 58 s. Where the login has work that hangs on its timers, call `drill.sh run`.
 
 ## A kit whose programs work inside the campaign's directory
 
@@ -517,7 +623,13 @@ takes its place while it waits for its checks or for its lay, also none that a `
 **A person writes these, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE`, `-RESTORE` or a `-TIMED` without a time, holds each lay, and so do a `FREE`
 and a `REST` with a date to come or with `.bak`, `.orig`, `.save`, `.swp` or `.old` at the end. `KIT-STORE-camp-HOLD` holds nothing, and `status` says so. A name with `KIT-STORE-AT-ONCE-`, `-NO-`, `-DO-NOT-` or `-GO-BACK-` that is no word holds nothing and is reported for a day, so that a
-person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by. The text of a file is read where others may read it.
+person reads it: `KIT-STORE-AT-ONCE-free-disk-is-low` frees nothing. Each other name is a letter between hands, and the store passes it by.
+
+**A word that is closed holds, and nobody opens it.** The text of a file is read where others may read it and may list and enter the campaign's
+directory in this place and the place itself. The store asks these modes ahead of each open. A `FREE` or `REST` at mode 600, or one that is a
+link, frees nothing and holds each lay, since nobody can say what stands in it. A directory at 700 holds each lay with all that lies in it, a way
+back too. `status` names the place that is closed. `kit-store holds PLACE...` keeps the same rule for the places of a run, up to the home of its
+login: a closed place, a closed file in it and a link hold, and the answer names the first of them on the way.
 
 A line `back:` or `rest:` names `KIT N`, `KIT release N`, `release N of KIT`, or for a way back `KIT` alone. The last `back:` line of a file
 counts. Behind a comma, a full stop or a bracket a `back:` line can go on, such as `back: camp 2, it loses rows`, and a `rest:` line cannot.
@@ -676,6 +788,65 @@ sample editor: runs release N. release N+2 does not fit: it lacks the checks sta
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
 
+### What a release waits for
+
+`fleet CHANNEL.json --json` gives each release on trial its `waits`, one for each host, and one `kind` for the whole release. The kind
+says who ends the wait:
+
+| `kind` | Who ends it | Needs somebody |
+|---|---|---|
+| `time` | the clock, more uses, the next pass, or the campaign's present work | no |
+| `release` | the end of a later release that is on trial at the same host | no |
+| `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
+| `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
+| `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
+| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
+| `unknown` | nobody knows: no rule fits the reason, or it has more than one end | yes, for a look |
+| `hand` | a person, who joins two changes of one file, repairs a fault, or opens a word of the campaign that nobody can read | yes |
+
+The list goes from the kind that can wait longest to the one that needs attention first, and the release has the last kind of its waits
+in this order. A release that waits for time at one host and for a hand at another is `hand`.
+
+**`time` and `release` stand only where nothing else is known to hold the release.** Each of these takes their place:
+
+| What the report or the head shows | `kind` |
+|---|---|
+| a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
+| a word of the campaign that stays, also behind a later one with an hour | `campaign` |
+| a word in a place that is closed to others, or a go file of which the host says that nobody reads it | `hand` |
+| a count of uses that has not passed its highest value for 36 hours, also where the release began anew in between | `publisher` |
+| a later release that has been ahead for three days and the longest `--rest` among all of them | `publisher` |
+| a release that has passed and that no `advance` has moved for an hour, or for its `--rest` and ten minutes where that is longer | `publisher` |
+| a later release whose own kind calls somebody, at any of its hosts | the kind of that one |
+| any other `time` that has lasted a day, or 36 hours and the `--rest` for a release that was in use | `unknown` |
+
+Where a timed hold or `later DATE` of a `ready` names an end within a week of its start, that last time counts from the end.
+
+**An hour that has passed calls nobody by itself.** `late` says where it has: it is true for a release that `fleet` calls a `FAULT of ours`
+at its stage, and the list `late` beside `trials` has each lay that `fleet` calls so, with its kind. One that is late with a calm kind is
+slow: it ends by itself, or its kind changes at the bounds of this table. `since` in `trial` is the time since when the release is at its
+stage.
+
+**A program that reads the kind waits until it stands in two reads some minutes apart.** A host that passes just then can show a kind that
+its next pass ends, such as `channel` for an archive that is late once.
+
+```json
+{"kit": "editor", "verdict": "waits", "kind": "hand", "why": ["host-a: ...", "host-b: ..."], "trial": {},
+ "waits": [
+  {"host": "host-a", "kind": "time", "why": "host-a: 3 of 5 uses since TIME", "since": "TIME"},
+  {"host": "host-b", "kind": "hand", "why": "host-b: its files wait: the campaign and this release both changed ...", "since": "TIME"}]}
+```
+
+`since` is null where no start is known, and `host` is null for a wait of the whole channel, such as a freeze. A frozen release that has
+passed has such a wait too. A release that nothing holds has the kind null and no waits, and so has one that failed, which `advance`
+stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
+one, and the wait is of the one that needs attention most. The list `late` also has the lays of a release that is on trial no more.
+
+Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, the last new use as `moved`, and the end that a
+hold or a `ready` names as `until`. For a report by
+a build ahead of 0.3.24 the publisher takes the kind from the sentence where that has one end alone, and `unknown` otherwise.
+`outcome.json` of a candidate that waits in the inbox has a `kind` of the same list.
+
 ### What each campaign is owed
 
 `kit-store owed EXPECTED CHANNEL.json` compares a list of the campaigns that should run with the head and the reports, and
@@ -691,9 +862,14 @@ starts with `#` is a comment.
 | `CAMPAIGN` | the name in its join |
 | `SINCE` | when the store was to have it, such as `2026-12-26T20:45Z` |
 | `KIT` | `-` for a campaign whose kit has no name yet |
-| `APPROVED` | the absolute path of the approved tree or its digest. `-` approves the newest release that no stop took back |
+| `APPROVED` | the approved tree: `DIGEST:/absolute/path`, its digest alone or its absolute path alone. `-` approves the newest release that no stop took back |
 | `APPROVED_AT` | when that tree was approved |
 | when and why it ended | left out while the campaign runs |
+
+A program that writes this file should write `DIGEST:/absolute/path`. It approves the exact tree that was read, and names the place
+where the gate finds it. `owed` compares by the digest and leaves the path unread. A path alone approves what stands there at each
+look, and each look reads the whole tree. A digest alone gives the gate no tree to hand in. `kit-store digest TREE`
+prints the digest of a tree.
 
 | State | What it says |
 |---|---|
@@ -888,6 +1064,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
 `kit-store/rehearse-loss.sh PROGRAM` loses the key with its machine and ends with a new release on five hosts.
+`kit-store/drill.sh setup` runs these last two each day.
 `kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.
 `kit-store/rehearse-units.sh PROGRAM EARLIER` takes a store of an earlier build to this one and back, and kills a lay
 under each.
