@@ -627,7 +627,7 @@ fn over(shown: &Option<(Res<Head>, String)>) -> When {
 }
 
 /// The file beside KEY that holds WORD for CHANNEL.
-fn beside(channel: &Channel, key: &Path, word: &str) -> Res<PathBuf> {
+pub fn beside(channel: &Channel, key: &Path, word: &str) -> Res<PathBuf> {
     let name = key.file_name().unwrap_or_default().to_string_lossy();
     let (_, sum) = sha256(channel.source.as_bytes()).at(&channel.source)?;
     Ok(key.with_file_name(format!("{name}.{word}.{sum}")))
