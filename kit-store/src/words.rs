@@ -542,7 +542,27 @@ impl Word {
             let line = line.trim_start_matches([' ', '\t', '*', '`', '"', '\'']);
             End::of(line, ":")?.at(wrote)
         });
-        Some(end.map_or(from + HOLD_LASTS, |end| end.min(from + HOLD_LASTS_AT_MOST)))
+        let end = end.map_or(from + HOLD_LASTS, |end| end.min(from + HOLD_LASTS_AT_MOST));
+        // The build before this one read no `until:` in such a file, so its writer could not know that the line ends the hold.
+        Some(match wrote < self.since {
+            true => end.max(from + HOLD_LASTS),
+            false => end,
+        })
+    }
+
+    /// Whether the end of the hold has come. The campaign can have written the file again since the look at its time, and that
+    /// write renews the hold, so an ended one is looked at once more.
+    fn past(&self) -> bool {
+        // The time of an entry moves by the tick of the kernel, so two writes inside one tick differ in the other parts alone.
+        let of = |meta: &Metadata| {
+            let changed = (meta.ctime(), meta.ctime_nsec());
+            (meta.ino(), changed, meta.modified().ok(), meta.len())
+        };
+        self.until().is_some_and(|end| end <= SystemTime::now())
+            && match self.path.symlink_metadata() {
+                Ok(now) => of(&now) == of(&self.meta),
+                Err(why) => why.kind() == ErrorKind::NotFound,
+            }
     }
 
     fn until(&self) -> Option<SystemTime> {
@@ -623,8 +643,11 @@ impl Word {
             Kind::Free | Kind::Rest if early || self.text().is_none() => Kind::Unread,
             kind => kind,
         };
-        let past = kind.holds() && self.until().is_some_and(|end| end <= SystemTime::now());
-        Some(if past { Kind::Past } else { kind })
+        Some(if kind.holds() && self.past() {
+            Kind::Past
+        } else {
+            kind
+        })
     }
 }
 
@@ -780,10 +803,10 @@ pub fn holding(
     for word in found {
         let word = Word { since, ..word };
         let own = Kind::of(&word.name).is_some_and(Kind::holds);
-        let end = word.until();
-        if end.is_some_and(|end| end <= SystemTime::now()) {
+        if word.past() {
             continue;
         }
+        let end = word.until();
         let holds = format!("{} holds each lay{}", cut(&word.name, 200), word.stands());
         if let Some(why) = word.shut.as_ref().filter(|_| !word.meta.is_dir()) {
             held.push((end, format!("{why}{SHUT}. {holds}")));
@@ -1377,6 +1400,42 @@ mod tests {
         open.set_modified(later).unwrap();
         assert_eq!(word.hold().as_deref(), Some(" a grade until 23:59"));
         fs::remove_file(file).unwrap();
+    }
+
+    /// Rejects a hold that counts as ended by the time of its first look, where the campaign wrote its file again behind that look.
+    #[test]
+    fn a_hold_that_is_renewed_behind_the_look_at_its_time_has_not_ended() {
+        let base = staging(&std::env::temp_dir().join("word-renewed")).unwrap();
+        fs::create_dir(&base).unwrap();
+        let base = base.canonicalize().unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
+        let (file, other) = (base.join("KIT-STORE-HOLD"), base.join("new"));
+        let write = |path: &Path, body: &str, days: u64| {
+            fs::write(path, body).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+            let open = fs::File::options().append(true).open(path).unwrap();
+            let wrote = SystemTime::now() - Duration::from_secs(days * DAY);
+            open.set_modified(wrote).unwrap();
+        };
+        let word = || Word::of(&base, &file, None).unwrap().unwrap();
+        for read_first in [false, true] {
+            write(&file, "a doubt\n", 2);
+            assert_eq!(word().now(), Some(Kind::Past));
+            let early = word();
+            assert!(!read_first || early.text().is_some());
+            write(&file, "a doubt\n", 0);
+            assert_eq!(early.now(), Some(Kind::Hold));
+            write(&file, "a doubt\n", 2);
+            let early = word();
+            assert!(!read_first || early.text().is_some());
+            write(&other, "a doubt\n", 2);
+            fs::rename(&other, &file).unwrap();
+            assert_eq!(early.now(), Some(Kind::Hold));
+        }
+        let gone = word();
+        fs::remove_file(&file).unwrap();
+        assert_eq!(gone.now(), Some(Kind::Past));
+        fs::remove_dir_all(base).unwrap();
     }
 
     /// Rejects an hour that passed ahead of midnight and is taken for the next one behind it, so that its hold lasts a day more.

@@ -8,8 +8,11 @@ names another end, at most 7 days after that write. A new write renews the hold.
   stands until the time in its name where that is later.
 - **`status`, the reason of a wait and `kit-store holds` compute one end,** and each of them says it with the way to renew it. `status`
   names an ended hold for a day.
-- **A hold that stood before this build gets its time from the first pass of this build.** `state.json` keeps that time as `holds_since`.
+- **A hold that stood before this build gets its time from the first pass of this build.** It stands for a full day from then, also
+  where its line `until:` has passed, since the build before did not read that line. `state.json` keeps that time as `holds_since`.
   An earlier build drops the field, so a host that comes back from one counts anew.
+- **A hold whose end has come is looked at once more.** The campaign can have written the file again since the first look, and that write
+  renews it.
 - **The hold of a campaign that its owner ended has no hour.** Its name contains `owner-stop`. It is an end and no wait.
 - **`KIT-STORE-HARM` stays as it was.** It has no end by time.
 

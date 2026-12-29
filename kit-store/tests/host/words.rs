@@ -290,13 +290,21 @@ fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
         let state = state.as_object_mut().unwrap();
         state.remove("holds_since").unwrap();
     });
-    whole.say("KIT-STORE-HOLD", "", 34 * HOUR);
     whole.next("2");
-    whole.host.pass();
-    let first = json_at(&state)["holds_since"].clone();
-    let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "1", "{said}");
-    assert_eq!(json_at(&state)["holds_since"], first);
+    // An earlier build read no line `until:` in such a file, so one that has passed ends no hold from that time.
+    let hold = whole.say("KIT-STORE-HOLD", "", 34 * HOUR);
+    let passed = format!("until: {}\n", minute_after(&hold, 2 * HOUR));
+    let mut first = Value::Null;
+    for body in ["", &passed] {
+        whole.say("KIT-STORE-HOLD", body, 34 * HOUR);
+        whole.host.pass();
+        let since = json_at(&state)["holds_since"].clone();
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{body}: {said}");
+        assert_eq!(json_at(&state)["holds_since"], since);
+        assert!(first.is_null() || first == since);
+        first = since;
+    }
     change(&state, |state| {
         state["holds_since"] = ago(24 * 60 + 1).trim().into();
     });
@@ -2291,9 +2299,10 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     std::os::unix::fs::symlink("../far/away", run.join("link")).unwrap();
     let hold = whole.host.dir.join("far/hold-lay");
-    // A fixed hour is one of the day before, for a file of the first hour of a day.
-    let set = format!("hold-lay: a set until {}\n", &ago(-120)[11..16]);
-    fs::write(&hold, &set).unwrap();
+    fs::write(&hold, "").unwrap();
+    // In the first hour of a day `23:59` names the minute that has just passed, so the hour is one that comes.
+    let hour = minute_after(&hold, 3 * HOUR)[11..16].to_owned();
+    fs::write(&hold, format!("hold-lay: a set until {hour}\n")).unwrap();
     fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
     let holds = |place: &str| {
         let mut call = whole.host.command();
@@ -2355,7 +2364,7 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
-    fs::write(&own, &set).unwrap();
+    fs::write(&own, format!("hold-lay: a set until {hour}\n")).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
     assert_eq!(holds("").0, Some(0));
