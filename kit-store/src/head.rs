@@ -2352,14 +2352,19 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         if said.values().any(|said| *said == Some(Verdict::Passed)) {
             return Stage::Passed(slow.into_iter().chain(why).collect());
         }
-        let tries = |host: &String| match host == ALL {
-            true => true,
-            false => {
-                let quiet = said.get(host.as_str()) == Some(&Some(Verdict::Lapsed));
-                !quiet && !staged.lists(host) && !gone(host)
-            }
+        let tries = |host: &str| {
+            let quiet = said.get(host) == Some(&Some(Verdict::Lapsed));
+            !quiet && !staged.lists(host) && !gone(host)
         };
-        if trial.hosts.iter().any(tries) {
+        // `*` lists each host of that channel with the kit.
+        let seen = all[*n].iter();
+        let with = seen.flat_map(|seen| {
+            let reports = seen.reports.iter().flatten();
+            reports.filter(|report| seen.has(report, kit) != Some(false))
+        });
+        let mut hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
+        let named = trial.hosts.iter().filter(|host| *host != ALL);
+        if hosts.any(tries) || named.map(String::as_str).any(tries) {
             return quiet;
         }
     }

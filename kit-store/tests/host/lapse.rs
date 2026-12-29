@@ -643,3 +643,36 @@ fn a_lapse_in_two_channels_sends_the_trial_to_one_host_for_both() {
     (0..2).for_each(|_| drop(fleet.pass(2)));
     assert_eq!(runs(2), 2);
 }
+
+/// The other channel has this trial at each host, and each one there let its offer lapse. Rejects a wait for one of these that never ends, while a host here can go on.
+#[test]
+fn a_lapse_goes_on_where_the_other_channel_has_no_host_left_that_tries() {
+    let (fleet, both) = gate::two_channels();
+    let host = &fleet.host;
+    fleet.add(3, "channel.json");
+    fleet.pass(3);
+    let key = host.path("key");
+    let tree = fleet.draft_of("two");
+    let words = ["ship", &both, &key, "tool", "v1", &tree, "says"];
+    host.ok(&[&words[..], &["--stages", "h1 / *", "--uses", "1"]].concat());
+    let place = host.dir.join("other/head.json");
+    let mut head = body(&place);
+    let staged = &mut head["kits"]["tool"]["staged"];
+    (staged["hosts"], staged["then"]) = (json!(["*"]), json!([]));
+    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+    sign_at(host, "other/head.json", &head);
+    for (n, channel) in [(1, "channel"), (2, "other")] {
+        fleet.pass(n);
+        change(
+            &host.dir.join(format!("{channel}/hosts/h{n}.json")),
+            |report| {
+                let trials = report["trials"].as_array_mut().unwrap();
+                let mut own = trials.iter_mut().filter(|trial| trial["release"] == 2);
+                let own = own.next().unwrap();
+                (own["verdict"], own["why"]) = ("lapsed".into(), "its offer lapsed".into());
+            },
+        );
+    }
+    let said = host.ok(&["advance", &both, &key]);
+    assert!(said.contains("release 2 goes on to h3 alone"), "{said}");
+}
