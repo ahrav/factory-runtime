@@ -2,7 +2,8 @@
 
 **Decision:** the publisher signs one object of the channel, `head.json`. It
 names each kit's release that stands, the release on trial with its stages, and
-each freeze. `ship` starts a release at one host.
+each freeze. `ship` starts a release at one host. A communication component goes by
+[a road of its own](493-a-direct-release.md).
 `advance` moves it on where every host of its stages so far has used it as many
 times as the publisher asked, or has kept its files for the time that he named.
 `advance` stops it at the first fault that a host reports, and the hosts that ran

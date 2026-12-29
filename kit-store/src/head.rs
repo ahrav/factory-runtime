@@ -5,6 +5,7 @@
 
 use crate::back::{self, Meant, Way};
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
+use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
@@ -70,9 +71,11 @@ fn parsed(mut value: Value) -> Res<Head> {
         kits.retain(|kit, _| kit == SELF);
     }
     let mut head: Head = serde_json::from_value(value.clone()).at("the channel's head")?;
+    let mut direct = head.kits.values().filter_map(|row| row.direct.as_ref());
+    let later = direct.find_map(|direct| direct.more.keys().next().cloned());
     head.unknown = match needs > FORM {
         true => Some("needs".into()),
-        false => lost(&value, &serde_json::to_value(&head).at("head")?),
+        false => lost(&value, &serde_json::to_value(&head).at("head")?).or(later),
     };
     Ok(head)
 }
@@ -208,7 +211,7 @@ impl Head {
     fn hold_again(&mut self, kit: &str) -> Option<String> {
         let row = self.kits.get(kit)?;
         let mark = mark_of((kit, row.stands_at()));
-        let ended = row.trials().next().is_none();
+        let ended = row.trials().next().is_none() && row.sealed().is_none();
         let frozen = self.frozen.as_mut()?;
         if !ended || !frozen.kits.contains(&mark) || frozen.covers(kit) {
             return None;
@@ -489,6 +492,33 @@ pub struct Row {
     /// The stops ahead of that one since a release last stood.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Back>,
+    /// What a communication component has beside it. An earlier build passes over it and stays at `stands`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<Direct>,
+}
+
+/// A direct release with the SHA-256 of its manifest.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Sealed {
+    pub release: Named,
+    pub manifest: String,
+}
+
+/// A kit whose row has this is a communication component, also where it installs nothing now.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Direct {
+    /// The release that each host installs and none runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installs: Option<Sealed>,
+    /// When that ends by itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub until: String,
+    /// The hosts that go without it, each with the reason.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fenced: BTreeMap<String, String>,
+    /// The fields of a later build. No host and no publisher of this one passes over them.
+    #[serde(flatten)]
+    pub more: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -620,6 +650,11 @@ impl Row {
         (self.back.as_ref()).is_some_and(|b| b.generation == release && b.of != release)
     }
 
+    /// The direct release that each host installs and none runs.
+    pub fn sealed(&self) -> Option<&Sealed> {
+        self.direct.as_ref()?.installs.as_ref()
+    }
+
     /// Whether RELEASE is the number under which a stop signed what stood again.
     pub fn leads_by(&self, release: u64) -> bool {
         self.halts()
@@ -635,6 +670,7 @@ impl Row {
     pub fn last(&self) -> (Option<u64>, bool) {
         let given = self.stands.iter().map(|named| named.generation);
         let given = given.chain(self.trials().map(|staged| staged.release.generation));
+        let given = given.chain(self.sealed().map(|sealed| sealed.release.generation));
         let last = given.chain(self.halts().map(|back| back.of)).max();
         (last, last.is_some_and(|last| self.stops_at(last)))
     }
@@ -654,6 +690,10 @@ impl Row {
                 false => format!("release {} {is}", numbers.join(", release ")),
             }
         };
+        let installs = self.sealed().map(|sealed| {
+            let n = sealed.release.generation;
+            format!(", release {n} is installed and not active")
+        });
         format!(
             "in {}: {}, {}, {}",
             plain(source),
@@ -668,7 +708,7 @@ impl Row {
                 "is on trial"
             ),
             list(self.halts().map(|stop| stop.of).collect(), "is stopped")
-        )
+        ) + &installs.unwrap_or_default()
     }
 
     /// Each release that a host or a later call reads by its number, with its tree where the head names that.
@@ -676,6 +716,7 @@ impl Row {
         let stands = self.stands.as_ref().map(|named| named.digest.clone());
         let mut all: Vec<_> = (self.stands.iter())
             .chain(self.trials().map(|staged| &staged.release))
+            .chain(self.sealed().map(|sealed| &sealed.release))
             .map(|named| (named.generation, Some(named.digest.clone())))
             .collect();
         all.extend(self.halts().map(|back| (back.of, None)));
@@ -792,6 +833,7 @@ impl Row {
             earlier: later,
             back: Some(stop(of)),
             stops: named.into_iter().chain(stops).collect(),
+            direct: self.direct.clone(),
         }
     }
 
@@ -1182,6 +1224,35 @@ pub fn shows(channel: &Channel, head: &Head, scratch: &Path) -> bool {
 /// Signs HEAD under the next serial and lays it in the channel. The publisher's copy goes first, so the next
 /// call goes on from here where this one ends before the channel has it.
 pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch: &Path) -> Res<()> {
+    let file = sealed(channel, key, head, scratch)?;
+    files::save(&copies_at(channel, key)?[0], head)?;
+    put(channel, &file, over)
+}
+
+/// The same with the channel first. A call that fails leaves no copy here that a later call of another act would bring into force.
+pub fn sign_there(
+    channel: &Channel,
+    key: &Path,
+    head: &mut Head,
+    over: When,
+    scratch: &Path,
+) -> Res<()> {
+    let file = sealed(channel, key, head, scratch)?;
+    put(channel, &file, over)?;
+    files::save(&copies_at(channel, key)?[0], head)
+}
+
+fn put(channel: &Channel, file: &Path, over: When) -> Res<()> {
+    match channel.put(file, HEAD, over)? {
+        true => Ok(()),
+        false => {
+            Err("another call changed the channel's head meanwhile. Run this one again".into())
+        }
+    }
+}
+
+/// HEAD under the next serial and the signature of KEY, in a file.
+fn sealed(channel: &Channel, key: &Path, head: &mut Head, scratch: &Path) -> Res<PathBuf> {
     let now = SystemTime::now();
     head.serial += 1;
     head.at = rfc3339(now);
@@ -1191,11 +1262,7 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     fit(head)?;
     let file = scratch.join("head.new");
     channel.seal(key, head, &file).at("head")?;
-    files::save(&copies_at(channel, key)?[0], head)?;
-    if !channel.put(&file, HEAD, over)? {
-        return Err("another call changed the channel's head meanwhile. Run this one again".into());
-    }
-    Ok(())
+    Ok(file)
 }
 
 /// `room` budgets `REASON` encoded bytes for each trial stop's reason and for the freeze's reason.
@@ -1630,6 +1697,10 @@ pub fn plan(
         uses,
         rest,
     } = *wanted;
+    let mut heads = all.iter().map(|seen| seen.head.as_ref());
+    if let Some(why) = heads.find_map(|head| direct::refusal(head, kit)) {
+        return Err(why);
+    }
     let (mut reports, mut with, mut unread) = (Vec::new(), Vec::new(), "");
     let mut without = Vec::new();
     let mut default = Some(REST);
@@ -2079,7 +2150,15 @@ pub fn advance(
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
         let seen = all[at].as_ref().ok();
         let rest = seen.and_then(default_rest);
-        if let Err(why) = step(channel, key, judged, rest, &mut said, &mut faults, scratch) {
+        if let Err(why) = step(
+            channel,
+            key,
+            judged,
+            (seen, rest),
+            &mut said,
+            &mut faults,
+            scratch,
+        ) {
             faults.push(format!("{}: {why}", channel.source));
         }
     }
@@ -2104,7 +2183,7 @@ fn step(
     channel: &Channel,
     key: &Path,
     judged: impl Fn(&str, &Staged) -> Stage,
-    rest: Option<u64>,
+    (seen, rest): (Option<&Seen>, Option<u64>),
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
     scratch: &Path,
@@ -2117,6 +2196,13 @@ fn step(
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
+        let waited = row.sealed().is_some();
+        let (other, lines) = direct::pass(kit, row, seen);
+        if waited && row.sealed().is_none() {
+            ended.insert(kit.clone());
+        }
+        said.extend(lines);
+        changed |= other;
         for staged in row.earlier.iter_mut().chain(&mut row.staged) {
             changed |= staged.rest.is_none() && rest.is_some();
             staged.rest = staged.rest.or(rest);
@@ -2601,7 +2687,22 @@ fn stop_one(
     let stood = row.stands.clone().filter(|stands| stands.generation == of);
     let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
     let way = way.transpose()?;
+    let installs = (row.sealed()).is_some_and(|sealed| sealed.release.generation == of);
     let mut word = format!("release {of} is stopped");
+    if installs {
+        row.direct = Some(Direct::default());
+        halt(
+            channel,
+            key,
+            kit,
+            row,
+            (of, &BTreeSet::new()),
+            (why, None),
+            scratch,
+        )?;
+        word +=
+            " ahead of its `activate`. Each host removes its copy, and nothing that runs changes";
+    }
     if let Some(Way { to, said }) = way {
         let said: String = said.iter().map(|why| format!(". {why}")).collect();
         let Some(to) = to else {
@@ -2609,18 +2710,22 @@ fn stop_one(
             let trials: Vec<_> = (row.trials())
                 .map(|staged| staged.release.generation.to_string())
                 .collect();
+            let waits = row.sealed().map(|sealed| sealed.release.generation);
             let frozen = head.hold_harm(kit, of, why);
             let trials = trials.join(" and release ");
             let alone = head
                 .freeze_of(kit)
                 .is_some_and(|frozen| frozen.by_harm(kit));
-            let trials = match (trials.is_empty(), alone) {
-                (true, _) => trials,
-                (_, true) => format!(
+            let trials = match (waits, trials.is_empty(), alone) {
+                (Some(waits), ..) => format!(
+                    ". The freeze holds up release {waits}, which waits for its `activate`. Where that is the cure, `lift` with the name {kit} lets it go on"
+                ),
+                (_, true, _) => trials,
+                (.., true) => format!(
                     ". Release {trials} is on trial and goes on by itself once it has passed there. A host of that trial that does not have it \
                      yet takes it behind a `lift` with the name {kit}"
                 ),
-                (_, false) => format!(
+                (.., false) => format!(
                     ". The freeze holds up release {trials}, which is on trial. Where that is the cure, `lift` with the name {kit} lets it go on"
                 ),
             };
@@ -2639,7 +2744,7 @@ fn stop_one(
             row.stands_at()
         );
         word += &said;
-    } else {
+    } else if !installs {
         stop_row(channel, key, kit, row, of, why, scratch)?;
     }
     let left: Vec<_> = (row.trials())
@@ -2948,6 +3053,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
         let open = open.iter().filter(|half| half.at == at);
         said.extend(open.map(|half| format!("  {}", half.line())));
         for (kit, row) in &head.kits {
+            let (_, lines) = direct::pass(kit, &mut row.clone(), seen.as_ref().ok());
+            said.extend(lines.iter().map(|line| format!("  {line}")));
             let stops = row.halts();
             said.extend(stops.map(|stop| {
                 let said = stop.sentence().replacen("Release", "release", 1);

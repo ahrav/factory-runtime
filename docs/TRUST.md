@@ -5,6 +5,7 @@ The kit store (`kit-store/README.md`) brings each release of a kit to many hosts
 | What can go wrong | What limits it | What stays open |
 |---|---|---|
 | A bad release passes its checks | It runs at one host first. It goes on to a few, and then to all, behind ordinary jobs that used it without a fault. A fault that the store sees stops it, and the host goes back to the release before it | The jobs of the first host, a fault that the store does not see or that shows only behind the last stage, a kit's first release, which has none before it, and the first release of a kit in a channel without a signed head, which reaches every host at once |
+| A bad release of a communication component passes its checks | Two sessions that did not make it have passed it. Each host installs it under its own checks, and nothing runs it ahead of `activate`. The release ahead of it understands what it sends and writes, and `stop` brings that one back | Behind `activate` it reaches every host at once, with no first host. The versions in its manifest are the word of its author |
 | A writer of the channel changes a release | Each host verifies a signature with the key in its own store | He can hold hosts on the release that they have |
 | A writer of the channel shows an old release | The signed head ends 72 hours behind its signing, and no host goes below the greatest serial that it saw | A host that has seen no later head, for those 72 hours |
 | The publisher's key is due for a change | The old key and the new one sign the change, and each host then refuses the old one | A host that has not followed yet |
@@ -85,7 +86,7 @@ the present key signed.
   roles, the session that asked, and one output for both. Whoever has the login can name another session, change a result by hand, or sign with
   the key and no check. The harness keeps a file of each session of its own, so compare the two where it matters. An `advance`, a `gate` and a
   deletion by the bucket's own tools ask for no check.
-- **Under a signed head a release reaches one host first.** The publisher names that host and the later stages. The
+- **Under a signed head a release reaches one host first,** except for a [communication component](decisions/493-a-direct-release.md). The publisher names that host and the later stages. The
   release moves on where ordinary jobs at each host of its stage used it without a fault that the store saw, and
   it stops at the first one. The store reads how the job of a unit ended. Where a campaign's own program starts the
   kit, it counts the start alone, and a crash passes for a use. The join's `used` program is what tells it of such

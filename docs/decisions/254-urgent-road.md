@@ -2,7 +2,7 @@
 
 **Decision:** `ship --urgent "WHY"` puts a release on trial at every host at
 once, behind [the check by two roles](493-the-two-role-check.md) of its exact tree. For a kit that more than one host has, any other release begins at
-exactly one host, and `--stages "*"` is refused there. A failure at one host
+exactly one host, and `--stages "*"` is refused there. A [direct release](493-a-direct-release.md) alone does not. A failure at one host
 stops an urgent release like any other on trial.
 
 Each use has an entry in a file beside the key and a signed object in the
