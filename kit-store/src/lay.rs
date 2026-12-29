@@ -1566,7 +1566,12 @@ pub fn lay(
         let changed = top.scratch().join("changes");
         files::write(&changed, (paths.join("\n") + "\n").as_bytes(), 0o600)?;
         let (program, rest) = (top.program(), words::rested(top, join, number / STEP));
-        let mut more = vec![("KIT_STORE", &*program), ("CHANGES", &*changed)];
+        let own = top.at("");
+        let mut more = vec![
+            ("KIT_STORE", &*program),
+            ("KIT_STORE_TOP", &*own),
+            ("CHANGES", &*changed),
+        ];
         more.extend(rest.as_deref().map(|file| ("REST", file)));
         let to = (tree, number, "");
         let most = (&*top.scratch(), READY, LINES);
@@ -1854,7 +1859,9 @@ pub fn ends(top: &Top, join: &Join, generation: u64, tree: &Path) -> Res<()> {
     let program = top.checks(&join.campaign, &join.kit).join("ends");
     let to = (tree, told(top, &key_of(join), generation), "");
     let (store, most) = (top.program(), (&*top.scratch(), READY, ENDS));
-    let said = ask_with(&program, dir, to, None, most, &[("KIT_STORE", &*store)]);
+    let own = top.at("");
+    let more = [("KIT_STORE", &*store), ("KIT_STORE_TOP", &*own)];
+    let said = ask_with(&program, dir, to, None, most, &more);
     let said = said.and_then(|said| said).unwrap_or_else(|why| {
         format!(
             "what the lay would end is not known: {}",

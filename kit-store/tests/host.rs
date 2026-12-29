@@ -14366,6 +14366,14 @@ fn a_lay_that_waits_for_more_than_an_hour_is_a_fault_in_the_fleet_and_a_timed_ru
         ("a run holds the lay: hold-lay: until the driver says so", 1),
         ("hold-lay\\nat 23:00 a gate starts", 1),
         ("keeps waiting for the driver at 23:00", 1),
+        (
+            "keeps hold-lay: its hour does not read, so it holds each lay until 2099-12-26T23:00Z",
+            1,
+        ),
+        (
+            "/x/hold-lay is closed to others (mode 600), so nobody reads it. hold-lay holds each lay until 2099-12-26T23:00Z",
+            1,
+        ),
     ];
     for (why, faults) in holds {
         fs::write(&said, why.replace("\\n", "\n") + "\n").unwrap();
