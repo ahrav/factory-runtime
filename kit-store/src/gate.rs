@@ -1049,7 +1049,7 @@ impl Gate<'_> {
             why += &match self.left(channel, name, own) {
                 Ok(None) => continue,
                 Ok(Some(n)) => format!(
-                    ". It is release {n} in {source}, and no head names that now. `withdraw` takes its archive out"
+                    ". It is release {n} in {source}, and no head has named that. `withdraw` takes its archive out"
                 ),
                 Err(other) => format!(
                     ". It is not known whether {source} has a release of it that no head names: {other}"
@@ -1072,7 +1072,8 @@ impl Gate<'_> {
         let there = parcel.is_some_and(|(parcel, _)| parcel.withdrawn.is_none());
         let mut names = row.map(head::Row::names).unwrap_or_default().into_iter();
         let named = names.any(|(of, tree)| of == n || tree.as_ref() == Some(&own.digest));
-        Ok((there && !named).then_some(n))
+        // An earlier number can have been in a head that the publisher replaced, and a host can have run it.
+        Ok((there && !named && n > given).then_some(n))
     }
 
     /// Whether CHANNEL has a release of the candidate NAME. A stop or a later release there refuses it, and this looks for one at

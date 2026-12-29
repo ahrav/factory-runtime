@@ -7,7 +7,9 @@ use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named};
 use crate::host::{Config, Top};
+use crate::looked::{self, Passed};
 use crate::pass::QUIET;
+use crate::text::shown;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,8 +129,11 @@ pub struct Wanted<'a> {
     pub new: &'a Path,
     /// Nothing vouches for the old key, and what the channel shows by it counts for nothing.
     pub stolen: bool,
-    /// The hosts that the publisher goes on without.
+    /// The hosts that the publisher goes on without. That takes the check by two roles, and so does each host that `forget` took out of
+    /// the count. A stolen key waits for no host.
     pub gone: BTreeSet<String>,
+    pub why: &'a str,
+    pub passed: Option<Passed>,
 }
 
 impl Wanted<'_> {
@@ -190,7 +195,7 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
         wanted.key.map(channel::turn).transpose()?,
         channel::turn(wanted.new)?,
     );
-    let (mut open, mut held) = (Vec::new(), Vec::new());
+    let (mut open, mut held, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     // Every channel that answers is asked ahead of the first write to any.
     for way in &ways {
         let source = &way.named.source;
@@ -200,7 +205,19 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
                 seen,
                 holds,
                 notes,
+                left,
+                state,
             }) => {
+                if !wanted.stolen && !(wanted.gone.is_empty() && left.is_empty()) {
+                    let left = match left.is_empty() {
+                        true => "no host that this channel knows".to_owned(),
+                        false => left.join(", "),
+                    };
+                    lines.push(format!(
+                        "{state}. From the key {}, without {left}",
+                        way.old.key
+                    ));
+                }
                 held.extend(holds.into_iter().map(|why| format!("{source}: {why}")));
                 said.extend(notes.into_iter().map(|note| format!("{source}: {note}")));
                 open.push((way, least, seen));
@@ -210,6 +227,24 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     }
     if !held.is_empty() {
         return Err(format!("nothing is changed. {}", held.join("; ")));
+    }
+    if !lines.is_empty() {
+        if wanted.why.trim().is_empty() {
+            return Err(format!(
+                "nothing is changed. The rotation goes on without a host, so it needs the reason in --why: {}",
+                lines.join("; ")
+            ));
+        }
+        let lost = if wanted.key.is_none() {
+            ", since the present one is lost"
+        } else {
+            ""
+        };
+        let what = format!(
+            "rotate to the key {new}{lost}\nfor: {}\n",
+            shown(wanted.why)
+        );
+        looked::takes(wanted.passed.as_ref(), &what, &lines)?;
     }
     let body = |way: &Way, from| {
         let named = Rotation {
@@ -223,6 +258,13 @@ pub fn rotate(wanted: &Wanted<'_>, scratch: &Path) -> Res<(Vec<String>, Vec<Stri
     };
     for (way, least, seen) in open {
         let source = &way.named.source;
+        if let Some(passed) = wanted.passed.as_ref().filter(|_| !lines.is_empty()) {
+            // The new key signs it, since the hosts and `fleet` read by that one behind this.
+            if let Err(why) = passed.lay(&way.new, wanted.new, scratch) {
+                faults.push(format!("{source}: {why}. Run the same call again"));
+                continue;
+            }
+        }
         let from = from.as_ref().filter(|_| !wanted.stolen);
         let vouch = from.map(|from| body(way, from)).transpose()?;
         match change(way, wanted, vouch, (least, seen), scratch) {
@@ -245,6 +287,10 @@ struct Ready {
     /// Why this channel cannot change its key now.
     holds: Vec<String>,
     notes: Vec<String>,
+    /// The hosts that the change leaves behind, by --gone or by an earlier `forget`, each with how the channel shows it.
+    left: Vec<String>,
+    /// How the head reads that goes over to the new key.
+    state: String,
 }
 
 // Reads alone. The reports are unsigned, so this keeps the publisher from an oversight, and from no liar.
@@ -274,24 +320,32 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
             ));
         }
     }
-    let (mut least, mut seen_by) = (0, BTreeMap::new());
+    let (mut least, mut seen_by, mut left) = (0, BTreeMap::new(), Vec::new());
     for (host, report) in way.named.reports(scratch)? {
         let report = match report {
             Ok(report) => report,
             Err(why) => {
-                if !wanted.stolen && !wanted.gone.contains(&host) {
-                    holds.push(format!("a report does not read: {why}"));
+                match wanted.gone.contains(&host) {
+                    true => left.push(format!("{} (its report does not read)", shown(&host))),
+                    false if wanted.stolen => {}
+                    false => holds.push(format!("a report does not read: {why}")),
                 }
                 continue;
             }
         };
         if report["removed"].is_string() {
+            // A host that removed its store says so itself. The publisher said this for another one.
+            let why = report["forgotten"].as_str();
+            left.extend(why.map(|why| format!("{} (`forget`: {})", shown(&host), shown(why))));
             continue;
         }
         let host = report["host"].as_str().unwrap_or_default();
         if wanted.outside() {
             match report["head"].as_u64().unwrap_or(0) {
                 seen if seen < head::GREATEST => {
+                    if wanted.gone.contains(host) {
+                        left.push(format!("{} (it has seen the head {seen})", shown(host)));
+                    }
                     least = least.max(seen);
                     seen_by.insert(host.to_owned(), seen);
                 }
@@ -300,8 +354,16 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
                      set it up anew"
                 )),
             }
-        } else if !wanted.gone.contains(host) {
-            holds.extend(waits(&report).map(|why| format!("{host}: {why}")));
+        } else if wanted.gone.contains(host) {
+            let why = waits(&report).map_or("it would follow the change".into(), |(why, _)| why);
+            left.push(format!("{} ({})", shown(host), shown(&why)));
+        } else if let Some((why, cure)) = waits(&report) {
+            let cure = cure.map_or(String::new(), |cure| {
+                format!(
+                    ". {cure}, or name it in --gone where it does not come back, which takes the check by two roles"
+                )
+            });
+            holds.push(format!("{host}: {why}{cure}"));
         }
     }
     let (old, new) = ((&way.old, wanted.key), (&way.new, wanted.new));
@@ -337,11 +399,14 @@ fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
     if !holds.is_empty() {
         notes.clear();
     }
+    let state = Head::state(head.as_ref(), &way.named.source);
     Ok(Ready {
         least,
         seen: wanted.key.is_none().then_some((head, over)),
         holds,
         notes,
+        left,
+        state,
     })
 }
 
@@ -369,26 +434,24 @@ fn behind(
     Ok((!later.is_empty()).then(|| {
         format!(
             "{what}, and {}. A stop or a freeze can be missing. Bring the later head back from an earlier version of \
-             head.json, or name each of these hosts in --gone to go on without it",
+             head.json, or name each of these hosts in --gone with the reason in --why. To go on without it takes the check by two roles",
             later.join(", ")
         )
     }))
 }
 
-// Why the host of REPORT would not follow the change of the key.
-fn waits(report: &Value) -> Option<String> {
-    let remedy = "or name it in --gone where it does not come back";
+// Why the host of REPORT would not follow the change of the key, and what cures that.
+fn waits(report: &Value) -> Option<(String, Option<&'static str>)> {
     if head::age(report).is_none_or(|age| age >= QUIET) {
         let at = report["at"].as_str().unwrap_or_default();
-        return Some(format!("no report since {at}. Bring it back, {remedy}"));
+        return Some((format!("no report since {at}"), Some("Bring it back")));
     }
     if !report["key"].is_string() {
-        return Some(format!(
-            "its store is an earlier build, which would take nothing behind the change. Ship kit-store there, {remedy}"
-        ));
+        let why = "its store is an earlier build, which would take nothing behind the change";
+        return Some((why.into(), Some("Ship kit-store there")));
     }
     let why = report["faults"]["key"][1].as_str()?;
-    Some(format!("it cannot look for a new key: {why}"))
+    Some((format!("it cannot look for a new key: {why}"), None))
 }
 
 // The object goes first, so a channel that refuses it keeps everything as it was. A host that comes between it and

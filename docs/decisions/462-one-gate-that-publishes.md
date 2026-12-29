@@ -22,7 +22,8 @@ killed pass had shipped it.
   until the archive of a withdrawn tree is gone. A release of that tree that a person shipped on purpose later keeps its archive.
 - **The gate is turned on and off by its timer.** Off, it leaves each candidate in the inbox, and `advance` goes on alone.
 - **An owed tree waits for the time of its approval.** A clock can be ahead, and a release by hand would then read as an earlier one.
-- **`ship --urgent` has no way through the gate.** It passes over the stages, and its log names a person's reason.
+- **`ship --urgent` has no way through the gate.** It passes over the stages, so it takes
+  [the check by two roles](493-the-two-role-check.md) of its exact tree, and its log names the reason and that check.
 - **The turn of the key is held for the signature alone.** `ship` held it for the whole upload, so a stop
   waited for that. Behind the upload it reads the head again. It signs nothing where another release came meanwhile, and sends the
   archive again where a `withdraw` took it.

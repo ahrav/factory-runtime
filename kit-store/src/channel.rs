@@ -6,7 +6,8 @@
 use crate::deployment::{self, bundle};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
-use crate::head::{self, Head, Named, Plan, Staged, ALL};
+use crate::head::{self, Head, Named, Plan, Row, Staged, ALL};
+use crate::looked::{self, Passed};
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
 use crate::trees::{self, Trees};
@@ -30,7 +31,7 @@ pub const MAX_REPORT: u64 = 256 * 1024;
 /// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
 const MOST: usize = 2000;
 /// The channel uses these names for entries alongside its kits.
-pub const PLACES: [&str; 4] = ["hosts", "keys", "revisions", "urgent"];
+pub const PLACES: [&str; 5] = [looked::PLACE, "hosts", "keys", "revisions", "urgent"];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Channel {
@@ -123,6 +124,17 @@ pub struct Handed {
 pub struct Withdrawn {
     pub at: String,
     pub why: String,
+}
+
+/// What a withdrawal takes out of one channel.
+pub struct Withdrawal {
+    archive: String,
+    gone: Withdrawn,
+    /// Each record with that archive, by its object and the version that was read.
+    records: Vec<(String, Parcel, String)>,
+    said: String,
+    /// How the channel reads, where a head can have named one of these releases. That one takes the check by two roles.
+    pub line: Option<String>,
 }
 
 /// The signature covers `body` byte for byte, so its text is kept as it was signed.
@@ -665,27 +677,25 @@ impl Channel {
         // What a host would refuse ends here, ahead of the channel.
         admits(kit, wanted.contract, &wanted.checks)?;
         self.pair(key)?;
-        let inside = fs::canonicalize(key).at(key.display())?;
-        if inside.starts_with(fs::canonicalize(tree).at(tree.display())?) {
-            return Err(format!(
-                "{}: the private key lies in the tree",
-                key.display()
-            ));
-        }
         let tree = &fs::canonicalize(tree).at(tree.display())?;
         let wanted = Shipment { tree, ..wanted };
-        if holds_key(tree, key)? {
-            return Err(format!(
-                "{}: a file of the tree is the private key",
-                tree.display()
-            ));
-        }
-        let digest = bundle::digest(tree).at(tree.display())?;
-        if !wanted.open {
-            all_open(tree)?;
-        }
+        let digest = may_ship(tree, key, wanted.open)?;
         if wanted.candidate.is_some_and(|of| of.digest != digest) {
             return Err(format!("{kit}: its tree changed while it was checked"));
+        }
+        if plan.urgent.is_some() != plan.check.is_some() {
+            return Err(format!(
+                "{kit}: an urgent release, and no other, takes the check by two roles"
+            ));
+        }
+        if plan
+            .check
+            .as_ref()
+            .is_some_and(|check| check.tree != digest)
+        {
+            return Err(format!(
+                "{kit}: its tree changed behind the check by two roles"
+            ));
         }
         let since = match wanted.candidate {
             Some(of) => of.at.to_owned(),
@@ -1006,6 +1016,7 @@ impl Channel {
         if let Some(why) = frozen {
             return Err(format!("{kit}: {why}"));
         }
+        let latest_of = latest.as_ref().map(|parcel| Named::of(&parcel.release));
         // The last one that any host was given, a stopped one among them.
         let (given, stopped) = row.as_ref().map_or((None, false), |row| row.last());
         let read = |n: u64| -> Res<Option<Parcel>> {
@@ -1065,6 +1076,15 @@ impl Channel {
                 }
                 return Ok(Entered::Stood(last.clone(), word));
             }
+        }
+        // A stop, a trial or a release that stands since the two roles looked makes their results void.
+        if let Some(check) = &plan.check {
+            let known = Row {
+                stands: latest_of,
+                ..Row::default()
+            };
+            let line = row.as_deref().unwrap_or(&known).state(&self.source);
+            check.passed.covers(&check.act, &line).at(kit)?;
         }
         if let Some(last) = &last {
             if let Some(lost) = last.checks.difference(checks).next() {
@@ -1152,8 +1172,9 @@ impl Channel {
         };
         let file = self.number(key, &mut parcel, scratch)?;
         let release = parcel.release;
-        if let Some(why) = &plan.urgent {
-            urgent::log(self, key, &release, why, scratch)?;
+        if let (Some(why), Some(check)) = (&plan.urgent, &plan.check) {
+            let name = check.passed.lay(self, key, scratch).at(kit)?;
+            urgent::log(self, key, &release, (why, &name), scratch)?;
         }
         if let (Some(head), Some(staged)) = (&mut head, staged(&release)) {
             let word = format!("on trial at {}{trap}", head::names(&staged.hosts));
@@ -1194,16 +1215,15 @@ impl Channel {
         sent.map(|_| ())
     }
 
-    /// Signs the reason into the record of RELEASE and then takes its archive out of the channel. A call that was cut off in
-    /// between is run again. None: the channel has no such release.
-    pub fn withdraw(
+    /// What a withdrawal of RELEASE takes out of this channel. It writes nothing. None: the channel has no such release.
+    pub fn withdrawal(
         &self,
         key: &Path,
         kit: &str,
         release: u64,
         why: &str,
         scratch: &Path,
-    ) -> Res<Option<String>> {
+    ) -> Res<Option<Withdrawal>> {
         // A second call can find all that it would sign done, and it still deletes.
         self.pair(key)?;
         // The publisher's own copy of the head can be a later one than the channel shows.
@@ -1231,7 +1251,6 @@ impl Channel {
         if current.as_ref() == Some(&parcel.archive) {
             said += ". It is what the hosts take now, so one that lacks it takes nothing until a later release stands";
         }
-        let archive = format!("{kit}/archives/{}.tar.zst", parcel.archive);
         let gone = Withdrawn {
             at: rfc3339(SystemTime::now()),
             why: why.chars().take(500).collect(),
@@ -1265,9 +1284,64 @@ impl Channel {
                 Err(why) => said += &format!(". {why}"),
             }
         }
+        // The numbers in a head go up, so a release behind the last one that this head gives was in none. A channel without a head gives each
+        // release to its hosts at once.
+        let known = Row {
+            stands: latest
+                .as_ref()
+                .map(|(parcel, _)| Named::of(&parcel.release)),
+            ..Row::default()
+        };
+        let row = row.unwrap_or(&known);
+        let given = row.names().into_iter().map(|(n, _)| n).max();
+        let given = given.filter(|_| head.is_some());
+        // A call that was cut off marked some of them. The text names those too, so that its results hold for the rest. Where each one is
+        // marked, both roles have passed it and the archive alone is left.
+        let open = (records.iter()).any(|(_, parcel, _)| parcel.withdrawn.is_none());
+        let named = records.iter().map(|(_, parcel, _)| parcel);
+        let named = named.filter(|parcel| {
+            let n = parcel.release.generation;
+            open && (head.is_none() || given.is_some_and(|given| n <= given))
+        });
+        let mut named: Vec<_> = named.map(|parcel| parcel.release.generation).collect();
+        named.sort_unstable();
+        let named: Vec<_> = named.iter().map(u64::to_string).collect();
+        let line = (!named.is_empty()).then(|| {
+            let (state, named) = (row.state(&self.source), named.join(", release "));
+            format!("{state}. A head can have named release {named}, and its tree is gone for good then")
+        });
         // A host of a channel without a head reads the newest release alone.
         let latest = latest.filter(|(parcel, _)| parcel.archive == sum);
         records.extend(latest.map(|(parcel, version)| ("latest".to_owned(), parcel, version)));
+        Ok(Some(Withdrawal {
+            archive: format!("{kit}/archives/{sum}.tar.zst"),
+            gone,
+            records,
+            said,
+            line,
+        }))
+    }
+
+    /// Signs the reason into each record of WITHDRAWAL and then takes its archive out of the channel. A call that was cut off in between
+    /// is run again.
+    pub fn withdraw(
+        &self,
+        key: &Path,
+        kit: &str,
+        withdrawal: Withdrawal,
+        passed: Option<&Passed>,
+        scratch: &Path,
+    ) -> Res<String> {
+        let Withdrawal {
+            archive,
+            gone,
+            records,
+            said,
+            line,
+        } = withdrawal;
+        if let Some(passed) = passed.filter(|_| line.is_some()) {
+            passed.lay(self, key, scratch)?;
+        }
         for (object, mut parcel, version) in records.into_iter().rev() {
             if parcel.withdrawn.is_some() {
                 continue;
@@ -1280,7 +1354,7 @@ impl Channel {
             }
         }
         self.purge(&archive)?;
-        Ok(Some(said))
+        Ok(said)
     }
 
     /// Deletes the object NAME, in a bucket each version of it as well.
@@ -1769,6 +1843,27 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
         }
     }
     Ok(())
+}
+
+/// The digest of TREE, a path without a link, where it holds neither the key nor, unless OPEN says so, an entry that is closed to other logins.
+pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
+    if fs::canonicalize(key).at(key.display())?.starts_with(tree) {
+        return Err(format!(
+            "{}: the private key lies in the tree",
+            key.display()
+        ));
+    }
+    if holds_key(tree, key)? {
+        return Err(format!(
+            "{}: a file of the tree is the private key",
+            tree.display()
+        ));
+    }
+    let digest = bundle::digest(tree).at(tree.display())?;
+    if !open {
+        all_open(tree)?;
+    }
+    Ok(digest)
 }
 
 /// Whether a file of TREE is the private KEY.

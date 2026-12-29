@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-const RECENT: Duration = Duration::from_secs(30 * 24 * 3600);
+pub const RECENT: Duration = Duration::from_secs(30 * 24 * 3600);
 
 #[derive(Deserialize, Serialize)]
 struct Entry {
@@ -23,9 +23,12 @@ struct Entry {
     release: u64,
     digest: String,
     why: String,
+    /// The object of the channel with the results of the two roles. An earlier build asks for none.
+    #[serde(default)]
+    check: String,
 }
 
-fn stamp(at: &str) -> String {
+pub fn stamp(at: &str) -> String {
     at.replace(':', "")
 }
 
@@ -78,7 +81,13 @@ fn append(path: &Path, entry: &Entry) -> Res<()> {
     synced.at(dir.display())
 }
 
-pub fn log(channel: &Channel, key: &Path, release: &Release, why: &str, scratch: &Path) -> Res<()> {
+pub fn log(
+    channel: &Channel,
+    key: &Path,
+    release: &Release,
+    (why, check): (&str, &str),
+    scratch: &Path,
+) -> Res<()> {
     let write = || {
         let entry = Entry {
             at: rfc3339(SystemTime::now()),
@@ -89,6 +98,7 @@ pub fn log(channel: &Channel, key: &Path, release: &Release, why: &str, scratch:
             release: release.generation,
             digest: release.digest.clone(),
             why: why.to_owned(),
+            check: check.to_owned(),
         };
         let sealed = scratch.join("urgent");
         channel.seal(key, &entry, &sealed)?;
@@ -123,8 +133,12 @@ pub fn recent(channels: &[Channel], scratch: &Path) -> Vec<String> {
             said.push(match entry {
                 // A channel writer can copy a signed entry to another name or another channel.
                 Ok(Some((entry, _))) if entry.name() == name && entry.source == *source => {
+                    let check = match &*entry.check {
+                        "" => "with no check".to_owned(),
+                        check => format!("behind {check}"),
+                    };
                     format!(
-                        "{source}: urgent at {} by {} on {}: {} release {}, {}: {}",
+                        "{source}: urgent at {} by {} on {}: {} release {}, {}, {check}: {}",
                         entry.at,
                         entry.login,
                         entry.host,

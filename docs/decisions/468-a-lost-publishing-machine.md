@@ -4,7 +4,7 @@
 head and the releases with a new key. Nothing in the channel leads a host to that key, so `setup` brings it, as behind a theft.
 
 The call changes nothing where a host has reported a later head than the channel shows. A stop or a freeze could end there
-unseen, and `--gone HOST` says that a person has looked.
+unseen. `--gone HOST --why WHY` goes on without that host, behind [the check by two roles](493-the-two-role-check.md).
 
 **What the channel does not hold, and the smallest cure for each:**
 
