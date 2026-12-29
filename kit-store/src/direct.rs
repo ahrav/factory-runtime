@@ -600,6 +600,60 @@ fn told(manifest: &Manifest, fenced: &Fences, until: &str) -> Vec<String> {
     said
 }
 
+/// Where a direct release is by the reports of the hosts. A fenced host is in none of these.
+#[derive(Default)]
+struct There<'a> {
+    /// It is installed for each campaign with the kit.
+    at: BTreeSet<&'a str>,
+    /// No report since the `ship`.
+    soon: BTreeSet<&'a str>,
+    /// Why it is not installed.
+    other: BTreeMap<&'a str, String>,
+}
+
+/// What the hosts of KIT say of SEALED, which goes without those of FENCED and was shipped at SHIPPED.
+fn ready<'a>(
+    seen: &'a Seen,
+    kit: &str,
+    sealed: &Sealed,
+    fenced: &Fences,
+    shipped: Option<SystemTime>,
+) -> There<'a> {
+    let mut there = There::default();
+    let reports = seen.reports.iter().flatten();
+    for report in reports.filter(|report| head::has_kit(report, kit)) {
+        let host = head::host_of(report);
+        if fenced.contains_key(host) {
+            continue;
+        }
+        let rows = report["installed"].as_array().into_iter().flatten();
+        let own = rows.filter(|row| row["kit"] == kit && row["manifest"] == *sealed.manifest);
+        let own: Vec<_> = own.collect();
+        let late = own.iter().filter(|row| row["ready"] != true);
+        let late: Vec<_> = late
+            .map(|row| {
+                let part = |name: &str| row[name].as_str().unwrap_or("no reason given");
+                format!("{}: {}", part("campaign"), part("why").replace('\n', " | "))
+            })
+            .collect();
+        match (own.is_empty(), late.is_empty()) {
+            (true, _) => {
+                let when = report["at"].as_str().unwrap_or("no known time");
+                match parse_rfc3339(when) <= shipped {
+                    true => drop(there.soon.insert(host)),
+                    false => {
+                        let why = format!("its report of {when} says nothing of it");
+                        there.other.insert(host, why);
+                    }
+                }
+            }
+            (_, true) => drop(there.at.insert(host)),
+            _ => drop(there.other.insert(host, late.join("; "))),
+        }
+    }
+    there
+}
+
 /// Ends the direct release of ROW that nobody activated in its time, and each fence whose host reads a manifest by SEEN now. The answers name
 /// what still waits, who ends it and when it ends by itself. The first value says whether ROW is another one now.
 pub fn pass(kit: &str, row: &mut Row, seen: Option<&Seen>) -> (bool, Vec<String>) {
@@ -621,10 +675,28 @@ pub fn pass(kit: &str, row: &mut Row, seen: Option<&Seen>) -> (bool, Vec<String>
         *direct = head::Direct::default();
         return (true, said);
     }
+    let shipped = parse_rfc3339(&direct.until).and_then(|until| until.checked_sub(WAITS));
+    let there = seen.map(|seen| ready(seen, kit, sealed, &direct.fenced, shipped));
+    let There { at, soon, other } = there.unwrap_or_default();
+    let list = |hosts: BTreeSet<&str>| hosts.into_iter().collect::<Vec<_>>().join(", ");
+    let at = match at.is_empty() {
+        true => "at no host yet".to_owned(),
+        false => format!("at {}", list(at)),
+    };
     said.push(format!(
-        "{kit} release {n} is installed and not active. Its author calls `activate` or `stop`, and without that it ends by itself at {}",
+        "{kit} release {n} is installed {at} and not active. Its author calls `activate` or `stop`, and without that it ends by itself at {}",
         direct.until
     ));
+    if !soon.is_empty() {
+        said.push(format!(
+            "{kit} release {n}: no report since its `ship` from {}",
+            list(soon)
+        ));
+    }
+    let other = other.iter();
+    said.extend(other.map(|(host, why)| {
+        format!("{kit} release {n} is not installed at {host}: {why}. Whoever keeps that host looks first")
+    }));
     let before = direct.fenced.len();
     direct.fenced.retain(|host, why| {
         let stays = seen.is_none_or(|seen| deaf_at(seen, host).is_some());
