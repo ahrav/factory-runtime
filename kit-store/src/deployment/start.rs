@@ -15,7 +15,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The names a start and the cleanup share, below the store and below a subscription.
 const LEASES: &str = "leases";
@@ -291,6 +292,31 @@ pub fn start(
     format!("{why}; {}: {error}", own.display())
 }
 
+/// How long a look waits for another one. That one has the lock for a few opens of a file, so a longer wait is for a holder that is stopped.
+const TURN: Duration = Duration::from_secs(5);
+
+/// The lock PATH, once no other look has it. A sandbox can show the store read-only, and a lock needs no write.
+fn turn(path: &Path) -> io::Result<File> {
+    let file = File::open(path).or_else(|_| open(path))?;
+    let end = Instant::now() + TURN;
+    loop {
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(file),
+            Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < end => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                let why = format!(
+                    "another look has held looks.lock for {} seconds",
+                    TURN.as_secs()
+                );
+                return Err(io::Error::new(ErrorKind::TimedOut, why));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 /// The releases of ROOT that a program which started through the store, or a child of one, still holds. SPARED is what the next start takes, and no look
 /// here comes in its way.
 pub fn leased(root: &Path, spared: Option<&str>) -> io::Result<Vec<String>> {
@@ -299,8 +325,7 @@ pub fn leased(root: &Path, spared: Option<&str>) -> io::Result<Vec<String>> {
         names => names?,
     };
     // Two looks at one moment would each take the other one for a job.
-    let turn = open(&root.join(LEASES).join("looks.lock"))?;
-    flock(&turn, FlockOperation::LockExclusive)?;
+    let _turn = turn(&root.join(LEASES).join("looks.lock"))?;
     let mut all = Vec::new();
     for name in names {
         let Ok(digest) = name?.file_name().into_string() else {
@@ -317,7 +342,7 @@ pub fn leased(root: &Path, spared: Option<&str>) -> io::Result<Vec<String>> {
 /// Whether a program that started through the store, or a child of one, still holds DIGEST.
 /// The caller keeps the answer's file for as long as no new job may take the release.
 pub(super) fn free(root: &Path, digest: &str) -> io::Result<Option<File>> {
-    let file = lease(root, digest)?;
+    let file = File::open(root.join(LEASES).join(digest)).or_else(|_| lease(root, digest))?;
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(Some(file)),
         Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),

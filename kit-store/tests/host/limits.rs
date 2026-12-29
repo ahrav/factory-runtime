@@ -216,6 +216,38 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
+/// `advance` reports head usage in `49152..65536` and identifies hosts the trials are waiting for while `ship` can still put another release on trial.
+#[test]
+fn advance_says_that_the_room_of_the_head_ends_ahead_of_that() {
+    let fleet = Fleet::new();
+    let quiet = fleet.advance();
+    assert!(!quiet.contains("head room"), "{quiet}");
+    let mut seen = None;
+    for rows in (4..100).step_by(4) {
+        sign_head(&fleet.host, &crowded(&fleet, rows, "", true));
+        let said = fleet.advance();
+        let line = said.lines().find(|line| line.contains(": head room: "));
+        if let Some(line) = line {
+            seen = Some((rows, line.to_owned()));
+            break;
+        }
+    }
+    let (rows, line) = seen.expect("no head is called full");
+    let taken = line.split("head room: ").nth(1).unwrap().split(' ').next();
+    let taken: u64 = taken.unwrap().parse().unwrap();
+    assert!((49152..65536).contains(&taken), "{line}");
+    let hosts =
+        format!("The trials wait for host-000 ({rows} of them), host-001 ({rows} of them), ");
+    assert!(
+        line.contains(&format!("each of the {rows} releases on trial"))
+            && line.contains(&hosts)
+            && line.contains(" and 35 more hosts. The keeper of the channel makes room: "),
+        "{line}"
+    );
+    let out = fleet.ship_text("#!/bin/sh\necho release 2\n", &["--stages", "h1 / *"]);
+    assert!(out.contains("on trial at h1"), "{out}");
+}
+
 /// Each kit of a channel stands with no way back and a long name, and a `ship` has filled the head up to its bound. Rejects a head in which the
 /// `stop` of one more of them has no room for its mark.
 #[test]

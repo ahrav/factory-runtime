@@ -117,6 +117,10 @@ impl Wait {
         }
     }
 
+    pub fn host(&self) -> Option<&str> {
+        self.host.as_deref()
+    }
+
     pub fn lapsed(self) -> Wait {
         let lapsed = true;
         Wait { lapsed, ..self }

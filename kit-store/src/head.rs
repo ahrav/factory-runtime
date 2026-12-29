@@ -1497,9 +1497,8 @@ fn fit(head: &mut Head) -> Res<()> {
     Ok(())
 }
 
-/// Returns an error when `head` lacks room for a stop of each release on trial and one freeze that names every kit, each
-/// with a reason of `REASON` bytes.
-pub fn room(head: &Head) -> Res<()> {
+/// `filled` returns the sealed head length, the projected sealed length plus `SPARE`, and the trial release count.
+fn filled(head: &Head) -> Res<(u64, u64, usize)> {
     let (longest, at) = ("a".repeat(REASON), rfc3339(SystemTime::now()));
     let mut full = head.clone();
     let mut trials = 0;
@@ -1526,7 +1525,11 @@ pub fn room(head: &Head) -> Res<()> {
         why: longest,
     });
     let now = Channel::sealed_length(head)?;
-    let then = Channel::sealed_length(&full)? + SPARE;
+    Ok((now, Channel::sealed_length(&full)? + SPARE, trials))
+}
+
+pub fn room(head: &Head) -> Res<()> {
+    let (now, then, trials) = filled(head)?;
     if then <= MAX_ENVELOPE {
         return Ok(());
     }
@@ -1534,6 +1537,35 @@ pub fn room(head: &Head) -> Res<()> {
         "nothing is signed. The channel's head would have {now} bytes, and a host reads {MAX_ENVELOPE}. A stop of each of \
          the {trials} releases on trial and one freeze can take {} more. Try again once some of those trials have ended",
         then - now
+    ))
+}
+
+const WAITED: usize = 5;
+
+/// `waiting` counts each trial release once per host, even when several waits name the same host.
+fn crowded(head: &Head, waiting: &BTreeMap<String, usize>) -> Option<String> {
+    let (_, then, trials) = filled(head).ok()?;
+    if then < MAX_ENVELOPE / 4 * 3 {
+        return None;
+    }
+    let mut hosts: Vec<_> = waiting.iter().map(|(host, n)| (*n, plain(host))).collect();
+    hosts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let more = match hosts.len().saturating_sub(WAITED) {
+        0 => String::new(),
+        more => format!(" and {more} more hosts"),
+    };
+    let hosts = hosts.iter().take(WAITED);
+    let hosts: Vec<_> = hosts
+        .map(|(n, host)| format!("{host} ({n} of them)"))
+        .collect();
+    let hosts = match hosts.is_empty() {
+        true => "no host".to_owned(),
+        false => hosts.join(", ") + &more,
+    };
+    Some(format!(
+        "head room: {then} of the {MAX_ENVELOPE} bytes that a host reads are taken, with a stop of each of the {trials} releases on trial and one freeze. Past \
+         that no release goes out. The trials wait for {hosts}. The keeper of the channel makes room: `forget` for a host that reports no more, `stop` for a \
+         release that nobody waits for"
     ))
 }
 
@@ -1668,6 +1700,13 @@ impl Seen {
             false => report,
         };
         (!is_unknown(last)).then(|| has_kit(last, kit))
+    }
+
+    /// `forgotten(true)` selects permanent removal marks; `forgotten(false)` selects marks the host's next report clears.
+    pub fn forgotten(&self, gone: bool) -> impl Iterator<Item = &Value> {
+        let marks = self.removed.values();
+        let marks = marks.filter(|mark| mark["forgotten"].is_string());
+        marks.filter(move |mark| (mark["gone"] == true) == gone)
     }
 
     /// The last whole report of each host whose present one does not read. A store that was removed has none.
@@ -1837,6 +1876,18 @@ fn kits_of(report: &Value) -> BTreeSet<&str> {
     let kits = rows("kits").filter_map(Value::as_str);
     kits.chain(rows("campaigns").filter_map(|row| row["subscription"]["kit"].as_str()))
         .collect()
+}
+
+pub fn joins_of(report: &Value) -> Option<BTreeMap<&str, BTreeSet<&str>>> {
+    let whole = !host_of(report).is_empty() && !is_unknown(report);
+    let whole = whole && !report["removed"].is_string() && !report["faults"]["joins"].is_array();
+    let all = kits_of(report).into_iter();
+    whole.then(|| all.map(|kit| (kit, back::campaigns(report, kit))).collect())
+}
+
+/// `had` returns `Some(false)` when the `joins` object omits `kit`, and `None` when `joins` is missing or has a different type.
+pub fn had(mark: &Value, kit: &str) -> Option<bool> {
+    Some(mark["joins"].as_object()?.contains_key(kit))
 }
 
 pub fn has_kit(report: &Value, kit: &str) -> bool {
@@ -2391,6 +2442,7 @@ fn step(
     let frozen = head.frozen.clone();
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
+    let mut waiting = BTreeMap::new();
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
@@ -2418,6 +2470,10 @@ fn step(
             };
             let moved = match judged {
                 Stage::Waits(waits) => {
+                    let mine: BTreeSet<_> = waits.iter().filter_map(Wait::host).collect();
+                    for host in mine {
+                        *waiting.entry(host.to_owned()).or_insert(0) += 1;
+                    }
                     let hosts = names(&staged.hosts);
                     let waits = waits::said(&waits).join("; ");
                     // A host of this trial that does not have it yet takes nothing under the freeze.
@@ -2474,11 +2530,13 @@ fn step(
     }
     said.extend((freed.iter()).filter_map(|(kit, passed)| head.free(kit, *passed)));
     said.extend(ended.iter().filter_map(|kit| head.hold_again(kit)));
+    let source = &channel.source;
+    let room = crowded(&head, &waiting);
+    said.extend(room.map(|line| format!("{source}: {line}")));
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
     if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
-        let (source, serial) = (&channel.source, head.serial);
-        said.push(format!("{source}: head {serial} is signed"));
+        said.push(format!("{source}: head {} is signed", head.serial));
     }
     Ok(())
 }
@@ -2780,11 +2838,11 @@ fn freeze_one(
     done(word, idle)
 }
 
-/// Forgets HOST, which reports no more, in each channel that holds a report of it.
+/// `forget` excludes `host` from the count in each channel holding its report. Setting `gone` marks the removal as permanent.
 pub fn forget(
     channels: &[Channel],
     key: &Path,
-    host: &str,
+    (host, gone): (&str, bool),
     why: &str,
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
@@ -2794,7 +2852,7 @@ pub fn forget(
     let _turn = turn(key)?;
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match channel.forget(key, host, why, scratch) {
+        match channel.forget(key, (host, gone), why, scratch) {
             Ok(word) => said.extend(word.map(|word| format!("{}: {word}", channel.source))),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }

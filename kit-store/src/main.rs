@@ -145,7 +145,9 @@ At the publisher:
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
                                                  EARLIER has and EXPECTED lost stays in the list
-  kit-store forget CHANNEL.json KEY HOST WHY     count a host no more that reports no more; its next report undoes it
+  kit-store forget CHANNEL.json KEY HOST WHY [--gone]
+                                                 count a host no more that reports no more; its next report undoes it.
+                                                 An `activate` still names it, unless --gone says that it is gone for good
   kit-store withdraw CHANNEL.json KEY KIT RELEASE WHY [RESULTS]
                                                  delete the archive of a release in every version; its record stays
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
@@ -639,6 +641,9 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         if report["removed"].is_string() {
             let (host, at) = (text("host"), text("removed"));
             say(&shown(&match report["forgotten"].as_str() {
+                Some(why) if report["gone"] == true => {
+                    format!("{host}: gone for good since {at}, by the publisher: {why}")
+                }
                 Some(why) => format!("{host}: the publisher forgot it at {at}: {why}"),
                 None => format!("{host}: its store was removed at {at}"),
             }));
@@ -1007,8 +1012,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 back::lead(channel, Path::new(key), why, &pairs, scratch)
             })?);
         }
-        ["forget", files, key, host, why] => {
+        ["forget", files, key, host, why, ref more @ ..] if matches!(more, [] | ["--gone"]) => {
             let channels = channels(files)?;
+            let host = (*host, !more.is_empty());
             each(within(|scratch| {
                 head::forget(&channels, Path::new(key), host, why, scratch)
             })?)?;

@@ -7,7 +7,7 @@ use crate::channel::{self, may_ship, Channel, Parcel, Release, When, MAX_ENVELOP
 use crate::durable::sha256;
 use crate::facts;
 use crate::files::{self, At, Res};
-use crate::head::{self, Head, Left, Named, Row, Sealed, Seen};
+use crate::head::{self, Back, Head, Left, Named, Row, Sealed, Seen};
 use crate::host::SELF;
 use crate::lay;
 use crate::looked::{self, Passed};
@@ -614,7 +614,8 @@ fn drawn(
         None => number(channel, row, asked, digest, scratch)?,
     };
     let was = channel.numbered(kit, stands, scratch)?;
-    if let Some(why) = back::bars(channel, kit, row, digest, scratch)? {
+    let early = early((channel, key), (kit, row), digest, scratch);
+    if let Some(why) = early.or(back::bars(channel, kit, row, digest, scratch)?) {
         return Err(why);
     }
     if was.release.contract != asked.contract {
@@ -772,7 +773,17 @@ fn apart(
 
 /// Each `stop` that ended the tree DIGEST of KIT, by the publisher's copies of the heads beside KEY. So both roles read it for each channel that this machine signs.
 fn stopped(key: &Path, kit: &str, digest: &str) -> String {
-    let mut said = String::new();
+    let line = |(source, stop): (String, Back)| {
+        format!(
+            "a `stop` ended this very tree in {source}: {}\n",
+            shown(&stop.sentence())
+        )
+    };
+    stops_on(key, kit, digest).into_iter().map(line).collect()
+}
+
+fn stops_on(key: &Path, kit: &str, digest: &str) -> Vec<(String, Back)> {
+    let mut all = Vec::new();
     for (head, manifests) in head::copies(key) {
         let Some(row) = head
             .kits
@@ -785,15 +796,30 @@ fn stopped(key: &Path, kit: &str, digest: &str) -> String {
         let ended = row
             .halts()
             .filter(|stop| own.get(&stop.of).is_some_and(|own| own.digest == digest));
-        said.extend(ended.map(|stop| {
-            format!(
-                "a `stop` ended this very tree in {}: {}\n",
-                head.source,
-                shown(&stop.sentence())
-            )
-        }));
+        all.extend(ended.map(|stop| (head.source.clone(), stop.clone())));
     }
-    said
+    all
+}
+
+/// A matching `stop` blocks shipment when its parsed `at` timestamp is at or after the shipping machine's current time.
+fn early(
+    (channel, key): (&Channel, &Path),
+    (kit, row): (&str, &Row),
+    digest: &str,
+    scratch: &Path,
+) -> Option<String> {
+    let now = SystemTime::now();
+    let own = back::stops_on(channel, kit, row, digest, scratch);
+    let own = own.into_iter().map(|stop| (channel.source.clone(), stop));
+    let mut all = own.chain(stops_on(key, kit, digest));
+    let ahead = |stop: &Back| parse_rfc3339(&stop.at).is_some_and(|at| at >= now);
+    let (source, stop) = all.find(|(_, stop)| ahead(stop))?;
+    Some(format!(
+        "the `stop` of this very tree in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
+         clocks of the machines that sign, and ship it behind that time",
+        stop.at,
+        rfc3339(now)
+    ))
 }
 
 /// The channels of KEY that have KIT and that a call over CHANNELS leaves out, by the publisher's copies of their heads, each with the end of its head.
@@ -1161,7 +1187,31 @@ fn peers(
 /// Whether no host of SEEN has KIT any more. So nobody hears or sends there.
 fn nobody(seen: &Seen, kit: &str) -> bool {
     let mut reports = seen.reports.iter().flatten().chain(seen.before());
+    let mut marks = seen.forgotten(false);
     !reports.any(|report| seen.has(report, kit) != Some(false))
+        && !marks.any(|mark| head::had(mark, kit) == Some(true))
+}
+
+/// When the host's removal mark contains a `forgotten` string, the host's next report ends the wait. Otherwise, `clock` supplies the deadline for `who`.
+fn ends_by(seen: &Seen, host: &str, began: &str, who: &str) -> String {
+    let mark = seen.removed.get(host);
+    match mark.and_then(|mark| mark["forgotten"].as_str()) {
+        Some(why) => format!(
+            "The publisher forgot {}: {}. Its next report ends this, and `forget` with --gone where it is gone for good",
+            shown(host),
+            shown(why)
+        ),
+        None => clock(began, who),
+    }
+}
+
+fn gone(seen: &Seen, kit: &str) -> BTreeSet<String> {
+    let marks = seen.forgotten(true);
+    let marks = marks.filter(|mark| head::had(mark, kit) != Some(false));
+    let why = |mark: &Value| shown(mark["forgotten"].as_str().unwrap_or_default());
+    marks
+        .map(|mark| format!("{GONE}{}: {}", shown(head::host_of(mark)), why(mark)))
+        .collect()
 }
 
 /// One that OURS can leave without hearing, since no report proves that the two hear each other: a host, or a campaign there, and what is not proved. No text here
@@ -1371,6 +1421,22 @@ fn parties(
             "its report does not read, so nothing says what it has now".into(),
         );
     }
+    for mark in seen.forgotten(false) {
+        let host = head::host_of(mark);
+        if head::had(mark, kit) == Some(false) && !targets.contains_key(host) {
+            continue;
+        }
+        known.insert(host);
+        // A removal mark records past holdings; the forgotten host's current holdings remain unknown.
+        let why = match mark["last"].as_str() {
+            Some(at) => format!("no report since {at}, so nothing says what it has now"),
+            None => format!(
+                "the publisher forgot it at {}, so nothing says what it has now",
+                mark["removed"].as_str().unwrap_or("no known time")
+            ),
+        };
+        add(host, None, why);
+    }
     for host in targets.keys() {
         if !known.contains(host.as_str()) && !seen.lost.contains_key(host) {
             add(host, None, "it is a target and has no report".into());
@@ -1555,13 +1621,14 @@ pub fn met(
                     }
                     said.extend(each.into_iter().map(|(party, open)| {
                         let why: Vec<_> = open.iter().map(Party::whole).collect();
+                        let who = hands("Whoever holds that campaign lets it take the release that stands there", &open, false);
                         format!(
                             "{}: {is}, and no report proves that it and {name} at {} in {} hear each other since {began}: {}. {}",
                             channel.source,
                             shown(&party),
                             other.source,
                             shown(&why.join(". ")),
-                            clock(&began, &hands("Whoever holds that campaign lets it take the release that stands there", &open, false))
+                            ends_by(seen, &open[0].host, &began, &who)
                         )
                     }));
                 }
@@ -1598,6 +1665,7 @@ pub fn beside(channel: &Channel, kit: &str, row: &Row, to: u64, scratch: &Path) 
 
 /// How each line begins that names who goes without a release.
 const FAILED: &str = "its checks FAILED at ";
+const GONE: &str = "it counts as gone for good, so nobody asks what it hears: ";
 const LEFT: &str = "it leaves behind ";
 /// What stands ahead of such a line that the last activation did not have.
 const NEW: &str = "new since the last activation: ";
@@ -1814,7 +1882,9 @@ fn due(
         &own.said.targets.hosts,
     );
     let mut unseen = BTreeSet::new();
+    let mut lost = gone(&seen[0], kit);
     for (channel, seen, head, other) in meets {
+        lost.extend(gone(seen, &other));
         unseen.extend(
             uncounted(seen, &other, None).map(|why| format!("in {}: {why}\n", channel.source)),
         );
@@ -1893,6 +1963,7 @@ fn due(
         }
     }
     act += &looked::still(passed, &[FAILED, LEFT, NEW], without);
+    act += &looked::still(passed, &[GONE], lost.into_iter().collect());
     act += &uncounted(&seen[0], kit, Some(&own)).map_or(String::new(), |line| line + "\n");
     act.extend(unseen);
     act += &counted(&seen[0], &own, passed);
@@ -2513,11 +2584,13 @@ fn watched(
         open.iter()
             .filter(|party| !direct.fenced.contains_key(&party.host))
             .map(|party| {
-                format!(
-                    "{is}, and {}. {}",
-                    party.line(),
-                    clock(&began, "Whoever keeps that host mends it")
-                )
+                let end = ends_by(
+                    seen,
+                    &party.host,
+                    &began,
+                    "Whoever keeps that host mends it",
+                );
+                format!("{is}, and {}. {end}", party.line())
             }),
     );
     // No act ends this ahead of its time, so it has no hour and calls nobody.

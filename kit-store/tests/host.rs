@@ -52,6 +52,8 @@ mod reports;
 mod slow;
 #[path = "host/stands.rs"]
 mod stands;
+#[path = "host/uncounted.rs"]
+mod uncounted;
 #[path = "host/unseen.rs"]
 mod unseen;
 #[path = "host/waits.rs"]

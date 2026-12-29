@@ -94,7 +94,7 @@ fn a_release_without_receipts_is_named_for_as_long_as_one_of_the_last_ones() {
     };
     let asked = goes(BOTH, FIRST, [false, false]);
     assert!(asked.contains(&why("1, 2")), "{asked}");
-    // Nobody has an act for it, so it has no hour, also two days later. A line with one whose hour has passed is told to a hand each day.
+    // Nobody has an act for it, so it has no hour, also two days later. A find(|line| line.contains(" h2")) with one whose hour has passed is told to a hand each day.
     let calm = |fleet: &Fleet| {
         let since = |row: &mut Value| row["direct"]["since"] = ago(2 * 24 * 60).trim().into();
         fleet.head_with("page", since);
@@ -1131,4 +1131,123 @@ fn a_cure_waits_where_the_stopped_release_still_stands() {
     let out = pair.stops(&pair.own[0], &pair.now(0)[1].to_string());
     assert!(out.status.success(), "{out:?}");
     assert_eq!(pair.now(0)[..2], [json!(1), Value::Null], "{out:?}");
+}
+
+/// Release 2 stands in both channels, and the first one goes on to release 3. A `stop` ends release 2 in the second channel, whose head forgets that once the tree of
+/// release 3 stands there too. Then that tree is stopped in both. Rejects an `advance` that leaves release 2 in force in the first channel, where it came back.
+#[test]
+fn advance_ends_a_stopped_tree_that_the_stop_of_a_later_one_brought_back() {
+    for both in [true, false] {
+        let pair = Pair::new();
+        let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+        pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+        (0..2).for_each(|at| pair.activate(at));
+        let third = One("3", 1, [1, 2]);
+        let later = pair.ship(0, (third, BOTH), None, 9);
+        pair.activate(0);
+        assert!(pair.stops(&pair.own[1], "2").status.success());
+        std::thread::sleep(Duration::from_millis(20));
+        let said = pair.advance();
+        assert_eq!([0, 1].map(|at| pair.now(at)[0].clone()), [3, 1], "{said}");
+        pair.round();
+        pair.ship(1, (One("cure", 1, [1, 2]), FIRST), Some(&later), 9);
+        pair.activate(1);
+        std::thread::sleep(Duration::from_millis(20));
+        if both {
+            let out = pair.stops(&pair.files, "3");
+            assert!(out.status.success(), "{out:?}");
+        } else {
+            assert!(pair.stops(&pair.own[1], "4").status.success());
+            pair.advance();
+        }
+        let said = pair.advance();
+        pair.round();
+        let left = pair.now(0);
+        assert_eq!(left[..2], [json!(1), Value::Null], "{both}: {said}");
+    }
+}
+
+/// Number 2 is another tree in each channel. The one in the first channel was stopped, and so was its cure. Rejects the same `stop` with both files that then ends the
+/// sound release of the second channel: the head of the first one names its release 2 by the number alone.
+#[test]
+fn a_stop_made_again_ends_no_other_tree_behind_a_cure_that_was_stopped_too() {
+    let pair = Pair::new();
+    for (at, name) in [(0, "2"), (1, "sound")] {
+        pair.ship(at, (One(name, 1, [1, 2]), FIRST), None, 9);
+    }
+    (0..2).for_each(|at| pair.activate(at));
+    assert!(pair.stops(&pair.own[0], "2").status.success());
+    pair.round();
+    pair.ship(0, (One("3", 1, [1, 2]), FIRST), None, 9);
+    pair.activate(0);
+    let cure = pair.now(0)[1].to_string();
+    assert!(pair.stops(&pair.own[0], &cure).status.success());
+    pair.round();
+    let far = pair.now(1);
+    let out = pair.stop();
+    assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
+    lacks(&out, "one channel at a time");
+}
+
+/// After `forget` removes `h2` from the second channel, `--behind` in the first channel still names `h2` as a host the activation leaves behind.
+#[test]
+fn a_host_that_forget_took_out_of_the_second_channel_is_a_party_of_the_first() {
+    let pair = Pair::new();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    (0..2).for_each(|at| pair.activate(at));
+    let report = pair.fleet.host.dir.join("other/hosts/h2.json");
+    change(&report, |report| report["at"] = ago(120).trim().into());
+    let forget = ["forget", &pair.own[1], &pair.key, "h2", "it is on hold"];
+    passes(&pair.fleet.author(&forget));
+    let first = || (0..2).for_each(|_| pair.fleet.reports(1));
+    let line = |said: &str| {
+        let line = said.lines().find(|line| line.contains("h2"));
+        line.map(str::to_owned).unwrap_or_else(|| panic!("{said}"))
+    };
+    let third = One("3", 1, [1, 2]);
+    let mut own = said(third, BOTH);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    pair.fleet
+        .checked("channel", &pair.fleet.component("tool", "3", &own).words());
+    first();
+    let act = pair.act(0, &[]);
+    lacks(&pair.fleet.author(&words(&act)), "h2: no report since ");
+    let act = pair.act(0, &["--behind", "h2 its hold ends tomorrow"]);
+    let asked = pair.fleet.asks("channel", &words(&act));
+    assert!(
+        line(&asked).contains("it leaves behind h2: no report since "),
+        "{asked}"
+    );
+    passes(&pair.fleet.again(&words(&act), &pair.fleet.pass_of(&asked)));
+    first();
+    let line = line(&pair.advance());
+    assert!(
+        line.contains("The publisher forgot h2: it is on hold. Its next report ends this")
+            && !line.contains(" by 2"),
+        "{line}"
+    );
+}
+
+/// A sandbox shows the store read-only. Rejects an `effective` that knows no process there: a lock needs no write.
+#[test]
+fn a_look_in_a_sandbox_that_shows_the_store_read_only_reads_the_leases() {
+    let fleet = Fleet::new();
+    fleet.takes("tool", &said(BOTH, FIRST));
+    fleet.reports(1);
+    let store = fleet.host.dir.join("store-1");
+    let own = |who: &str| {
+        let mut call = Command::new("chmod");
+        let done = call.args(["-R", who]).arg(&store).status();
+        assert!(done.unwrap().success());
+    };
+    let (code, before) = fleet.effective(1, &[]);
+    own("a-w");
+    let (there, said) = fleet.effective(1, &[]);
+    own("u+w");
+    assert_eq!(
+        (there, &said["loaded"]),
+        (code, &before["loaded"]),
+        "{said}"
+    );
 }

@@ -55,6 +55,11 @@ out in each channel, and then the one that sends the later version. From that fo
 - **A report proves nothing of a process that it does not count.** It counts what a launcher started, a release that a child of such a start holds, and
   the receipts. A receipt that does not read can be of any process, so that host is a party. A release without receipts is named for as long as it is
   one of the last 32, since its sessions outlive the first release that has them. For the rest the text says what is counted.
+- **A host that `forget` took out is a party until its next report.** A hold can keep a host silent for days, and its processes go on. `forget` takes it
+  out of the count of the trials, and an activation without a word on it would leave it deaf unseen. The mark keeps its joins, so it counts for the kits
+  that it had. The words are those on a silent host, so a `forget` between the looks and the call voids no result. The line of `advance` has the
+  reason of the `forget` and no hour, since only the next report ends it. `--gone` is for a host that comes back no more: a second word of its keeper,
+  which both roles read.
 - **`advance` goes by the same list,** also behind a `stop`: what `activate` would refuse on is what it names, with a time and a role, for as long as it
   stands. It names a party of another channel and of another component too. Two rounds of review had found one case after the other that a list of
   known faults had left out, and this list has none.
@@ -74,9 +79,11 @@ out in each channel, and then the one that sends the later version. From that fo
   `advance` ends it by that `stop`.
 - **The time alone says which shipment a `stop` means.** A later number was taken for another shipment at first, wherever the channel had the number of
   the call. One tree can go back in force under a later number ahead of the harm, and the harm then went on in one channel with no word. Where the
-  number of the call was shipped behind an earlier `stop` of its tree and lives, the call means each shipment that lives.
+  number of the call was shipped behind an earlier `stop` of its tree and lives, the call means each shipment that lives. The two times can come from two
+  machines, so `ship --direct` refuses the tree while its own clock is behind the `stop`. A cure has another tree and waits for no clock.
 - **A half `stop` is found behind a later release too.** The head forgets it then, and the word on the way back keeps it. So `advance` finishes it when
-  the other channel answers again.
+  the other channel answers again. Once that later one is stopped too, the head has the number again and not its tree. Then the word counts, so the
+  stopped tree comes back in no channel, and a sound one under the same number stays.
 - **No activation goes ahead of a `stop` that is half done,** in whichever channel it is open. In the second one the harm would go on. In the first one
   the cure would have the stopped release as its way back. Where nothing leads back in a channel, no `stop` ends it there, so that one gets the cure
   first.
@@ -124,6 +131,10 @@ direct release takes the field out again.
 | A start of it has ended, and nobody knows how | the line goes with the first day | the join names a program `used`, or its author looks at one start | the one who watches the activation |
 | A `stop` reached one channel of two | the next `advance` over both ends it in the other one | the same `stop` again, at once. Where nothing leads back there, the cure goes to that channel first, behind a `lift` | `advance` and `fleet` name it until then, and `activate` refuses |
 | Nothing counts the processes of a release | once 32 later ones are known at the hosts | nobody, so the line has no hour. It holds nothing up. The author gives the next one `running`, so that the time begins | both roles, by their text, and `advance` says it |
+| `forget` took a host out, and it had the kit | with its next report | the keeper of the channel, by `--gone` where the host is gone for good. An activation names it in `--behind` | both roles, by the line on the host, and `advance` says it |
+| The head has less than a quarter of its room left | as the trials end | the keeper of the channel, by `forget` for the host that most trials wait for, or by `stop` | the keeper, by the line of `advance` in each pass |
+| The `stop` of a tree has a time ahead of the clock that ships it again | once that clock is past it | whoever keeps the two machines sets the clocks | the author, by the refusal with both times |
+| A `stop` ended a release that waited, and its tree stands | with the `stop` of the release that stands | the author, by that `stop` | the author, by the refusal of the next `ship --direct`, which names it |
 | A receipt does not read | with the next boot of the host | whoever keeps the host removes the file that the line names once its process is gone, within 24 hours | both roles, by the line on the host, and the keeper of the channel |
 | The call leaves out a channel that has the kit | once the head of that one has ended | the author names its file | the author, by the refusal |
 | Two releases that stand do not understand each other behind a `stop` | once one of them goes on | the author of one, by a cure, or by a `stop` of the other, within 24 hours | the keeper of the channel. `advance` and `fleet` name the pair until then |

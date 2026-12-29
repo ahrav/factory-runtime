@@ -300,9 +300,20 @@ pub fn bars(
     let word = word(channel, kit, stands.generation, scratch)?.0;
     ended.extend(word.into_iter().flat_map(|word| word.stopped));
     if let Some(Ended { stop, .. }) = ended.iter().find(|ended| ended.covers(stands)) {
+        let n = stands.generation;
+        let way = ahead_of(channel, kit, (row, stands), scratch)?;
+        let opens = match &way.to {
+            Some(to) => format!(
+                "What opens the way is a `stop` with the number {n}. It leads to release {}, and a `ship --direct` goes through behind it",
+                to.generation
+            ),
+            None => format!(
+                "What opens the way is a `stop` with the number {n}, once that leads to an earlier release: {}",
+                way.said.join(". ")
+            ),
+        };
         return Ok(Some(format!(
-            "a `stop` would lead past release {}, which stands, since release {} has its tree. {}",
-            stands.generation,
+            "a `stop` would lead past release {n}, which stands, since release {} has its tree. {}. {opens}",
             stop.of,
             stop.sentence()
         )));
@@ -445,13 +456,17 @@ pub fn meant(
 ) -> Res<Meant> {
     let rows = channels.iter().zip(heads).filter_map(|(channel, head)| {
         let row = head.as_ref().ok()?.kits.get(kit)?;
-        place(channel, kit, row, release, scratch)
+        // The head names a release that it forgot by its number alone, once a later one was stopped too.
+        let place = place(channel, kit, row, release, scratch)?;
+        let named = place.digest.is_some();
+        (named || forgotten(channel, kit, row, release, scratch).is_none()).then_some(place)
     });
     let mut rows: Vec<_> = rows.collect();
     // A stop that a head has forgotten says when its tree ended, and names that tree where no head has the number any more.
     let more = channels.iter().zip(heads).filter_map(|(channel, head)| {
         let row = head.as_ref().ok()?.kits.get(kit)?;
-        let knows = place(channel, kit, row, release, scratch).is_some();
+        let knows =
+            place(channel, kit, row, release, scratch).is_some_and(|place| place.digest.is_some());
         (!knows).then(|| forgotten(channel, kit, row, release, scratch))?
     });
     let more: Vec<_> = more.collect();
@@ -663,7 +678,9 @@ pub fn half(
                 .chain(kept.values())
                 .filter(|stop| direct || stop.stood());
             for stop in stops {
+                // The head names a release that it forgot by its number alone, once a later one was stopped too.
                 let place = place(first, kit, row, stop.of, scratch)
+                    .filter(|place| place.digest.is_some())
                     .or_else(|| forgotten(first, kit, row, stop.of, scratch));
                 // A trial that was stopped here says nothing on a release that stands elsewhere.
                 let place = place.filter(|place| place.stands || place.waits);
@@ -846,6 +863,22 @@ pub fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap
     // What the head still names reads there.
     let all = all.chain(row.halts().cloned());
     all.map(|stop| (stop.of, stop)).collect()
+}
+
+pub fn stops_on(
+    channel: &Channel,
+    kit: &str,
+    row: &Row,
+    digest: &str,
+    scratch: &Path,
+) -> Vec<Back> {
+    let ended = |stop: &Back| {
+        let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
+        let parcel = parcel.ok().flatten();
+        parcel.is_some_and(|(parcel, _)| parcel.release.digest == digest)
+    };
+    let all = past(channel, kit, row, scratch).into_values();
+    all.filter(ended).collect()
 }
 
 /// Each campaign that still has a stopped release, as the hosts of SEEN report.

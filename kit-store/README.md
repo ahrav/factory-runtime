@@ -39,7 +39,9 @@ ends no hold and brings no other campaign a release. It takes no join with a uni
 A host that is gone without a `remove` still counts for the publisher. `kit-store forget CHANNEL.json KEY HOST WHY` puts a
 mark with the reason in the place of its report. It refuses a host whose last report is younger than 20 minutes, and one
 whose next report arrives during the call. The next report of a host that comes back takes the place of the mark, and the
-host counts again.
+host counts again. The mark keeps the joins that the host had. What runs there can go on, so an `activate` of a component that it had
+[names the host all the same](#a-release-of-a-communication-component). `forget CHANNEL.json KEY HOST WHY --gone` says that a host is gone for good,
+also behind an earlier `forget`. No `activate` asks for that host then, and the text for both roles has the word on it.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
@@ -232,6 +234,9 @@ shipment, and the call names it. Where the number of the call is itself such a s
 under any number. Where the number is one tree that was stopped in one channel and another tree in the other one, nothing is ended, and the call asks
 for one channel at a time.
 
+**So a tree that a `stop` ended goes out again behind the time of that `stop`.** Where the machine that stopped it has a clock ahead of the one that
+ships, `ship --direct` refuses that tree until its own clock is past that time, and says both times. A cure with another tree goes out at once.
+
 ### Stop a release that stands
 
 A fault can show at real work alone, once the release has passed its last stage. `stop` with its number ends it then too. The release that
@@ -338,6 +343,10 @@ lack room for a stop of each release on trial and one freeze, each with the long
 channel. The reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
 letter with an accent two. A head that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut
 shorter, those of the earlier stops first.
+
+**`advance` says it ahead of that,** once three quarters of the room are taken with those stops and that freeze. The line is for the keeper of the
+channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
+out of the count, and `stop` ends a trial.
 
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
@@ -643,7 +652,9 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
   `fleet --json` the report of a host has `communication`, the last form of a manifest that it reads, and `installed` with `campaign`, `kit`, `release`,
   `digest`, `manifest`, `ready`, `tries`, `at` and `why`, of which it has 300 letters. `failed` says that the checks ran there and failed.
 - **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop`
-  with its number does so at once. A tree that was stopped needs a new check.
+  with its number does so at once. A tree that was stopped needs a new check. **Leave a release to its 24 hours where its tree stands under an earlier
+  number.** A `stop` of it counts for that tree, so each later `ship --direct` refuses, since no way would lead back. The refusal names the `stop` that
+  opens the way, which is that of the release that stands.
 - The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it. Where the first direct release ends ahead of its `activate`,
   the kit goes by its stages again, and a publisher of an earlier build signs that channel again. From the first activation on there is no way back
   for the publisher's program.
@@ -667,7 +678,9 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
   - a campaign with an earlier release, with no release, with its own files, or with a file or launcher of the component that somebody changed;
   - a process of an earlier release that still lives, and one of no release that is known there;
   - a host whose last report is missing, older than 20 minutes or does not read, or comes from a store that counts no processes;
-  - a target with no join of the kit.
+  - a target with no join of the kit;
+  - a host that `forget` took out and that had the kit at its last report, until its next one. A mark of a build before 0.3.47 does not say which kits
+    its host had, so that host counts for each. One with `--gone` has a line in the text alone.
 - **Let each take the release that stands first.** Where that cannot wait, `--behind "HOST WHY"` leaves a host behind, and `--behind "HOST/CAMPAIGN WHY"`
   one campaign. The text of both roles has each line with the reason, or with both where the host and the campaign have one. Two reasons for one name
   are refused, and so is a name that needs none. A line that is gone when the results come voids nothing, and one more does. A `--fence` is no such name:
@@ -752,6 +765,8 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 - **Status 0:** the active release is selected, each launcher is the one that the store laid, and PID runs it. **1:** one of these is false, and
   `why` says which. **2:** one of them is not known here: no head for 20 minutes, a head that was read ahead of the clock, an ended head, a kit that
   is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
+- **It answers where the store is read-only,** as in a sandbox, once one pass was there. Looks at one moment go one behind the other, and one that has
+  waited five seconds says that the leases do not read, at status 2 with `loaded` `"unknown"`.
 - **`beside` has what is named and changes no answer:** a file that somebody changed, which each lay carries along, a job that failed, and a receipt that
   does not read, where no PID was asked for or another one says what PID is. The release is in force beside each, and a host that gets no work for them
   has no job that could end well.
