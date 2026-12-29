@@ -7,6 +7,7 @@ use super::*;
 
 const NOW: &str = "No report";
 const BLIND: &str = "its report does not say which processes live there, since the receipts in running/v1 do not read";
+const REMOVE: &str = "Remove each once its process is gone: ";
 
 fn running() -> Value {
     json!({"place": "running/v1", "build": "guard"})
@@ -43,7 +44,8 @@ impl Fleet {
 }
 
 /// A page has no launcher, and its first releases leave no receipts. A session of release 2 lives, and release 3 is the first one with receipts. Rejects an
-/// activation of release 4, which that session does not hear, whose text says nothing of such a session, and an `advance` that stops saying it with release 3.
+/// activation of release 4, which that session does not hear, whose text says nothing of such a session, an `advance` that stops saying it with
+/// release 3, and one that calls a hand for it, since no act ends it.
 #[test]
 fn a_release_without_receipts_is_named_for_as_long_as_one_of_the_last_ones() {
     let fleet = pages(&[&["one"], &["two"]]);
@@ -92,18 +94,24 @@ fn a_release_without_receipts_is_named_for_as_long_as_one_of_the_last_ones() {
     };
     let asked = goes(BOTH, FIRST, [false, false]);
     assert!(asked.contains(&why("1, 2")), "{asked}");
-    assert!(fleet
-        .advance()
-        .contains(&(why("1, 2") + ". Its author gives it one with the next release by ")));
+    // Nobody has an act for it, so it has no hour, also two days later. A line with one whose hour has passed is told to a hand each day.
+    let calm = |fleet: &Fleet| {
+        let since = |row: &mut Value| row["direct"]["since"] = ago(2 * 24 * 60).trim().into();
+        fleet.head_with("page", since);
+        let said = fleet.advance();
+        let line = said.lines().find(|line| line.contains(&why("1, 2")));
+        let line = line.unwrap_or_else(|| panic!("{said}"));
+        assert!(
+            !line.contains("time for that") && !line.contains(" by 2"),
+            "{line}"
+        );
+    };
+    calm(&fleet);
     let asked = goes(One("3", 1, [1, 2]), BOTH, [true, false]);
     assert!(asked.contains(&why("1, 2")), "{asked}");
     let asked = goes(One("4", 2, [1, 2]), One("3", 1, [1, 2]), [true, true]);
     assert!(asked.contains(&why("1, 2")), "{asked}");
-    let said = fleet.advance();
-    assert!(
-        said.contains(&(why("1, 2") + ". Whoever keeps a host ends the sessions there")),
-        "{said}"
-    );
+    calm(&fleet);
     // The host keeps the words on the last 32 releases, and the line goes with the last one of these that leaves no receipt.
     for n in 1..=2 {
         let state = fleet.host.dir.join(format!("store-{n}/state.json"));
@@ -120,8 +128,9 @@ fn a_release_without_receipts_is_named_for_as_long_as_one_of_the_last_ones() {
 }
 
 /// A file among the receipts does not read. Rejects a report that has no process there where nobody knows which one left that file, one that says so of a file
-/// that is written right now or that lay there ahead of this boot, an activation that does not name the hosts, and an `effective` whose list of processes is
-/// empty beside it.
+/// that is written right now or that lay there ahead of this boot, an activation that does not name the hosts, an `effective` whose list of processes is
+/// empty beside it, a line of `advance` that sends another hand than the one that removes the file, and a look that takes a file for a receipt which a writer
+/// has not renamed yet.
 #[test]
 fn a_receipt_that_does_not_read_makes_its_host_a_party() {
     let fleet = Fleet::new();
@@ -172,7 +181,7 @@ fn a_receipt_that_does_not_read_makes_its_host_a_party() {
         );
         let out = fleet.author(&words(&act));
         for n in 1..=5 {
-            lacks(&out, &format!("h{n}/c{n}: {BLIND}"));
+            lacks(&out, &format!("h{n}/c{n}: {BLIND}. {REMOVE}{why}"));
         }
         older(&file, 40 * 365 * 24 * 3600);
         assert_eq!(fleet.effective(1, &[]).1["loaded"], json!([]));
@@ -188,21 +197,38 @@ fn a_receipt_that_does_not_read_makes_its_host_a_party() {
     fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
     fleet.all_report();
     lacks(&fleet.author(&words(&act)), BLIND);
-    fleet.checked(
-        "channel",
-        &words(&fleet.act(
-            "tool",
-            &[
-                "--behind", "h1 a", "--behind", "h2 a", "--behind", "h3 a", "--behind", "h4 a",
-                "--behind", "h5 a",
-            ],
-        )),
+    // The text of both roles names the state alone, since such a name can change while they look.
+    let asked = fleet.activates(
+        "tool",
+        &[
+            "--behind", "h1 a", "--behind", "h2 a", "--behind", "h3 a", "--behind", "h4 a",
+            "--behind", "h5 a",
+        ],
+    );
+    assert!(
+        asked.contains(BLIND) && !asked.contains("a.json"),
+        "{asked}"
     );
     fleet.round();
     fleet.all_report();
+    let line = |said: &str| {
+        let line = said.lines().find(|line| line.contains(BLIND));
+        line.unwrap_or_else(|| panic!("{said}")).to_owned()
+    };
+    let hand = line(&fleet.advance());
+    assert!(
+        hand.contains(&format!("{BLIND}. {REMOVE}a.json: "))
+            && hand.contains(". Whoever keeps that host removes these files by ")
+            && !hand.contains("takes the release"),
+        "{hand}"
+    );
+    // The text of both roles names the state alone, since a name can change while they look.
+    let whole = place.join(".a.json.4711");
+    fs::rename(&file, &whole).unwrap();
+    fleet.all_report();
     let said = fleet.advance();
-    assert!(said.contains(BLIND), "{said}");
-    fs::remove_file(&file).unwrap();
+    assert!(!said.contains(NOW), "{said}");
+    fs::remove_file(&whole).unwrap();
     fleet.all_report();
     let said = fleet.advance();
     assert!(!said.contains(NOW), "{said}");
@@ -652,6 +678,16 @@ fn advance_names_a_party_that_the_other_channel_counts() {
     pair.round();
     let said = pair.advance();
     assert!(!said.contains("no report proves"), "{said}");
+    // Two stops lead the other channel to release 1, which does not hear that version, and the pair has a line of its own.
+    for n in ["3", "2"] {
+        let out = pair.stops(&pair.own[1], n);
+        assert!(out.status.success(), "{out:?}");
+        pair.round();
+    }
+    let [here, there] = NAMES.map(|name| pair.fleet.host.path(name));
+    let line = format!("tool release 1 hears 1 to 1, and tool release 4 speaks version 2, in {here} and {there}. Both stand, so messages between the two are lost");
+    let said = pair.advance();
+    assert!(said.contains(&line), "{said}");
 }
 
 /// Rejects two reasons for one name of which the first is gone without a word, and a reason for a host that is gone where its campaign has one too.
@@ -794,4 +830,305 @@ fn the_place_of_the_receipts_is_a_path_below_the_home() {
             "the place of its receipts is no path below the login's home",
         );
     }
+}
+
+/// The first channel went on from the tree of release 2 to release 3, and back to that tree as release 4. Nobody stopped any, and the second channel still has the tree
+/// as release 2. Rejects a `stop` with the number 2 that leaves release 4 in force: it was there ahead of the call, so it is no shipment from behind it.
+#[test]
+fn a_stop_ends_the_tree_under_a_later_number_that_stood_ahead_of_it() {
+    let pair = Pair::new();
+    let tree = pair.ship(1, (BOTH, FIRST), None, 9);
+    pair.ship(0, (BOTH, FIRST), Some(&tree), 9);
+    (0..2).for_each(|at| pair.activate(at));
+    let third = One("3", 1, [1, 2]);
+    pair.ship(0, (third, BOTH), None, 9);
+    pair.activate(0);
+    pair.ship(0, (One("4", 1, [1, 2]), third), Some(&tree), 9);
+    pair.activate(0);
+    assert_eq!(pair.now(0)[1], 4);
+    let out = pair.stop();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(pair.now(0)[..2], [json!(3), json!(3)], "{out:?}");
+    assert_eq!(pair.now(1)[..2], [json!(1), Value::Null], "{out:?}");
+}
+
+impl Pair {
+    /// `stop` of release N with FILES.
+    fn stops(&self, files: &str, n: &str) -> Output {
+        self.fleet
+            .author(&["stop", files, &self.key, "tool", n, "it loses rows"])
+    }
+
+    /// A tree waits in the channel FIRST as release 2, and a hand stops it there, since its manifest is wrong. It goes out again in that channel as a later number
+    /// and for the first time in the other one, as release 2. Both are active.
+    fn twice(first: usize) -> Pair {
+        let pair = Pair::new();
+        let tree = pair.ship(first, (BOTH, FIRST), None, 9);
+        assert!(pair.stops(&pair.own[first], "2").status.success());
+        std::thread::sleep(Duration::from_millis(20));
+        for at in [first, 1 - first] {
+            pair.ship(at, (BOTH, FIRST), Some(&tree), 8);
+        }
+        pair.activate(first);
+        pair.activate(1 - first);
+        assert_eq!([first, 1 - first].map(|at| pair.now(at)[1].clone()), [4, 2]);
+        std::thread::sleep(Duration::from_millis(20));
+        pair
+    }
+
+    #[track_caller]
+    fn both_went_back(&self, case: &str) {
+        for at in 0..2 {
+            assert_eq!(self.now(at), [json!(1), Value::Null, Value::Null], "{case}");
+        }
+    }
+}
+
+/// The tree of `twice` does harm, and the `stop` names the number of one channel. Rejects one that leaves the tree in force under the number of the other one.
+#[test]
+fn a_stop_ends_one_harm_under_two_numbers() {
+    for number in ["2", "4"] {
+        let pair = Pair::twice(0);
+        let out = pair.stops(&pair.files, number);
+        assert!(out.status.success(), "{number}: {out:?}");
+        pair.both_went_back(number);
+        let out = pair.stops(&pair.files, number);
+        assert!(out.status.success(), "{number}: {out:?}");
+    }
+}
+
+/// The same, and the `stop` reaches the channel of release 2 alone: the other one does not answer, or the call does not name it. The call says that `advance` ends the
+/// tree there too. Rejects an `advance` that takes the earlier `stop` of the wrong manifest for this one and leaves the harm, with no word on it.
+#[test]
+fn advance_ends_the_tree_that_went_out_again_ahead_of_the_stop() {
+    for by_outage in [true, false] {
+        let case = format!("by outage: {by_outage}");
+        let pair = Pair::twice(1);
+        let said = pair.advance();
+        assert_eq!([0, 1].map(|at| pair.now(at)[1].clone()), [2, 4], "{said}");
+        let status = match by_outage {
+            true => pair.away(|| pair.stop()).status,
+            false => pair.stops(&pair.own[0], "2").status,
+        };
+        assert_eq!(status.success(), !by_outage, "{case}");
+        assert_eq!(pair.now(1)[1], 4, "{case}");
+        let said = pair.advance();
+        assert!(said.contains("release 4 is stopped"), "{case}: {said}");
+        pair.both_went_back(&case);
+    }
+}
+
+/// Number 2 is another tree in each channel. The one in the first channel was stopped, and its cure is active there. Rejects the same `stop` with both files that then
+/// ends the sound release of the second channel.
+#[test]
+fn a_stop_made_again_ends_no_other_tree_under_its_number() {
+    let pair = Pair::new();
+    for (at, name) in [(0, "2"), (1, "sound")] {
+        pair.ship(at, (One(name, 1, [1, 2]), FIRST), None, 9);
+    }
+    (0..2).for_each(|at| pair.activate(at));
+    let refuses = |ahead: &str| {
+        let far = pair.now(1);
+        let out = pair.stop();
+        lacks(&out, ahead);
+        lacks(&out, "one channel at a time");
+        assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
+    };
+    refuses("each channel has another release under this number");
+    assert!(pair.stops(&pair.own[0], "2").status.success());
+    pair.round();
+    refuses("each channel has another release under this number");
+    pair.ship(0, (One("3", 1, [1, 2]), FIRST), None, 9);
+    pair.activate(0);
+    refuses(
+        "release 2 was stopped in one channel, and another tree has that number in the other one",
+    );
+}
+
+/// A `stop` reached the first channel alone, and the head of the second one ended while it was away. So the cure went active in the first one, whose head names the
+/// `stop` no more. Then the second one answers again. Rejects an `advance` that leaves the stopped release in force there.
+#[test]
+fn advance_finishes_a_stop_that_the_head_has_forgotten() {
+    let pair = Pair::new();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    (0..2).for_each(|at| pair.activate(at));
+    assert_eq!(pair.away(|| pair.stop()).status.code(), Some(1));
+    pair.round();
+    pair.ship(0, (One("3", 1, [1, 2]), FIRST), None, 9);
+    let far = pair.fleet.host.path("other");
+    let copies = fs::read_dir(&pair.fleet.host.dir).unwrap().flatten();
+    let copies = copies.map(|entry| entry.path()).filter(|path| {
+        let name = path.file_name().unwrap().to_string_lossy();
+        name.starts_with("key.head.") && json_at(path)["source"] == *far
+    });
+    for copy in copies.collect::<Vec<_>>() {
+        change(&copy, |head| head["expires"] = ago(60).trim().into());
+    }
+    let alone = pair.act_by(0, &pair.own[0], &[]);
+    pair.away(|| pair.fleet.checked("channel", &words(&alone)));
+    pair.round();
+    let cure = pair.now(0);
+    assert_eq!((&cure[0], &pair.now(1)[1]), (&cure[1], &json!(2)));
+    assert!(pair.row(0)["back"].is_null());
+    for _ in 0..2 {
+        let said = pair.advance();
+        assert_eq!(pair.now(1)[..2], [json!(1), Value::Null], "{said}");
+        assert_eq!(pair.now(0), cure, "{said}");
+        pair.round();
+    }
+}
+
+/// The first activation of a kit leaves one host behind, and that one is back and sound ahead of the call with both results. Rejects a call that takes the results for
+/// those of another act: the sentence that no earlier text is there goes away with the last party, and a party that goes voids nothing.
+#[test]
+fn a_host_that_is_back_voids_no_first_activation() {
+    let fleet = Fleet::new();
+    fleet.sends("tool", &said(BOTH, FIRST));
+    fleet.round();
+    fleet.all_report();
+    let report = fleet.host.dir.join("channel/hosts/h5.json");
+    let kept = fs::read(&report).unwrap();
+    change(&report, |report| report["at"] = ago(60).trim().into());
+    let act = fleet.act("tool", &["--behind", "h5 it is off"]);
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(
+        asked.contains("no text of an earlier `activate` of tool"),
+        "{asked}"
+    );
+    let passed = fleet.pass_of(&asked);
+    fs::write(&report, kept).unwrap();
+    passes(&fleet.again(&words(&act), &passed));
+}
+
+/// No process of the store lives, and several look at the leases at once. Rejects a look that takes the lock of another look for a job which holds the release.
+#[test]
+fn looks_at_one_moment_name_no_process_that_is_not_there() {
+    let fleet = Fleet::new();
+    fleet.work(1, 1);
+    fleet.takes("tool", &said(BOTH, FIRST));
+    fleet.work(1, 1);
+    fleet.reports(1);
+    let look = || fleet.effective(1, &[]).1["loaded"].clone();
+    assert_eq!(look(), json!([]));
+    let many = std::thread::scope(|scope| {
+        let looks: Vec<_> = (0..6)
+            .map(|_| {
+                scope.spawn(|| {
+                    (0..60)
+                        .map(|_| look())
+                        .filter(|own| *own != json!([]))
+                        .count()
+                })
+            })
+            .collect();
+        looks
+            .into_iter()
+            .map(|look| look.join().unwrap())
+            .sum::<usize>()
+    });
+    assert_eq!(many, 0, "of 360 looks");
+    // The lock of the looks is no lease of a release.
+    let leases = fleet.host.dir.join("store-1/store/c1.tool/leases");
+    assert!(leases.join("looks.lock").is_file());
+    fleet.reports(1);
+    let report = json_at(&fleet.host.dir.join("channel/hosts/h1.json"));
+    assert_eq!(report["components"][0]["loaded"], json!({}), "{report}");
+}
+
+/// Release 2 does harm in both channels, and in the second one nothing leads back: the word on that is gone, or a later release wrote what release 1 does not read. The
+/// `stop` takes the first channel back and freezes the kit in the second. Then a cure waits in the first one. Rejects a refusal that names the `stop` and `advance`,
+/// which change nothing there, and acts by its own words that lead nowhere.
+#[test]
+fn a_cure_goes_first_to_the_channel_where_nothing_leads_back() {
+    for by_form in [false, true] {
+        let case = format!("by the form of the state: {by_form}");
+        let pair = Pair::new();
+        let author = |words: &[&str]| pair.fleet.author(words);
+        let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+        pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+        (0..2).for_each(|at| pair.activate(at));
+        if by_form {
+            let head = pair.fleet.host.dir.join("other/head.json");
+            let mut now = body(&head);
+            now["serial"] = (now["serial"].as_u64().unwrap() + 1).into();
+            now["kits"]["tool"]["direct"]["left"] = json!({"wrote": [77]});
+            sign_at(&pair.fleet.host, "other/head.json", &now);
+        } else {
+            fs::remove_dir_all(pair.fleet.host.dir.join("other/tool/stood")).unwrap();
+        }
+        let out = pair.stop();
+        assert_eq!(out.status.code(), Some(1), "{case}: {out:?}");
+        assert_eq!(
+            [0, 1].map(|at| pair.now(at)[0].clone()),
+            [1, 2],
+            "{case}: {out:?}"
+        );
+        pair.round();
+        let cure = pair.ship(0, (One("3", 1, [1, 2]), FIRST), None, 77);
+        let near = pair.act(0, &[]);
+        let far = pair.fleet.host.path("other");
+        let refuses = || {
+            let out = author(&words(&near));
+            lacks(
+                &out,
+                &format!("{far}: tool release 2 stands here, and a `stop` ended its tree in "),
+            );
+            lacks(&out, "So that channel gets the cure first: `lift` with its file and the name tool, `ship --direct` there, and `activate` with its file ahead of the others");
+            assert!(
+                !text(&out.stderr).contains("by the same `stop` with each file"),
+                "{case}: {out:?}"
+            );
+        };
+        refuses();
+        assert_eq!(pair.stop().status.code(), Some(1), "{case}");
+        pair.advance();
+        refuses();
+        passes(&author(&["lift", &pair.own[1], &pair.key, "tool"]));
+        pair.ship(1, (One("3", 1, [1, 2]), BOTH), Some(&cure), 77);
+        refuses();
+        let waits = [0, 1].map(|at| pair.now(at)[2].clone());
+        pair.activate(1);
+        pair.fleet.checked("channel", &words(&near));
+        let now = [0, 1].map(|at| pair.now(at)[1].clone());
+        assert_eq!(now, waits, "{case}");
+    }
+}
+
+/// A `stop` reached the second channel alone, and the stopped release still stands in the first one, where its cure waits. Rejects an activation of the cure there: a later
+/// `stop` of that would bring the stopped release back, and nothing would name it.
+#[test]
+fn a_cure_waits_where_the_stopped_release_still_stands() {
+    let pair = Pair::new();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    (0..2).for_each(|at| pair.activate(at));
+    assert!(pair.stops(&pair.own[1], "2").status.success());
+    pair.round();
+    pair.ship(0, (One("3", 1, [1, 2]), BOTH), None, 9);
+    let near = pair.fleet.host.path("channel");
+    let act = pair.act(0, &[]);
+    let out = pair.fleet.author(&words(&act));
+    lacks(
+        &out,
+        &format!("{near}: tool release 2 stands here, and a `stop` ended its tree in "),
+    );
+    lacks(
+        &out,
+        "That comes ahead of this activation, by the same `stop` with each file or by `advance`",
+    );
+    assert_eq!(pair.now(0)[1], 2, "{out:?}");
+    let said = pair.advance();
+    assert_eq!(pair.now(0)[0], 1, "{said}");
+    pair.round();
+    // The way back of that cure is gone with it, so the cure goes out again.
+    lacks(
+        &pair.fleet.author(&words(&act)),
+        "release 2 stands no more, and it is the way back of release 3. Ship it again",
+    );
+    pair.ship(0, (One("3b", 1, [1, 2]), FIRST), None, 9);
+    pair.activate(0);
+    let out = pair.stops(&pair.own[0], &pair.now(0)[1].to_string());
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(pair.now(0)[..2], [json!(1), Value::Null], "{out:?}");
 }

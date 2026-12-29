@@ -298,6 +298,9 @@ pub fn leased(root: &Path, spared: Option<&str>) -> io::Result<Vec<String>> {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         names => names?,
     };
+    // Two looks at one moment would each take the other one for a job.
+    let turn = open(&root.join(LEASES).join("looks.lock"))?;
+    flock(&turn, FlockOperation::LockExclusive)?;
     let mut all = Vec::new();
     for name in names {
         let Ok(digest) = name?.file_name().into_string() else {

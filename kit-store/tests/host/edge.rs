@@ -1065,7 +1065,9 @@ fn a_component_whose_files_a_hand_changed_is_active_and_names_them() {
     assert!(asked.contains(why), "{asked}");
     let said = fleet.advance();
     assert!(
-        said.contains(why) && said.contains("Its author gives it one with the next release by "),
+        said.contains(&format!(
+            "{why}. This goes once the last 32 releases here all leave receipts"
+        )),
         "{said}"
     );
     fs::write(

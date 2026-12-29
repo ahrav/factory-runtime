@@ -225,7 +225,12 @@ a release that stands in another one. Where any of them has a trial under the nu
 alone. Each other channel finds the trial by its tree. The number is one of a release that stands where no channel has such a trial, and the
 others then find the release that stands with that tree. What the call leaves with the same tree or the same number is named with the way to
 end it, at status 1. The same call again ends what an earlier one could not reach. Where nothing is left to end, its first line says so and it
-ends with 0. A tree that was shipped again since then is another shipment, and the call names it.
+ends with 0.
+
+**The time says which shipment of a tree a `stop` means, and no number does.** What was shipped behind the first `stop` of the tree is another
+shipment, and the call names it. Where the number of the call is itself such a shipment and lives, the call means it with each other one that lives,
+under any number. Where the number is one tree that was stopped in one channel and another tree in the other one, nothing is ended, and the call asks
+for one channel at a time.
 
 ### Stop a release that stands
 
@@ -245,10 +250,11 @@ CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none 
 
 **`stop` says first that it is in force, and then names the hosts,** since their reports can take long to read.
 
-**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its
-call, for the same reason. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and
-`fleet` name it with the `stop` that freezes it. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one
-channel alone needs another tree in the other one.
+**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its call,
+for the same reason. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and `fleet` name it
+with the `stop` that freezes it. For a component this goes on once a later release stands in the first channel, since the word on the way back there
+keeps each stop. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one channel alone needs another tree in the
+other one.
 
 **A host first goes back to what its campaign ran ahead of the stopped release, and then takes the one in force.** A campaign that held for some
 time can have run an earlier one there, also one that was stopped meanwhile. It then runs that one again for a pass, and under a freeze until the
@@ -652,8 +658,10 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
   component in `with`, and of each one that names this kit in its own `with`. It refuses where one does not hear what another one sends, or would not
   behind a `stop`. **It refuses and names each channel that it leaves out** and that has the kit by the publisher's copies of the heads. A channel whose
   head has ended gives nobody a release, so the text names that one and the call goes on.
-- **It refuses while a `stop` of this kit has not reached one of them.** Behind a later release nothing would name what goes on there. The same `stop`
-  with each file ends it, and so does the next `advance`.
+- **It refuses while a `stop` of this kit has not reached one of them,** the first one too. The way back of the cure would be the stopped release
+  there. The same `stop` with each file ends it, and so does the next `advance`. **Where nothing leads back in one channel, neither does,** and the
+  refusal says so. That channel gets the cure first: `lift` with its file and the kit, `ship --direct` there, and `activate` with its file ahead of
+  the others.
 - **It goes through where the last report of each host proves that every end there hears this release and is heard.** Whatever else can live there is
   named with what is missing, one line each, and the call refuses:
   - a campaign with an earlier release, with no release, with its own files, or with a file or launcher of the component that somebody changed;
@@ -666,9 +674,10 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
   it says that nobody waits for a host, and not that it can miss messages.
 - **`new since the last activation` stands ahead of each line** that the text of the last activation of this kit did not have. That text lies in the
   channel for 30 days. Where none does, the text says so.
-- **A component of files alone needs `running` in its manifest.** Without it no report counts its processes. The text and `advance` name each of the last
-  32 releases that leaves no receipt, and each way back that does, and say that one of them can live at each host unseen. A session of such a release
-  can outlive the first one with receipts, so the line stays until 32 later releases are known at the hosts.
+- **A component of files alone needs `running` in its manifest.** Without it no report counts its processes. The text and `advance` name each of the
+  last 32 releases that leaves no receipt, and each way back that does, and say that one of them can live at each host unseen. A session of such a
+  release can outlive the first one with receipts, so the line stays until 32 later releases are known at the hosts. It has no hour, since no act ends
+  it sooner.
 - **The text says what a report counts:** what a launcher of the store started, a release that a child of such a start still holds, and each receipt. A
   process that began another way is in no report, as a session from ahead of its join. The text has the number of the hosts where a receipt was ever
   read. None at all can mean that `running` names a wrong place.
@@ -751,12 +760,14 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 - `holds` has each reason that keeps the active release from this campaign. Without `--pid` the answer is on the next start alone.
 - `running` is `{"place": ".local/state/factory-comms/v1/running", "build": "guard"}` for a component that leaves a JSON file for each of its
   processes, with `pid`, `start_ticks` and its build in the field `guard`. A file counts while a process with that start lives. One in a box of its
-  own writes the number that it has there, and the store finds it by that. The host knows the builds of the last 32 releases that it met, and any other
-  one gives `release` null. A look reads the 10,000 newest files, and regular ones alone. **The place is for receipts alone:** the store takes a file
-  of that form away a day after it was written, once its process is gone. `place` is a path below the home of the login, and `~` is no part of it.
-- **A file there that is a minute old and does not read makes `loaded` unknown,** here and in the report, since it can be of any process, and `activate`
-  then counts the campaign as not proved. `unread` of the report names three such files. Whoever keeps the host removes one whose process is gone. One from ahead of
-  the last boot counts for nothing.
+  own writes the number that it has there, and the store finds it by that. The host knows the builds of the last 32 releases that it met, and any
+  other one gives `release` null. A look reads the 10,000 newest files, and regular ones alone. **The place is for receipts alone:** the store takes a
+  file of that form away a day after it was written, once its process is gone. `place` is a path below the home of the login, and `~` is no part of
+  it. **A writer uses a name that begins with a dot until the file is whole, and then renames it.** The store reads no such name, so a process that is
+  killed in its write leaves nothing that counts.
+- **A file there that is a minute old and does not read makes `loaded` unknown,** here and in the report, since it can be of any process, and
+  `activate` then counts the campaign as not proved. The report, the refusal and `advance` name up to three such files. Whoever keeps the host removes
+  one whose process is gone, and nothing else ends it ahead of the next boot. One from ahead of the last boot counts for nothing.
 - A start is known by its number, its start in ticks and the boot, so no change of the clock hides it. Its line stays for as long as the process lives.
 - The report of a host has the same in `components`, with the number of processes for each release and of the changed files.
 

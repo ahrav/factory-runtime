@@ -1172,6 +1172,8 @@ struct Party {
     /// None: the host as a whole.
     campaign: Option<String>,
     why: String,
+    /// The files that whoever keeps the host removes to end it. Their names change from one look to the next, so no text for both roles has them.
+    files: Option<String>,
 }
 
 impl Party {
@@ -1186,12 +1188,30 @@ impl Party {
         shown(&format!("{}: {}", self.name(), self.why))
     }
 
+    /// What is not proved, with the act that ends it where a file is the cause.
+    fn whole(&self) -> String {
+        let files = self.files.as_ref();
+        let act = files.map(|files| format!(". {}{files}", facts::REMOVE));
+        self.why.clone() + &act.unwrap_or_default()
+    }
+
     /// The reason of the author who leaves it behind, by its name and by that of its host.
     fn left(&self, behind: &Fences) -> Option<String> {
         let own = self.campaign.is_some().then(|| self.name());
         let all = own.iter().chain([&self.host]);
         let all: Vec<_> = all.filter_map(|name| behind.get(name)).cloned().collect();
         (!all.is_empty()).then(|| all.join(". Of its host: "))
+    }
+}
+
+/// Who ends what PARTIES have at one campaign: TAKES, where a release is missing or LATE says so, and whoever keeps the host, where a file does not read.
+fn hands(takes: &str, parties: &[Party], late: bool) -> String {
+    let files = parties.iter().any(|party| party.files.is_some());
+    let takes = (late || parties.iter().any(|party| party.files.is_none())).then_some(takes);
+    match (takes, files) {
+        (None, _) => "Whoever keeps that host removes these files".into(),
+        (Some(takes), false) => takes.into(),
+        (Some(takes), true) => format!("{takes}, and whoever keeps that host removes these files"),
     }
 }
 
@@ -1215,7 +1235,7 @@ fn unproved(
     (report, campaign, kit): (&Value, &str, &str),
     (ours, own): (&Speaker, Option<u64>),
     ways: &BTreeMap<u64, Way>,
-) -> Vec<String> {
+) -> Vec<(String, Option<String>)> {
     let (join, row) = (
         Join::of(report, campaign, kit),
         component(report, campaign, kit),
@@ -1258,6 +1278,7 @@ fn unproved(
             .filter(|why| why.contains(attach::NOT_OURS))
             .map(str::to_owned),
     );
+    let mut files = None;
     match lives(row) {
         Ok(lives) => all.extend(lives.into_iter().filter_map(|release| match release {
             Some(n) => Some(format!("a process of release {n} lives there: {}", deaf(n)?)),
@@ -1266,13 +1287,17 @@ fn unproved(
         Err(()) => {
             // The names of the files behind it change from one look to the next.
             let unread = row["unread"].as_array().into_iter().flatten().filter_map(Value::as_str);
-            let mut unread = unread.filter(|why| why.starts_with(facts::BLIND));
-            let why = unread.next().and_then(|why| why.split(": ").next());
+            let unread = unread.filter(|why| why.starts_with(facts::BLIND)).collect::<Vec<_>>();
+            let why = unread.first().and_then(|why| why.split(": ").next());
             let why = why.map_or(String::new(), |why| format!(", since {}", shown(why)));
-            all.push(format!("its report does not say which processes live there{why}"));
+            let named = unread.iter().filter_map(|why| Some(shown(why.split_once(facts::REMOVE)?.1)));
+            let named = named.collect::<Vec<_>>().join("; ");
+            let why = format!("its report does not say which processes live there{why}");
+            files = Some((why, (!named.is_empty()).then_some(named)));
         }
     }
-    all
+    let all = all.into_iter().map(|why| (why, None));
+    all.chain(files).collect()
 }
 
 /// Each party of KIT that OURS can leave behind by the hosts of SEEN, those of TARGETS among them. A host that is silent counts, whatever it had, since nothing
@@ -1291,9 +1316,10 @@ fn parties(
             host,
             campaign,
             why,
+            files: None,
         });
     };
-    let mut known = BTreeSet::new();
+    let (mut known, mut open) = (BTreeSet::new(), Vec::new());
     let reports = seen.reports.iter().flatten().chain(seen.before());
     for report in reports.filter(|report| !head::is_unknown(report)) {
         let host = head::host_of(report);
@@ -1324,9 +1350,13 @@ fn parties(
             );
         }
         for campaign in &own {
-            for why in unproved((report, campaign, kit), ours, ways) {
-                add(host, Some(campaign), why);
-            }
+            let all = unproved((report, campaign, kit), ours, ways).into_iter();
+            open.extend(all.map(|(why, files)| Party {
+                host: host.to_owned(),
+                campaign: Some((*campaign).to_owned()),
+                why,
+                files,
+            }));
         }
         for campaign in targets.get(host).into_iter().flatten() {
             if !own.contains(campaign.as_str()) {
@@ -1346,6 +1376,7 @@ fn parties(
             add(host, None, "it is a target and has no report".into());
         }
     }
+    all.extend(open);
     all
 }
 
@@ -1520,16 +1551,17 @@ pub fn met(
                     );
                     let mut each = BTreeMap::<_, Vec<_>>::new();
                     for party in open {
-                        each.entry(party.name()).or_default().push(party.why);
+                        each.entry(party.name()).or_default().push(party);
                     }
-                    said.extend(each.into_iter().map(|(party, why)| {
+                    said.extend(each.into_iter().map(|(party, open)| {
+                        let why: Vec<_> = open.iter().map(Party::whole).collect();
                         format!(
                             "{}: {is}, and no report proves that it and {name} at {} in {} hear each other since {began}: {}. {}",
                             channel.source,
                             shown(&party),
                             other.source,
                             shown(&why.join(". ")),
-                            clock(&began, "Whoever holds that campaign lets it take the release that stands there")
+                            clock(&began, &hands("Whoever holds that campaign lets it take the release that stands there", &open, false))
                         )
                     }));
                 }
@@ -1834,7 +1866,10 @@ fn due(
     }
     let (left, open): (Vec<_>, Vec<_>) =
         open.iter().partition(|party| party.left(behind).is_some());
-    let open: Vec<_> = open.into_iter().map(Party::line).collect();
+    let open = open
+        .into_iter()
+        .map(|party| shown(&format!("{}: {}", party.name(), party.whole())));
+    let open: Vec<_> = open.collect();
     let open = (!open.is_empty()).then(|| {
         format!(
             "{kit}: no report proves that these hear release {n}, so it would leave them behind. Let each take the release that stands first, or name it with the \
@@ -1847,7 +1882,7 @@ fn due(
         format!("{LEFT}{}{SAYS}{}", party.line(), shown(&why))
     }));
     match last {
-        None if without.is_empty() => {}
+        None if without.is_empty() && looked::line(passed, "no text of an earlier ").is_none() => {}
         None => act += &format!("no text of an earlier `activate` of {kit} is from the last 30 days, so no line says what is new since that\n"),
         Some(last) => {
             for line in &mut without {
@@ -1990,12 +2025,19 @@ pub fn activate(
     let (half, _) = back::half(channels, &looks, Some(key), scratch);
     let seen = looks.into_iter().collect::<Res<Vec<_>>>()?;
     // Behind a later release the head here names that `stop` no more.
-    if let Some(half) = half.iter().find(|half| half.kit == kit && half.at > 0) {
+    if let Some(half) = half
+        .iter()
+        .find(|half| half.kit == kit && (half.at > 0 || half.bars.is_none()))
+    {
         let source = &channels[half.at].source;
-        return Err(format!(
-            "{source}: {}. That comes ahead of this activation, by the same `stop` with each file or by `advance`",
-            half.line()
-        ));
+        let end = match &half.bars {
+            None => "That comes ahead of this activation, by the same `stop` with each file or by `advance`".to_owned(),
+            Some(_) => format!(
+                "Neither that `stop` nor `advance` ends it there, since nothing leads back. So that channel gets the cure first: `lift` with its file and the \
+                 name {kit}, `ship --direct` there, and `activate` with its file ahead of the others. This call goes through behind that"
+            ),
+        };
+        return Err(format!("{source}: {}. {end}", half.line()));
     }
     let place = Place {
         channel,
@@ -2387,12 +2429,13 @@ fn watched(
         // Its last word is from ahead of this, and it has the time of one report.
         let early = quiet.is_none() && at_of(report) <= since;
         for campaign in back::campaigns(report, kit) {
-            let mut why = Vec::new();
+            let mut mine = Vec::new();
             open.retain(|party| {
-                let mine = party.host == host && party.campaign.as_deref() == Some(campaign);
-                why.extend(mine.then(|| party.why.clone()));
-                !mine
+                let own = party.host == host && party.campaign.as_deref() == Some(campaign);
+                mine.extend(own.then(|| party.clone()));
+                !own
             });
+            let why: Vec<_> = mine.iter().map(Party::whole).collect();
             let join = Join::of(report, campaign, kit);
             let release = join.holds().map(|(release, _)| release);
             let row = component(report, campaign, kit);
@@ -2443,7 +2486,11 @@ fn watched(
                     "{line}. {}",
                     clock(
                         &began,
-                        "Whoever holds that campaign lets it take the release"
+                        &hands(
+                            "Whoever holds that campaign lets it take the release",
+                            &mine,
+                            late
+                        )
                     )
                 ));
             }
@@ -2473,13 +2520,9 @@ fn watched(
                 )
             }),
     );
+    // No act ends this ahead of its time, so it has no hour and calls nobody.
     behind.extend(uncounted(seen, kit, own.as_ref()).map(|why| {
-        // This line goes once the last releases that a host knows all leave receipts.
-        let who = match &own {
-            Some(own) if own.said.running.is_some() => "Whoever keeps a host ends the sessions there that began ahead of the first release with receipts",
-            _ => "Its author gives it one with the next release",
-        };
-        format!("{is}, and {why}. {}", clock(&began, who))
+        format!("{is}, and {why}. This goes once the last {STEPS} releases here all leave receipts")
     }));
     if active.is_none() {
         return behind;

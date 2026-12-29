@@ -169,6 +169,8 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
 
 /// How the word begins on receipts that do not read.
 pub const BLIND: &str = "the receipts";
+/// What stands ahead of the names of files among them that do not read. A process that was killed in its write leaves one, and only its removal ends that.
+pub const REMOVE: &str = "Remove each once its process is gone: ";
 /// The most receipts that do not read which one look names.
 const NAMED: usize = 3;
 
@@ -263,7 +265,7 @@ fn loaded(
                 let place = &running.place;
                 torn.extend((!blind.is_empty()).then(|| {
                     format!(
-                        "{BLIND} in {place} do not read: {} of them, {named}",
+                        "{BLIND} in {place} do not read: {} of them. {REMOVE}{named}",
                         blind.len()
                     )
                 }));
@@ -304,7 +306,8 @@ impl Receipt {
     }
 }
 
-/// The files in the place of RUNNING with the time of each one's last write, the newest first.
+/// The files in the place of RUNNING with the time of each one's last write, the newest first. A name that begins with a dot is none of them: a writer has it
+/// there until the receipt is whole.
 fn left(running: &direct::Running) -> Res<Vec<(SystemTime, PathBuf)>> {
     let home = std::env::var_os("HOME").ok_or("HOME is unset")?;
     let place = Path::new(&home).join(&running.place);
@@ -315,7 +318,8 @@ fn left(running: &direct::Running) -> Res<Vec<(SystemTime, PathBuf)>> {
     };
     // A pipe there would hold this look for good.
     let file = |name: fs::DirEntry| {
-        let at = name.metadata().ok().filter(fs::Metadata::is_file)?;
+        let whole = !name.file_name().to_string_lossy().starts_with('.');
+        let at = name.metadata().ok().filter(|own| whole && own.is_file())?;
         Some((at.modified().ok()?, name.path()))
     };
     let mut all: Vec<_> = names.flatten().filter_map(file).collect();

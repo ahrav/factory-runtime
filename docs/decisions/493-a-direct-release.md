@@ -70,10 +70,16 @@ out in each channel, and then the one that sends the later version. From that fo
 - **A `stop` is a state to reach:** the call looks at each channel that it names, ends the tree where that stands or waits, and is done when none has
   it. The same call goes on from any point where an answer was lost, and `advance` finishes one that stands half done. It cannot tell that from a
   `stop` meant for one channel alone, so it ends the tree in the other one too. A `stop` says that a release does harm, so the wide form is the safe
-  one. Each channel notes the time of the first call. What was shipped behind that is another shipment, also of the same tree, and so is a later number
-  with that tree in a channel that has the number of the call itself. No later call and no `advance` ends it.
-- **No activation goes ahead of a `stop` that is half done.** Behind a later release the head of the first channel names that `stop` no more, and the
-  harm would go on in the second one with no word.
+  one. Each channel notes the time of the first call. What was shipped behind that is another shipment, also of the same tree, and no later call and no
+  `advance` ends it by that `stop`.
+- **The time alone says which shipment a `stop` means.** A later number was taken for another shipment at first, wherever the channel had the number of
+  the call. One tree can go back in force under a later number ahead of the harm, and the harm then went on in one channel with no word. Where the
+  number of the call was shipped behind an earlier `stop` of its tree and lives, the call means each shipment that lives.
+- **A half `stop` is found behind a later release too.** The head forgets it then, and the word on the way back keeps it. So `advance` finishes it when
+  the other channel answers again.
+- **No activation goes ahead of a `stop` that is half done,** in whichever channel it is open. In the second one the harm would go on. In the first one
+  the cure would have the stopped release as its way back. Where nothing leads back in a channel, no `stop` ends it there, so that one gets the cure
+  first.
 - A second `stop` behind the first one meets what both releases left. The head keeps the versions that a stopped release sent and the forms that it
   wrote. A `stop` leads to no release that does not understand one of them. It freezes the kit then and ends with status 1, and a cure goes by `ship
   --direct` behind a `lift` with the name of the kit. The next activation drops the forms that its release does not read, and its text names each of
@@ -116,9 +122,9 @@ direct release takes the field out again.
 | No report proves that a campaign, a process or a host hears the active release: it has an earlier release, none, or files and launchers of its own; it is a target with no join or no report | once a report proves it. No other campaign waits for it | whoever holds it there, within 24 hours of the `activate` or of the `stop` | the keeper of the channel, whom `advance` names behind that time, and he names its hand |
 | A job of the active release failed | once one ends well, or a later release is there. `effective` stays at 0, so the next job goes there | its author looks first within 24 hours, and can `stop` | the same |
 | A start of it has ended, and nobody knows how | the line goes with the first day | the join names a program `used`, or its author looks at one start | the one who watches the activation |
-| A `stop` reached one channel of two | the next `advance` over both ends it in the other one | the same `stop` again, at once | `advance` and `fleet` name it until then, and `activate` refuses |
-| Nothing counts the processes of a release | once 32 later ones are known at the hosts | its author gives the next one `running`. Whoever keeps a host ends the sessions from ahead of that, within 24 hours of an activation | both roles, by their text, and the keeper of the channel |
-| A receipt does not read | with the next boot of the host | whoever keeps the host removes the file once its process is gone, within 24 hours | both roles, by the line on the host, and the keeper of the channel |
+| A `stop` reached one channel of two | the next `advance` over both ends it in the other one | the same `stop` again, at once. Where nothing leads back there, the cure goes to that channel first, behind a `lift` | `advance` and `fleet` name it until then, and `activate` refuses |
+| Nothing counts the processes of a release | once 32 later ones are known at the hosts | nobody, so the line has no hour. It holds nothing up. The author gives the next one `running`, so that the time begins | both roles, by their text, and `advance` says it |
+| A receipt does not read | with the next boot of the host | whoever keeps the host removes the file that the line names once its process is gone, within 24 hours | both roles, by the line on the host, and the keeper of the channel |
 | The call leaves out a channel that has the kit | once the head of that one has ended | the author names its file | the author, by the refusal |
 | Two releases that stand do not understand each other behind a `stop` | once one of them goes on | the author of one, by a cure, or by a `stop` of the other, within 24 hours | the keeper of the channel. `advance` and `fleet` name the pair until then |
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |

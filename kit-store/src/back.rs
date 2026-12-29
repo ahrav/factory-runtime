@@ -462,10 +462,10 @@ pub fn meant(
         false => of(&rows),
     };
     if trees.len() == 1 {
-        rows.extend(
-            more.into_iter()
-                .filter(|place| trees.contains(&place.digest)),
-        );
+        if more.iter().any(|place| !trees.contains(&place.digest)) {
+            return Err(format!("{kit}: release {release} was stopped in one channel, and another tree has that number in the other one, so nothing is ended. Stop it in one channel at a time"));
+        }
+        rows.extend(more);
     }
     let stands = rows.iter().any(|place| place.stands)
         && rows.iter().all(|place| place.stands || place.waits);
@@ -499,11 +499,27 @@ pub fn meant(
         ));
     }
     let live = mine.iter().any(|place| place.ended.is_none());
+    let first = mine.iter().filter_map(|place| place.ended).min();
+    // One that goes on under this number and came behind an earlier stop of the tree is what the call means, with each other shipment that lives.
+    let shipped = |(channel, head): (&Channel, &Res<Head>)| {
+        let row = head.as_ref().ok()?.kits.get(kit)?;
+        let here = place(channel, kit, row, release, scratch)?.ended.is_none();
+        let (parcel, _) = channel
+            .parcel(kit, &format!("releases/{release}"), scratch)
+            .ok()??;
+        parse_rfc3339(&parcel.release.ready_at).filter(|_| here)
+    };
+    let anew = channels
+        .iter()
+        .zip(heads)
+        .filter_map(shipped)
+        .any(|at| first.is_some_and(|first| at > first));
+    let first = first.filter(|_| !anew);
     Ok(Meant {
         release,
         stands,
         tree: trees.into_iter().next(),
-        first: mine.iter().filter_map(|place| place.ended).min(),
+        first,
         ended: mine
             .iter()
             .filter_map(|place| place.ended)
@@ -531,17 +547,7 @@ impl Meant {
         if Some(&named.digest) != self.tree.as_ref() {
             return Ok(false);
         }
-        // Where this channel has a direct release of that tree under the number itself, a later number is another shipment.
-        let n = self.release;
-        if named.generation > n
-            && channel.version(&direct::object(kit, n), scratch)? != When::Absent
-        {
-            let own = channel.parcel(kit, &format!("releases/{n}"), scratch)?;
-            if own.is_some_and(|(parcel, _)| Some(&parcel.release.digest) == self.tree.as_ref()) {
-                return Ok(false);
-            }
-        }
-        let Some(ended) = self.ended else {
+        let Some(ended) = self.ended.or(self.first) else {
             return Ok(true);
         };
         let parcel = channel.numbered(kit, named, scratch)?;
@@ -646,8 +652,19 @@ pub fn half(
             let direct =
                 |at: usize| rows(at).any(|(name, row)| name == kit && row.direct.is_some());
             let direct = (0..channels.len()).any(direct);
-            for stop in row.halts().filter(|stop| direct || stop.stood()) {
-                let place = place(first, kit, row, stop.of, scratch);
+            // A head forgets a stop once a later release stands, and the word on the way back keeps it.
+            let kept = if direct {
+                past(first, kit, row, scratch)
+            } else {
+                BTreeMap::new()
+            };
+            let stops = row
+                .halts()
+                .chain(kept.values())
+                .filter(|stop| direct || stop.stood());
+            for stop in stops {
+                let place = place(first, kit, row, stop.of, scratch)
+                    .or_else(|| forgotten(first, kit, row, stop.of, scratch));
                 // A trial that was stopped here says nothing on a release that stands elsewhere.
                 let place = place.filter(|place| place.stands || place.waits);
                 let Some((tree, ended)) =
