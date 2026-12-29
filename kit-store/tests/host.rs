@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -18,6 +18,8 @@ use std::time::Duration;
 mod cost;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/facts.rs"]
+mod facts;
 #[path = "host/gate.rs"]
 mod gate;
 #[path = "host/lapse.rs"]

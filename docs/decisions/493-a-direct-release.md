@@ -33,6 +33,7 @@ back counts for nothing. It binds the tree, the contract, the checks and the fil
 | `place`, `launchers`, `sites` | where its files lie, what starts it, and each launcher outside the store with its SHA-256 |
 | `targets` | the hosts and campaigns that it is meant for, and the digest of the inventory that named them |
 | `build`, `author` | what a running process of it reports, and the role that activates or stops it |
+| `running` | for one that no launcher of the store starts: where its processes leave their receipts |
 
 **A release and the one ahead of it understand each other, both ways.** The program refuses a release that does not hear what the present one sends,
 one that sends what the present one does not hear, and one that writes state which the present one does not read. So a new version of the
@@ -49,7 +50,9 @@ cleans the tree away behind its usual time. The host tries a failed install agai
 a freeze wait ahead of the install too, since the checks run programs of the release.
 
 **The store grants no work and bars none.** Which release a host has is one question, and who may take live work is another. The authority of the
-route answers the second one, at each claim, by the build and the version that the worker reports.
+route answers the second one, at each claim, by the build and the version that the worker reports. `kit-store effective` answers the first one: what is
+published, installed, selected, loaded and used at one host are five observations, and one that nobody made is unknown. A host that has read no head
+for 20 minutes does not know which release is active, since a `stop` can have come since.
 
 **One owner for each file.** `ship --direct` refuses a file or a launcher that the installed release of another component has. A host refuses a file of
 another kit of its own, as for each release.
@@ -71,8 +74,8 @@ nothing over such a head. `rotate --stolen` alone does, and it can drop the fiel
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
 | A call was cut off | it is not in force | the same call again | the caller |
 
-**What is built:** `ship --direct`, the install at each host, the end by itself, and `stop` ahead of the activation. There is no `activate` yet, so
-nothing of this class can come to stand.
+**What is built:** `ship --direct`, the install at each host, the report of the five facts, the end by itself, and `stop` ahead of the activation.
+There is no `activate` yet, so nothing of this class can come to stand.
 
 **What this changes**
 
