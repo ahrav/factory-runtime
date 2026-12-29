@@ -216,6 +216,73 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
+/// Each kit of a channel stands with no way back and a long name, and a `ship` has filled the head up to its bound. Rejects a head in which the
+/// `stop` of one more of them has no room for its mark.
+#[test]
+fn a_head_that_a_ship_filled_has_room_for_a_harm_in_every_kit() {
+    let fleet = Fleet::new();
+    let name = |n: usize| format!("kit-{n:03}-{}", "a".repeat(80));
+    let ship = |n: usize| {
+        let tree = fleet.host.dir.join("candidate");
+        script(&tree.join("bin/tool"), "echo release 2");
+        let out = fleet.call(
+            "ship",
+            &[
+                "tool",
+                "v1",
+                tree.to_str().unwrap(),
+                "says",
+                "--stages",
+                "h1",
+            ],
+        );
+        (n, out.status.success())
+    };
+    let mut lay = None;
+    for rows in (100..200).step_by(4) {
+        let mut own = crowded(&fleet, rows, "", false);
+        let kits = own["kits"].as_object_mut().unwrap();
+        for n in 0..rows {
+            let row = kits.remove(&format!("kit-{n:04}")).unwrap();
+            kits.insert(name(n), row);
+        }
+        kits.retain(|kit, _| kit == "tool" || kit.len() > 40);
+        kits["tool"] = json!({"stands": kits["tool"]["stands"]});
+        sign_head(&fleet.host, &own);
+        match ship(rows) {
+            (_, true) => lay = Some(rows),
+            _ => break,
+        }
+    }
+    let rows = lay.expect("some head has room");
+    assert!(rows < 196, "no ship is refused");
+    let mut own = crowded(&fleet, 0, "", false);
+    let kits = own["kits"].as_object_mut().unwrap();
+    kits.retain(|kit, _| kit == "tool");
+    kits["tool"] = json!({"stands": kits["tool"]["stands"]});
+    for n in 0..rows {
+        kits.insert(
+            name(n),
+            json!({"stands": {"generation": 1, "digest": "d".repeat(64)}}),
+        );
+    }
+    sign_head(&fleet.host, &own);
+    assert!(ship(rows).1);
+    let long = "it loses rows ".repeat(30);
+    for n in 0..rows {
+        let out = fleet.call("stop", &[&name(n), "1", &long]);
+        let said = text(&out.stderr);
+        assert!(
+            said.contains("no new host takes it, since the kit is frozen since"),
+            "{n}: {said}"
+        );
+    }
+    assert!(length(&fleet) <= 65536);
+    let frozen = body(&fleet.host.dir.join("channel/head.json"))["frozen"].take();
+    assert_eq!(frozen["kits"].as_array().unwrap().len(), 2 * rows);
+    assert!(fleet.pass(1).contains("the channel is frozen since"));
+}
+
 /// Lays as many kits of WHOLE as the head has room for, one of them under a longer name, so that no byte is left.
 fn fill(fleet: &Fleet, whole: &Value) {
     let mut own = whole.clone();

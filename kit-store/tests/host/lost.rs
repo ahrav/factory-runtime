@@ -732,6 +732,32 @@ fn a_head_that_no_other_publisher_signed_holds_up_no_stop_and_no_freeze() {
     assert_eq!(body(&head)["kits"]["tool"]["back"]["of"], 2);
 }
 
+/// Release 1 does harm and has no way back when a head by another key comes into the channel. Rejects a freeze over that head whose `lift` lets the
+/// harmful release out.
+#[test]
+fn a_freeze_over_a_strange_head_forgets_no_harmful_release() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    fleet.call("stop", &["tool", "1", "it loses rows"]);
+    let wrong = make(&fleet, "wrong");
+    let mark = "tool 1";
+    let frozen = || body(&head)["frozen"]["kits"].take();
+    // The second time a hand has freed the kit for a cure.
+    for own in [json!(["tool", mark]), json!([mark])] {
+        assert_eq!(frozen(), own);
+        let mut test = body(&head);
+        let serial = test["serial"].as_u64().unwrap() + 90;
+        (test["serial"], test["kits"]) = (serial.into(), json!({}));
+        let test = signed_as(&fleet, &test.to_string(), "wrong", json!(wrong));
+        fs::write(&head, test).unwrap();
+        fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week"]);
+        assert!(frozen().as_array().unwrap().contains(&json!("*")));
+        fleet.publish("lift", &[]);
+        assert_eq!(frozen(), own);
+        fleet.publish("lift", &["tool"]);
+    }
+}
+
 /// Somebody signs a head into the wrong channel, and a release has to stop now. Rejects a fault that names no way for that, a `stop` or a
 /// `freeze` that fails on it, one that goes over the head of a key that nobody named, and a timer that takes the word.
 #[test]

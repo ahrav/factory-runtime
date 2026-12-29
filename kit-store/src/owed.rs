@@ -862,7 +862,7 @@ impl Look<'_> {
             }
         }
         if let Some(frozen) = frozen.filter(|frozen| frozen.covers(kit)) {
-            let why = format!("it is {}", frozen.sentence());
+            let why = format!("it is {}", frozen.over(kit));
             return word(State::Waiting, Some(&frozen.at), why);
         }
         let why = match trial {
