@@ -1047,7 +1047,7 @@ impl Channel {
         };
         let when = When::over(&latest);
         let latest = latest?.map(|(parcel, _)| parcel);
-        let frozen = head.as_ref().and_then(|head| head.refusal(kit));
+        let frozen = head.as_ref().and_then(|head| head.refusal(kit, "ship"));
         let named = head.as_ref().is_none_or(|h| h.kits.contains_key(kit));
         let row = head.as_mut().map(|head| {
             // A kit that the head does not name yet stands at its newest release.
@@ -1821,7 +1821,7 @@ impl Known<'_> {
         let later = wanted
             .candidate
             .and_then(|of| overtaken(row, newest.as_ref(), of, same));
-        let frozen = || head.as_ref().and_then(|head| head.refusal(kit));
+        let frozen = || head.as_ref().and_then(|head| head.refusal(kit, "ship"));
         let why = later.or_else(frozen);
         Ok(why.map(|why| format!("{}: {why}", self.channel.source)))
     }

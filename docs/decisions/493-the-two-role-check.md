@@ -27,6 +27,7 @@ work it is, or a program that needs neither. The last table names each one.
 
 | Act | The road that had no name | Now |
 |---|---|---|
+| [`ship --direct` and `activate`](493-a-direct-release.md) give a communication component to every host | none | the check of the tree with its manifest, then of the activation |
 | `ship --urgent` puts a tree at every host at once | none for a kit that two hosts report. The README lists the releases with no first host and no entry, and they stay as they were | the check of its exact tree |
 | `rotate --gone HOST` leaves a host under the old key | `forget HOST` ahead of a `rotate` | the check in both cases, with the reason in `--why`. The text says how the host reads, so one that is back makes the results void |
 | `sign --over-head-of KEY` puts this publisher's head in the place of another one's | `freeze` or `stop` with `--over-head-of`, and then `lift` | a `freeze` and a `stop` still go over that head at once. Every kit is frozen from then on, and the `lift` takes the check |

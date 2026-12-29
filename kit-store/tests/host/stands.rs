@@ -19,7 +19,7 @@ impl Fleet {
     }
 
     /// Lets the release that is on trial at `*` stand.
-    fn settle(&self) {
+    pub fn settle(&self) {
         self.round();
         (1..=5).for_each(|n| drop(self.work(n, 5)));
         self.round();

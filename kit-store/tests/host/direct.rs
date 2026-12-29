@@ -28,7 +28,7 @@ impl Made {
         self.0.iter().map(String::as_str).collect()
     }
 
-    fn with(&self, more: &[&str]) -> Made {
+    pub fn with(&self, more: &[&str]) -> Made {
         let more = more.iter().map(|word| (*word).to_owned());
         Made(self.0.iter().cloned().chain(more).collect())
     }
@@ -55,12 +55,12 @@ impl Fleet {
         Made(words.map(str::to_owned).to_vec())
     }
 
-    fn row_of(&self, kit: &str) -> Value {
+    pub fn row_of(&self, kit: &str) -> Value {
         body(&self.host.dir.join("channel/head.json"))["kits"][kit].take()
     }
 
     /// Takes the word of a build that reads a manifest out of the reports of HOSTS.
-    fn no_reader(&self, hosts: &[u32]) {
+    pub fn no_reader(&self, hosts: &[u32]) {
         for n in hosts {
             let report = self.host.dir.join(format!("channel/hosts/h{n}.json"));
             change(&report, |report| {

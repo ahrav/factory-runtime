@@ -507,8 +507,18 @@ fn change(
         // The holder of a stolen key can have signed the words on the way back too.
         if let Some(row) = row.filter(|_| !wanted.stolen) {
             let both = (&way.old, &way.new);
-            if let Err(why) = back::rekey(both, wanted.new, kit, row, scratch) {
-                faults.push(why);
+            match back::rekey(both, wanted.new, kit, row, scratch) {
+                Ok(direct) => {
+                    for sealed in &direct {
+                        let what = format!(
+                            "{kit}: the manifest of release {}",
+                            sealed.release.generation
+                        );
+                        let done = vouched(way, wanted.new, kit, sealed, scratch);
+                        faults.extend(done.err().map(|why| format!("{what}: {why}")));
+                    }
+                }
+                Err(why) => faults.push(why),
             }
         }
         match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
@@ -646,7 +656,10 @@ fn again(
             Err(why) => faults.push(why.into()),
         }
     }
-    if let Some(sealed) = row.and_then(head::Row::sealed) {
+    let direct = row
+        .into_iter()
+        .flat_map(|row| row.sealed().into_iter().chain(row.active()));
+    for sealed in direct {
         let n = sealed.release.generation;
         let what = format!("{kit}: the manifest of release {n}");
         match vouched(way, key, kit, sealed, scratch) {

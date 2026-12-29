@@ -263,14 +263,14 @@ impl Head {
         known(Some(self.clone())).err()
     }
 
-    /// Why no release of `kit` goes out under a freeze, with the call that ends it for `kit`. A freeze of every kit ends as a whole, so the
-    /// others get one of their own.
-    pub fn refusal(&self, kit: &str) -> Option<String> {
+    /// Why no release of `kit` goes out under a freeze, with the call that ends it for `kit` ahead of ACT. A freeze of every kit ends as a whole,
+    /// so the others get one of their own.
+    pub fn refusal(&self, kit: &str, act: &str) -> Option<String> {
         let frozen = self.freeze_of(kit)?;
         let sentence = frozen.sentence();
         if !frozen.kits.contains(ALL) {
             return Some(format!(
-                "{sentence}. `lift` with the name {kit} first, and then ship this one"
+                "{sentence}. `lift` with the name {kit} first, and then {act} this one"
             ));
         }
         let others = self.kits.keys().chain(&frozen.kits);
@@ -283,7 +283,7 @@ impl Head {
             false => format!(", `freeze`{again} again"),
         };
         Some(format!(
-            "{sentence}. `lift` that first{again}, and then ship this one"
+            "{sentence}. `lift` that first{again}, and then {act} this one"
         ))
     }
 }
@@ -510,6 +510,15 @@ pub struct Direct {
     /// The release that each host installs and none runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installs: Option<Sealed>,
+    /// The release that stands, where it came to that by an `activate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<Sealed>,
+    /// When it did.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub since: String,
+    /// What the active releases that were stopped since can have left at a host.
+    #[serde(default, skip_serializing_if = "Left::is_empty")]
+    pub left: Left,
     /// When that ends by itself.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub until: String,
@@ -595,6 +604,33 @@ impl Staged {
     }
 }
 
+/// The versions of the messages that a release sent, and the forms of the state that it wrote.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Left {
+    #[serde(default)]
+    pub sent: BTreeSet<u64>,
+    #[serde(default)]
+    pub wrote: BTreeSet<u64>,
+}
+
+impl Left {
+    fn is_empty(&self) -> bool {
+        self.sent.is_empty() && self.wrote.is_empty()
+    }
+}
+
+impl Direct {
+    /// It with nothing that waits for an activation.
+    pub fn settled(self) -> Direct {
+        Direct {
+            installs: None,
+            until: String::new(),
+            fenced: BTreeMap::new(),
+            ..self
+        }
+    }
+}
+
 impl Row {
     pub fn stands_at(&self) -> u64 {
         self.stands.as_ref().map_or(0, |named| named.generation)
@@ -653,6 +689,12 @@ impl Row {
     /// The direct release that each host installs and none runs.
     pub fn sealed(&self) -> Option<&Sealed> {
         self.direct.as_ref()?.installs.as_ref()
+    }
+
+    /// The release that stands with its manifest, where it is a direct one.
+    pub fn active(&self) -> Option<&Sealed> {
+        let active = self.direct.as_ref()?.active.as_ref()?;
+        (active.release.generation == self.stands_at()).then_some(active)
     }
 
     /// Whether RELEASE is the number under which a stop signed what stood again.
@@ -2309,6 +2351,20 @@ fn go_on(
     if !channel.put(&file, &latest, over)? {
         return Err("another call changed the newest release meanwhile. Run this one again".into());
     }
+    stand(channel, key, kit, row, staged.release, scratch)?;
+    Ok("stands".into())
+}
+
+/// Lets NAMED stand in ROW and notes what stood ahead of it. A later release goes its own way.
+pub fn stand(
+    channel: &Channel,
+    key: &Path,
+    kit: &str,
+    row: &mut Row,
+    named: Named,
+    scratch: &Path,
+) -> Res<()> {
+    let release = named.generation;
     let mut ended = back::stops_of(channel, kit, row, scratch)?;
     ended.retain(|stop| stop.of < release);
     // What is later than this one goes its own way, on trial or stopped.
@@ -2320,13 +2376,11 @@ fn go_on(
     row.back = row.back.take().or_else(|| row.stops.pop());
     if let Some(back) = &mut row.back {
         let (of, at) = (back.of, rfc3339(SystemTime::now()));
-        back.generation = again(channel, key, kit, &staged.release, of, at, scratch)?;
+        back.generation = again(channel, key, kit, &named, of, at, scratch)?;
     }
-    if let Some(last) = &row.stands {
-        back::note(channel, key, kit, (release, last), &ended, scratch)?;
-    }
-    row.stands = Some(staged.release);
-    Ok("stands".into())
+    back::note(channel, key, kit, (release, row), &ended, scratch)?;
+    row.stands = Some(named);
+    Ok(())
 }
 
 // AHEAD, which stood ahead of OF, takes its place. `latest.json` follows for a build that reads no head.
@@ -2690,7 +2744,7 @@ fn stop_one(
     let installs = (row.sealed()).is_some_and(|sealed| sealed.release.generation == of);
     let mut word = format!("release {of} is stopped");
     if installs {
-        row.direct = Some(Direct::default());
+        row.direct = row.direct.take().map(Direct::settled);
         halt(
             channel,
             key,
@@ -2703,7 +2757,21 @@ fn stop_one(
         word +=
             " ahead of its `activate`. Each host removes its copy, and nothing that runs changes";
     }
-    if let Some(Way { to, said }) = way {
+    if let Some(Way {
+        mut to,
+        manifest,
+        mut said,
+    }) = way
+    {
+        if let Some(ahead) = &to {
+            match direct::ends(channel, kit, (row, of), ahead, scratch) {
+                Ok(why) => said.extend(why),
+                Err(why) => {
+                    said.push(why);
+                    to = None;
+                }
+            }
+        }
         let said: String = said.iter().map(|why| format!(". {why}")).collect();
         let Some(to) = to else {
             // No new host takes it from here on. The release itself can still be right, so a `lift` that names the kit takes this back.
@@ -2737,6 +2805,16 @@ fn stop_one(
                 frozen
             ));
         };
+        // The release behind it goes on as what it was, with its own manifest.
+        if let Some(direct) = &mut row.direct {
+            direct.active = manifest.map(|manifest| Sealed {
+                release: to.clone(),
+                manifest,
+            });
+            direct.since = rfc3339(SystemTime::now());
+            // The fences were for the release that ends here.
+            direct.fenced.clear();
+        }
         stop_stands(channel, key, kit, row, (of, to), (why, at), scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
