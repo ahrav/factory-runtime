@@ -1257,16 +1257,35 @@ fn a_stop_says_that_it_is_in_force_ahead_of_the_reports() {
     call.args(["stop", &channel, &key, "tool", "2", "it loses rows"]);
     let mut call = call.stdout(Stdio::piped()).spawn().unwrap();
     let mut said = std::io::BufReader::new(call.stdout.take().unwrap());
-    let mut line = String::new();
-    said.read_line(&mut line).unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        let _ = tell.send(line);
+        // The rest has a reader until the call ends.
+        let _ = std::io::copy(&mut said, &mut std::io::sink());
+    });
+    let line = told.recv_timeout(Duration::from_secs(20));
+    let mut freeze = fleet.host.command();
+    freeze
+        .args(["freeze", &channel, &key, "a bad day"])
+        .stdout(Stdio::null());
+    let mut freeze = freeze.spawn().unwrap();
+    let ended = (0..2000).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        freeze.try_wait().unwrap().is_some()
+    });
+    let waits = call.try_wait().unwrap().is_none();
+    // From here on the call ends, whatever it did.
+    fs::write(&report, last).unwrap();
+    assert!(call.wait().unwrap().success() && freeze.wait().unwrap().success());
+    reader.join().unwrap();
+    let line = line.expect("the call says nothing while a report hangs");
     assert!(
         line.contains("tool release 2 is stopped, which stood"),
         "{line}"
     );
-    fleet.publish("freeze", &["a bad day"]);
-    assert!(call.try_wait().unwrap().is_none());
-    fs::write(&report, last).unwrap();
-    assert!(call.wait().unwrap().success());
+    assert!(waits && ended, "the freeze waits for a report");
 }
 
 /// Rejects a release that comes to stand without its word, since a later stop then leads nowhere, and an `advance` that is silent about it.
