@@ -1131,10 +1131,10 @@ impl Gate<'_> {
                 "{why}. Hand it in again where it is still the right one"
             )));
         }
-        let frozen = head.frozen.as_ref().filter(|frozen| frozen.covers(kit));
+        let frozen = head.freeze_of(kit);
         Ok(Place::Left(Left {
             channel,
-            frozen: frozen.map(|frozen| format!("it is {}", frozen.sentence())),
+            frozen: frozen.map(|frozen| format!("it is {}", frozen.over(kit))),
             last: last.map(Box::new),
         }))
     }

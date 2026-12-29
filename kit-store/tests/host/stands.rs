@@ -23,7 +23,8 @@ impl Fleet {
         self.round();
         (1..=5).for_each(|n| drop(self.work(n, 5)));
         self.round();
-        assert!(self.advance().contains("stands"));
+        let said = self.advance();
+        assert!(said.contains("stands"), "{said}");
         self.round();
     }
 
@@ -1040,8 +1041,9 @@ fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() 
     fleet.pass(6);
     assert_eq!(fleet.work(6, 1), "own x");
     // A freeze of another kit joins it, and its end by name leaves that one.
-    fleet.publish("freeze", &["a move", "other"]);
-    assert_eq!(frozen()["why"], format!("a move. {harm}"));
+    let hour = "until 2099-01-01T00:00Z: a move";
+    fleet.publish("freeze", &[hour, "other"]);
+    assert_eq!(frozen()["why"], format!("{hour}. {harm}"));
     let out = fleet.call(
         "ship",
         &["tool", "v1", &other, "says", "--urgent", "at once"],
@@ -1050,12 +1052,32 @@ fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() 
         &out,
         "`lift` with the name tool first, and then ship this one",
     );
-    fleet.publish("lift", &["tool"]);
-    assert_eq!(alone(), (json!(["other"]), json!("a move")));
+    // The harm stays known behind it, and the same call again changes nothing.
+    for _ in 0..2 {
+        let said = fleet.publish("lift", &["tool"]);
+        let out =
+            "A new host takes tool release 1, from which no way leads back, until a cure stands";
+        assert!(said.contains(out), "{said}");
+        assert_eq!(
+            alone(),
+            (json!(["other", mark]), format!("{hour}. {harm}").into())
+        );
+        assert!(fleet.says().contains(out));
+    }
+    // So does one whose last write failed, and it lays what is left.
+    let both = fs::read(&head).unwrap();
+    for _ in 0..2 {
+        fleet.publish("lift", &["other"]);
+        assert_eq!(alone(), (json!([mark]), json!(harm)));
+        fs::write(&head, &both).unwrap();
+    }
+    fleet.publish("lift", &["other"]);
     lacks(
-        &fleet.call("lift", &["tool"]),
-        "tool is not frozen by itself",
+        &fleet.call("lift", &["other"]),
+        "other is not frozen by itself",
     );
+    let said = fleet.says();
+    assert!(!said.contains("FROZEN") && said.contains("not frozen. tool release 1 does harm: "));
     (0..2).for_each(|_| drop(fleet.pass(6)));
     assert_eq!(fleet.work(6, 1), "release 1 x");
     // Behind a freeze of every kit a `lift` without a name leaves the harmful one alone.
@@ -1107,6 +1129,107 @@ fn a_reason_that_was_cut_frees_no_harmful_release() {
 }
 
 /// Once `way-back` wrote the word, the same `stop` goes through. Rejects a freeze that a `lift` cannot end then without the name.
+#[test]
+fn a_cure_that_ends_leaves_the_harm_frozen_and_one_that_stands_ends_it() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    let kits = || body(&head)["frozen"]["kits"].take();
+    let cure = |text: &str| {
+        let tree = fleet.tree(text, &format!("echo release {text}"));
+        fleet.publish("ship", &["tool", "v1", &tree, "says", "--stages", "h1 / *"]);
+    };
+    let tried = || {
+        fleet.pass(1);
+        fleet.work(1, 5);
+        fleet.pass(1);
+        fleet.advance()
+    };
+    // The cure is on trial as the harm is found, and it has passed there.
+    cure("two");
+    fleet.pass(1);
+    fleet.work(1, 5);
+    fleet.pass(1);
+    let out = fleet.call("stop", &["tool", "1", "it loses rows"]);
+    lacks(&out, ". The freeze holds up release 2, which is on trial. Where that is the cure, `lift` with the name tool lets it go on");
+    let said = fleet.advance();
+    let waits = "tool release 2 waits: it is frozen since";
+    let call = "`lift` with the name tool lets a cure go on";
+    assert!(said.contains(waits) && said.contains(call), "{said}");
+    let said = fleet.says();
+    assert!(said.contains(call), "{said}");
+    // A hand ends it. Nobody has to stop the harmful release once more.
+    let said = fleet.publish("lift", &["tool"]);
+    assert!(
+        said.contains("Where that cure is stopped, the kit is frozen again"),
+        "{said}"
+    );
+    assert_eq!(kits(), json!(["tool 1"]));
+    let said = fleet.publish("stop", &["tool", "2", "it loses more"]);
+    assert!(said.contains("The kit is frozen since"), "{said}");
+    assert_eq!(kits(), json!(["tool", "tool 1"]));
+    // The next one fails by itself.
+    fleet.publish("lift", &["tool"]);
+    let tree = fleet.tree("bad", "[ \"$1\" != x ]; exit 1");
+    fleet.call("ship", &["tool", "v1", &tree, "says", "--stages", "h1 / *"]);
+    let said = tried();
+    assert!(
+        said.contains("is stopped: ") && said.contains("tool is frozen since"),
+        "{said}"
+    );
+    assert_eq!(kits(), json!(["tool", "tool 1"]));
+    fleet.add(6, "channel.json");
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "own x");
+    // One of two cures ends, and the other goes on.
+    fleet.publish("lift", &["tool"]);
+    cure("four");
+    cure("five");
+    let trials = state(&fleet.row("channel", "tool")).1;
+    let said = fleet.publish("stop", &["tool", &trials[0].to_string(), "a wrong one"]);
+    assert!(!said.contains("frozen since"), "{said}");
+    assert!(tried().contains("goes on to "));
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 5), "release five");
+    fleet.pass(6);
+    fleet.settle();
+    assert_eq!(kits(), json!(null));
+    let said = fleet.says();
+    assert!(!said.contains("does harm"), "{said}");
+}
+
+/// Rejects a call for a kit of one channel that ends at 1 for the other one, and one that says nothing of a kit that is in neither.
+#[test]
+fn a_freeze_of_a_kit_in_one_channel_is_no_fault_of_the_other() {
+    let two = Two::new(0);
+    let (host, key) = (&two.fleet.host, two.fleet.host.path("key"));
+    let other = host.path("other.json");
+    let tree = two.fleet.tree("own", "echo release own");
+    host.ok(&[
+        "ship",
+        &other,
+        &key,
+        "own",
+        "v1",
+        &tree,
+        "says",
+        "",
+        &"0".repeat(64),
+    ]);
+    host.ok(&["sign", &other, &key, "own"]);
+    let frozen = |name: &str| body(&host.dir.join(name).join("head.json"))["frozen"].take();
+    for (word, words) in [("freeze", vec!["a doubt", "own"]), ("lift", vec!["own"])] {
+        let said = host.ok(&[&[word, &two.files, &key][..], &words].concat());
+        assert!(said.contains("its head names no kit own"), "{said}");
+        assert_eq!(frozen("other")["kits"].is_null(), word == "lift");
+        assert_eq!(frozen("channel"), json!(null));
+    }
+    let mut call = host.command();
+    let out = call
+        .args(["freeze", &two.files, &key, "a doubt", "owm"])
+        .output();
+    lacks(&out.unwrap(), "its head names no kit owm");
+}
+
 #[test]
 fn a_harm_that_has_ended_holds_no_freeze() {
     let fleet = Fleet::new();

@@ -38,7 +38,7 @@ impl Whole {
         if ago > 0 {
             let at = json!(stamp(&path));
             let node = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).unwrap());
-            let sight = json!({"wrote": at, "put": at, "node": node});
+            let sight = json!({"wrote": at, "put": at, "node": node, "bytes": body.len()});
             change(&state, |state| {
                 state["holds_seen"][format!("whole/{name}")] = sight.clone()
             });
@@ -258,14 +258,35 @@ fn a_hold_that_is_moved_to_its_place_counts_from_then() {
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
     assert_eq!(end(&said)[..13], first[..13]);
+    // And so does another text that is copied into the ended file with its time.
+    back(25);
+    let next = whole.puts("next.md", "my run still reads these files\n", 48 * HOUR);
+    let same = fs::File::options().append(true).open(&next).unwrap();
+    same.set_modified(fs::metadata(&hold).unwrap().modified().unwrap())
+        .unwrap();
+    let copy = Command::new("cp").arg("-p").args([&next, &hold]).status();
+    assert!(copy.unwrap().success());
+    fs::remove_file(&next).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    // It is later than a file that ended the holds ahead of it, and one that comes behind it ends it.
+    let other = whole.puts("KIT-STORE-FREE-yesterday.md", "", 5 * HOUR);
+    let rest = whole.puts("KIT-STORE-REST-3.md", "rest: camp 3\n", 5 * HOUR);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    fs::remove_file(rest).unwrap();
+    whole.puts("KIT-STORE-FREE-yesterday.md", "", 0);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "4", "{said}");
+    fs::remove_file(other).unwrap();
     // The build before this one noted no such moment. A hold that had ended there stays ended.
     whole.puts("KIT-STORE-HOLD-my-run.md", "", 47 * HOUR);
     change(&state, |state| {
         drop(state.as_object_mut().unwrap().remove("holds_seen"))
     });
-    whole.next("3");
+    whole.next("5");
     let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "3", "{said}");
+    assert_eq!(whole.read("a"), "5", "{said}");
 }
 
 #[test]

@@ -527,6 +527,11 @@ impl Word {
         end_of(&self.hold()?)?.at(self.at)
     }
 
+    /// The moment that a `FREE` or a `REST` has to be later than. A hold that is moved to its place is as late as its arrival.
+    fn counts(&self) -> SystemTime {
+        self.at.max(self.put)
+    }
+
     fn bound(&self) -> Option<SystemTime> {
         match Kind::of(&self.name) {
             Some(Kind::Harm) => return self.back.map(|back| back + HOLD_LASTS),
@@ -894,8 +899,10 @@ fn came(meta: &Metadata) -> SystemTime {
 pub struct Sight {
     /// The time of the text.
     wrote: String,
-    /// The file itself. Another one that takes its place with a text of the same time has come anew.
+    /// The file itself, and its length. Another file or text that takes its place under the same time has come anew.
     node: u64,
+    #[serde(default)]
+    bytes: u64,
     /// When the file came to its place.
     put: String,
 }
@@ -933,6 +940,7 @@ pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>, whole: bool
                 let sight = Sight {
                     wrote: rfc3339(word.at),
                     node: word.meta.ino(),
+                    bytes: word.meta.len(),
                     put: rfc3339(word.put),
                 };
                 (key(&word.name), sight)
@@ -1054,7 +1062,8 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
         if let Some(sights) = &sights {
             let sight = sights.get(&format!("{campaign}/{}", word.name));
             let sight = sight.filter(|sight| {
-                (sight.node, &*sight.wrote) == (word.meta.ino(), &*rfc3339(word.at))
+                let file = (word.meta.ino(), word.meta.len());
+                (sight.node, sight.bytes) == file && sight.wrote == rfc3339(word.at)
             });
             let put = sight.and_then(|sight| parse_rfc3339(&sight.put));
             word.put = put
@@ -1073,6 +1082,7 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     Ok((Some((dir, named)), Some(found)))
 }
 
+/// The latest word that ends the holds ahead of it.
 fn freed(words: &[Word]) -> Option<&Word> {
     words.iter().rfind(|word| word.kind == Kind::Free)
 }
@@ -1081,7 +1091,7 @@ fn freed(words: &[Word]) -> Option<&Word> {
 fn standing(words: &[Word]) -> impl DoubleEndedIterator<Item = &Word> {
     let free = freed(words).map(|word| word.at);
     let all = words.iter().filter(|word| word.kind.holds());
-    all.filter(move |word| free.is_none_or(|free| word.at >= free))
+    all.filter(move |word| free.is_none_or(|free| word.counts() >= free))
 }
 
 fn said(word: &Word) -> String {
@@ -1117,7 +1127,7 @@ pub fn stays(top: &Top, join: &Join, release: u64) -> bool {
     let words = words(top, &join.campaign).ok().flatten();
     let words = words.unwrap_or_default();
     let rest = rest(&words, join, release).map(|rest| rest.at);
-    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| rest < word.at));
+    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| rest < word.counts()));
     all.any(|word| !word.timed() || word.kind != Kind::Hold)
 }
 
@@ -1144,8 +1154,10 @@ fn held(
             changes.is_none_or(|changes| files.iter().any(|name| changes(name)))
         }
     };
-    let last = standing(words).rfind(needs)?;
-    let rests = rest(words, join, release).is_some_and(|rest| rest.at >= last.at);
+    let last = standing(words)
+        .filter(needs)
+        .max_by_key(|word| word.counts())?;
+    let rests = rest(words, join, release).is_some_and(|rest| rest.at >= last.counts());
     if rests || back && last.kind == Kind::Harm {
         return None;
     }
@@ -1438,7 +1450,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
             let since = free.at.duration_since(SystemTime::UNIX_EPOCH);
             let since = since.map_or(0, |since| since.as_secs());
             word.kind.holds()
-                && word.at < free.at
+                && word.counts() < free.at
                 && u64::try_from(word.meta.ctime()).is_ok_and(|at| at > since)
         };
         all.extend(words.iter().filter(late).take(8).map(|word| {

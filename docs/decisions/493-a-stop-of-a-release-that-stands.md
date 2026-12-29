@@ -11,7 +11,9 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
   head keeps nine stops. The record of each way back names the others, so a tenth trial that fails behind one release hides none.
 - **Where nothing is left, `stop` freezes the kit, ends at status 1 and names the next acts.** No new host takes the release then. This holds
   without the word too, and `way-back` writes that. The freeze marks the release beside its kit, where no full head cuts it. A `lift` leaves such a kit
-  frozen until the release stands no more or a hand names the kit, and says so each time.
+  frozen until the release stands no more or a hand names the kit, and says so each time. That hand frees the kit for a cure, and the mark stays:
+  where the last cure is stopped, the kit is frozen again. A cure that is on trial as the `stop` comes waits too, and each line on it names the call
+  that lets it go on.
 - **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
@@ -61,6 +63,7 @@ that the stopped release wrote stays as it is. A wrong word by `way-back` shows 
 can end a healthy release in one of them, where the head of the other one forgot the stopped trial. `way-back` takes the check by two roles; until
 then two sessions look at each call. `go-back` says that it goes also where the earlier release has another contract. `withdraw` of the release
 that is the way back says nothing of that. `rotate` signs the words ahead of the head, and holds the key for that time. A second publishing
-machine whose copy of a silent channel is old can take a trial there for no trial.
+machine whose copy of a silent channel is old can take a trial there for no trial. A cure that has passed its trial could end the freeze of the
+harm by itself as it goes to every host; today a hand says so.
 
 **What would change it:** a release that can say whether it reads what the later one wrote. Then `stop` asks that first.

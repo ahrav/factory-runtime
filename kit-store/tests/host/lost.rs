@@ -740,19 +740,22 @@ fn a_freeze_over_a_strange_head_forgets_no_harmful_release() {
     let head = fleet.host.dir.join("channel/head.json");
     fleet.call("stop", &["tool", "1", "it loses rows"]);
     let wrong = make(&fleet, "wrong");
-    let mut test = body(&head);
-    (test["serial"], test["kits"]) = (99.into(), json!({}));
-    fs::write(
-        &head,
-        signed_as(&fleet, &test.to_string(), "wrong", json!(wrong)),
-    )
-    .unwrap();
-    fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week"]);
-    let frozen = || body(&head)["frozen"]["kits"].take();
     let mark = "tool 1";
-    assert_eq!(frozen(), json!(["*", mark]));
-    fleet.publish("lift", &[]);
-    assert_eq!(frozen(), json!(["tool", mark]));
+    let frozen = || body(&head)["frozen"]["kits"].take();
+    // The second time a hand has freed the kit for a cure.
+    for own in [json!(["tool", mark]), json!([mark])] {
+        assert_eq!(frozen(), own);
+        let mut test = body(&head);
+        let serial = test["serial"].as_u64().unwrap() + 90;
+        (test["serial"], test["kits"]) = (serial.into(), json!({}));
+        let test = signed_as(&fleet, &test.to_string(), "wrong", json!(wrong));
+        fs::write(&head, test).unwrap();
+        fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week"]);
+        assert!(frozen().as_array().unwrap().contains(&json!("*")));
+        fleet.publish("lift", &[]);
+        assert_eq!(frozen(), own);
+        fleet.publish("lift", &["tool"]);
+    }
 }
 
 /// Somebody signs a head into the wrong channel, and a release has to stop now. Rejects a fault that names no way for that, a `stop` or a

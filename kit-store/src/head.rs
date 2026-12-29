@@ -146,7 +146,10 @@ impl Head {
         let mut all = first.map_or(BTreeSet::new(), |frozen| frozen.kits);
         all.extend(kits);
         if other.is_some() {
-            all.retain(|kit| is_mark(kit));
+            let own: Vec<_> = (all.iter().filter_map(|mark| harm_of(mark)))
+                .map(|(kit, _)| kit.to_owned())
+                .collect();
+            all.retain(|kit| is_mark(kit) || own.contains(kit));
             all.insert(ALL.to_owned());
         }
         let frozen = Frozen {
@@ -185,7 +188,44 @@ impl Head {
         word
     }
 
-    fn freeze_of(&self, kit: &str) -> Option<&Frozen> {
+    /// Freezes KIT again where the last cure of it has ended and the release that stands still does harm with no way back.
+    fn hold_again(&mut self, kit: &str) -> Option<String> {
+        let row = self.kits.get(kit)?;
+        let mark = mark_of((kit, row.stands_at()));
+        let ended = row.trials().next().is_none();
+        let frozen = self.frozen.as_mut()?;
+        if !ended || !frozen.kits.contains(&mark) || frozen.covers(kit) {
+            return None;
+        }
+        if frozen.kits.iter().all(|kit| is_mark(kit)) {
+            frozen.at = rfc3339(SystemTime::now());
+        }
+        frozen.kits.insert(kit.to_owned());
+        Some(format!("{kit} is {}", frozen.over(kit)))
+    }
+
+    /// Forgets each harm whose release stands no more.
+    fn settle(&mut self) {
+        let Some(frozen) = &mut self.frozen else {
+            return;
+        };
+        let stands = |kit: &str| self.kits.get(kit).map(Row::stands_at);
+        let harms = frozen.harms().filter(|(kit, n)| stands(kit) != Some(*n));
+        let gone: Vec<_> = harms.map(|(kit, n)| (kit.to_owned(), n)).collect();
+        for (kit, n) in &gone {
+            let harm = (&**kit, *n);
+            frozen.kits.remove(&mark_of(harm));
+            // The freeze of the kit itself lasts until a `lift`, with its reason.
+            if !frozen.covers(kit) {
+                frozen.why = frozen.without(&[harm]);
+            }
+        }
+        if frozen.kits.is_empty() {
+            self.frozen = None;
+        }
+    }
+
+    pub fn freeze_of(&self, kit: &str) -> Option<&Frozen> {
         self.frozen.as_ref().filter(|frozen| frozen.covers(kit))
     }
 
@@ -234,9 +274,14 @@ const OVER: &str = "over the head by the key ";
 const LIFT: &str = "lift a freeze that went over the head by another key, so that the head of this publisher takes its place\n";
 
 /// The entry of a freeze that says that a `stop` found no way back from the release N of KIT. No kit has a name with a space, so a host passes
-/// it over.
+/// it over. It stays behind a `lift` of KIT for as long as that release stands.
 fn mark_of((kit, n): (&str, u64)) -> String {
     format!("{kit} {n}")
+}
+
+fn harm_of(mark: &str) -> Option<(&str, u64)> {
+    let (kit, n) = mark.split_once(' ')?;
+    Some((kit, n.parse().ok()?))
 }
 
 fn is_mark(kit: &str) -> bool {
@@ -251,10 +296,7 @@ fn start_of((kit, n): (&str, u64)) -> String {
 impl Frozen {
     /// Each release that a `stop` found without a way back, by its kit and number.
     fn harms(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.kits.iter().filter_map(|mark| {
-            let (kit, n) = mark.split_once(' ')?;
-            Some((kit, n.parse().ok()?))
-        })
+        self.kits.iter().filter_map(|mark| harm_of(mark))
     }
 
     /// The part of its reason on HARM. None: a full head has cut it.
@@ -263,42 +305,40 @@ impl Frozen {
         self.why.split(". ").find(|word| word.starts_with(&start))
     }
 
-    /// What a `lift` of KITS leaves of it under HEAD. One that names no kit ends all but the freeze of a kit without a way back, as long as that
-    /// release stands: an hour ends no harm, so a hand has to name that one.
-    fn less(&self, head: &Head, kits: &[&str]) -> Res<Option<Frozen>> {
+    /// Its reason without the parts on HARMS.
+    fn without(&self, harms: &[(&str, u64)]) -> String {
+        let gone: Vec<_> = harms
+            .iter()
+            .filter_map(|harm| self.word_on(*harm))
+            .collect();
+        let words = self.why.split(". ").filter(|word| !gone.contains(word));
+        words.collect::<Vec<_>>().join(". ")
+    }
+
+    /// What a `lift` of KITS leaves of it, where each harm in it is one of a release that stands. One that names no kit ends all but the freeze of
+    /// a kit without a way back: an hour ends no harm, so a hand has to name that one.
+    fn less(&self, kits: &[&str]) -> Res<Option<Frozen>> {
         if self.kits.contains(ALL) && !kits.is_empty() {
             let why = self.sentence();
             return Err(format!(
                 "every kit is {why}. `lift` that first, without a name"
             ));
         }
-        if let Some(kit) = kits.iter().find(|kit| !self.kits.contains(**kit)) {
-            return Err(format!("{kit} is not frozen by itself"));
-        }
-        let stands = |kit: &str| head.kits.get(kit).map(Row::stands_at);
-        let (stay, gone): (Vec<_>, Vec<_>) =
-            (self.harms()).partition(|(kit, n)| !kits.contains(kit) && stands(kit) == Some(*n));
-        let words = |harms: &[(&str, u64)]| -> Vec<_> {
-            harms
-                .iter()
-                .filter_map(|harm| self.word_on(*harm))
-                .collect()
+        let harms: Vec<_> = self.harms().collect();
+        let harmful = |kit: &str| harms.iter().any(|harm| harm.0 == kit);
+        let stays = |kit: &&String| {
+            is_mark(kit)
+                || match kits {
+                    [] => harmful(kit),
+                    kits => !kits.contains(&kit.as_str()),
+                }
         };
-        let marks = stay
-            .iter()
-            .flat_map(|harm| [harm.0.to_owned(), mark_of(*harm)]);
-        let (left, why) = match kits {
-            [] => (marks.collect(), words(&stay).join(". ")),
-            kits => {
-                let named = |kit: &&String| !is_mark(kit) && !kits.contains(&kit.as_str());
-                let left = self.kits.iter().filter(named).cloned().chain(marks);
-                let gone = words(&gone);
-                let why = self.why.split(". ").filter(|word| !gone.contains(word));
-                (
-                    left.collect::<BTreeSet<_>>(),
-                    why.collect::<Vec<_>>().join(". "),
-                )
-            }
+        let left: BTreeSet<_> = self.kits.iter().filter(stays).cloned().collect();
+        let own = harms.iter().filter_map(|harm| self.word_on(*harm));
+        let alone = left.iter().all(|kit| is_mark(kit) || harmful(kit));
+        let why = match alone {
+            true => own.collect::<Vec<_>>().join(". "),
+            false => self.why.clone(),
         };
         Ok((!left.is_empty()).then(|| Frozen {
             kits: left,
@@ -315,20 +355,41 @@ impl Frozen {
         self.kits.contains(ALL) || self.kits.contains(kit)
     }
 
+    /// Why KIT waits under it. An hour ends no harm, so whoever reads this has to know the call that does.
+    pub fn over(&self, kit: &str) -> String {
+        let harm = self.harms().any(|harm| harm.0 == kit) && !self.kits.contains(ALL);
+        let ends = match harm {
+            true => format!(". `lift` with the name {kit} lets a cure go on"),
+            false => String::new(),
+        };
+        format!("{}{ends}", self.sentence())
+    }
+
     pub fn sentence(&self) -> String {
         let kits = self.kits.iter().filter(|kit| !is_mark(kit));
         let kits: Vec<_> = kits.map(String::as_str).collect();
-        let harms = self.harms().map(|(kit, n)| format!("{kit} release {n}"));
-        let harms = harms.collect::<Vec<_>>().join(", ");
-        let harms = match harms.is_empty() {
-            true => harms,
-            false => format!(". No way back from {harms}"),
+        let (held, free): (Vec<_>, Vec<_>) = self.harms().partition(|harm| self.covers(harm.0));
+        let say = |start: &str, harms: &[(&str, u64)], end: &str| {
+            let harms = harms.iter().map(|(kit, n)| format!("{kit} release {n}"));
+            let harms = harms.collect::<Vec<_>>().join(", ");
+            match harms.is_empty() {
+                true => harms,
+                false => format!(". {start}{harms}{end}"),
+            }
+        };
+        let start = match kits.is_empty() {
+            true => "not frozen. ".to_owned(),
+            false => format!("frozen since {} for {}: ", self.at, kits.join(" ")),
         };
         format!(
-            "frozen since {} for {}: {}{harms}",
-            self.at,
-            kits.join(" "),
-            self.why
+            "{start}{}{}{}",
+            self.why,
+            say("No way back from ", &held, ""),
+            say(
+                "A new host takes ",
+                &free,
+                ", from which no way leads back, until a cure stands"
+            )
         )
     }
 }
@@ -822,13 +883,15 @@ fn frozen_at(top: &Top) -> PathBuf {
 pub fn frozen(top: &Top) -> Option<Frozen> {
     let held = files::optional::<Held>(&frozen_at(top));
     let held = held.map(|held| held.map(|held| held.frozen));
-    held.unwrap_or_else(|why| {
+    let held = held.unwrap_or_else(|why| {
         Some(Frozen {
             kits: BTreeSet::from([ALL.to_owned()]),
             at: "an unknown time".into(),
             why,
         })
-    })
+    });
+    // A mark alone holds nothing here.
+    held.filter(|frozen| frozen.kits.iter().any(|kit| !is_mark(kit)))
 }
 
 /// It stands beside the records of the joins, where an earlier build of the store reads only `.json` and
@@ -1074,6 +1137,7 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     head.at = rfc3339(now);
     head.expires = rfc3339(now + LASTS);
     head.source.clone_from(&channel.source);
+    head.settle();
     fit(head)?;
     let file = scratch.join("head.new");
     channel.seal(key, head, &file).at("head")?;
@@ -1999,6 +2063,7 @@ fn step(
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
     let frozen = head.frozen.clone();
     let mut changed = false;
+    let mut ended = BTreeSet::new();
     for (kit, row) in &mut head.kits {
         for staged in row.earlier.iter_mut().chain(&mut row.staged) {
             changed |= staged.rest.is_none() && rest.is_some();
@@ -2017,10 +2082,13 @@ fn step(
                     continue;
                 }
                 Stage::Failed(why) => stop_row(channel, key, kit, &mut new, release, &why, scratch)
-                    .map(|()| format!("is stopped: {why}")),
+                    .map(|()| {
+                        ended.insert(kit.clone());
+                        format!("is stopped: {why}")
+                    }),
                 Stage::Lapsed { next, why } => {
                     if let Some(frozen) = frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
-                        said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                        said.push(format!("{name} waits: it is {}", frozen.over(kit)));
                         continue;
                     }
                     let trials = new.earlier.iter_mut().chain(&mut new.staged);
@@ -2036,7 +2104,7 @@ fn step(
                 Stage::Passed(behind) => {
                     match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
                         Some(frozen) => {
-                            said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                            said.push(format!("{name} waits: it is {}", frozen.over(kit)));
                             continue;
                         }
                         None => {
@@ -2057,6 +2125,7 @@ fn step(
             }
         }
     }
+    said.extend(ended.iter().filter_map(|kit| head.hold_again(kit)));
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
     if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
@@ -2160,14 +2229,28 @@ pub fn freeze(
     if !lines.is_empty() {
         looked::takes(passed, LIFT, &lines)?;
     }
-    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    let (mut said, mut faults, mut idle) = (Vec::new(), Vec::new(), Vec::new());
     for channel in channels {
+        let source = &channel.source;
         match freeze_one(channel, (key, past), why, kits, passed, scratch) {
-            Ok(word) => said.push(format!("{}: {word}", channel.source)),
-            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+            Ok(Word::Done(word)) => said.push(format!("{source}: {word}")),
+            Ok(Word::Idle(why)) => idle.push(format!("{source}: {why}")),
+            Err(why) => faults.push(format!("{source}: {why}")),
         }
     }
+    // Most kits are in one channel alone, and that is no fault of the others.
+    match said.is_empty() {
+        true => faults.extend(idle),
+        false => said.extend(idle),
+    }
     Ok((said, faults))
+}
+
+/// What a call did to the freeze of one channel.
+enum Word {
+    Done(String),
+    /// Nothing, since that channel does not have it.
+    Idle(String),
 }
 
 /// The head that a freeze or a lift changes, and how its write replaces what the channel shows. If `shown` fails and `saved` supplies a head,
@@ -2196,17 +2279,28 @@ fn freeze_one(
     kits: &[&str],
     passed: Option<&Passed>,
     scratch: &Path,
-) -> Res<String> {
+) -> Res<Word> {
     let (head, over) = freezes(channel, (key, past), scratch)?;
     let other = strange(channel, key, scratch).filter(|_| over.is_ok());
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
     if let Some(kit) = kits.iter().find(|kit| !head.kits.contains_key(**kit)) {
-        return Err(format!("its head names no kit {kit}"));
+        return Ok(Word::Idle(format!("its head names no kit {kit}")));
+    }
+    let held = |kit: &str| {
+        let frozen = head.frozen.as_ref();
+        frozen.is_none_or(|frozen| frozen.covers(kit) || frozen.harms().any(|harm| harm.0 == kit))
+    };
+    let free = kits.iter().find(|kit| why.is_none() && !held(kit));
+    // The publisher's own copy can be ahead of the channel, and this call lays it then.
+    if let Some(kit) = free.filter(|_| shows(channel, &head, scratch)) {
+        return Ok(Word::Idle(format!("{kit} is not frozen by itself")));
     }
     let state = Head::state(Some(&head), &channel.source);
     let word = match why {
         None => match head.frozen.take() {
-            None if shows(channel, &head, scratch) => return Ok("no freeze stands".into()),
+            None if shows(channel, &head, scratch) => {
+                return Ok(Word::Done("no freeze stands".into()))
+            }
             None => "lifted".into(),
             Some(frozen) => {
                 if frozen.is_over() {
@@ -2215,22 +2309,31 @@ fn freeze_one(
                     passed.covers(LIFT, &state)?;
                     passed.lay(channel, key, scratch)?;
                 }
-                let left = frozen.less(&head, kits)?;
+                // A harm whose release stands no more ends with this call.
+                head.frozen = Some(frozen.clone());
+                head.settle();
+                let left = head.frozen.take().map(|frozen| frozen.less(kits));
+                let left = left.transpose()?.flatten();
                 let stays = left.as_ref().map_or(String::new(), |left| {
-                    let harm = left.harms().next().is_some();
-                    let ends = match harm {
-                        true => {
+                    let held = left.harms().any(|harm| left.covers(harm.0));
+                    let ends = match (held, left.harms().next()) {
+                        (true, _) => {
                             ". `way-back` and the same `stop` lead each host back, and `lift` with the name of the kit frees it for a cure"
                         }
-                        false => "",
+                        (false, Some(_)) => ". Where that cure is stopped, the kit is frozen again",
+                        (false, None) => "",
                     };
-                    format!("the kit stays {}{ends}", left.sentence())
+                    let start = match left.kits.iter().all(|kit| is_mark(kit)) {
+                        true => "the channel is",
+                        false => "the kit stays",
+                    };
+                    format!("{start} {}{ends}", left.sentence())
                 });
                 let same = left.as_ref().is_some_and(|left| left.kits == frozen.kits);
                 head.frozen = left;
                 // A call that failed can have left this in the publisher's own copy alone.
                 match same {
-                    true if shows(channel, &head, scratch) => return Ok(stays),
+                    true if shows(channel, &head, scratch) => return Ok(Word::Done(stays)),
                     true => stays,
                     false => [format!("lifted, {}", frozen.sentence()), stays]
                         .join(". ")
@@ -2256,7 +2359,7 @@ fn freeze_one(
         }
     };
     sign(channel, key, &mut head, over, scratch)?;
-    Ok(word)
+    Ok(Word::Done(word))
 }
 
 /// Forgets HOST, which reports no more, in each channel that holds a report of it.
@@ -2449,11 +2552,21 @@ fn stop_one(
         let said: String = said.iter().map(|why| format!(". {why}")).collect();
         let Some(to) = to else {
             // No new host takes it from here on. The release itself can still be right, so a `lift` that names the kit takes this back.
+            let trials: Vec<_> = (row.trials())
+                .map(|staged| staged.release.generation.to_string())
+                .collect();
             let frozen = head.hold_harm(kit, of, why);
+            let trials = match trials.is_empty() {
+                true => String::new(),
+                false => format!(
+                    ". The freeze holds up release {}, which is on trial. Where that is the cure, `lift` with the name {kit} lets it go on",
+                    trials.join(" and release ")
+                ),
+            };
             sign(channel, key, &mut head, over, scratch)?;
             return Err(format!(
                 "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
-                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift` with the name of the kit. Whoever \
+                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift` with the name of the kit{trials}. Whoever \
                  called this finishes it within the day",
                 frozen
             ));
@@ -2482,6 +2595,7 @@ fn stop_one(
                  Where it ran none, it keeps these files until the next release";
     }
     let stands = row.stands.clone();
+    head.hold_again(kit);
     let frozen = head.freeze_of(kit).filter(|_| held.is_empty());
     let frozen = frozen.map(|frozen| {
         format!(
@@ -2622,7 +2736,7 @@ fn rows(all: &[Res<Seen>]) -> Vec<Judged<'_>> {
             };
             let frozen = head.freeze_of(kit).filter(|_| word != "failed");
             let frozen = frozen.map(|frozen| {
-                let why = format!("it is {}", frozen.sentence());
+                let why = format!("it is {}", frozen.over(kit));
                 Wait::of(Kind::Publisher, why).since(Some(&frozen.at))
             });
             // For a passed release, the freeze wait takes precedence over the stuck wait.
@@ -2757,7 +2871,11 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             said.push(format!("  {why}"));
         }
         if let Some(frozen) = &head.frozen {
-            let sentence = frozen.sentence().replacen("frozen", "FROZEN", 1);
+            let start = frozen.sentence();
+            let sentence = match start.strip_prefix("frozen") {
+                Some(more) => format!("FROZEN{more}"),
+                None => start,
+            };
             said.push(format!("  {sentence}"));
         }
         let stays = seen
@@ -2777,6 +2895,10 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                 let release = staged.release.generation;
                 let then: Vec<_> = staged.then.iter().map(names).collect();
                 let judged = judge(&all, at, kit, staged);
+                let goes = matches!(judged, Stage::Passed(_) | Stage::Lapsed { .. });
+                let frozen = head.freeze_of(kit).filter(|_| goes);
+                let frozen = frozen
+                    .map(|frozen| format!("it goes no further, since it is {}", frozen.over(kit)));
                 let what = match &judged {
                     Stage::Passed(behind) => match behind.is_empty() {
                         true => "it has passed there and goes on".to_owned(),
@@ -2790,6 +2912,7 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         format!("it waits for {}", waits::said(waits).join("; "))
                     }
                 };
+                let what = frozen.unwrap_or(what);
                 said.push(format!(
                     "  {kit} release {release} is on trial at {} since {}, then at {}: {what}",
                     names(&staged.hosts),
