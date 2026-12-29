@@ -132,7 +132,8 @@ becomes the next generation, and `--urgent "WHY"` below takes it to every host a
 
 ## A release goes from host to host
 
-A channel with a head takes a release to one host first. `--urgent` alone sends one to every host at once. The head is one signed text, `head.json`. It
+A channel with a head takes a release to one host first. `--urgent` sends one to every host at once, and a
+[communication component](#a-release-of-a-communication-component) goes by a road of its own. The head is one signed text, `head.json`. It
 names for each kit the release that stands, each one on trial and the hosts that may take that one.
 
 ```sh
@@ -500,7 +501,7 @@ Some releases still reach every host at once with no entry:
 Some calls do what no later call takes back. Each of them goes through once two sessions that had no part in it have passed it.
 [The decision](../docs/decisions/493-the-two-role-check.md) has the rule for the roles and the reason for each call:
 
-- `ship --urgent`;
+- `ship` with `--urgent` or `--direct`;
 - `sign --over-head-of`, and `lift` where a `stop` or a `freeze` went over the head by another key;
 - `rotate` with `--gone`, and each `rotate` in a channel that has a host which `forget` took out of the count;
 - `withdraw` of a release that a head can have named. One behind the last release that a host was given is free, and the call finds that out.
@@ -528,6 +529,35 @@ kit-store ship ... --urgent "release 7 loses rows" --looked ONE --looked TWO   #
 
 A `stop`, a `freeze`, the `lift` of any other freeze and `rotate --stolen` wait for no check. A publishing machine with an earlier build
 asks for none, so give each one this build first.
+
+## A release of a communication component
+
+A kit that carries the factory's messages between sessions has two ends, so a trial at one host would let two forms of a message meet.
+`ship --direct` gives it one final release, and [the decision](../docs/decisions/493-a-direct-release.md) has the rules. Each host installs it, and nothing
+runs it. **Only the first half is built: there is no `activate` yet, and a host passes over the release.**
+
+```sh
+kit-store ship CHANNEL.json KEY guard v1 TREE reads,starts "commit 1a2b3c" --direct SAID.json --fence "host-e it sends no report" > TEXT
+```
+
+The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is what the author says of the release:
+
+```json
+{"speaks": 2, "hears": [1, 2], "with": ["intake"],
+ "state": {"reads": [1, 2], "writes": 1},
+ "recovery": {"speaks": 1, "hears": [1, 2], "reads": [1, 1]},
+ "place": ".pi/agent/extensions/guard", "launchers": ["ops/session-start.sh"], "sites": {},
+ "targets": {"inventory": "SHA-256", "hosts": {"host-a": ["sample"]}},
+ "build": "0.4.0", "author": "the holder of the guard"}
+```
+
+- **`recovery` speaks of the release that stands,** which is the way back. The call refuses a release where the two do not understand each other: each hears
+  what the other one sends, and the earlier one reads the state that the later one writes. A new version of the messages takes two releases.
+- **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. Once its report shows the reader, `advance` ends
+  the fence.
+- **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop` with
+  its number does so at once. A tree that was stopped needs a new check.
+- The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it.
 
 ## Change the publisher's key
 

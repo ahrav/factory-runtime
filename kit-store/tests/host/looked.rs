@@ -9,7 +9,7 @@ fn places(fleet: &Fleet) -> [String; 2] {
 
 impl Fleet {
     /// The program in the session SESSION, with nothing that gives results.
-    fn as_session(&self, session: &str, words: &[&str]) -> Command {
+    pub fn as_session(&self, session: &str, words: &[&str]) -> Command {
         let path = format!(
             "{}:{}",
             self.host.path("bin"),
@@ -29,13 +29,13 @@ impl Fleet {
         command
     }
 
-    fn author(&self, words: &[&str]) -> Output {
+    pub fn author(&self, words: &[&str]) -> Output {
         self.as_session("the author", words).output().unwrap()
     }
 
     /// The text of the act WORDS, which changed nothing in the channel in DIR.
     #[track_caller]
-    fn asks(&self, dir: &str, words: &[&str]) -> String {
+    pub fn asks(&self, dir: &str, words: &[&str]) -> String {
         let dir = self.host.dir.join(dir);
         let before = lost::files_in(&dir);
         let out = self.author(words);
@@ -55,7 +55,7 @@ impl Fleet {
     }
 
     /// The options that give a call the results of two sessions on ACT.
-    fn pass_of(&self, act: &str) -> [String; 4] {
+    pub fn pass_of(&self, act: &str) -> [String; 4] {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let [proof, broke] = [("one", "proof"), ("two", "break")].map(|(session, role)| {
             let out = self.finds(session, act, role, "passed", &format!("{role} {n}"));
@@ -68,14 +68,14 @@ impl Fleet {
     }
 
     /// The call WORDS once more, with the options PASSED.
-    fn again(&self, words: &[&str], passed: &[String]) -> Output {
+    pub fn again(&self, words: &[&str], passed: &[String]) -> Output {
         let passed: Vec<_> = passed.iter().map(String::as_str).collect();
         self.author(&[words, &passed].concat())
     }
 
     /// The call WORDS behind the check, which goes through.
     #[track_caller]
-    fn checked(&self, dir: &str, words: &[&str]) -> String {
+    pub fn checked(&self, dir: &str, words: &[&str]) -> String {
         let passed = self.pass_of(&self.asks(dir, words));
         let out = self.again(words, &passed);
         assert!(out.status.success(), "{words:?}: {out:?}");
@@ -83,7 +83,7 @@ impl Fleet {
     }
 
     /// A tree whose tool says that it is release NAME.
-    fn draft_of(&self, name: &str) -> String {
+    pub fn draft_of(&self, name: &str) -> String {
         let tree = self.host.dir.join(format!("draft-{name}"));
         script(&tree.join("bin/tool"), &format!("echo release {name}"));
         self.host.mark(&tree);
@@ -108,7 +108,7 @@ impl Fleet {
 }
 
 #[track_caller]
-fn lacks(out: &Output, why: &str) {
+pub fn lacks(out: &Output, why: &str) {
     let said = text(&out.stderr);
     assert!(
         out.status.code() == Some(1) && said.contains(why),
@@ -117,7 +117,7 @@ fn lacks(out: &Output, why: &str) {
 }
 
 #[track_caller]
-fn passes(out: &Output) {
+pub fn passes(out: &Output) {
     assert!(out.status.success(), "{out:?}");
 }
 
