@@ -1429,7 +1429,8 @@ pub fn shows(channel: &Channel, head: &Head, scratch: &Path) -> bool {
 /// call goes on from here where this one ends before the channel has it.
 pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch: &Path) -> Res<()> {
     let file = sealed(channel, key, head, scratch)?;
-    files::save(&copies_at(channel, key)?[0], head)?;
+    let own = saved(channel, key).ok().flatten();
+    save(channel, key, own.as_ref(), head)?;
     put(channel, &file, over)
 }
 
@@ -1459,6 +1460,22 @@ pub fn sign_there(
     }
 }
 
+/// Writes `head` into the publisher's own copy, which was `own`, and ahead of that each `stop` that `lets_go` finds between the two.
+fn save(channel: &Channel, key: &Path, own: Option<&Head>, head: &Head) -> Res<()> {
+    let place = beside(channel, key, "manifests")?;
+    for past in own.iter().flat_map(|own| own.lets_go(head, &place)) {
+        let text = serde_json::to_string(&past).at("stop")?;
+        let (_, sum) = sha256(text.as_bytes()).at("stop")?;
+        files::directory(&place)?;
+        files::write(
+            &place.join(format!("{DROPPED}{sum}")),
+            text.as_bytes(),
+            0o600,
+        )?;
+    }
+    files::save(&copies_at(channel, key)?[0], head)
+}
+
 /// Writes HEAD, which the channel shows, into the publisher's own copy where that is an earlier one. The answer is why it did not.
 pub fn copied(channel: &Channel, key: &Path, head: &Head) -> Option<String> {
     let write = || {
@@ -1466,17 +1483,7 @@ pub fn copied(channel: &Channel, key: &Path, head: &Head) -> Option<String> {
         if own.as_ref().is_some_and(|own| own.serial >= head.serial) {
             return Ok(());
         }
-        let place = beside(channel, key, "manifests")?;
-        for past in own.iter().flat_map(|own| own.lets_go(head, &place)) {
-            let text = serde_json::to_string(&past).at("stop")?;
-            let file = place.join(format!(
-                "{DROPPED}{}",
-                sha256(text.as_bytes()).at("stop")?.1
-            ));
-            files::directory(&place)?;
-            files::write(&file, text.as_bytes(), 0o600)?;
-        }
-        files::save(&copies_at(channel, key)?[0], head)
+        save(channel, key, own.as_ref(), head)
     };
     let why: Res<()> = write();
     why.err()
@@ -2893,7 +2900,8 @@ fn freeze_one(
         Ok(over) => over,
         Err(why) => {
             head.serial += 1;
-            files::save(&copies_at(channel, key)?[0], &head)?;
+            let own = saved(channel, key).ok().flatten();
+            save(channel, key, own.as_ref(), &head)?;
             return Err(why);
         }
     };

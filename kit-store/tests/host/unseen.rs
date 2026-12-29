@@ -1283,10 +1283,33 @@ fn a_host_that_is_gone_for_good_stands_in_the_text_also_as_the_last_one_of_a_cha
 }
 
 /// The other channel stopped a tree by a clock that is ahead, and its head forgot that once a cure stood. Rejects a `ship` of this tree here, since the next
-/// `advance` ends it by that `stop`, and a text for both roles without that `stop`.
+/// `advance` ends it by that `stop`, and a text for both roles without that `stop`. In the second round another machine let the cure stand, and this one reads
+/// that head first in a `freeze`.
 #[test]
 fn a_tree_that_another_channel_stopped_by_a_later_clock_waits_for_that_time() {
+    [false, true].into_iter().for_each(stopped_by_a_later_clock);
+}
+
+fn stopped_by_a_later_clock(elsewhere: bool) {
     let pair = Pair::new();
+    let copies = |word: &'static str| {
+        let files = fs::read_dir(&pair.fleet.host.dir).unwrap().flatten();
+        files.map(|file| file.path()).filter(move |file| {
+            let name = file.file_name().unwrap().to_string_lossy();
+            name.starts_with(word)
+        })
+    };
+    let dropped = || {
+        let files =
+            copies("key.manifests.").flat_map(|place| fs::read_dir(place).unwrap().flatten());
+        let files = files.map(|file| file.path());
+        files.filter(|file| {
+            file.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("stop.")
+        })
+    };
     let tree = pair.ship(1, (BOTH, FIRST), None, 9);
     passes(&pair.stops(&pair.own[1], "2"));
     let place = pair.fleet.host.dir.join("other/head.json");
@@ -1301,12 +1324,31 @@ fn a_tree_that_another_channel_stopped_by_a_later_clock_waits_for_that_time() {
     head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
     sign_at(&pair.fleet.host, "other/head.json", &head);
     pair.advance();
+    let theirs = |file: &PathBuf| {
+        file.is_file()
+            && json_at(file)["source"]
+                .as_str()
+                .is_some_and(|source| source.ends_with("/other"))
+    };
+    let before: Vec<_> = copies("key.head")
+        .filter(theirs)
+        .map(|file| (fs::read(&file).unwrap(), file))
+        .collect();
+    assert!(!before.is_empty());
     let cure = One("3", 1, [1, 2]);
     let own = pair.ship(1, (cure, FIRST), None, 9);
     pair.ship(0, (cure, FIRST), Some(&own), 9);
     (0..2).for_each(|at| pair.activate(at));
     let row = pair.row(1);
     assert!(row["stops"].is_null() && row["back"].is_null(), "{row}");
+    if elsewhere {
+        dropped().for_each(|file| fs::remove_file(file).unwrap());
+        before
+            .iter()
+            .for_each(|(text, file)| fs::write(file, text).unwrap());
+        let freeze = ["freeze", &pair.own[1], &pair.key, "a hand looks", "tool"];
+        passes(&pair.fleet.author(&freeze));
+    }
     let mut own = said(One("2 again", 1, [1, 2]), cure);
     own["targets"]["hosts"] = json!({"h1": ["c1"]});
     let made = pair.fleet.component("tool", "2 again", &own);
@@ -1315,12 +1357,8 @@ fn a_tree_that_another_channel_stopped_by_a_later_clock_waits_for_that_time() {
     let out = pair.fleet.author(&again);
     lacks(&out, "the `stop` of this very tree in ");
     lacks(&out, "So that `stop` would end this release too");
-    let files = fs::read_dir(&pair.fleet.host.dir).unwrap().flatten();
-    let files = files.filter(|file| file.file_name().to_string_lossy().contains(".manifests."));
-    let files = files.flat_map(|place| fs::read_dir(place.path()).unwrap().flatten());
-    let files = files.filter(|file| file.file_name().to_string_lossy().starts_with("stop."));
-    for file in files {
-        change(&file.path(), |own| own["stop"]["at"] = ago(1).trim().into());
+    for file in dropped() {
+        change(&file, |own| own["stop"]["at"] = ago(1).trim().into());
     }
     let asked = pair.fleet.asks("channel", &again);
     passes(&pair.fleet.again(&again, &pair.fleet.pass_of(&asked)));
