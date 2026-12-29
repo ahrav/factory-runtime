@@ -49,6 +49,32 @@ impl Ended {
     }
 }
 
+/// The stops of ROW since its release stands. The head keeps the last ones, and the record of each way back names the others without their reason.
+pub fn stops_of(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Res<Vec<Back>> {
+    let mut all: Vec<_> = row.halts().cloned().collect();
+    if !row.is_full() {
+        return Ok(all);
+    }
+    for n in channel.beyond(kit, row.stands_at(), scratch)? {
+        let parcel = match channel.told(kit, &format!("releases/{n}"), scratch) {
+            Err(Miss::Road(why)) => return Err(why),
+            parcel => parcel.ok().flatten(),
+        };
+        let Some((parcel, _)) = parcel else { continue };
+        let of = again(&parcel.from).map(|(_, of)| of);
+        if let Some(of) = of.filter(|of| all.iter().all(|stop| stop.of != *of)) {
+            all.push(Back {
+                generation: n,
+                of,
+                at: parcel.release.ready_at,
+                why: "its reason is in the log of the publisher, since the head names the last stops alone".into(),
+                beside: None,
+            });
+        }
+    }
+    Ok(all)
+}
+
 /// The stops that the words on the releases of STOPS keep. The head forgets each stop once a later release stands.
 fn kept<'a>(
     channel: &Channel,
@@ -159,11 +185,12 @@ pub fn ahead_of(
     scratch: &Path,
 ) -> Res<Way> {
     let of = stands.generation;
-    let stops = row
-        .halts()
+    let stops = stops_of(channel, kit, row, scratch)?;
+    let own = stops
+        .iter()
         .map(|stop| Ended::by(channel, kit, stop, scratch));
-    let mut ended = stops.collect::<Res<Vec<_>>>()?;
-    ended.extend(kept(channel, kit, row.halts(), scratch)?);
+    let mut ended = own.collect::<Res<Vec<_>>>()?;
+    ended.extend(kept(channel, kit, stops.iter(), scratch)?);
     let mut said = Vec::new();
     let mut last = of;
     loop {
@@ -205,6 +232,15 @@ pub fn ahead_of(
             ));
             continue;
         }
+        // It did harm behind its last stage once, and stood again since. Whoever reads this knows whether that harm can show again.
+        let own = self::word(channel, kit, last, scratch)?.0;
+        ended.extend(own.into_iter().flat_map(|word| word.stopped));
+        let once = ended
+            .iter()
+            .find(|ended| ended.stop.stood() && ended.digest.as_ref() == Some(&ahead.digest));
+        said.extend(once.map(|Ended { stop, .. }| {
+            format!("Release {last} has the tree of release {}, was shipped behind the stop of that and stood. {}", stop.of, stop.sentence())
+        }));
         let unread = ended.iter().filter(|ended| ended.digest.is_none());
         said.extend(unread.map(|Ended { stop, .. }| {
             format!(
@@ -346,6 +382,10 @@ pub fn meant(
 }
 
 impl Meant {
+    pub fn ended(&self) -> Option<SystemTime> {
+        self.ended
+    }
+
     fn is(&self, channel: &Channel, kit: &str, named: &Named, scratch: &Path) -> Res<bool> {
         let Some(ended) = self
             .ended

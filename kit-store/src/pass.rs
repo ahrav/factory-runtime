@@ -114,6 +114,8 @@ pub struct State {
     pub urgent: BTreeMap<String, BTreeMap<u64, String>>,
     #[serde(default)]
     pub holds_since: String,
+    #[serde(default)]
+    pub holds_seen: words::Sights,
     /// Each file of a harm whose way back is done, as `campaign/file`: the time of the file, and that of the pass which found the campaign back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub harms: BTreeMap<String, (String, String)>,
@@ -1761,6 +1763,11 @@ pub fn pass(top: &Top) -> Res<()> {
     let me = running(top).then(|| digest_of(&top.program())).flatten();
     top.sweep()?;
     let (mut joins, unread) = top.joins()?;
+    // A record that does not read can be the only join of its campaign.
+    let campaigns = joins
+        .iter()
+        .filter_map(|laid| Some(&*laid.join.as_ref()?.campaign));
+    state.holds_seen = words::seen(top, campaigns, unread.is_empty());
     state.note(
         "joins",
         if unread.is_empty() {

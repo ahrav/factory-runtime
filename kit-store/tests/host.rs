@@ -10303,12 +10303,13 @@ fn a_freeze_refuses_the_urgent_road_and_names_the_way_on() {
     let fix = fleet.host.made("fix", "echo release fix");
     let words = ["tool", "v1", &fix, "says", "--urgent", "a rush"];
     let head = fleet.host.dir.join("channel/head.json");
-    for kits in [&[][..], &["tool", "lone"]] {
+    let whole = "a bad week. `lift` that first, `freeze` lone again, and then ship this one";
+    let named = "a bad week. `lift` with the name tool first, and then ship this one";
+    for (kits, why) in [(&[][..], whole), (&["tool", "lone"], named)] {
         fleet.publish("freeze", &[&["a bad week"], kits].concat());
         let before = fs::read(&head).unwrap();
         let out = fleet.call("ship", &words);
         assert!(!out.status.success(), "{out:?}");
-        let why = "a bad week. `lift` that first, `freeze` lone again, and then ship this one";
         assert!(text(&out.stderr).contains(why), "{out:?}");
         assert_eq!(fs::read(&head).unwrap(), before);
         assert!(fleet.host.urgent().is_empty() && fleet.host.entries("channel").is_empty());
@@ -10316,7 +10317,9 @@ fn a_freeze_refuses_the_urgent_road_and_names_the_way_on() {
     }
     fleet.round();
     assert_eq!(fleet.runs(), [1, 1, 1, 1, 1]);
-    fleet.publish("freeze", &["a bad week", "lone"]);
+    fleet.publish("freeze", &["a bad week", "tool", "lone"]);
+    fleet.publish("lift", &["tool"]);
+    assert_eq!(body(&head)["frozen"]["kits"], json!(["lone"]));
     fleet.publish("ship", &words);
     fleet.round();
     assert_eq!(fleet.runs(), [2, 2, 2, 2, 2]);

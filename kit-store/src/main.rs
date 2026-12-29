@@ -102,7 +102,9 @@ At the publisher:
                                                  `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
                                                  channel by a key that is not yours. The fault of the call names it. Every kit
                                                  is frozen then, until a `lift` behind the check by two roles
-  kit-store lift CHANNEL.json KEY [RESULTS]      end the freeze
+  kit-store lift CHANNEL.json KEY [KIT ...] [RESULTS]
+                                                 end the freeze, or that of KIT. A kit whose `stop` found no way back
+                                                 stays frozen until a `lift` names it
   kit-store rotate CHANNEL.json KEY NEW-KEY [--gone 'HOST ...' --why WHY RESULTS] [--stolen]
                                                  put the channel under NEW-KEY, which `key` made; KEY vouches for it.
                                                  --stolen vouches for nothing, and `setup` brings each host the new key
@@ -795,13 +797,13 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["lift", rest @ ..] => {
             let mut words = rest.to_vec();
             let passed = results(&mut words)?;
-            let [files, key] = words[..] else {
+            let [files, key, kits @ ..] = &words[..] else {
                 return usage();
             };
             let channels = channels(files)?;
             let key = (Path::new(key), None);
             each(within(|scratch| {
-                head::freeze(&channels, key, None, &[], passed.as_ref(), scratch)
+                head::freeze(&channels, key, None, kits, passed.as_ref(), scratch)
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
