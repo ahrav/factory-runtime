@@ -115,3 +115,36 @@ fn a_program_that_fails_leaves_the_files_as_they_are_and_is_named() {
         ["mine", "1", "of the campaign\n"]
     );
 }
+
+/// Rejects a store whose own revision takes a pinned list past the campaign's word.
+#[test]
+fn a_pinned_list_still_waits_for_the_line_of_the_campaign() {
+    let whole = met("1");
+    let words = whole.host.dir.join("said");
+    directory(words.join("whole")).unwrap();
+    std::os::unix::fs::symlink(&words, whole.host.dir.join("store/words")).unwrap();
+    fs::write(
+        whole.host.dir.join("pins.tsv"),
+        "SUMS\tthe grade\tit refuses\n",
+    )
+    .unwrap();
+    whole.renew(&[("pins", "pins.tsv".into())]);
+    whole.look(false);
+    let mut said = String::new();
+    for _ in 0..4 {
+        said = whole.look(true);
+        assert_eq!(
+            [whole.read("a"), whole.read("b"), whole.read("SUMS")],
+            ["mine", "1", "of the campaign\n"]
+        );
+    }
+    assert!(said.contains("SUMS, by the grade: it refuses"), "{said}");
+    assert!(said.contains("a line `rest: camp 2`"), "{said}");
+    whole.say("KIT-STORE-REST", "rest: camp 2\n", 0);
+    whole.look(true);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(!said.contains("were not laid"), "{said}");
+    assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"]);
+    assert_ne!(whole.read("SUMS"), "of the campaign\n");
+}
