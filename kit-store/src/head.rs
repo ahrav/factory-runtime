@@ -2407,7 +2407,15 @@ fn words_on<'a>(
     trial: &Staged,
 ) -> BTreeMap<&'a str, Option<Verdict>> {
     let reports = all[n].iter().flat_map(|seen| seen.reports.iter().flatten());
+    // `judge` waits for a host whose report is silent, has no head or has a join that does not read. So its verdict counts in no channel.
+    let counts = |report: &Value| {
+        let fresh = age(report).is_some_and(|age| age < crate::pass::QUIET);
+        fresh && report.get("head").is_some() && !report["faults"]["joins"][1].is_string()
+    };
     let said = |report: &Value| {
+        if !counts(report) {
+            return None;
+        }
         let trials = serde_json::from_value(report["trials"].clone());
         let trials: Vec<Trial> = trials.unwrap_or_default();
         let mine = trials.into_iter();

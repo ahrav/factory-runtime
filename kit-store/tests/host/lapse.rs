@@ -630,8 +630,15 @@ fn a_lapse_in_two_channels_sends_the_trial_to_one_host_for_both() {
     assert_eq!(runs(3), 2);
     fleet.work(3, 1);
     fleet.pass(3);
-    let said = advance();
+    // Its good word counts in neither channel once it is silent.
     let on = "release 2 goes on to *";
+    let third = host.dir.join("channel/hosts/h3.json");
+    let fresh = fs::read(&third).unwrap();
+    change(&third, |report| report["at"] = ago(120).trim().into());
+    let said = advance();
+    assert!(!said.contains(on), "{said}");
+    fs::write(&third, fresh).unwrap();
+    let said = advance();
     assert_eq!(said.matches(on).count(), 2, "{said}");
     (0..2).for_each(|_| drop(fleet.pass(2)));
     assert_eq!(runs(2), 2);
