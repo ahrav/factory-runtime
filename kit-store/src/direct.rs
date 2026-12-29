@@ -815,6 +815,13 @@ fn due(
         span(way.hears),
         span(way.reads)
     );
+    let harm = head.frozen.as_ref();
+    if harm.is_some_and(|frozen| frozen.stop_of(kit, row.stands_at()).is_some()) {
+        act += &format!(
+            "release {} does harm, so no `stop` of this one leads there for all that: it freezes the kit until a further cure\n",
+            row.stands_at()
+        );
+    }
     act += "both roles run this pair on made hosts, with its way back ahead of the activation, right behind it, and behind the first new write\n";
     let left = row
         .direct
@@ -1022,7 +1029,10 @@ pub fn activate(
         passed.lay(channel, key, scratch)?;
     }
     let row = head.kits.get_mut(kit).ok_or("the head does not name it")?;
-    head::stand(channel, key, kit, row, sealed.release.clone(), scratch).at(kit)?;
+    let harm = head.frozen.as_ref();
+    let harm = harm.and_then(|frozen| frozen.stop_of(kit, row.stands_at()));
+    let named = (sealed.release.clone(), harm);
+    head::stand(channel, key, kit, row, named, scratch).at(kit)?;
     let now = SystemTime::now();
     let left = row
         .direct

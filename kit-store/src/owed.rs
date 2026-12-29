@@ -865,6 +865,10 @@ impl Look<'_> {
             let why = format!("it is {}", frozen.over(kit));
             return word(State::Waiting, Some(&frozen.at), why);
         }
+        if let Some(frozen) = frozen.filter(|frozen| frozen.harms().any(|harm| harm == (kit, n))) {
+            let why = format!("release {n} does harm, and this host takes the next one");
+            return word(State::Waiting, Some(&frozen.at), why);
+        }
         let why = match trial {
             Some(staged) if !staged.lists(&row.host) => format!(
                 "release {n} is on trial at {} since {}, and this host comes at a later stage",

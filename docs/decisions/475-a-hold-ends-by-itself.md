@@ -8,9 +8,11 @@ names another end, at most 7 days after that write. A new write renews the hold.
   stands until the time in its name where that is later.
 - **A file counts from the moment when it came to its place,** by the first pass that saw it. `mv` and `cp -p` keep the time of the text, so a
   prepared file would have ended as it came. `state.json` keeps that moment as `holds_seen`, for each text of a file. So a later change of the mode
-  renews nothing, also where the join of the campaign did not read for some time. Such a hold is later than a `FREE` or a `REST` that lay there as
-  it came. `kit-store holds` has no such record of a place that a run names,
-  and takes the time of the text there.
+  renews nothing, also where the join of the campaign did not read for some time. Such a hold is later than a `FREE` or a `REST` that lay there as it
+  came. Where both came in one go, or the `FREE` came behind the hold, the times of the texts decide. A driver on another host sends his files
+  together, and an intake that is copied with its times comes so too. By arrival alone, his `FREE` ended nothing there. `state.json` keeps the pass
+  that saw each file first as `seen`, and what an earlier build noted counts by its arrival. `kit-store holds` has no such record of a place that a
+  run names, and takes the time of the text there.
 - **`status`, the reason of a wait and `kit-store holds` compute one end,** and each of them says it with the way to renew it. `status`
   names an ended hold for a day.
 - **A hold that stood before this build gets its time from the first pass of this build.** It stands for a full day from then, also

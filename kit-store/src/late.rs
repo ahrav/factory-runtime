@@ -164,10 +164,10 @@ fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
     }
 }
 
-pub fn rows(report: &Value, frozen: impl Fn(&str) -> bool) -> Vec<Value> {
+pub fn rows(report: &Value, frozen: impl Fn(&str, u64) -> bool) -> Vec<Value> {
     let row = |row: &Value| {
         let lay = lay(report, row).filter(|lay| lay.owed.is_none())?;
-        let kind = kind(report, row, &lay, frozen(&lay.kit));
+        let kind = kind(report, row, &lay, frozen(&lay.kit, lay.release));
         let mut row = serde_json::json!(lay);
         row["kind"] = serde_json::json!(kind);
         Some(row)

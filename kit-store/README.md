@@ -259,10 +259,14 @@ over one whose archive a `withdraw` took, and names each of them. A tree whose l
 it again: once it stands, it is a way back like any other. Where that tree was stopped behind its last stage before, `stop` says when and why.
 
 **Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
-Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind `lift CHANNEL.json KEY KIT`. That `lift` takes the
-freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and ends the freeze too.
+Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind `lift CHANNEL.json KEY KIT`. Where `way-back`
+writes the word then, the same `stop` goes through and ends the freeze too.
 **A later release that has passed its trial ends that freeze by itself.** The next `advance` frees the kit and moves that release on, so no hand
-is needed. A host of the trial that does not have it yet waits for the `lift`, and each line on the trial says so.
+is needed. A host of the trial that does not have it yet waits for the `lift`, and each line on the trial says so. Where the offer lapses at each
+host of its stage, `advance` frees the kit too, since the next host could not take the release under the freeze. No host has shown that release
+yet, and the line of `advance` says so.
+A trial with the very tree that does harm is no cure: `stop` ends it with the harm and names it, and `ship` and `gate` refuse that tree
+while release N stands.
 **Whoever called the `stop` finishes it within the day,** by one of these.
 
 That freeze marks the release beside its kit, as `KIT N` in `kits` of the head, and as `KIT N +` where a hand has frozen the kit as well. A freeze by a
@@ -270,12 +274,26 @@ hand holds each later release until its own end. A `lift` without a kit leaves s
 long as release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of
 other kits that stood by then keeps its reason, its time and its hour.
 
-**The mark outlasts the `lift` that names the kit.** A new host takes release N again until the cure stands, and `fleet` says so. Where the last
-cure is stopped, by its own trial or by a hand, the kit is frozen again. Once another release stands, the mark is gone.
+**No host begins with a release that does harm.** The mark outlasts the `lift` that names the kit, so that `lift` lets a cure go on and nothing
+else. A host that does not run release N yet passes over it until the cure reaches it, also where its files had come already, and `status` says
+so. One that runs it goes on with it. A host with a store ahead of 0.3.42 knows no mark and begins with it, and `fleet` says so. Where the last
+cure is stopped, by its own trial or by a hand, the kit is frozen again. The same holds at the `lift` of a freeze of every kit, where the cure
+was stopped under it. Once another release stands, the mark is gone.
+
+**No later `stop` leads back to a release that did harm.** As its cure comes into force, the word on the cure names the harm among the stopped
+releases, with the reason. So a `stop` of the cure passes over it, freezes the kit where nothing else is left, and ends at status 1. `advance`
+names each host that keeps the release behind its cure, such as one whose campaign holds.
+
+**`lift CHANNEL.json KEY KIT --right WHY` takes such a `stop` back.** The release was right, and each host takes it again. It ends the freeze and
+the mark, and the call prints the reason. It takes no check by two roles, as the `stop` did.
+
+**`freeze` and `lift` with several kits take in each channel those that it has.** The call names the others by channel, and it ends at status 1
+where no channel did anything for one of them, such as a name with a slip.
 
 `advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
 planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
-is left for `stop`, and `way-back` writes it. The word is missing for a release that stood ahead of version 0.3.33 of the publisher, for
+is left for `stop`, and `way-back` writes it. Where a `stop` passes over the release ahead, the word on that one can be missing, and `way-back`
+writes it there. The word is missing for a release that stood ahead of version 0.3.33 of the publisher, for
 one that an earlier build let stand since, for the first one of a kit, and behind `rotate --stolen`, since the thief can have signed it.
 
 ```sh
@@ -318,6 +336,7 @@ shorter, those of the earlier stops first.
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
 kit-store lift CHANNEL.json KEY [KIT ...]                 # and the end of it, or of the part of these kits
+kit-store lift CHANNEL.json KEY KIT --right WHY           # takes back a `stop` that found no way back: that release was right
 ```
 
 Under a freeze a host takes no release, tries none again, lays none that waits and changes no program of the store.
@@ -869,11 +888,12 @@ Of a hold and a harm that both stand, the later one counts, so a way back passes
 takes its place while it waits for its checks or for its lay, also none that a `rest:` line names.
 
 **A hold ends by itself.** It ends 24 hours after the last write of its file, and a new write of the file renews it. A file that `mv` or `cp -p`
-brings to its place with an older time counts from the moment when it came there, also beside a `FREE` or a `REST`. A later change of its mode renews nothing. A line `until: TIME` in
-UTC names another end, at most 7 days after that write; a later time counts as 7 days, and a line that does not read counts as none. A name
-that can be meant as a word and is none, a timed hold without a time that reads, and a file whose text the store may not read end by the same
-rule. `status` says when. A hold that stood before the host had build 0.3.32 gets a full day from the first pass of that build, also
-where its line `until:` names an earlier time.
+brings to its place with an older time counts from the moment when it came there. An earlier `FREE` or `REST` that lay there does not end it. One
+with a later text that comes in the same pass or behind it does, so files that arrive together count as they were written. A later change of its mode
+renews nothing. A line `until: TIME` in UTC names another end, at most 7 days after that write; a later time counts as 7 days, and a line that does
+not read counts as none. A name that can be meant as a word and is none, a timed hold without a time that reads, and a file whose text the store may
+not read end by the same rule. `status` says when. A hold that stood before the host had build 0.3.32 gets a full day from the first pass of that
+build, also where its line `until:` names an earlier time.
 
 **One hold has no hour: that of a campaign that its owner ended.** The name of its file contains `owner-stop`, such as
 `KIT-STORE-HOLD-owner-stop-20261228.md` or `KIT-STORE-HOLD-the-owner-stopped-this-campaign.md`. It is an end and no wait.

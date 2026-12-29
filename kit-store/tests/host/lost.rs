@@ -742,9 +742,10 @@ fn a_freeze_over_a_strange_head_forgets_no_harmful_release() {
     let wrong = make(&fleet, "wrong");
     let mark = "tool 1";
     let frozen = || body(&head)["frozen"]["kits"].take();
-    // The second time a hand has freed the kit for a cure.
-    for own in [json!(["tool", mark]), json!([mark])] {
-        assert_eq!(frozen(), own);
+    let held = json!(["tool", mark]);
+    // The second time a hand has freed the kit for a cure, and the third time that cure is on trial.
+    for own in [&held, &json!([mark]), &json!([mark])] {
+        assert_eq!(frozen(), *own);
         let mut test = body(&head);
         let serial = test["serial"].as_u64().unwrap() + 90;
         (test["serial"], test["kits"]) = (serial.into(), json!({}));
@@ -753,8 +754,15 @@ fn a_freeze_over_a_strange_head_forgets_no_harmful_release() {
         fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week"]);
         assert!(frozen().as_array().unwrap().contains(&json!("*")));
         fleet.publish("lift", &[]);
-        assert_eq!(frozen(), own);
-        fleet.publish("lift", &["tool"]);
+        let trial = fleet.row("channel", "tool")["staged"].is_object();
+        assert_eq!(frozen(), if trial { json!([mark]) } else { held.clone() });
+        if frozen() == held {
+            fleet.publish("lift", &["tool"]);
+        }
+        if *own == json!([mark]) && !trial {
+            let cure = fleet.tree("cure", "echo release cure");
+            fleet.publish("ship", &["tool", "v1", &cure, "says", "--stages", "h1 / *"]);
+        }
     }
 }
 
