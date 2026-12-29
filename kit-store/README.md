@@ -641,7 +641,8 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
 - **`place` and each launcher have one spelling,** without `.`, `..` and empty parts, since the call compares them with those of the other components.
 - **What changes while the archive goes up counts.** The call reads the reports again behind that, and each `withdraw` of this tree since it began. Where a
   store reports by then that refuses the whole head, or a host that needs a `--fence`, nothing is signed.
-- **The text names each `stop` that ended this very tree,** in each channel of this key, and so does the one of `activate`.
+- **The text names each `stop` that ended this very tree,** in each channel of this key, and so does the one of `activate`. A `stop` that the head of another
+  channel has let go since counts as well, where this machine had read it.
 - **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. The host reads no word of
   that: a store of an earlier build installs nothing ahead, and it takes the release at its next pass behind the `activate`. Until that store is
   renewed its launchers start the campaign's own program where it starts none, and `advance` names the host. Once its report shows the reader,

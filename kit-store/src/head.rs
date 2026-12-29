@@ -100,6 +100,29 @@ fn known(head: Option<Head>) -> Res<Option<Head>> {
 }
 
 impl Head {
+    /// `lets_go` returns stops removed between `self` and `later`, matching by kit, `of`, and `at`. Each returned stop has a release manifest in
+    /// `manifests` for `self.source` and its kit.
+    fn lets_go(&self, later: &Head, manifests: &Path) -> Vec<Dropped> {
+        let mut all = Vec::new();
+        for (kit, row) in &self.kits {
+            let kept = |stop: &Back| {
+                let mut there = later.kits.get(kit).into_iter().flat_map(Row::halts);
+                there.any(|own| (own.of, &own.at) == (stop.of, &stop.at))
+            };
+            let gone: Vec<_> = row.halts().filter(|stop| !kept(stop)).collect();
+            if gone.is_empty() {
+                continue;
+            }
+            let own = direct::copies_in(manifests, &self.source, kit);
+            let gone = gone.into_iter().filter(|stop| own.contains_key(&stop.of));
+            all.extend(gone.map(|stop| Dropped {
+                kit: kit.clone(),
+                stop: stop.clone(),
+            }));
+        }
+        all
+    }
+
     /// What is in force for all kits of the channel SOURCE. Two roles pass an act on the whole channel on this state, and a later one makes
     /// their results void. A trial that moves on or begins is none of it.
     pub fn state(head: Option<&Head>, source: &str) -> String {
@@ -1222,6 +1245,29 @@ fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     Ok([beside(channel, key, "head")?, shared])
 }
 
+/// The first letters of the name of a `Dropped` file.
+const DROPPED: &str = "stop.";
+
+/// A `stop` of KIT that a later head no longer has.
+#[derive(Deserialize, Serialize)]
+struct Dropped {
+    kit: String,
+    stop: Back,
+}
+
+/// Each `stop` of KIT that `copied` wrote into MANIFESTS.
+pub fn dropped(manifests: &Path, kit: &str) -> Vec<Back> {
+    let files = std::fs::read_dir(manifests).into_iter().flatten().flatten();
+    let files = files.filter(|file| file.file_name().to_string_lossy().starts_with(DROPPED));
+    let all = files.filter_map(|file| files::read::<Dropped>(&file.path()).ok());
+    let mut all: Vec<_> = all
+        .filter(|own| own.kit == kit)
+        .map(|own| own.stop)
+        .collect();
+    all.sort_by(|a, b| (&a.at, a.of).cmp(&(&b.at, b.of)));
+    all
+}
+
 /// Each head that the publisher signed with KEY, by its own copies, and the place of the manifests beside it. One that does not read is absent.
 pub fn copies(key: &Path) -> Vec<(Head, PathBuf)> {
     let name = key.file_name().unwrap_or_default().to_string_lossy();
@@ -1417,8 +1463,18 @@ pub fn sign_there(
 pub fn copied(channel: &Channel, key: &Path, head: &Head) -> Option<String> {
     let write = || {
         let own = saved(channel, key).ok().flatten();
-        if own.is_some_and(|own| own.serial >= head.serial) {
+        if own.as_ref().is_some_and(|own| own.serial >= head.serial) {
             return Ok(());
+        }
+        let place = beside(channel, key, "manifests")?;
+        for past in own.iter().flat_map(|own| own.lets_go(head, &place)) {
+            let text = serde_json::to_string(&past).at("stop")?;
+            let file = place.join(format!(
+                "{DROPPED}{}",
+                sha256(text.as_bytes()).at("stop")?.1
+            ));
+            files::directory(&place)?;
+            files::write(&file, text.as_bytes(), 0o600)?;
         }
         files::save(&copies_at(channel, key)?[0], head)
     };

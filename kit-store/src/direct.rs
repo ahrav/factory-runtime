@@ -403,7 +403,7 @@ fn copies(channel: &Channel, key: &Path, kit: &str) -> BTreeMap<u64, Manifest> {
 }
 
 /// The same for the channel at SOURCE, whose texts lie in PLACE. A number with two texts is absent here, since a call that was cut off can have left one of them.
-fn copies_in(place: &Path, source: &str, kit: &str) -> BTreeMap<u64, Manifest> {
+pub fn copies_in(place: &Path, source: &str, kit: &str) -> BTreeMap<u64, Manifest> {
     let mut all = BTreeMap::<u64, Option<Manifest>>::new();
     let place = fs::read_dir(place);
     for file in place.into_iter().flatten().flatten() {
@@ -797,18 +797,16 @@ fn stopped(key: &Path, kit: &str, digest: &str) -> String {
 fn stops_on(key: &Path, kit: &str, digest: &str) -> Vec<(String, Back)> {
     let mut all = Vec::new();
     for (head, manifests) in head::copies(key) {
-        let Some(row) = head
-            .kits
-            .get(kit)
-            .filter(|row| row.halts().next().is_some())
-        else {
+        let halts = head.kits.get(kit).into_iter().flat_map(Row::halts).cloned();
+        let halts: Vec<_> = halts.chain(head::dropped(&manifests, kit)).collect();
+        if halts.is_empty() {
             continue;
-        };
+        }
         let own = copies_in(&manifests, &head.source, kit);
-        let ended = row
-            .halts()
+        let ended = halts
+            .into_iter()
             .filter(|stop| own.get(&stop.of).is_some_and(|own| own.digest == digest));
-        all.extend(ended.map(|stop| (head.source.clone(), stop.clone())));
+        all.extend(ended.map(|stop| (head.source.clone(), stop)));
     }
     all
 }
@@ -958,8 +956,24 @@ pub fn ship(
     channel::pack(tree, &archive)?;
     let (bytes, packed) = sha256(fs::File::open(&archive).at("archive")?).at("archive")?;
     let place = format!("{kit}/archives/{packed}.tar.zst");
-    // The turn of the key is free while the archive goes up, so a `stop` and a `freeze` go through.
-    channel.put(&archive, &place, When::Always)?;
+    // A call that was cut off can have left the record of `manifest.release` with another archive of the same tree.
+    let left = channel.parcel(kit, &format!("releases/{}", manifest.release), scratch)?;
+    let left =
+        left.filter(|(parcel, _)| parcel.release.digest == digest && parcel.archive != packed);
+    let left = left.map(|(parcel, _)| {
+        (
+            format!("{kit}/archives/{}.tar.zst", parcel.archive),
+            parcel.archive,
+        )
+    });
+    let (place, packed) = match left {
+        Some(left) if channel.version(&left.0, scratch)? != When::Absent => left,
+        _ => {
+            // The turn of the key is free while the archive goes up, so a `stop` and a `freeze` go through.
+            channel.put(&archive, &place, When::Always)?;
+            (place, packed)
+        }
+    };
     files::remove(&archive)?;
     let done = (|| {
         // A host can report another build while the archive uploads. Reading every report takes longer than the turn may last.
@@ -1886,7 +1900,9 @@ fn due(
     );
     let with = &own.said.with;
     let mut meets = Vec::new();
+    let mut lost = gone(&seen[0], kit);
     for other in peers((channel, Some(key)), head, (kit, with), scratch)? {
+        lost.extend(gone(&seen[0], &other));
         match nobody(&seen[0], &other) {
             true => act += &format!("no host has {other} any more, so nobody is met there\n"),
             false => meets.push((channel, &seen[0], head.clone(), other)),
@@ -1912,7 +1928,9 @@ fn due(
         };
         let all = peers((other, Some(key)), &head, (kit, with), scratch)?;
         let all = all.into_iter().chain([kit.to_owned()]);
-        let all = all.filter(|kit| head.kits.contains_key(kit) && !nobody(seen, kit));
+        let all: Vec<_> = all.filter(|kit| head.kits.contains_key(kit)).collect();
+        lost.extend(all.iter().flat_map(|kit| gone(seen, kit)));
+        let all = all.into_iter().filter(|kit| !nobody(seen, kit));
         meets.extend(all.map(|kit| (other, seen, head.clone(), kit)));
     }
     let mine = Speaker::of(kit, &own.way());
@@ -1930,9 +1948,7 @@ fn due(
         &own.said.targets.hosts,
     );
     let mut unseen = BTreeSet::new();
-    let mut lost = gone(&seen[0], kit);
     for (channel, seen, head, other) in meets {
-        lost.extend(gone(seen, &other));
         unseen.extend(
             uncounted(seen, &other, None).map(|why| format!("in {}: {why}\n", channel.source)),
         );

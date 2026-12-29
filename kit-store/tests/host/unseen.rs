@@ -1262,3 +1262,71 @@ fn a_look_in_a_sandbox_that_shows_the_store_read_only_reads_the_leases() {
         "{said}"
     );
 }
+
+/// The one host of the second channel is gone for good, so nobody there hears this release. Rejects a text for both roles that leaves that word of the keeper out
+/// with the channel.
+#[test]
+fn a_host_that_is_gone_for_good_stands_in_the_text_also_as_the_last_one_of_a_channel() {
+    let pair = Pair::new();
+    let report = pair.fleet.host.dir.join("other/hosts/h2.json");
+    change(&report, |report| report["at"] = ago(120).trim().into());
+    let why = "the machine was given back";
+    let forget = ["forget", &pair.own[1], &pair.key, "h2", why, "--gone"];
+    passes(&pair.fleet.author(&forget));
+    let mut own = said(BOTH, FIRST);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    let made = pair.fleet.component("tool", "2", &own);
+    pair.fleet.checked("channel", &made.words());
+    (0..2).for_each(|_| pair.fleet.reports(1));
+    let asked = pair.fleet.asks("channel", &words(&pair.act(0, &[])));
+    assert!(asked.contains(&format!("h2: {why}\n")), "{asked}");
+}
+
+/// The other channel stopped a tree by a clock that is ahead, and its head forgot that once a cure stood. Rejects a `ship` of this tree here, since the next
+/// `advance` ends it by that `stop`, and a text for both roles without that `stop`.
+#[test]
+fn a_tree_that_another_channel_stopped_by_a_later_clock_waits_for_that_time() {
+    let pair = Pair::new();
+    let tree = pair.ship(1, (BOTH, FIRST), None, 9);
+    passes(&pair.stops(&pair.own[1], "2"));
+    let place = pair.fleet.host.dir.join("other/head.json");
+    let mut head = body(&place);
+    let row = &mut head["kits"]["tool"];
+    let mut stops: Vec<_> = row["stops"].take().as_array().cloned().unwrap_or_default();
+    stops.extend(Some(row["back"].take()).filter(Value::is_object));
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    stops[0]["at"] = ago(-10).trim().into();
+    row["stops"] = json!(stops);
+    row.as_object_mut().unwrap().remove("back");
+    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+    sign_at(&pair.fleet.host, "other/head.json", &head);
+    pair.advance();
+    let cure = One("3", 1, [1, 2]);
+    let own = pair.ship(1, (cure, FIRST), None, 9);
+    pair.ship(0, (cure, FIRST), Some(&own), 9);
+    (0..2).for_each(|at| pair.activate(at));
+    let row = pair.row(1);
+    assert!(row["stops"].is_null() && row["back"].is_null(), "{row}");
+    let mut own = said(One("2 again", 1, [1, 2]), cure);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    let made = pair.fleet.component("tool", "2 again", &own);
+    let mut again = made.words();
+    again[5] = &tree;
+    let out = pair.fleet.author(&again);
+    lacks(&out, "the `stop` of this very tree in ");
+    lacks(&out, "So that `stop` would end this release too");
+    let files = fs::read_dir(&pair.fleet.host.dir).unwrap().flatten();
+    let files = files.filter(|file| file.file_name().to_string_lossy().contains(".manifests."));
+    let files = files.flat_map(|place| fs::read_dir(place.path()).unwrap().flatten());
+    let files = files.filter(|file| file.file_name().to_string_lossy().starts_with("stop."));
+    for file in files {
+        change(&file.path(), |own| own["stop"]["at"] = ago(1).trim().into());
+    }
+    let asked = pair.fleet.asks("channel", &again);
+    passes(&pair.fleet.again(&again, &pair.fleet.pass_of(&asked)));
+    let word = "a `stop` ended this very tree in ";
+    assert!(
+        asked.contains(word) && asked.contains("Release 2 was stopped at "),
+        "{asked}"
+    );
+}

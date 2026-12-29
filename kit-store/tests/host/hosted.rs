@@ -486,3 +486,27 @@ fn a_number_that_another_call_took_with_other_checks_is_not_this_release() {
     assert!(fleet.row_of("tool")["direct"].is_null());
     fleet.checked("channel", &call);
 }
+
+/// A call was cut off behind its record, and the next one packs the same tree with another mode of a file. Rejects a refusal for the other archive, which comes at each try.
+#[test]
+fn a_ship_that_was_cut_off_goes_on_with_the_archive_of_its_record() {
+    let fleet = Fleet::new();
+    let made = fleet.component("tool", "2", &said(BOTH, FIRST));
+    let call = made.words();
+    let head = fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
+    fleet.checked("channel", &call);
+    fs::write(&head, before).unwrap();
+    fleet.never_read("channel");
+    let record = fleet.host.dir.join("channel/tool/releases/2.json");
+    let first = fs::read(&record).unwrap();
+    let file = Path::new(call[5]).join("bin/tool");
+    fs::set_permissions(&file, Permissions::from_mode(0o775)).unwrap();
+    fleet.checked("channel", &call);
+    assert_eq!(fs::read(&record).unwrap(), first);
+    let archives = fs::read_dir(fleet.host.dir.join("channel/tool/archives"));
+    assert_eq!(archives.unwrap().count(), 2);
+    fleet.round();
+    let own = &json_at(&fleet.host.dir.join("store-1/state.json"))["installed"]["c1/tool"];
+    assert_eq!(own["ready"], json!(true), "{own}");
+}
