@@ -890,6 +890,19 @@ fn no_way_back_leads_to_a_tree_that_was_stopped() {
         "1",
         &["Release 2 is passed over, since it has the tree of release 4"],
     );
+    // The tree that stands fails on a later trial, and the word on the next release alone knows of that.
+    let (fleet, [a, b, _]) = made();
+    fleet.stand(&a);
+    let revision = "0".repeat(64);
+    let again = ["tool", "v1", &a, "says", "", &revision];
+    fleet.publish("ship", &[&again[..], &["--stages", "h1 / *"]].concat());
+    fleet.publish("stop", &["tool", "3", "it loses rows"]);
+    fleet.stand(&b);
+    fleet.ends(
+        "5",
+        "1",
+        &["Release 2 is passed over, since it has the tree of release 3"],
+    );
     // A later release stood since, and with that the head names the stop no more.
     let (fleet, [a, b, c]) = made();
     [&a, &b].iter().for_each(|tree| fleet.stand(tree));
