@@ -1,5 +1,6 @@
 //! `kit-store`: brings each new release of a kit into the campaigns of a host.
 
+mod ahead;
 mod attach;
 mod back;
 mod channel;

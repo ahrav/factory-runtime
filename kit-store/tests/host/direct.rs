@@ -59,12 +59,21 @@ impl Fleet {
         body(&self.host.dir.join("channel/head.json"))["kits"][kit].take()
     }
 
-    /// Gives the report of each host the word of a build that reads a manifest.
-    fn all_read(&self) {
-        for n in 1..=5 {
+    /// Takes the word of a build that reads a manifest out of the reports of HOSTS.
+    fn no_reader(&self, hosts: &[u32]) {
+        for n in hosts {
             let report = self.host.dir.join(format!("channel/hosts/h{n}.json"));
-            change(&report, |report| report["communication"] = 1.into());
+            change(&report, |report| {
+                report.as_object_mut().unwrap().remove("communication");
+            });
         }
+    }
+
+    /// What host N says of the direct release of its campaign.
+    fn installed(&self, n: u32) -> Value {
+        let report = json_at(&self.host.dir.join(format!("channel/hosts/h{n}.json")));
+        assert_eq!(report["communication"], 1);
+        report["installed"][0].clone()
     }
 
     fn installs(&self) -> Value {
@@ -73,7 +82,6 @@ impl Fleet {
 
     /// Release 2 of the component, which both roles passed.
     fn direct(&self) -> Made {
-        self.all_read();
         let made = self.component("tool", "2", &said(2));
         self.checked("channel", &made.words());
         made
@@ -114,12 +122,7 @@ fn a_host_enters_no_trial_where_the_head_says_that_a_release_stands() {
 #[test]
 fn a_direct_release_is_final_beside_what_stands_and_names_each_host_that_goes_without() {
     let fleet = Fleet::new();
-    for n in 1..=5 {
-        let report = fleet.host.dir.join(format!("channel/hosts/h{n}.json"));
-        change(&report, |report| {
-            report.as_object_mut().unwrap().remove("communication");
-        });
-    }
+    fleet.no_reader(&[1, 2, 3, 4, 5]);
     let made = fleet.component("tool", "2", &said(2));
     // A store up to release 18 refuses the whole head for one field that it does not know, so no fence is enough there.
     let report = fleet.host.dir.join("channel/hosts/h4.json");
@@ -167,15 +170,8 @@ fn a_direct_release_is_final_beside_what_stands_and_names_each_host_that_goes_wi
     fleet.round();
     assert_eq!(fleet.runs(), [1; 5]);
     // The report of h3 shows a reader, and the fence of h3 ends with that.
-    change(&fleet.host.dir.join("channel/hosts/h3.json"), |report| {
-        report["communication"] = 1.into()
-    });
-    let said = fleet.advance();
-    assert!(
-        said.contains("tool: h3 reads the manifest now")
-            && said.contains("tool goes without h4: it has no reader yet. Whoever keeps that host"),
-        "{said}"
-    );
+    fleet.no_reader(&[1, 2, 4, 5]);
+    fleet.advance();
     let fenced = fleet.row_of("tool")["direct"]["fenced"].take();
     assert_eq!(
         fenced.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -187,7 +183,6 @@ fn a_direct_release_is_final_beside_what_stands_and_names_each_host_that_goes_wi
 #[test]
 fn a_direct_release_takes_the_check_by_two_roles_on_what_it_ships() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let made = fleet.component("tool", "2", &said(2));
     let words = made.words();
     let passed = fleet.pass_of(&fleet.asks("channel", &words));
@@ -230,7 +225,6 @@ fn a_direct_release_takes_the_check_by_two_roles_on_what_it_ships() {
 #[test]
 fn a_direct_release_and_the_one_ahead_of_it_understand_each_other() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let drafted = |kit: &str, change: &dyn Fn(&mut Value), why: &str| {
         let mut said = said(2);
         change(&mut said);
@@ -278,7 +272,6 @@ fn a_direct_release_and_the_one_ahead_of_it_understand_each_other() {
 #[test]
 fn a_file_has_one_component_and_a_freeze_holds_a_direct_release() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let tree = fleet.draft_of("other");
     fleet.host.ok(&[
         "ship",
@@ -345,7 +338,6 @@ fn a_component_takes_no_release_by_stages_by_the_urgent_road_or_by_the_gate() {
 #[test]
 fn a_call_that_failed_brings_nothing_later_and_goes_through_by_the_same_words() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let made = fleet.component("tool", "2", &said(2));
     let passed = fleet.pass_of(&fleet.asks("channel", &made.words()));
     let channel = fleet.host.dir.join("channel");
@@ -379,13 +371,14 @@ fn a_direct_release_that_nobody_activates_ends_by_itself() {
     let said = fleet.advance();
     assert!(
         said.contains(
-            "tool release 2 is installed and not active. Its author calls `activate` or `stop`"
-        ),
+            "tool release 2 is installed at no host yet and not active. Its author calls `activate` or `stop`"
+        ) && said.contains("tool release 2: no report since its `ship` from h1, h2, h3, h4, h5"),
         "{said}"
     );
+    fleet.round();
     assert!(fleet
         .says()
-        .contains("tool release 2 is installed and not active"));
+        .contains("tool release 2 is installed at h1, h2, h3, h4, h5 and not active"));
     // The kit is frozen meanwhile, and that holds up no end.
     fleet.publish("freeze", &["a bad week", "tool"]);
     fleet.head_with("tool", |row| row["direct"]["until"] = ago(1).into());
@@ -418,6 +411,223 @@ fn a_change_of_the_key_signs_the_manifest_again_with_the_same_text() {
     assert_ne!(now["signature"], was["signature"]);
 }
 
+/// Rejects a host that runs a release ahead of its activation, one that says nothing of it, and one that needs the channel again for a tree
+/// that it has.
+#[test]
+fn each_host_installs_a_direct_release_and_goes_on_with_what_it_runs() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    fleet.round();
+    assert_eq!(fleet.runs(), [1; 5]);
+    let row = fleet.row_of("tool");
+    let sealed = &row["direct"]["installs"];
+    let digest = sealed["release"]["digest"].as_str().unwrap();
+    for n in 1..=5 {
+        let own = fleet.installed(n);
+        assert_eq!(own["campaign"], format!("c{n}"));
+        assert_eq!(
+            (&own["release"], &own["ready"]),
+            (&json!(2), &json!(true)),
+            "{own}"
+        );
+        assert_eq!(
+            (&own["digest"], &own["manifest"]),
+            (&json!(digest), &sealed["manifest"])
+        );
+        assert_eq!(own["why"], Value::Null);
+        assert_eq!(fleet.work(n, 1), "release 1 x");
+        let report = json_at(&fleet.host.dir.join(format!("channel/hosts/h{n}.json")));
+        assert_eq!(
+            (&report["trials"], &report["faults"]),
+            (&json!([]), &json!({}))
+        );
+        assert_eq!(report["campaigns"][0]["release"], 1);
+    }
+    let said = text(&fleet.on(1, &["status"]).stdout);
+    assert!(
+        said.contains("c1 tool: release 2 is installed and not active"),
+        "{said}"
+    );
+    let said = fleet.says();
+    assert!(
+        said.contains("tool release 2 is installed at h1, h2, h3, h4, h5 and not active"),
+        "{said}"
+    );
+    // It stands now, as an activation will say it, and the channel has lost the archive.
+    fs::remove_dir_all(fleet.host.dir.join("channel/tool/archives")).unwrap();
+    fleet.head_with("tool", |row| {
+        row["stands"] = row["direct"]["installs"]["release"].take();
+        row["direct"] = json!({});
+    });
+    fleet.round();
+    assert_eq!(fleet.runs(), [2; 5]);
+    for n in 1..=5 {
+        let report = json_at(&fleet.host.dir.join(format!("channel/hosts/h{n}.json")));
+        assert_eq!(
+            (&report["trials"], &report["installed"]),
+            (&json!([]), &json!([])),
+            "h{n}"
+        );
+        assert_eq!(report["faults"], json!({}), "h{n}");
+    }
+}
+
+/// Rejects a host that calls a release ready which its own checks or its contract refuse, one that says no reason, and one that runs a failing
+/// check at each pass.
+#[test]
+fn a_host_that_cannot_use_a_direct_release_says_why_and_keeps_what_it_has() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    let ran = fleet.host.dir.join("tries");
+    let own = fleet.host.dir.join("store-3/checks/c3/tool/own/says");
+    let was = fs::read(&own).unwrap();
+    script(
+        &own,
+        &format!(
+            "echo again >>{}; echo 'no such table' >&2; exit 3",
+            ran.display()
+        ),
+    );
+    let policy = "store-4/store/c4.tool/subscriptions/c4/tool/policy.json";
+    let policy = fleet.host.dir.join(policy);
+    change(&policy, |policy| policy["contract"] = "v2".into());
+    fleet.round();
+    fleet.round();
+    assert_eq!(fleet.runs(), [1; 5]);
+    let three = fleet.installed(3);
+    let why = three["why"].as_str().unwrap();
+    assert!(
+        three["ready"] == false && why.contains("no such table"),
+        "{three}"
+    );
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "again\n");
+    let four = fleet.installed(4);
+    let why = four["why"].as_str().unwrap();
+    assert!(
+        four["ready"] == false
+            && why.contains("it is made for contract v1, and the campaign has v2"),
+        "{four}"
+    );
+    let said = fleet.says();
+    assert!(
+        said.contains("tool release 2 is installed at h1, h2, h5 and not active")
+            && said.contains("tool release 2 is not installed at h3: c3: "),
+        "{said}"
+    );
+    // The check is right again, and its next try comes.
+    write_program(&own, ">", &was);
+    let state = fleet.host.dir.join("store-3/state.json");
+    change(&state, |state| {
+        state["installed"]["c3/tool"]["at"] = ago(2).into()
+    });
+    fleet.round();
+    assert_eq!(fleet.installed(3)["ready"], true);
+}
+
+/// Rejects a host that runs checks while its campaign holds, or takes in anything new under a freeze.
+#[test]
+fn a_hold_and_a_freeze_wait_ahead_of_the_install_too() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    fleet.publish("freeze", &["a bad week", "tool"]);
+    let words = fleet.host.dir.join("said/c2");
+    directory(&words).unwrap();
+    open_all(&fleet.host.dir.join("said"));
+    let hold = words.join("KIT-STORE-HOLD");
+    fs::write(&hold, "a long run\n").unwrap();
+    fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(
+        fleet.host.dir.join("said"),
+        fleet.host.dir.join("store-2/words"),
+    )
+    .unwrap();
+    fleet.round();
+    let one = fleet.installed(1);
+    assert!(
+        one["ready"] == false && one["why"].as_str().unwrap().contains("frozen since"),
+        "{one}"
+    );
+    fleet.publish("lift", &[]);
+    fleet.round();
+    assert_eq!(fleet.installed(1)["ready"], true);
+    let two = fleet.installed(2);
+    assert!(
+        two["ready"] == false && two["why"].as_str().unwrap().contains("KIT-STORE-HOLD"),
+        "{two}"
+    );
+    fs::remove_file(hold).unwrap();
+    fleet.round();
+    assert_eq!(fleet.installed(2)["ready"], true);
+}
+
+/// Rejects a host that installs by a manifest which the head does not name, or by one of a later build.
+#[test]
+fn a_host_installs_by_the_manifest_that_the_head_names_and_reads_no_later_form() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    let at = fleet.host.dir.join("channel/communication/tool/2.json");
+    let mut manifest: Value = serde_json::from_str(json_at(&at)["body"].as_str().unwrap()).unwrap();
+    let lay = |manifest: &Value| {
+        let text = manifest.to_string();
+        let signed = lost::signed_as(&fleet, &text, "key", Value::Null);
+        fs::write(&at, signed).unwrap();
+        sum(text.as_bytes())
+    };
+    manifest["speaks"] = 1.into();
+    lay(&manifest);
+    fleet.round();
+    let one = fleet.installed(1);
+    assert!(
+        one["why"]
+            .as_str()
+            .unwrap()
+            .contains("is another one than the head names"),
+        "{one}"
+    );
+    manifest["form"] = 2.into();
+    let sum = lay(&manifest);
+    fleet.head_with("tool", |row| {
+        row["direct"]["installs"]["manifest"] = sum.clone().into()
+    });
+    fleet.round();
+    let one = fleet.installed(1);
+    assert!(
+        one["why"]
+            .as_str()
+            .unwrap()
+            .contains("has the form 2, and this build reads 1"),
+        "{one}"
+    );
+    assert_eq!(fleet.runs(), [1; 5]);
+}
+
+/// Rejects a host that keeps a stopped release as one that waits for its activation.
+#[test]
+fn a_host_lets_a_direct_release_go_once_the_head_names_it_no_more() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    fleet.round();
+    assert_eq!(fleet.installed(5)["ready"], true);
+    // Its tree stays in the store meanwhile, and `status` says why. No later pass gets it once more.
+    fleet.round();
+    fleet.round();
+    let five = fleet.installed(5);
+    assert!(five["ready"] == true && five["tries"] == 1, "{five}");
+    let trees = text(&fleet.on(5, &["status", "--json"]).stdout);
+    assert!(
+        trees.contains("it is installed and waits for its activation"),
+        "{trees}"
+    );
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    fleet.round();
+    assert_eq!(fleet.runs(), [1; 5]);
+    for n in 1..=5 {
+        assert_eq!(fleet.installed(n), Value::Null);
+        let said = text(&fleet.on(n, &["status"]).stdout);
+        assert!(!said.contains("release 2 is installed"), "{said}");
+    }
+}
+
 impl Fleet {
     /// Another session makes CALLS while the next call of the publisher packs its tree, ahead of the turn of the key.
     fn in_between(&self, calls: &[Vec<String>]) -> PathBuf {
@@ -444,7 +654,6 @@ impl Fleet {
 #[test]
 fn a_stop_in_the_middle_of_a_direct_release_voids_its_results() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let made = fleet.component("tool", "2", &said(2));
     let words = made.words();
     let own = |words: &[&str]| {
@@ -477,7 +686,6 @@ fn a_stop_in_the_middle_of_a_direct_release_voids_its_results() {
 #[test]
 fn a_kit_that_becomes_a_component_in_the_middle_of_a_ship_takes_no_trial() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let made = fleet.component("tool", "2", &said(2));
     let words = made.words();
     let passed = fleet.pass_of(&fleet.asks("channel", &words));
@@ -524,7 +732,6 @@ fn a_direct_cure_that_ends_leaves_the_harm_frozen() {
 #[test]
 fn a_ship_with_an_option_that_it_does_not_know_ships_nothing() {
     let fleet = Fleet::new();
-    fleet.all_read();
     let made = fleet.component("tool", "2", &said(2));
     let words = made.words();
     let words = words.iter().map(|word| match *word {
