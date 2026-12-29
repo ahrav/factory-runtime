@@ -8,6 +8,7 @@
 # number leads each host back to the release ahead of it, while `advance` names the host whose timer rests. The script starts
 # the passes itself, one behind the other, so it takes about two minutes. It touches no store and no unit but its own.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
 program=$(readlink -f "$1") name=kit-stages-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
@@ -43,7 +44,7 @@ done
 ship() { # WORD BODY [OPTION ...]: a release whose job writes WORD into its campaign's log and then runs BODY
     t=$dir/tree-$1; mkdir -p "$t/bin"; echo "$name" > "$t/mark"
     printf '#!/bin/sh\n[ "$1" != probe ] || { echo release %s; exit; }\necho %s >> "$1"\n%s\n' "$1" "$1" "$2" > "$t/bin/tool"
-    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
+    chmod 755 "$t/bin/tool"; chmod -R o+rX "$t"; "$here/two-roles.sh" "$program" ship "$dir/channel.json" "$key" made v1 "$t" says rehearsal "${@:3}"
 }
 round() { for n in $hosts; do "$base-$n/program" pass "$base-$n"; done; }
 runs() { for n in $hosts; do printf ' host-%s: %s' "$n" "$(tail -n 1 "$dir/ticks-$n")"; done; echo; }

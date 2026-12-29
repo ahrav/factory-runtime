@@ -9,13 +9,15 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
 use crate::late;
+use crate::looked::{self, Passed};
 use crate::pass::{older, PATIENCE, STEP};
-use crate::text::{parse_rfc3339, rfc3339};
+use crate::text::{parse_rfc3339, rfc3339, shown as plain};
 use crate::trial::{Trial, Verdict, STILL};
 use crate::waits::{self, Kind, Wait};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -95,6 +97,62 @@ fn known(head: Option<Head>) -> Res<Option<Head>> {
 }
 
 impl Head {
+    /// What is in force for all kits of the channel SOURCE. Two roles pass an act on the whole channel on this state, and a later one makes
+    /// their results void. A trial that moves on or begins is none of it.
+    pub fn state(head: Option<&Head>, source: &str) -> String {
+        let source = plain(source);
+        let Some(head) = head else {
+            return format!("in {source}: this publisher has no head");
+        };
+        let kits = head.kits.iter().map(|(kit, row)| {
+            let stands = row.stands.as_ref();
+            let stands = stands.map_or("none".to_owned(), |named| named.generation.to_string());
+            let stopped: Vec<_> = row.halts().map(|stop| stop.of.to_string()).collect();
+            match stopped.is_empty() {
+                true => format!("{} {stands}", plain(kit)),
+                false => format!("{} {stands} (stopped: {})", plain(kit), stopped.join(", ")),
+            }
+        });
+        let kits: Vec<_> = kits.collect();
+        let kits = if kits.is_empty() {
+            "of no kit".to_owned()
+        } else {
+            kits.join(", ")
+        };
+        let frozen = head.frozen.as_ref();
+        let frozen = frozen.map_or(String::new(), |frozen| {
+            format!("; {}", plain(&frozen.sentence()))
+        });
+        format!("in {source}: these releases stand: {kits}{frozen}")
+    }
+
+    /// Freezes KITS beside what is frozen, for WHY, and says so. OTHER is the strange key whose head gives way to this one. That holds every
+    /// kit, since all of them come from this head then.
+    fn hold(&mut self, kits: BTreeSet<String>, other: Option<&str>, why: &str) -> String {
+        // A second freeze takes nothing out of the first.
+        let first = self.frozen.take();
+        let over = first.as_ref().filter(|first| first.is_over());
+        // A head that was full can have cut this reason behind its first words.
+        let over = over.and_then(|first| first.why.split(". ").next());
+        let over = match other {
+            Some(other) => format!("{OVER}{}. ", crate::rotate::short(other)),
+            None => over.map_or(String::new(), |over| format!("{over}. ")),
+        };
+        let mut all = first.map_or(BTreeSet::new(), |frozen| frozen.kits);
+        all.extend(kits);
+        if other.is_some() {
+            all = BTreeSet::from([ALL.to_owned()]);
+        }
+        let frozen = Frozen {
+            kits: all,
+            at: rfc3339(SystemTime::now()),
+            why: clip(&format!("{over}{why}"), REASON),
+        };
+        let word = frozen.sentence();
+        self.frozen = Some(frozen);
+        word
+    }
+
     fn freeze_of(&self, kit: &str) -> Option<&Frozen> {
         self.frozen.as_ref().filter(|frozen| frozen.covers(kit))
     }
@@ -133,7 +191,17 @@ pub struct Frozen {
     pub why: String,
 }
 
+/// The reason of a freeze begins so where a `stop` or a `freeze` went over the head by another key. A `lift` then leaves the head of this
+/// publisher in force in the place of that one, which takes the check by two roles.
+const OVER: &str = "over the head by the key ";
+/// What such a `lift` does, in the words that two roles look at.
+const LIFT: &str = "lift a freeze that went over the head by another key, so that the head of this publisher takes its place\n";
+
 impl Frozen {
+    fn is_over(&self) -> bool {
+        self.why.starts_with(OVER)
+    }
+
     pub fn covers(&self, kit: &str) -> bool {
         self.kits.contains(ALL) || self.kits.contains(kit)
     }
@@ -344,6 +412,32 @@ impl Row {
             .is_some_and(|stopped| stopped.covers(release))
     }
 
+    /// How the kit reads in the channel SOURCE. Two roles pass an act on this state, and a later one makes their results void.
+    pub fn state(&self, source: &str) -> String {
+        let list = |numbers: Vec<u64>, is: &str| {
+            let numbers: Vec<_> = numbers.iter().map(u64::to_string).collect();
+            match numbers.is_empty() {
+                true => format!("no release {is}"),
+                false => format!("release {} {is}", numbers.join(", release ")),
+            }
+        };
+        format!(
+            "in {}: {}, {}, {}",
+            plain(source),
+            list(
+                self.stands.iter().map(|named| named.generation).collect(),
+                "stands"
+            ),
+            list(
+                self.trials()
+                    .map(|staged| staged.release.generation)
+                    .collect(),
+                "is on trial"
+            ),
+            list(self.halts().map(|stop| stop.of).collect(), "is stopped")
+        )
+    }
+
     /// Each release that a host or a later call reads by its number, with its tree where the head names that.
     pub fn names(&self) -> Vec<(u64, Option<String>)> {
         let stands = self.stands.as_ref().map(|named| named.digest.clone());
@@ -356,6 +450,16 @@ impl Row {
             all.push((back.generation, stands));
         }
         all
+    }
+
+    /// Whether each host has the tree DIGEST by this row, or gets it at its next pass.
+    pub fn gives(&self, digest: &str) -> bool {
+        let stands = self
+            .stands
+            .as_ref()
+            .is_some_and(|stands| stands.digest == digest);
+        let mut trials = self.trials().filter(|staged| staged.hosts.contains(ALL));
+        stands || trials.any(|staged| staged.release.digest == digest)
     }
 
     /// What HOST takes, which has release HAS of this kit. It takes no release up to LEAST.
@@ -664,8 +768,14 @@ pub fn takes_over(channel: &Channel, key: &Path, old: &str, old_key: Option<&Pat
     files::save(&beside(channel, key, "before")?, &keys)
 }
 
+/// The key that signed the head which the last read left in SCRATCH, where KEY did not replace that one.
+fn strange(channel: &Channel, key: &Path, scratch: &Path) -> Option<String> {
+    let other = channel.other_signer(HEAD, scratch)?;
+    (!before(channel, key).contains(&other)).then_some(other)
+}
+
 /// Why the holder of KEY signs nothing now: the head that the last read left in SCRATCH is by a key that this one did not replace, and that
-/// is not PAST, which a person named.
+/// is not PAST, which a call by hand named.
 fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> Option<String> {
     let other = channel.other_signer(HEAD, scratch)?;
     let replaced = before(channel, key).contains(&other);
@@ -677,8 +787,9 @@ fn theirs(channel: &Channel, key: &Path, past: Option<&str>, scratch: &Path) -> 
         "the key {other} signed the channel's head, and this call has the key {own}, so it signs nothing. Where `rotate` put the channel \
          under {other}, stop the timers of this publisher and work with that key. Where such a `rotate` was cut off, run it again first, and \
          then repeat each `stop` and `freeze` that went ahead of its end. \
-         Where nobody changed the key, remove {HEAD} from the channel and run this call again. A `stop` or a `freeze` that cannot wait for \
-         that goes over the head with --over-head-of {other}"
+         Where nobody changed the key, `sign` with --over-head-of {other} --why WHY lays the head of this publisher again, behind the check \
+         by two roles. A `stop` or a `freeze` waits for no check, leaves every kit frozen until a `lift`, and goes over the head with \
+         --over-head-of {other}"
     ))
 }
 
@@ -716,8 +827,8 @@ pub fn current(channel: &Channel, key: &Path, scratch: &Path) -> Res<(Option<Hea
     current_past(channel, key, None, scratch)
 }
 
-/// The same for a call by hand, to which a head by the key PAST gives way as well. No timer gets that word: it names the one key that a
-/// person has seen there, so it opens nothing for the head of a later publisher.
+/// The same for a call by hand, to which a head by the key PAST gives way as well. No timer gets that word: it names the one key that
+/// somebody has seen there, so it opens nothing for the head of a later publisher.
 fn current_past(
     channel: &Channel,
     key: &Path,
@@ -898,7 +1009,8 @@ fn fit(head: &mut Head) -> Res<()> {
             }
         }
         if let Some(frozen) = head.frozen.as_mut().filter(|_| all) {
-            frozen.why = clip(&frozen.why, most);
+            let least = if frozen.is_over() { OVER.len() } else { 0 };
+            frozen.why = clip(&frozen.why, most.max(least));
         }
     }
     Ok(())
@@ -942,12 +1054,40 @@ pub fn room(head: &Head) -> Res<()> {
 }
 
 /// Signs each channel's head, the first one among them. Each of KITS that it does not name yet stands at
-/// its newest release from now on.
-pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) -> Res<Vec<String>> {
+/// its newest release from now on. PAST is a strange key whose head gives way, and the reason. That takes the check by two roles.
+pub fn begin(
+    channels: &[Channel],
+    (key, past): (&Path, Option<(&str, &str)>),
+    kits: &[&str],
+    passed: Option<&Passed>,
+    scratch: &Path,
+) -> Res<Vec<String>> {
     let _turn = turn(key)?;
-    let mut said = Vec::new();
+    let (mut heads, mut lines) = (Vec::new(), Vec::new());
     for channel in channels {
-        let (head, over) = current(channel, key, scratch)?;
+        let (head, over) = current_past(channel, key, past.map(|(key, _)| key), scratch)?;
+        let strange = strange(channel, key, scratch);
+        if let Some(other) = &strange {
+            let (_, sum) = sha256(File::open(scratch.join(HEAD)).at(HEAD)?).at(HEAD)?;
+            let state = Head::state(head.as_ref(), &channel.source);
+            lines.push(format!("over the head {sum} by the key {other}, {state}"));
+        }
+        heads.push((channel, head, over, strange.is_some()));
+    }
+    if let Some((_, why)) = past.filter(|_| !lines.is_empty()) {
+        let what = "sign the head of this publisher over the head by another key";
+        let kits = plain(&kits.join(" "));
+        looked::takes(
+            passed,
+            &format!("{what}\nnew kits: {kits}\nfor: {}\n", plain(why)),
+            &lines,
+        )?;
+    }
+    let mut said = Vec::new();
+    for (channel, head, over, strange) in heads {
+        if let Some(passed) = passed.filter(|_| strange) {
+            passed.lay(channel, key, scratch)?;
+        }
         let mut head = head.unwrap_or_default();
         for kit in kits
             .iter()
@@ -975,6 +1115,19 @@ pub fn begin(channels: &[Channel], key: &Path, kits: &[&str], scratch: &Path) ->
     Ok(said)
 }
 
+/// The row of KIT in CHANNEL, whose HEAD was read. A kit that the head does not name stands at its newest release.
+pub fn row(channel: &Channel, head: Option<&Head>, kit: &str, scratch: &Path) -> Res<Row> {
+    if let Some(row) = head.and_then(|head| head.kits.get(kit)) {
+        return Ok(row.clone());
+    }
+    let newest = channel.newest(kit, scratch)?;
+    let stands = newest.map(|parcel| Named::of(&parcel.release));
+    Ok(Row {
+        stands,
+        ..Row::default()
+    })
+}
+
 /// The hosts that take a release one stage behind the other.
 #[derive(Default)]
 pub struct Plan {
@@ -982,6 +1135,15 @@ pub struct Plan {
     pub uses: u64,
     pub rest: Option<u64>,
     pub urgent: Option<String>,
+    /// What two roles passed of an urgent release.
+    pub check: Option<Check>,
+}
+
+/// The act that two roles passed, and the tree in it.
+pub struct Check {
+    pub passed: Passed,
+    pub act: String,
+    pub tree: String,
 }
 
 /// One channel as a call finds it.
@@ -1319,6 +1481,7 @@ pub fn plan(
         uses,
         rest: rest.or(default),
         urgent,
+        check: None,
     })
 }
 
@@ -1763,18 +1926,31 @@ fn stop_stands(
 }
 
 /// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
-/// that does not answer holds up no other. Its head stands beside the key, and the next `advance` lays it there.
+/// that does not answer holds up no other. Its head stands beside the key, and the next `advance` lays it there. PASSED is for a lift behind a
+/// freeze that went over the head by another key.
 pub fn freeze(
     channels: &[Channel],
     (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
+    passed: Option<&Passed>,
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     let _turn = turn(key)?;
+    let mut lines = Vec::new();
+    for channel in channels.iter().filter(|_| why.is_none()) {
+        // A channel that does not answer says so below.
+        let head = freezes(channel, (key, past), scratch).ok();
+        let head = head.and_then(|(head, _)| head);
+        let head = head.filter(|head| head.frozen.as_ref().is_some_and(Frozen::is_over));
+        lines.extend(head.map(|head| Head::state(Some(&head), &channel.source)));
+    }
+    if !lines.is_empty() {
+        looked::takes(passed, LIFT, &lines)?;
+    }
     let (mut said, mut faults) = (Vec::new(), Vec::new());
     for channel in channels {
-        match freeze_one(channel, (key, past), why, kits, scratch) {
+        match freeze_one(channel, (key, past), why, kits, passed, scratch) {
             Ok(word) => said.push(format!("{}: {word}", channel.source)),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
@@ -1782,31 +1958,49 @@ pub fn freeze(
     Ok((said, faults))
 }
 
+/// The head that a freeze or a lift changes, and how its write replaces what the channel shows. If `shown` fails and `saved` supplies a head,
+/// the second value is the read error, and the caller returns it only after saving the updated head with `head.serial` incremented.
+fn freezes(
+    channel: &Channel,
+    (key, past): (&Path, Option<&str>),
+    scratch: &Path,
+) -> Res<(Option<Head>, Res<When>)> {
+    match shown(channel, scratch) {
+        Ok(_) => {
+            let (head, over) = current_past(channel, key, past, scratch)?;
+            Ok((head, Ok(over)))
+        }
+        Err(why) => match saved(channel, key).and_then(known)? {
+            None => Err(why),
+            head => Ok((head, Err(why))),
+        },
+    }
+}
+
 fn freeze_one(
     channel: &Channel,
     (key, past): (&Path, Option<&str>),
     why: Option<&str>,
     kits: &[&str],
+    passed: Option<&Passed>,
     scratch: &Path,
 ) -> Res<String> {
-    // If `shown` fails and `saved` supplies a head, the freeze path returns the read error only after saving the
-    // updated head with `head.serial` incremented.
-    let (head, over) = match shown(channel, scratch) {
-        Ok(_) => {
-            let (head, over) = current_past(channel, key, past, scratch)?;
-            (head, Ok(over))
-        }
-        Err(why) => match saved(channel, key).and_then(known)? {
-            None => return Err(why),
-            head => (head, Err(why)),
-        },
-    };
+    let (head, over) = freezes(channel, (key, past), scratch)?;
+    let other = strange(channel, key, scratch).filter(|_| over.is_ok());
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
     if let Some(kit) = kits.iter().find(|kit| !head.kits.contains_key(**kit)) {
         return Err(format!("its head names no kit {kit}"));
     }
+    let state = Head::state(Some(&head), &channel.source);
     let word = match why {
         None => match head.frozen.take() {
+            Some(frozen) if frozen.is_over() => {
+                let passed = passed.ok_or("this lift takes the check by two roles")?;
+                // The first read of this channel can have failed, and then nothing compared it yet.
+                passed.covers(LIFT, &state)?;
+                passed.lay(channel, key, scratch)?;
+                format!("lifted, {}", frozen.sentence())
+            }
             None if shows(channel, &head, scratch) => return Ok("no freeze stands".into()),
             None => "lifted".into(),
             Some(frozen) => format!("lifted, {}", frozen.sentence()),
@@ -1816,20 +2010,7 @@ fn freeze_one(
                 [] => BTreeSet::from([ALL.to_owned()]),
                 kits => kits.iter().map(|kit| (*kit).to_owned()).collect(),
             };
-            // A second freeze takes nothing out of the first.
-            let mut kits = head
-                .frozen
-                .take()
-                .map_or(BTreeSet::new(), |frozen| frozen.kits);
-            kits.extend(named);
-            let frozen = Frozen {
-                kits,
-                at: rfc3339(SystemTime::now()),
-                why: clip(why, REASON),
-            };
-            let word = frozen.sentence();
-            head.frozen = Some(frozen);
-            word
+            head.hold(named, other.as_deref(), why)
         }
     };
     let over = match over {
@@ -1869,27 +2050,44 @@ pub fn forget(
     Ok((said, faults))
 }
 
-/// Takes the archive of RELEASE of KIT out of each channel that has that release.
+/// Takes the archive of RELEASE of KIT out of each channel that has that release. Where a head can have named it, PASSED has the results of the
+/// two roles.
 pub fn withdraw(
     channels: &[Channel],
     key: &Path,
     (kit, release): (&str, u64),
     why: &str,
+    passed: Option<&Passed>,
     scratch: &Path,
 ) -> Res<(Vec<String>, Vec<String>)> {
     if why.trim().is_empty() {
         return Err("withdraw: it needs the reason".into());
     }
     let _turn = turn(key)?;
-    let (mut said, mut faults) = (Vec::new(), Vec::new());
+    let (mut said, mut faults, mut all) = (Vec::new(), Vec::new(), Vec::new());
     for channel in channels {
-        match channel.withdraw(key, kit, release, why, scratch) {
-            Ok(word) => said.extend(word.map(|word| format!("{}: {word}", channel.source))),
+        match channel.withdrawal(key, kit, release, why, scratch) {
+            Ok(withdrawal) => all.extend(withdrawal.map(|withdrawal| (channel, withdrawal))),
             Err(why) => faults.push(format!("{}: {why}", channel.source)),
         }
     }
-    if said.is_empty() && faults.is_empty() {
+    if all.is_empty() && faults.is_empty() {
         return Err(format!("{kit} has no release {release} here"));
+    }
+    let lines: Vec<_> = all.iter().filter_map(|(_, w)| w.line.clone()).collect();
+    if !lines.is_empty() {
+        let what = format!(
+            "withdraw {} release {release}\nfor: {}\n",
+            plain(kit),
+            plain(why)
+        );
+        looked::takes(passed, &what, &lines)?;
+    }
+    for (channel, withdrawal) in all {
+        match channel.withdraw(key, kit, withdrawal, passed, scratch) {
+            Ok(word) => said.push(format!("{}: {word}", channel.source)),
+            Err(why) => faults.push(format!("{}: {why}", channel.source)),
+        }
     }
     Ok((said, faults))
 }
@@ -1966,9 +2164,14 @@ fn stop_one(
 ) -> Res<Option<Ended>> {
     let (head, over) = current_past(channel, key, past, scratch)?;
     let mut head = head.unwrap_or_default();
-    let Some(row) = head.kits.get_mut(kit) else {
+    if !head.kits.contains_key(kit) {
         return Ok(None);
-    };
+    }
+    // The stop goes out now, and nothing else of this head does ahead of the check by two roles.
+    let held =
+        strange(channel, key, scratch).map(|other| head.hold(BTreeSet::new(), Some(&other), why));
+    let held = held.map_or(String::new(), |held| format!(". The channel is {held}"));
+    let row = head.kits.entry(kit.to_owned()).or_default();
     let of = match meant {
         None => row.only()?.map(|staged| staged.release.generation),
         Some(meant) => meant.of(channel, kit, row, scratch)?,
@@ -1977,7 +2180,7 @@ fn stop_one(
         // A call that ended ahead of its write left the stop in the publisher's own copy.
         if row.back.is_some() && !shows(channel, &head, scratch) {
             sign(channel, key, &mut head, over, scratch)?;
-            return Ok(Some(("is stopped".into(), None)));
+            return Ok(Some((format!("is stopped{held}"), None)));
         }
         let row = &head.kits[kit];
         let left = meant.and_then(|meant| meant.left(channel, kit, row, scratch));
@@ -2009,6 +2212,7 @@ fn stop_one(
         word += ". No release of this kit has stood yet, so a host goes back to the one that it ran ahead of this one. \
                  Where it ran none, it keeps these files until the next release";
     }
+    word += &held;
     let stands = row.stands.clone();
     sign(channel, key, &mut head, over, scratch)?;
     Ok(Some((word, Some((of, stands)))))

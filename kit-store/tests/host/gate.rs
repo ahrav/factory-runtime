@@ -733,7 +733,8 @@ fn one_bad_candidate_costs_no_other_one() {
     ended(&good, "shipped", "");
 }
 
-/// A pass ended between the release and the head, and a hand shipped another tree. Rejects a word that the first one was shipped.
+/// A pass ended between the release and the head, and a hand shipped another tree. Rejects a word that the first one was shipped, and advice
+/// to delete what a host can have run.
 #[test]
 fn a_release_that_no_head_named_is_not_called_shipped() {
     for same in [false, true] {
@@ -755,8 +756,11 @@ fn a_release_that_no_head_named_is_not_called_shipped() {
             "a pass that was cut off made release 2 of it",
         );
         let why = outcome(&place)["why"].clone();
-        let advised = why.as_str().unwrap().contains("It is release 2 in /");
-        assert_eq!(advised, !same, "{why}");
+        // A head that was replaced can have named release 2, so its tree is a way back.
+        assert!(
+            !why.as_str().unwrap().contains("`withdraw`"),
+            "{same}: {why}"
+        );
     }
 }
 
@@ -2670,7 +2674,7 @@ fn a_refusal_names_the_release_that_a_killed_pass_left() {
     };
     gate();
     ended(&place, "refused", "it may not ship");
-    let left = "It is release 1 in s3://made/channel, and no head names that now";
+    let left = "It is release 1 in s3://made/channel, and no head has named that";
     ended(&place, "refused", left);
     assert_eq!(archives(), 1);
     publish(&["withdraw", "tool", "1", "it may not ship"]);
@@ -2955,7 +2959,7 @@ fn the_mode_of_the_tree_itself_and_above_it_says_nothing() {
     }
 }
 
-/// A line approves a tree with a closed file. Rejects a gate that opens it with no word of a person, one that is silent about it, and
+/// A line approves a tree with a closed file. Rejects a gate that opens it by itself, one that is silent about it, and
 /// a cure that needs a second approval.
 #[test]
 fn an_approved_tree_with_a_closed_file_waits_for_its_mode() {

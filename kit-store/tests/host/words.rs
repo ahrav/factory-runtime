@@ -862,7 +862,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "1", "{name}: {said}");
         assert!(
-            said.contains(&format!("{name} of 20")) && said.contains("a person has to read it"),
+            said.contains(&format!("{name} of 20")) && said.contains("campaign's driver reads it"),
             "{said}"
         );
         for file in [call, swap, copy] {

@@ -21,7 +21,7 @@ pub enum Kind {
     Channel,
     Host,
     Unknown,
-    /// A person who repairs a conflict or a fault.
+    /// The agent that holds the campaign, which repairs a conflict or a fault.
     Hand,
 }
 
