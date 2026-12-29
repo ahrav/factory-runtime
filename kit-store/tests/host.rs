@@ -711,6 +711,45 @@ fn a_removal_waits_for_the_jobs_that_run_and_the_campaign_starts_its_own_from_th
 }
 
 #[test]
+fn a_new_link_leads_to_the_release_in_use_also_where_it_does_not_fit_the_join() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    script(&host.dir.join("mine/bin/tool"), "echo mine \"$@\"");
+    let links = ["kit", "later", "mine"].map(|name| host.dir.join("work").join(name));
+    std::os::unix::fs::symlink(host.dir.join("mine"), &links[2]).unwrap();
+    let file = host.dir.join("made.json");
+    change(&file, |join| {
+        join["contract"] = "v2".into();
+        join["links"] = json!(links);
+    });
+    let said = host.top(&["join", file.to_str().unwrap()], 0);
+    assert!(said.contains("release 1 does not fit its policy"), "{said}");
+    assert_eq!(host.start(), "own x");
+    for link in links {
+        let mut tool = Command::new(link.join("bin/tool"));
+        let out = tool.arg("x").output().unwrap();
+        assert_eq!(text(&out.stdout), "release one x", "{}", link.display());
+    }
+}
+
+#[test]
+fn a_release_that_waited_is_laid_also_behind_a_change_of_contract() {
+    let whole = Whole::new();
+    whole.test("ready", "test -e open");
+    let page = ("page", "one\n");
+    whole.ship(&[("LEAD.md", "read this\n"), page, ("ops/tick", TICK)]);
+    whole.host.pass();
+    assert!(whole.at("page").symlink_metadata().is_err());
+    whole.renew(&[("contract", json!("v2"))]);
+    assert!(whole.at("page").symlink_metadata().is_err());
+    fs::write(whole.at("open"), "").unwrap();
+    let said = whole.host.pass();
+    assert!(said.contains("release 1 does not fit"), "{said}");
+    assert_eq!(whole.read("page"), "one\n");
+}
+
+#[test]
 fn a_join_that_fails_changes_nothing_of_the_campaign() {
     let host = Host::new();
     host.top(&["leave", "made", "tool"], 0);
