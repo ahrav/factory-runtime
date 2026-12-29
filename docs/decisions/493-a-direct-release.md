@@ -41,7 +41,13 @@ messages takes two releases: one that hears both and sends the earlier one, then
 
 - Hosts can take a release at different moments, and a host that holds or lags still understands the others. Nobody loses work by the switch.
 - A `stop` leads to a release that reads what the later one has sent and written, right behind the activation and behind the first new write.
-- Two components need no common switch. `activate` compares each one with what stands of the others in `with`, and with the way back of that.
+- Two components need no common switch. `activate` compares each one with what stands of the others in `with`, and with the way back of that. It
+  refuses where nothing says what another one hears.
+- A component can be in more than one channel. Each call acts on the first channel that it names, and compares with what stands in each other one.
+- A second `stop` behind the first one meets what both releases left. The head keeps the versions that a stopped release sent and the forms that it
+  wrote. A `stop` leads to no release that does not understand one of them. It freezes the kit then and ends with status 1, and a cure goes by `ship
+  --direct` behind a `lift` with the name of the kit. The next activation drops the forms that its release does not read, and its text names each of
+  them to both roles.
 
 **An installed release is a tree that no record names.** The host reads the manifest by the SHA-256 of the head, gets the tree into the place where it
 looks for each release ahead of the channel, and runs the checks of the join and of the release there. Then it says so in its report, for each
@@ -68,14 +74,21 @@ nothing over such a head. `rotate --stolen` alone does, and it can drop the fiel
 | State | It ends by itself | Who ends it sooner, and by what | Who hears of it then |
 |---|---|---|---|
 | A release is installed and not active | 24 hours behind its `ship`. `advance` takes it out of the head, also under a freeze, and nothing that ran has changed | its author, by `activate` or `stop` | the keeper of the channel, by the log of `advance` and by `fleet` |
-| A target has no reader or sends no report | with that release, or once its report shows the reader. No release waits for it | whoever keeps the host repairs it | the keeper of the channel, who can `forget` it |
+| A target has no reader or sends no report | once its report shows the reader. No release waits for it | whoever keeps the host repairs it, within 24 hours of the `ship` or of the `activate` | the keeper of the channel, whom `advance` names behind that time. He calls `forget` for a host that is gone, and names its hand for one that reports |
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |
 | A host does not take the active release | with what holds it: a word of the campaign ends by its own hour, a changed file by its next revision | whoever the kind of the wait in `fleet` names | the one who watches the activation at 15 minutes, one hour and 24 hours, and then the author, who can `stop` |
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
 | A call was cut off | it is not in force | the same call again | the caller |
 
-**What is built:** `ship --direct`, the install at each host, the report of the five facts, the end by itself, and `stop` ahead of the activation.
-There is no `activate` yet, so nothing of this class can come to stand.
+**`activate` asks for four things:** nothing froze the kit, the way back in the manifest is what stands and a `stop` would lead there, both
+archives are in the channel, and each host with the kit has installed the release. It names each campaign that something holds and does not wait for
+one. The hosts are no part of the text that both roles see, since each report would change it. Behind it, `advance` and `fleet` say where the next
+start gets the release, where a live process runs it and where work has ended on it, for the first day, and name each host that lacks it until
+none does.
+
+**What is built:** `ship --direct`, the install at each host, the report of the five facts, `activate`, the end by itself, and `stop` ahead of the
+activation and behind it. Two parts are not built. A host that stands gets no join for a new kit without a `setup`, which takes each release that
+waits there. And a launcher of the store starts the campaign's own program where the store cannot give the component.
 
 **What this changes**
 

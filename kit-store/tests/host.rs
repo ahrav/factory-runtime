@@ -14,6 +14,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[path = "host/activate.rs"]
+mod activate;
 #[path = "host/cost.rs"]
 mod cost;
 #[path = "host/direct.rs"]

@@ -536,7 +536,7 @@ Some releases still reach every host at once with no entry:
 Some calls do what no later call takes back. Each of them goes through once two sessions that had no part in it have passed it.
 [The decision](../docs/decisions/493-the-two-role-check.md) has the rule for the roles and the reason for each call:
 
-- `ship` with `--urgent` or `--direct`;
+- `ship` with `--urgent` or `--direct`, and `activate`;
 - `sign --over-head-of`, and `lift` where a `stop` or a `freeze` went over the head by another key;
 - `rotate` with `--gone`, and each `rotate` in a channel that has a host which `forget` took out of the count;
 - `withdraw` of a release that a head can have named. One behind the last release that a host was given is free, and the call finds that out.
@@ -569,7 +569,7 @@ asks for none, so give each one this build first.
 
 A kit that carries the factory's messages between sessions has two ends, so a trial at one host would let two forms of a message meet.
 `ship --direct` gives it one final release, and [the decision](../docs/decisions/493-a-direct-release.md) has the rules. Each host installs it, and nothing
-runs it. **There is no `activate` yet, so no such release comes to stand.**
+runs it until `activate` lets it stand.
 
 ```sh
 kit-store ship --direct SAID.json CHANNEL.json KEY guard v1 TREE reads,starts "commit 1a2b3c" --fence "host-e it sends no report" > TEXT
@@ -602,6 +602,24 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
 - **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop` with
   its number does so at once. A tree that was stopped needs a new check.
 - The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it.
+
+**Then `activate` lets it stand at every host at once,** behind the check by two roles on that text:
+
+```sh
+kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each host" > TEXT
+```
+
+- **Name each channel that has the kit.** The first one gets the release. The call compares it with what stands of the kit, and of each component in
+  `with`, in all of them. It refuses where one does not hear what another one sends, or would not behind a `stop`.
+- **A host that has not installed the release holds the call for an hour behind the `ship`.** From then on the call goes through without it and
+  names it. At least one host has to have it. The host gets the release at a later pass, once nothing keeps it.
+- **A campaign that holds keeps what it runs.** The call names it with its reason and does not wait for it.
+- **Look at `fleet` in 15 minutes, in one hour and in 24 hours.** It says at which hosts the next start gets the release, where a live process runs it,
+  and where work has ended on it. "No host" there means that no report says so. Each host that lacks the release is named, with the reason, until
+  none is left. Where hosts have work and none has ended an hour later, its author looks at once.
+- **`stop CHANNEL.json KEY guard 7 WHY` leads each host back** to the release that the manifest names as its way back. It waits for no check. Where an
+  earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1.
+- A call that was cut off is not in force. The same call with the same results finishes it.
 
 ### What a host knows of a component
 

@@ -85,13 +85,17 @@ At the publisher:
                                                  the final release of a communication component. Each host with the kit
                                                  installs it, and nothing runs it. SAID.json is what its author says of it.
                                                  HOST goes without it
+  kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS
+                                                 the installed direct RELEASE stands at every host. It goes to the first
+                                                 channel, and has to understand what stands in each other one. Name each
+                                                 channel that has KIT. `stop` with its number leads back
   kit-store looked TEXT proof|break passed|failed OUTPUT
                                                  print what this session found on an act that takes the check by two
                                                  roles; OUTPUT has what it ran and what that printed. Such a call
                                                  prints TEXT and ends. RESULTS are --looked FILE --looked FILE, one of
                                                  each role, and the same call goes through with them. The calls are
-                                                 `ship` with `--urgent` or `--direct`, `sign --over-head-of`,
-                                                 `rotate` without a host, `withdraw` of a release that a head has
+                                                 `ship` with `--urgent` or `--direct`, `activate`,
+                                                 `sign --over-head-of`, `rotate` without a host, `withdraw` of a release that a head has
                                                  named, and `lift` behind a `freeze --over-head-of`
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
@@ -402,7 +406,7 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
         for channel in channels.iter().filter(|_| urgent.is_some()) {
             // The call that ships reads the publisher's own copy of the head too, where that is the later one.
             let (head, _) = head::current(channel, Path::new(key), scratch)?;
-            if let Some(why) = head.as_ref().and_then(|head| head.refusal(kit)) {
+            if let Some(why) = head.as_ref().and_then(|head| head.refusal(kit, "ship")) {
                 return Err(format!("{kit}: {why}"));
             }
             rows.push(head::row(channel, head.as_ref(), kit, scratch)?);
@@ -896,6 +900,19 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             })?)?;
         }
         ["rotate", rest @ ..] => return rotate(rest),
+        ["activate", rest @ ..] => {
+            let mut words = rest.to_vec();
+            let passed = results(&mut words)?;
+            let [file, key, kit, release, why] = words[..] else {
+                return usage();
+            };
+            let channels = channels(file)?;
+            let act = (kit, release.parse().at("RELEASE")?, why);
+            let done = within(|scratch| {
+                direct::activate(&channels, Path::new(key), act, passed.as_ref(), scratch)
+            });
+            tell(&done?);
+        }
         ["stop", rest @ ..] => {
             let mut words = rest.to_vec();
             let past = option(&mut words, PAST)?;

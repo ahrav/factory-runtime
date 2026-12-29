@@ -38,7 +38,11 @@ impl Fleet {
 
     /// Release N of the component, whose program waits where its caller says so.
     fn waiting(&self, n: u64) -> direct::Made {
-        let made = self.component("tool", &n.to_string(), &direct::said(n));
+        let mut said = direct::said(2);
+        if n > 2 {
+            said["recovery"] = json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2]});
+        }
+        let made = self.component("tool", &n.to_string(), &said);
         let tool = Path::new(made.words()[5]).join("bin/tool");
         write_program(
             &tool,
@@ -50,12 +54,10 @@ impl Fleet {
         made
     }
 
-    /// Signs the head as `activate` does: what is installed stands.
+    /// Activates what is installed.
     fn active(&self) {
-        self.head_with("tool", |row| {
-            row["stands"] = row["direct"]["installs"]["release"].take();
-            row["direct"].as_object_mut().unwrap().remove("installs");
-        });
+        let n = &self.row_of("tool")["direct"]["installs"]["release"]["generation"];
+        self.activate(&n.to_string());
     }
 }
 

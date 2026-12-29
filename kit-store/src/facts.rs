@@ -81,7 +81,7 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
         known.waits.as_ref().map_or(0, |own| own.release.generation),
     ];
     known.briefs.retain(|release, _| named.contains(release));
-    for sealed in [row.sealed()].into_iter().flatten() {
+    for sealed in row.sealed().into_iter().chain(row.active()) {
         let release = sealed.release.generation;
         if known
             .briefs
