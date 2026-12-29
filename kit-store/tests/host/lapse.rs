@@ -501,3 +501,138 @@ fn a_lapse_holds_no_release_that_stands_in_another_channel() {
         "{said}"
     );
 }
+
+/// The campaign wrote its go, and the store cannot read the file. Rejects a store that lets the offer lapse over the campaign's own word, and one
+/// that names no reason.
+#[test]
+fn an_offer_does_not_lapse_over_a_go_file_that_nobody_reads() {
+    let whole = words::spoken();
+    let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
+    whole.next("2");
+    whole.host.pass();
+    assert!(whole.refusal()["owes"]["lapses"].is_string());
+    says(&go, "camp release 2\n").unwrap();
+    fs::set_permissions(&go, Permissions::from_mode(0o000)).unwrap();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("KIT-STORE-GO: Permission denied") && said.contains(", so nobody reads"),
+        "{said}"
+    );
+    assert_eq!(whole.refusal()["owes"], Value::Null);
+    let link = go.with_file_name("led");
+    fs::set_permissions(&go, Permissions::from_mode(0o644)).unwrap();
+    fs::rename(&go, &link).unwrap();
+    std::os::unix::fs::symlink(&link, &go).unwrap();
+    whole.host.pass();
+    assert_eq!(whole.refusal()["owes"], Value::Null);
+    fs::rename(&link, &go).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+/// The state that names the urgent releases is lost while such a one waits. Rejects a store that gives the wait an end then.
+#[test]
+fn an_urgent_release_waits_without_an_end_behind_a_lost_state() {
+    let whole = words::spoken();
+    whole.publish(&["sign", "camp"]);
+    whole.waits_for("KIT-STORE-GO");
+    let files = [LEAD, TICK_1, ("a", "2"), ("b", "1"), ("sub/c", "1")];
+    whole.ship_on(&files, &URGENT);
+    whole.host.pass();
+    fs::remove_file(whole.state()).unwrap();
+    whole.host.pass();
+    assert_eq!(json_at(&whole.state())["urgent"], json!({}));
+    whole.owes_since(10 * 24 * 60);
+    let said = whole.host.pass();
+    assert!(!said.contains("lapse"), "{said}");
+    assert!(whole.refusal()["owes"]["lapses"].is_null());
+}
+
+/// Two harms ask for two ways back while a job holds up the first one, and the campaign ends at the earlier release. Rejects a store that holds
+/// each lay for good then, since no word leads up again to the later release that one of them named.
+#[test]
+fn two_harms_with_two_ways_back_both_end() {
+    for (first, second) in [("1", "2"), ("2", "1")] {
+        let whole = words::three();
+        whole.test("ready", "echo a job is at work; exit 1");
+        let back = |to: &str| format!("back: camp {to}\n");
+        whole.say("KIT-STORE-HARM-first", &back(first), 50);
+        whole.host.pass();
+        whole.say("KIT-STORE-HARM-second", &back(second), 5);
+        whole.host.pass();
+        assert_eq!(whole.read("a"), "3");
+        whole.test("ready", "exit 0");
+        (0..3).for_each(|_| drop(whole.host.pass()));
+        assert_eq!(whole.read("a"), "1");
+        let state = json_at(&whole.state());
+        let harms = state["harms"].as_object().map_or(0, |harms| harms.len());
+        assert_eq!(harms, 2, "{first} {second}: {state}");
+    }
+}
+
+/// The way back of one harm was taken up and never laid, as where the archive of its release gave no tree, and that of a later one was done.
+/// Rejects a store that ends both of them.
+#[test]
+fn a_harm_ends_only_where_its_own_way_back_led() {
+    let whole = back_at_2("back: camp 2\n");
+    whole.say("KIT-STORE-HARM-first", "back: camp 1\n", 500);
+    let words = ["whole/camp", "KIT-STORE-HARM-first", "camp 1"];
+    change(&whole.state(), |state| {
+        let asked = state["asked"][words[0]].as_array_mut().unwrap();
+        asked.push(json!([words[1], words[2], ago(8)]));
+        state["led"][words.join("\t")] = 1.into();
+    });
+    whole.host.pass();
+    let state = json_at(&whole.state());
+    assert_eq!(state["led"][words.join("\t")], 1, "{state}");
+    let harms = state["harms"].as_object().unwrap();
+    let harms: Vec<_> = harms.keys().collect();
+    assert_eq!(harms, ["whole/KIT-STORE-HARM-a-look-stops.md"], "{state}");
+}
+
+/// One shipment is on trial in two channels at one host, and its offer lapses. Rejects an `advance` that sends it to one more host in each
+/// channel, since nobody has shown the release, and one that leaves the second channel behind once that host has.
+#[test]
+fn a_lapse_in_two_channels_sends_the_trial_to_one_host_for_both() {
+    let (fleet, both) = gate::two_channels();
+    let host = &fleet.host;
+    fleet.add(3, "channel.json");
+    fleet.pass(3);
+    let key = host.path("key");
+    let tree = fleet.draft_of("two");
+    let stages = ["--stages", "h1 / *", "--uses", "1"];
+    let words = ["ship", &both, &key, "tool", "v1", &tree, "says"];
+    host.ok(&[&words[..], &stages].concat());
+    fleet.pass(1);
+    change(&host.dir.join("channel/hosts/h1.json"), |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        for trial in trials.iter_mut().filter(|trial| trial["release"] == 2) {
+            (trial["verdict"], trial["why"]) = ("lapsed".into(), "its offer lapsed".into());
+        }
+    });
+    let advance = || host.ok(&["advance", &both, &key]);
+    let runs = |n: u32| {
+        let data = fleet.on(n, &["status", "--json"]);
+        let data: Value = serde_json::from_slice(&data.stdout).unwrap();
+        let rows = data["campaigns"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["subscription"]["kit"] == "tool");
+        let row = row.unwrap();
+        let own = || Some(row["exercised"].as_u64()? / 1000);
+        row["release"].as_u64().or_else(own).unwrap()
+    };
+    let said = advance();
+    assert_eq!(said.matches(" alone, without ").count(), 1, "{said}");
+    assert!(said.contains("release 2 goes on to h3 alone"), "{said}");
+    let said = advance();
+    assert!(!said.contains(" alone, without "), "{said}");
+    (2..=3).for_each(|n| drop(fleet.pass(n)));
+    assert_ne!(runs(2), 2);
+    assert_eq!(runs(3), 2);
+    fleet.work(3, 1);
+    fleet.pass(3);
+    let said = advance();
+    let on = "release 2 goes on to *";
+    assert_eq!(said.matches(on).count(), 2, "{said}");
+    (0..2).for_each(|_| drop(fleet.pass(2)));
+    assert_eq!(runs(2), 2);
+}

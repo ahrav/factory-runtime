@@ -22,16 +22,19 @@ pub fn past(end: &str) -> bool {
 }
 
 impl Owes {
-    /// What the campaign owes behind LAY. A pass in which the lay waits for something else ends the wait that LAST tells of.
+    /// What the campaign owes behind LAY. A pass in which the lay waits for something else ends the wait that LAST tells of, as one does whose
+    /// go file nobody reads: the campaign can have written its word there. A wait that began without an end keeps none, also where the
+    /// state that names the urgent releases was lost since.
     pub fn of(lay: &Lay, last: Option<&Owes>, urgent: bool) -> Option<Owes> {
         let owed = match lay {
-            Lay::Asks(_) => true,
+            Lay::Asks(asks) => !asks.lacks.as_deref().is_some_and(waits::unread),
             Lay::Waits(why) => waits::for_a_line(why),
             _ => false,
         };
         let now = SystemTime::now();
         let since = last.map_or_else(|| rfc3339(now), |last| last.since.clone());
         let end = parse_rfc3339(&since).unwrap_or(now) + LASTS;
+        let urgent = urgent || last.is_some_and(|last| last.lapses.is_none());
         owed.then(|| Owes {
             since,
             lapses: (!urgent).then(|| rfc3339(end)),

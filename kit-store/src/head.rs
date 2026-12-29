@@ -2338,35 +2338,114 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     if passed > 0 || stood || lapsed.is_empty() {
         return Stage::Passed(slow.into_iter().chain(why).collect());
     }
-    // A lapse is no word on the release, so without one good host it goes to one more and never to all at once.
-    let here = all[at].as_ref().into_iter().flat_map(|seen| &seen.reports);
-    let asked = |host: &str| {
-        staged
-            .then
-            .first()
-            .is_some_and(|next| next.contains(ALL) || next.contains(host))
-    };
-    let mut next = here.flatten().filter(|report| {
-        let has = all[at]
-            .as_ref()
-            .is_ok_and(|seen| seen.has(report, kit) == Some(true));
-        let host = host_of(report);
-        has && !staged.lists(host)
-            && asked(host)
-            && age(report).is_some_and(|age| age < crate::pass::QUIET)
-    });
-    match next.next() {
-        Some(report) => Stage::Lapsed {
-            next: host_of(report).to_owned(),
+    let quiet = lapsed.iter();
+    let quiet = quiet.map(|(host, why)| Wait::at(host, Kind::Campaign, why).lapsed());
+    let quiet = Stage::Waits(quiet.collect());
+    // A lapse is no word on the release, so without one good host it goes to one more and never to all at once. The other channels that have it
+    // on trial count too: a host that is good there is one, and where one of theirs still tries it, that one is the next host for all of them.
+    let elsewhere = (0..all.len()).filter(|n| *n != at);
+    let elsewhere = elsewhere.filter_map(|n| Some((n, trial_of(all, (at, own), n, kit)?)));
+    let elsewhere: Vec<_> = elsewhere.collect();
+    let gone = |host: &str| all.iter().flatten().any(|s| s.removed.contains_key(host));
+    for (n, trial) in &elsewhere {
+        let said = words_on(all, *n, kit, trial);
+        if said.values().any(|said| *said == Some(Verdict::Passed)) {
+            return Stage::Passed(slow.into_iter().chain(why).collect());
+        }
+        let tries = |host: &String| match host == ALL {
+            true => true,
+            false => {
+                let quiet = said.get(host.as_str()) == Some(&Some(Verdict::Lapsed));
+                !quiet && !staged.lists(host) && !gone(host)
+            }
+        };
+        if trial.hosts.iter().any(tries) {
+            return quiet;
+        }
+    }
+    // Each channel asks this of the same reports, so they all name the same one: the first channel with a host that can go on.
+    let mut trials: Vec<_> = elsewhere;
+    trials.push((at, staged));
+    trials.sort_by_key(|(n, _)| *n);
+    let next = trials
+        .iter()
+        .find_map(|(n, trial)| Some((*n, next_host(all, (*n, *n == at), kit, trial)?)));
+    match next {
+        Some((n, next)) if n == at => Stage::Lapsed {
+            next,
             why: why.collect(),
         },
-        None => Stage::Waits(
-            lapsed
-                .iter()
-                .map(|(host, why)| Wait::at(host, Kind::Campaign, why).lapsed())
-                .collect(),
-        ),
+        _ => quiet,
     }
+}
+
+/// The trial in channel N of the shipment that channel AT has as release OWN.
+fn trial_of<'a>(
+    all: &'a [Res<Seen>],
+    (at, own): (usize, u64),
+    n: usize,
+    kit: &str,
+) -> Option<&'a Staged> {
+    let parcel = |n: usize, release: u64| {
+        let seen = all[n].as_ref().ok()?;
+        seen.parcels.get(&(kit.to_owned(), release))
+    };
+    let mine = parcel(at, own)?;
+    let head = all[n].as_ref().ok()?.head.as_ref()?;
+    let mut trials = head.kits.get(kit)?.trials();
+    trials.find(|trial| {
+        let other = parcel(n, trial.release.generation);
+        other.is_some_and(|other| mine.release.same_shipment(&other.release))
+    })
+}
+
+/// What each host of channel N says of TRIAL: that it is good, that each of its campaigns let the offer lapse, or nothing yet.
+fn words_on<'a>(
+    all: &'a [Res<Seen>],
+    n: usize,
+    kit: &str,
+    trial: &Staged,
+) -> BTreeMap<&'a str, Option<Verdict>> {
+    let reports = all[n].iter().flat_map(|seen| seen.reports.iter().flatten());
+    let said = |report: &Value| {
+        let trials = serde_json::from_value(report["trials"].clone());
+        let trials: Vec<Trial> = trials.unwrap_or_default();
+        let mine = trials.into_iter();
+        let mine = mine.filter(|of| of.kit == kit && of.release == trial.release.generation);
+        let mine: Vec<_> = mine.map(|of| of.verdict).collect();
+        let only = |good: &[Verdict]| mine.iter().all(|of| good.contains(of));
+        if mine.contains(&Verdict::Passed) && only(&[Verdict::Passed, Verdict::Lapsed]) {
+            return Some(Verdict::Passed);
+        }
+        (!mine.is_empty() && only(&[Verdict::Lapsed])).then_some(Verdict::Lapsed)
+    };
+    reports
+        .map(|report| (host_of(report), said(report)))
+        .collect()
+}
+
+/// The host of channel N that can try TRIAL next: one of its next stage that has the kit and reports. A freeze lets none go on in
+/// another channel, and its own channel says so by itself.
+fn next_host(
+    all: &[Res<Seen>],
+    (n, own): (usize, bool),
+    kit: &str,
+    trial: &Staged,
+) -> Option<String> {
+    let seen = all[n].as_ref().ok()?;
+    let frozen = seen.head.as_ref().and_then(|head| head.freeze_of(kit));
+    if !own && frozen.is_some_and(|frozen| !frozen.by_harm(kit)) {
+        return None;
+    }
+    let then = trial.then.first()?;
+    let mut hosts = seen.reports.iter().flatten().filter(|report| {
+        let host = host_of(report);
+        seen.has(report, kit) == Some(true)
+            && !trial.lists(host)
+            && (then.contains(ALL) || then.contains(host))
+            && age(report).is_some_and(|age| age < crate::pass::QUIET)
+    });
+    hosts.next().map(|report| host_of(report).to_owned())
 }
 
 /// Whether the checks of a release ran out of time at the host of REPORT. A store ahead of 0.3.20 calls that a failure at once. Its trial has
