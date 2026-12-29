@@ -101,6 +101,9 @@ pub struct State {
     /// and the time of the file at that pass, by the clock of its writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asked: BTreeMap<String, BTreeSet<(String, String, String)>>,
+    /// Where each word of `asked` led, by its join, its file and its line: the number of that release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub led: BTreeMap<String, u64>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -837,6 +840,11 @@ fn recall(
     })
 }
 
+/// The name in `State::led` of a word of the campaign: its join, its file and its line.
+fn word_of(part: &str, file: &str, line: &str) -> String {
+    format!("{part}\t{file}\t{line}")
+}
+
 /// The row of a join that went back by a word of its own, while no later release than those of that time stands. The way back that stands goes
 /// on where a new word cannot be done, and the second value says why.
 fn recalled(
@@ -870,6 +878,8 @@ fn recalled(
         let row =
             row.ok_or("the channel's head does not read, or it names no release of this kit")?;
         let last = recall((top, config, join), row, state, (&ask.said, ask.release))?;
+        let to = last.to.generation;
+        state.led.insert(word_of(&part, &ask.file, &ask.line), to);
         state.recalls.insert(part.clone(), last);
         state.asked.entry(part.clone()).or_default().insert((
             ask.file,
@@ -1721,7 +1731,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
 }
 
 /// `State::harms` behind this pass. A harm counts from the first pass in which each kit that it names is back at the release that its word led
-/// to. It stays noted for as long as the campaign does not write the file again.
+/// to, or at an earlier one, as another word can lead there. It stays noted for as long as the campaign does not write the file again.
 fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (String, String)>> {
     let joins: Vec<_> = joins.iter().flat_map(|laid| &laid.join).collect();
     let campaigns: BTreeSet<_> = joins.iter().map(|join| &*join.campaign).collect();
@@ -1739,7 +1749,10 @@ fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (Stri
             return Ok(false);
         };
         let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
-        Ok(base_of(top, &key_of(join), runs)? == last.to.generation)
+        let runs = base_of(top, &key_of(join), runs)?;
+        let led = state.led.get(&word_of(&part_of(join), file, &line));
+        // An earlier build did not note where a word led, and there the last way back counts for each of them.
+        Ok(led.map_or(runs == last.to.generation, |led| runs <= *led))
     };
     let mut all = BTreeMap::new();
     for campaign in campaigns.into_iter().filter(|campaign| *campaign != HOST) {
@@ -1809,6 +1822,14 @@ pub fn pass(top: &Top) -> Res<()> {
     state.broken.retain(|part, _| stands(part));
     state.recalls.retain(|part, _| stands(part));
     state.asked.retain(|part, _| stands(part));
+    // A word goes from both at once.
+    let asked = &state.asked;
+    state.led.retain(|word, _| {
+        let mut parts = word.splitn(3, '\t');
+        let [part, file, line] = [(); 3].map(|()| parts.next().unwrap_or_default());
+        let mut done = asked.get(part).into_iter().flatten();
+        done.any(|(of, said, _)| of == file && said == line)
+    });
     state.urgent.retain(|part, _| stands(part));
     state.installed.retain(|part, _| stands(part));
     state.known.retain(|part, _| stands(part));

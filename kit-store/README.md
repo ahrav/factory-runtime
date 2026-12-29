@@ -1017,7 +1017,7 @@ build, also where its line `until:` names an earlier time.
 `KIT-STORE-HOLD-owner-stop-20261228.md` or `KIT-STORE-HOLD-the-owner-stopped-this-campaign.md`. It is an end and no wait.
 
 **A harm ends a day after the way back that it asked for.** The day begins with the pass that finds each line `back:` of the file done: the
-store did that way back, and the campaign runs the release that it led to. `status` then says until when the harm holds. The store keeps
+store did that way back, and the campaign runs the release that it led to or an earlier one. `status` then says until when the harm holds. The store keeps
 the campaign from the release that did harm by its own record, so that release stays away behind the end, and a later one is laid like any
 other. A new write of the file begins that anew. A harm stands until its file is gone or a later `FREE` ends it where it has no line
 `back:`, where a line does not read, or where one names a kit that this host does not have.
@@ -1202,12 +1202,14 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
 - **The campaign stays on what it has.** Nothing is laid, so a file whose sum one of its programs holds stays as it is.
 - **The same line still opens the release,** and `offers` goes on showing it. The next release of the kit asks for its own three days.
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
-  none has, `advance` sends it to one more host alone, of those that the next stage names. Where no other host is left, the trial stays
+  none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
+  trial, that is one host for both of them. Where no other host is left, the trial stays
   open and is nobody's fault.
 
 `refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
 it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It
-is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour. A wait that stood
+is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
+the campaign can have written its word there. A wait that stood
 before the host had build 0.3.34 gets its three days from the first pass of that build.
 
 ### What a release waits for
