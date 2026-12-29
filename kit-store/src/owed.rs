@@ -838,7 +838,8 @@ impl Look<'_> {
         if let Some((row, refusal)) = refusal {
             let since = late::since(row);
             let why = refusal["why"].as_str().unwrap_or_default();
-            return match (refusal["waits"] == true, refusal["both"] == true) {
+            let waits = refusal["waits"] == true || refusal["follows"] == true;
+            return match (waits, refusal["both"] == true) {
                 (true, _) => word(State::Waiting, since, why),
                 (_, true) => word(State::Failed, since, format!("conflict: {why}")),
                 _ => word(

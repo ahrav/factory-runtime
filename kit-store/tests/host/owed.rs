@@ -259,6 +259,27 @@ fn a_release_that_a_campaign_holds_back_or_refuses_is_named_so() {
     );
 }
 
+/// Rejects a list that calls a release failed where the store takes it in by itself.
+#[test]
+fn a_conflict_that_the_store_ends_itself_is_a_wait_and_no_failure() {
+    let (fleet, _) = five_pages();
+    fs::write(fleet.host.dir.join("text/three/page/PAGE.md"), "mine").unwrap();
+    script(&fleet.host.dir.join("again"), "echo anew > PAGE.md");
+    let file = fleet.host.dir.join("three.json");
+    change(&file, |join| {
+        join["renewed"] = json!(["PAGE.md"]);
+        join["renew"] = "again".into();
+        join["revise_after_minutes"] = 30.into();
+    });
+    let out = fleet.on(3, &["join", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--urgent", "all at once", "--rest", "1"]);
+    fleet.round();
+    fleet.expect(&[["h3", "three", DAY, "page", &second, DAY]]);
+    is(&fleet.owed(true)["three"], "waiting", "It ends by itself");
+}
+
 /// Rejects a list that ends well with an input unread, and one that drops the rows of that input.
 #[test]
 fn an_input_that_does_not_read_makes_the_list_incomplete_and_keeps_each_row() {

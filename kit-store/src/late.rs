@@ -145,7 +145,10 @@ pub fn holds(report: &Value, kit: &str) -> Option<Kind> {
 
 fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
     let refusal = &row["refusal"];
-    let (waits, both) = (refusal["waits"] == true, refusal["both"] == true);
+    // The store ends a conflict over files that follow from the others itself.
+    let follows = refusal["follows"] == true;
+    let waits = follows || refusal["waits"] == true;
+    let both = !follows && refusal["both"] == true;
     let asks = refusal["asks"].is_object() && refusal["asks"]["given"] != true;
     let why = refusal["why"].as_str().unwrap_or_default();
     let kind = match () {

@@ -368,7 +368,7 @@ impl Look<'_> {
             }
             let kind = match (refusal.asks_for_go(), refusal.both) {
                 (Some(_), _) => Kind::Campaign,
-                (_, true) => Kind::Hand,
+                (_, true) if !refusal.follows => Kind::Hand,
                 _ => waits::of_lay(&refusal.why),
             };
             let asks = refusal.asks.as_ref().map(|asks| &asks.since);

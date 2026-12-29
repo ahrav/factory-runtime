@@ -6,7 +6,7 @@ const SUMS: &str =
     "find . -type f ! -name SUMS ! -path './.kit/*' | LC_ALL=C sort | xargs cksum > SUMS";
 
 /// Release 2 comes to a campaign that changed `a`, B as named, and its list since release 1.
-fn met(b: &str, minutes: Option<u64>) -> Whole {
+pub fn met(b: &str, minutes: Option<u64>) -> Whole {
     let whole = Whole::new();
     script(&whole.host.dir.join("renew.sh"), SUMS);
     whole.renew(&[("renewed", json!(["SUMS"])), ("renew", "renew.sh".into())]);
@@ -21,6 +21,7 @@ fn met(b: &str, minutes: Option<u64>) -> Whole {
         ("b", "1"),
         ("SUMS", "of release 1\n"),
     ]);
+    whole.publish(&["sign", "camp"]);
     whole.host.pass();
     fs::write(whole.at("a"), "mine").unwrap();
     fs::write(whole.at("b"), b).unwrap();

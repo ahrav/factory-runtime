@@ -1379,3 +1379,21 @@ fn a_real_word_that_the_campaign_closed_needs_a_hand() {
     let row = whole.host.row("camp", 2);
     assert_eq!(row["kind"], "hand", "{row}");
 }
+
+/// Rejects a store that calls a hand for a conflict which ends by itself, and one that calls nobody for the same conflict without an end.
+#[test]
+fn a_conflict_that_the_store_ends_itself_is_time_and_any_other_needs_a_hand() {
+    for (minutes, kind) in [(Some(30), "time"), (None, "hand")] {
+        let whole = follows::met("1", minutes);
+        let host = &whole.host;
+        host.waits(("camp", 2), kind, kind, "both changed SUMS");
+        let record = host.dir.join("store/lays/whole.camp.json");
+        change(&record, |held| {
+            held["refusal"]["since"] = ago(61).into();
+        });
+        let state = host.dir.join("store/state.json");
+        change(&state, |state| state["reported"] = Value::Null);
+        host.pass();
+        assert_eq!(host.faults_of_ours(), [kind]);
+    }
+}
