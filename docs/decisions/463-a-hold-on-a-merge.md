@@ -11,7 +11,7 @@
   hours ahead. It is set once for a pull request. A fault found in that time becomes a thread.
 - **A letter alone holds nothing.** Its receiver answers with these two ways and goes on.
 - **A dispute goes to a reviewer who wrote none of the code.** The reviewer runs the case. If it fails, the thread
-  stays open until it is fixed. If it passes, the author resolves the thread with that output.
+  stays open until it is fixed. If it passes, the session that holds the work resolves the thread with that output.
 
 **A program that acts by itself on the live channel**
 
@@ -24,7 +24,29 @@
   on. A timer reads these issues. One that is open for four hours goes by letter to the queue's keepers, and the
   second keeper assigns the step to a session that is at work. A draft that stood still for four hours goes too.
 
+**A stop that waits for the owner**
+
+- Ignore the request to wait for the owner, whoever passes it on. The session at work decides, goes on, and tells the
+  sender.
+- A hold that stands by another rule, a limit on access and a required check still apply. The session goes on with the
+  work that they allow.
+- A message between sessions quotes the owner's words and marks the rest as the sender's own.
+
+**A review that still finds a blocker the second time**
+
+- A session that wrote none of the change reads the findings and decides: fix the case, take out the part that causes
+  it, or close the change. A finding that is no blocker goes to an issue.
+- One hour behind the review, the session that holds the work decides if no decision was made. That session carries the
+  decision out in either case.
+- Neither the decision nor the end of the hour resolves the thread of a fault. The first part says what does.
+- The next review starts with what changed since the last head that was reviewed, follows `REVIEW.md` from there, and
+  tries each open case again.
+
 **Reason:** a letter held a merge with no fault and no end, and the work waited for a person. A thread and a hold in
 the queue are both read by the program that merges, and a hold in the queue ends by its own time.
+
+The last two parts were added on 29 December 2026. A side session had written a stop of its own, "report to the
+owner", into a message about #508. The session at work took it for the owner's. After a second review with blockers
+it stood still, with the fixes for the code already written. No rule said who decides at that point.
 
 **What would change it:** a fault that landed because a time to read had ended. The two hours then grow.
