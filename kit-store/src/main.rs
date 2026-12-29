@@ -91,7 +91,8 @@ At the publisher:
                                                  PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands. One that stands gives
-                                                 way to the release that stood ahead of it
+                                                 way to the release that stood ahead of it. Where none is
+                                                 left, the call freezes KIT and ends with status 1
   kit-store way-back CHANNEL.json [KEY WHY KIT=N ...]
                                                  note that release N of KIT stood ahead of the one that stands, where an
                                                  earlier build left no word on that. A `stop` leads there. Without KEY it

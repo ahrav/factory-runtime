@@ -3,7 +3,7 @@
 //! nothing without a valid one. The publisher moves a release on once every host of its stage has used
 //! it in ordinary work, and takes it back where one of them has not.
 
-use crate::back::{self, Meant};
+use crate::back::{self, Meant, Way};
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
@@ -1883,7 +1883,7 @@ fn go_on(
     if !channel.put(&file, &latest, over)? {
         return Err("another call changed the newest release meanwhile. Run this one again".into());
     }
-    let ended = row.halts().filter(|stop| stop.of < release && stop.stood());
+    let ended = row.halts().filter(|stop| stop.of < release);
     let ended: Vec<_> = ended.cloned().collect();
     // What is later than this one goes its own way, on trial or stopped.
     row.earlier
@@ -1897,23 +1897,22 @@ fn go_on(
         back.generation = again(channel, key, kit, &staged.release, of, at, scratch)?;
     }
     if let Some(last) = &row.stands {
-        back::note(channel, key, kit, (release, last), ended, scratch)?;
+        back::note(channel, key, kit, (release, last), &ended, scratch)?;
     }
     row.stands = Some(staged.release);
     Ok("stands".into())
 }
 
-// The release that stood ahead of OF, which stands, takes its place. `latest.json` follows for a build that reads no head.
+// AHEAD, which stood ahead of OF, takes its place. `latest.json` follows for a build that reads no head.
 fn stop_stands(
     channel: &Channel,
     key: &Path,
     kit: &str,
     row: &mut Row,
-    of: &Named,
+    (of, ahead): (u64, Named),
     why: &str,
     scratch: &Path,
 ) -> Res<()> {
-    let (ahead, _) = back::ahead_of(channel, kit, of, scratch)?;
     let file = scratch.join(format!("{kit}.releases.{}.json", ahead.generation));
     let latest = format!("{kit}/latest.json");
     let over = channel.version(&latest, scratch)?;
@@ -1922,7 +1921,7 @@ fn stop_stands(
     }
     row.stands = Some(ahead);
     let (all, why) = (BTreeSet::from([ALL.to_owned()]), format!("{STOOD}{why}"));
-    halt(channel, key, kit, row, (of.generation, &all), &why, scratch)
+    halt(channel, key, kit, row, (of, &all), &why, scratch)
 }
 
 /// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
@@ -2187,17 +2186,37 @@ fn stop_one(
         return left.map_or(Ok(None), Err);
     };
     let stood = row.stands.clone().filter(|stands| stands.generation == of);
-    match &stood {
-        Some(stands) => stop_stands(channel, key, kit, row, stands, why, scratch)?,
-        None => stop_row(channel, key, kit, row, of, why, scratch)?,
-    }
+    let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
+    let way = way.transpose()?;
     let mut word = format!("release {of} is stopped");
-    if stood.is_some() {
+    if let Some(Way { to, said }) = way {
+        let said: String = said.iter().map(|why| format!(". {why}")).collect();
+        let Some(to) = to else {
+            // No new host takes it from here on. The release itself can still be right, so a `lift` takes this back.
+            if !head
+                .frozen
+                .as_ref()
+                .is_some_and(|frozen| frozen.covers(kit))
+            {
+                head.hold(BTreeSet::from([kit.to_owned()]), None, why);
+            }
+            let frozen = head.frozen.as_ref().map(Frozen::sentence);
+            sign(channel, key, &mut head, over, scratch)?;
+            return Err(format!(
+                "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
+                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift`",
+                frozen.unwrap_or_default()
+            ));
+        };
+        stop_stands(channel, key, kit, row, (of, to), why, scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
              holds it there. `advance` names each host that stays",
             row.stands_at()
         );
+        word += &said;
+    } else {
+        stop_row(channel, key, kit, row, of, why, scratch)?;
     }
     let left: Vec<_> = (row.trials())
         .map(|staged| staged.release.generation.to_string())

@@ -171,7 +171,7 @@ where it is in use keeps it until the next one or a `leave`, and `status` says s
 and keeps the files that `tree` laid. Where none of the kit has stood yet, a host goes back to the last release that ran there
 ahead of the stopped one and was not stopped itself. The earlier tree shipped again takes the files away in any case.
 
-No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
+No host lays a stopped release, except as [its own way back](#stop-a-release-that-stands). A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A stop leads to what the campaign ran, so it asks for no go. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
 host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
 the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
@@ -232,9 +232,21 @@ last reports say so already, and `advance` and `fleet` name each one that still 
 none has it.** That goes on behind the next release that stands. `kit-store go-back CAMPAIGN KIT RELEASE WHY` at the host takes one campaign
 back at once. Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift` or for that call. `stop` names it.
 
+**A host first goes back to what its campaign ran ahead of the stopped release, and then takes the one in force.** A campaign that held for some
+time can have run an earlier one there, also one that was stopped meanwhile. It then runs that one again for a pass, and under a freeze until the
+`lift`. `stop` names each such host with the release, and says of a stopped one when and why.
+
+**A tree that a stop ended is no way back, under any number.** `stop` passes over each such release, over one with the tree that it stops, and
+over one whose archive a `withdraw` took, and names each of them. A tree whose last trial failed for a reason of one host is passed over too. Ship
+it again: once it stands, it is a way back like any other.
+
+**Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
+Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind a `lift`. The `lift` takes the freeze back, and
+nothing else changed.
+
 `advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
-planned `rotate` signs these words anew, each step of them. `stop` changes nothing and says so where the channel has no such word, and where
-a `withdraw` took the archive of the earlier release. The word is missing for a release that stood ahead of version 0.3.33 of the publisher, for
+planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
+is left for `stop`, and `way-back` writes it. The word is missing for a release that stood ahead of version 0.3.33 of the publisher, for
 one that an earlier build let stand since, for the first one of a kit, and behind `rotate --stolen`, since the thief can have signed it.
 
 ```sh
@@ -243,8 +255,8 @@ kit-store way-back CHANNEL.json KEY "the log of advance" editor=4 linter=2  # no
 ```
 
 Call it once for each channel when this build is installed. The first form changes nothing and says of each earlier release what the channel
-knows: that it was stopped, that it stood, or neither. The second one refuses a release that was stopped, one with the tree that stands
-and one whose archive is gone, and then it notes none of them. It replaces no word of `advance`. A wrong word sends every host to a wrong release at
+knows: that it or its tree was stopped, that it stood, or neither. The second one refuses a release whose tree was stopped under any later number,
+one with the tree that stands and one whose archive is gone, and then it notes none of them. It replaces no word of `advance`. A wrong word sends every host to a wrong release at
 the next `stop`, so the reason says how you know that each of them stood.
 
 ### Take an archive out of the channel, and freeze it
