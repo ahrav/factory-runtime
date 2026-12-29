@@ -2299,7 +2299,10 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     std::os::unix::fs::symlink("../far/away", run.join("link")).unwrap();
     let hold = whole.host.dir.join("far/hold-lay");
-    fs::write(&hold, "hold-lay: a set until 23:59\n").unwrap();
+    fs::write(&hold, "").unwrap();
+    // In the first hour of a day `23:59` names the minute that has just passed, so the hour is one that comes.
+    let hour = minute_after(&hold, 3 * HOUR)[11..16].to_owned();
+    fs::write(&hold, format!("hold-lay: a set until {hour}\n")).unwrap();
     fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
     let holds = |place: &str| {
         let mut call = whole.host.command();
@@ -2361,7 +2364,7 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
-    fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
+    fs::write(&own, format!("hold-lay: a set until {hour}\n")).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
     assert_eq!(holds("").0, Some(0));
