@@ -973,7 +973,8 @@ fn take(
     let part = part_of(join);
     let release = parcel.release.generation;
     // A later release is joined with what the campaign has, so it comes behind the revision that holds what `after` built.
-    if stopped.is_none() && !lay::record(top, join)?.unwrap_or_default().built.is_empty() {
+    let built = !lay::record(top, join)?.unwrap_or_default().built.is_empty();
+    if stopped.is_none() && join.revise_after_minutes.is_some() && built {
         let why = format!("Release {release} comes behind this campaign's own revision with what its `after` built");
         state.held.insert(part, why);
         return Ok(());

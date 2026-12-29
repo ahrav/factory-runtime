@@ -184,6 +184,19 @@ fn a_built_program_that_fails_its_check_holds_no_later_release() {
     assert_eq!(whole.read("a"), "4", "{said}");
 }
 
+/// The join lost the rule while a built program waited. Rejects a store that then holds each later release for good.
+#[test]
+fn a_join_that_loses_the_rule_holds_no_later_release() {
+    let whole = builds(Some(30));
+    whole.renew(&[("revise_after_minutes", Value::Null)]);
+    change(&whole.host.dir.join("store/lays/whole.camp.json"), |held| {
+        held["built"] = json!(["bin/worker"]);
+    });
+    ship(&whole, "3", &URGENT);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3", "{said}");
+}
+
 /// A join without the rule makes no revision by itself.
 #[test]
 fn a_join_without_the_rule_names_what_after_built_as_changed() {
