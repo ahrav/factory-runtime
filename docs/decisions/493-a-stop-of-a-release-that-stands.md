@@ -14,6 +14,17 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
   until the release stands no more or a hand names the kit, and says so each time. That hand frees the kit for a cure, and the mark stays: where the
   last cure is stopped, the kit is frozen again. A cure that has passed its trial needs no hand: the next `advance` frees the kit and moves it on. A
   `stop` that finds its way back later ends the freeze too. A freeze that a hand made for the same kit stays, and the mark tells the two apart.
+- **No later `stop` leads back to the harm.** The mark goes as the cure comes into force, and the word on the cure keeps the release among the
+  stopped ones, with the reason. A small fault of the cure led every host back to the harm before, at status 0. Such a `stop` now freezes the kit,
+  or goes on to an earlier release. Where the word on that one is missing, `way-back` writes it behind the release that is passed over.
+- **No host begins with a release that has the mark.** The kit is free as its cure leaves the first stage, and a host that joined then took the
+  harm, and later the cure. The rule is in the host's own program, so one with an earlier build begins with it still. A host that runs the release
+  goes on with it. By this a plain `lift` of the kit takes no stop back any more. `lift ... KIT --right WHY` does, with its reason.
+- **The tree that does harm is no cure of itself.** `stop` ends a trial of it, and `ship` takes it no more while the mark stands. Its trial would
+  pass at each host that shows no harm, and end the mark.
+- **The end of a freeze of every kit freezes a harmful kit again** where no cure is on trial by then. A cure can be stopped under that freeze.
+- **An offer that lapses frees the kit for the next host.** No host has shown the cure then, and `advance` says so. Under the freeze the next host
+  could not take it, and the harm would stay for good.
 - **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
@@ -54,6 +65,8 @@ could not be taken back, and `way-back` would come too late.
 
 **Not taken:** a freeze of a harmful release that ends by an hour. The hour of a freeze says when a wait of others is over. It says nothing about
 the harm, and behind it each new host took the release again with no word from anybody.
+
+**Not taken:** a kit that stays frozen until the cure stands. The freeze holds the cure at each later host too.
 
 **The price:** a tree whose last trial failed for a reason of one host is passed over too, so a stop can lead one release further back than it
 had to. A `stop` moves every host at once, and nothing tries the earlier release at one of them first. It ran there before. State

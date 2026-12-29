@@ -16,7 +16,7 @@ impl Fleet {
         command.output().unwrap()
     }
 
-    fn gate(&self) -> String {
+    pub fn gate(&self) -> String {
         let out = self.gate_with(|_| {}, &[]);
         assert!(out.status.success(), "{out:?}");
         text(&out.stdout)

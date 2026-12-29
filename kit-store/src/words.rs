@@ -383,6 +383,8 @@ struct Word {
     since: SystemTime,
     /// When the campaign put it there, by the first pass that saw it. A file that is moved here keeps the time of its text.
     put: SystemTime,
+    /// The pass that saw it first there. None: no pass has noted it yet, so it came in this one.
+    seen: Option<SystemTime>,
     /// For a harm: the pass that found the campaign back at each release that the file asks for.
     back: Option<SystemTime>,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
@@ -415,6 +417,7 @@ impl Word {
             listed: false,
             since: SystemTime::UNIX_EPOCH,
             put: meta.modified().at(path.display())?.min(came(&meta)),
+            seen: None,
             back: None,
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
@@ -527,9 +530,24 @@ impl Word {
         end_of(&self.hold()?)?.at(self.at)
     }
 
-    /// The moment that a `FREE` or a `REST` has to be later than. A hold that is moved to its place is as late as its arrival.
+    /// A hold that is moved to its place is as late as its arrival.
     fn counts(&self) -> SystemTime {
         self.at.max(self.put)
+    }
+
+    /// Whether this `FREE` or `REST` ends HOLD. The later text counts where both came in one go or this one came behind it. A hold that is moved
+    /// to its place beside an earlier word counts from its arrival, whatever its text says.
+    fn ends(&self, hold: &Word) -> bool {
+        let later = |hold: SystemTime| match self.kind {
+            Kind::Rest => self.at >= hold,
+            _ => self.at > hold,
+        };
+        let behind = match (self.seen, hold.seen) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(own), Some(hold)) => own >= hold,
+        };
+        later(hold.at) && behind || later(hold.counts())
     }
 
     fn bound(&self) -> Option<SystemTime> {
@@ -905,6 +923,9 @@ pub struct Sight {
     bytes: u64,
     /// When the file came to its place.
     put: String,
+    /// The pass that saw it first.
+    #[serde(default)]
+    seen: String,
 }
 
 /// By the campaign and the name of the file.
@@ -921,6 +942,7 @@ fn sights(top: &Top) -> Option<Sights> {
 /// What the last pass noted, with each file of CAMPAIGNS that stands now. The words of a campaign that do not read now stay as they were. Unless
 /// WHOLE, another campaign can be here too, and what is known of one that CAMPAIGNS does not name stays.
 pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>, whole: bool) -> Sights {
+    let now = SystemTime::now();
     let last = sights(top).unwrap_or_default();
     let mut all = Sights::new();
     let campaigns: BTreeSet<_> = campaigns.collect();
@@ -942,6 +964,7 @@ pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>, whole: bool
                     node: word.meta.ino(),
                     bytes: word.meta.len(),
                     put: rfc3339(word.put),
+                    seen: rfc3339(word.seen.unwrap_or(now)),
                 };
                 (key(&word.name), sight)
             })),
@@ -1065,6 +1088,10 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
                 let file = (word.meta.ino(), word.meta.len());
                 (sight.node, sight.bytes) == file && sight.wrote == rfc3339(word.at)
             });
+            word.seen = sight.and_then(|sight| {
+                // A build that noted no pass has the arrival alone.
+                parse_rfc3339(&sight.seen).or_else(|| parse_rfc3339(&sight.put))
+            });
             let put = sight.and_then(|sight| parse_rfc3339(&sight.put));
             word.put = put
                 .unwrap_or_else(|| came(&word.meta))
@@ -1087,11 +1114,16 @@ fn freed(words: &[Word]) -> Option<&Word> {
     words.iter().rfind(|word| word.kind == Kind::Free)
 }
 
+/// The word that ends HOLD, whichever release waits.
+fn ended<'a>(words: &'a [Word], hold: &Word) -> Option<&'a Word> {
+    let mut all = words.iter().filter(|word| word.kind == Kind::Free);
+    all.rfind(|free| free.ends(hold))
+}
+
 /// What holds each lay now: no later file of the campaign frees them.
 fn standing(words: &[Word]) -> impl DoubleEndedIterator<Item = &Word> {
-    let free = freed(words).map(|word| word.at);
     let all = words.iter().filter(|word| word.kind.holds());
-    all.filter(move |word| free.is_none_or(|free| word.counts() >= free))
+    all.filter(|word| ended(words, word).is_none())
 }
 
 fn said(word: &Word) -> String {
@@ -1126,8 +1158,8 @@ pub fn holds(top: &Top, join: &Join, release: u64, back: bool) -> Option<String>
 pub fn stays(top: &Top, join: &Join, release: u64) -> bool {
     let words = words(top, &join.campaign).ok().flatten();
     let words = words.unwrap_or_default();
-    let rest = rest(&words, join, release).map(|rest| rest.at);
-    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| rest < word.counts()));
+    let rest = rest(&words, join, release);
+    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| !rest.ends(word)));
     all.any(|word| !word.timed() || word.kind != Kind::Hold)
 }
 
@@ -1154,11 +1186,12 @@ fn held(
             changes.is_none_or(|changes| files.iter().any(|name| changes(name)))
         }
     };
+    let rest = rest(words, join, release);
     let last = standing(words)
         .filter(needs)
+        .filter(|word| rest.is_none_or(|rest| !rest.ends(word)))
         .max_by_key(|word| word.counts())?;
-    let rests = rest(words, join, release).is_some_and(|rest| rest.at >= last.counts());
-    if rests || back && last.kind == Kind::Harm {
+    if back && last.kind == Kind::Harm {
         return None;
     }
     let way = format!(
@@ -1445,25 +1478,23 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
     };
     all.extend(words.iter().rev().filter(new).take(8).map(row));
     // A hold that came to this name behind the word that ends it was perhaps meant to stand.
-    if let Some(free) = freed(&words) {
-        let late = |word: &&Word| {
-            let since = free.at.duration_since(SystemTime::UNIX_EPOCH);
-            let since = since.map_or(0, |since| since.as_secs());
-            word.kind.holds()
-                && word.counts() < free.at
-                && u64::try_from(word.meta.ctime()).is_ok_and(|at| at > since)
-        };
-        all.extend(words.iter().filter(late).take(8).map(|word| {
-            let line = format!(
-                "{campaign}: its file {} holds nothing, since {} is later by its date",
-                said(word),
-                said(free)
-            );
-            let row =
-                json!({"campaign": campaign, "file": word.name, "holds": false, "ended": true});
-            (row, line)
-        }));
-    }
+    let late = |word: &&Word| {
+        let free = ended(&words, word).filter(|_| word.kind.holds())?;
+        let since = free.at.duration_since(SystemTime::UNIX_EPOCH);
+        let since = since.map_or(0, |since| since.as_secs());
+        let came = u64::try_from(word.meta.ctime()).is_ok_and(|at| at > since);
+        came.then_some(free)
+    };
+    let late = words.iter().filter_map(|word| Some((word, late(&word)?)));
+    all.extend(late.take(8).map(|(word, free)| {
+        let line = format!(
+            "{campaign}: its file {} holds nothing, since {} is later by its date",
+            said(word),
+            said(free)
+        );
+        let row = json!({"campaign": campaign, "file": word.name, "holds": false, "ended": true});
+        (row, line)
+    }));
     Some(all)
 }
 

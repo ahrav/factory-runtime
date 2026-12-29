@@ -1131,6 +1131,10 @@ impl Gate<'_> {
                 "{why}. Hand it in again where it is still the right one"
             )));
         }
+        // No wait of the gate makes a cure of that tree.
+        if let Some(why) = head.harmful(kit, digest) {
+            return Err(refused(why));
+        }
         let frozen = head.freeze_of(kit);
         Ok(Place::Left(Left {
             channel,

@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const DAY: &str = "2026-12-25T00:00Z";
+pub const DAY: &str = "2026-12-25T00:00Z";
 
 impl Fleet {
     /// The tree of a page with TEXT, which is not shipped yet.
@@ -55,7 +55,7 @@ impl Fleet {
     }
 
     /// The rows by their campaigns, where the list is complete as COMPLETE says.
-    fn owed(&self, complete: bool) -> BTreeMap<String, Value> {
+    pub fn owed(&self, complete: bool) -> BTreeMap<String, Value> {
         let out = self.ask_owed(&["--json"]);
         assert_eq!(out.status.success(), complete, "{out:?}");
         let said: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -70,7 +70,7 @@ impl Fleet {
 }
 
 #[track_caller]
-fn is(row: &Value, word: &str, why: &str) {
+pub fn is(row: &Value, word: &str, why: &str) {
     assert_eq!(row["state"], word, "{row}");
     assert!(row["why"].as_str().unwrap().contains(why), "{row}");
     assert!(row["since"].is_string(), "{row}");

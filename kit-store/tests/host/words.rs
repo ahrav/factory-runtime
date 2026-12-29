@@ -283,24 +283,39 @@ fn a_hold_that_is_moved_to_its_place_counts_from_then() {
     fs::remove_file(&next).unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
-    // It is later than a file that ended the holds ahead of it, and one that comes behind it ends it.
+    // It is later than a file that lay there and ended the holds ahead of it, and one that comes behind it ends it.
+    let away = whole.host.dir.join("away.md");
+    fs::rename(&hold, &away).unwrap();
     let other = whole.puts("KIT-STORE-FREE-yesterday.md", "", 5 * HOUR);
-    let rest = whole.puts("KIT-STORE-REST-3.md", "rest: camp 3\n", 5 * HOUR);
+    let rest = whole.puts("KIT-STORE-REST-4.md", "rest: camp 4\n", 5 * HOUR);
     let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "2", "{said}");
+    assert_eq!(whole.read("a"), "4", "{said}");
+    fs::rename(&away, &hold).unwrap();
+    whole.next("5");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "4", "{said}");
+    // The build before this one noted no pass, and its moment of arrival tells the two apart.
+    change(&state, |state| {
+        let all = state["holds_seen"].as_object_mut().unwrap();
+        for sight in all.values_mut() {
+            drop(sight.as_object_mut().unwrap().remove("seen"));
+        }
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "4", "{said}");
     fs::remove_file(rest).unwrap();
     whole.puts("KIT-STORE-FREE-yesterday.md", "", 0);
     let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "4", "{said}");
+    assert_eq!(whole.read("a"), "5", "{said}");
     fs::remove_file(other).unwrap();
     // The build before this one noted no such moment. A hold that had ended there stays ended.
     whole.puts("KIT-STORE-HOLD-my-run.md", "", 47 * HOUR);
     change(&state, |state| {
         drop(state.as_object_mut().unwrap().remove("holds_seen"))
     });
-    whole.next("5");
+    whole.next("6");
     let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "5", "{said}");
+    assert_eq!(whole.read("a"), "6", "{said}");
 }
 
 #[test]
@@ -1400,8 +1415,11 @@ fn of_the_ten_made_entries_three_grant_and_each_unclear_one_is_named() {
 fn a_mark_for_a_timed_set_holds_each_lay_until_its_minute() {
     let whole = spoken();
     whole.next("2");
+    // One moment for all of them, since the minute can turn between a name and what is said of it.
+    let start = Command::new("date").arg("+%s").output().unwrap();
+    let start: i64 = text(&start.stdout).trim().parse().unwrap();
     let at = |ahead: i64, form: &str| {
-        let date = format!("{ahead} minutes");
+        let date = format!("@{}", start + ahead * 60);
         let at = Command::new("date")
             .args(["-u", "-d", &date, form])
             .output();
@@ -1499,8 +1517,11 @@ fn the_ready_of_a_join_asks_the_store_for_the_words_of_a_run() {
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         path
     };
+    // One moment for all of them, since the minute can turn between a name and what is said of it.
+    let start = Command::new("date").arg("+%s").output().unwrap();
+    let start: i64 = text(&start.stdout).trim().parse().unwrap();
     let at = |ahead: i64, form: &str| {
-        let date = format!("{ahead} minutes");
+        let date = format!("@{}", start + ahead * 60);
         let at = Command::new("date")
             .args(["-u", "-d", &date, form])
             .output();
@@ -2556,4 +2577,45 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     directory(whole.host.dir.join("said/entry")).unwrap();
     whole.host.pass();
     assert_eq!(whole.read("a"), "2");
+}
+
+/// A hold, and the later word that ends it, come to their place in one go: a driver on another host whose files arrive together, and an intake that
+/// is copied with its times. Rejects a hold that counts from its arrival against a word that came with it, and one that an earlier word ends.
+#[test]
+fn a_hold_and_its_later_word_that_arrive_in_one_go_end_as_they_were_written() {
+    for (name, body) in [
+        ("KIT-STORE-FREE-my-run-is-over.md", ""),
+        ("KIT-STORE-REST-2.md", "rest: camp 2\n"),
+    ] {
+        let whole = spoken();
+        whole.next("2");
+        whole.puts(
+            "KIT-STORE-HOLD-my-run.md",
+            "my run reads these files\n",
+            600,
+        );
+        whole.puts(name, body, 120);
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "2", "{name}: {said}");
+        // The same files under other entries, all in one go, as `cp -a` or a list that is laid anew brings them.
+        let place = whole.host.dir.join("said/whole");
+        let next = whole.host.dir.join("said/next");
+        let copy = Command::new("cp").arg("-a").args([&place, &next]).status();
+        assert!(copy.unwrap().success());
+        fs::remove_dir_all(&place).unwrap();
+        fs::rename(&next, &place).unwrap();
+        if name.contains("REST") {
+            whole.puts(name, "rest: camp 3\n", 120);
+        }
+        whole.next("3");
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "3", "{name}: {said}");
+        // A hold with a later text holds, though it came in the same go.
+        fs::remove_file(place.join("KIT-STORE-HOLD-my-run.md")).unwrap();
+        whole.puts("KIT-STORE-HOLD-next.md", "the next run\n", 60);
+        whole.puts(name, "rest: camp 4\n", 120);
+        whole.next("4");
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "3", "{name}: {said}");
+    }
 }

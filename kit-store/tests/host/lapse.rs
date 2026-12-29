@@ -419,3 +419,85 @@ fn a_harm_stands_without_an_end_until_all_that_it_asks_for_is_done() {
     let since = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
     assert!(since.elapsed().is_ok_and(|ago| ago.as_secs() < 60));
 }
+
+/// The first host never takes the cure of a harm, and the offer lapses there. Rejects an `advance` that frees the kit for the next host and does not
+/// say that no host has shown the cure yet.
+#[test]
+fn a_cure_that_lapses_frees_its_kit_and_advance_says_that_no_host_has_shown_it() {
+    let (fleet, _) = first_asks_for_a_go();
+    let cure = fleet.draft("cure", "cure");
+    fleet.ship_draft(&cure, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    lapses(&fleet);
+    let out = fleet.call("stop", &["page", "1", "it loses rows"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = fleet.advance();
+    assert!(
+        said.contains("goes on to h2 alone, without h1")
+            && said.contains("page is free for its cure, which goes to its next host before any has shown that it is good")
+            && said.contains("No host whose store is 0.3.42 or later begins with page release 1"),
+        "{said}"
+    );
+    fleet.round();
+    assert_eq!(fleet.page("two"), "cure");
+}
+
+/// The next host has said nothing for an hour as the offer lapses. Rejects a trial that goes on to that host, where nobody would answer it either.
+#[test]
+fn a_lapsed_offer_passes_over_a_host_that_is_silent() {
+    let (fleet, _) = first_asks_for_a_go();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    lapses(&fleet);
+    change(&fleet.host.dir.join("channel/hosts/h2.json"), |report| {
+        report["at"] = ago(60).into()
+    });
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 2 goes on to h3 alone, without h1"),
+        "{said}"
+    );
+}
+
+/// The release stands in one channel, and the one host of the other channel never took the offer. Rejects a trial that waits there for one more
+/// host, since the hosts of both channels have shown the release.
+#[test]
+fn a_lapse_holds_no_release_that_stands_in_another_channel() {
+    let (fleet, both) = gate::two_channels();
+    let host = &fleet.host;
+    let [other, key] = ["other.json", "key"].map(|name| host.path(name));
+    host.ok(&[
+        "ship",
+        &both,
+        &key,
+        "tool",
+        "v1",
+        &fleet.draft_of("two"),
+        "says",
+        "--urgent",
+        "a rush",
+        "--uses",
+        "1",
+    ]);
+    (1..=2).for_each(|n| drop(fleet.pass(n)));
+    fleet.work(1, 1);
+    fleet.pass(1);
+    change(&host.dir.join("other/hosts/h2.json"), |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        for trial in trials.iter_mut().filter(|trial| trial["release"] == 2) {
+            (trial["verdict"], trial["why"]) = ("lapsed".into(), "its offer lapsed".into());
+        }
+    });
+    host.ok(&["freeze", &other, &key, "a bad hour"]);
+    let said = host.ok(&["advance", &both, &key]);
+    assert_eq!(said.matches("release 2 stands").count(), 1, "{said}");
+    fleet.pass(1);
+    host.ok(&["lift", &other, &key]);
+    let said = host.ok(&["advance", &both, &key]);
+    assert!(
+        said.contains("release 2 goes on without h2: its offer lapsed")
+            && said.contains("release 2 stands"),
+        "{said}"
+    );
+}

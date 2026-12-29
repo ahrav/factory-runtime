@@ -183,6 +183,8 @@ pub struct Way {
     pub manifest: Option<String>,
     /// What the call says of each earlier release that it passes over, and at the end why there is no way.
     pub said: Vec<String>,
+    /// The release on that road whose word a hand can write: none is there, or a hand wrote it.
+    gap: Option<u64>,
 }
 
 /// The way back from STANDS, which stands by ROW. It passes over each tree that a stop ended under any number, the tree of STANDS itself, and
@@ -207,17 +209,17 @@ pub fn ahead_of(
             said.push(format!(
                 "Release {last} stood here, and the channel has no word by this key on what stood ahead of it"
             ));
-            if last == of {
-                said.push(
-                    "`way-back` writes that word, and then this call leads each host back".into(),
-                );
-            }
+            said.push(
+                "`way-back` writes that word, and then this call leads each host back".into(),
+            );
             return Ok(Way {
                 to: None,
                 manifest: None,
                 said,
+                gap: Some(last),
             });
         };
+        let gap = word.why.is_some().then_some(last);
         ended.extend(word.stopped);
         let (ahead, manifest) = (word.ahead, word.manifest);
         last = ahead.generation;
@@ -266,6 +268,7 @@ pub fn ahead_of(
             to: Some(ahead),
             manifest,
             said,
+            gap,
         });
     }
 }
@@ -1006,14 +1009,26 @@ pub fn lacking(channels: &[Channel], scratch: &Path) -> Res<(Vec<String>, Vec<St
         for (kit, row) in &head.kits {
             let Some(stands) = &row.stands else { continue };
             let n = stands.generation;
-            match word(channel, kit, n, scratch) {
-                Ok((None, _)) => {}
-                Ok((Some(_), _)) => continue,
+            // Only a stopped release can lead a `stop` past the word on what stands, and each other kit costs one read.
+            let look = || -> Res<Option<u64>> {
+                let Some(word) = word(channel, kit, n, scratch)?.0 else {
+                    return Ok(Some(n));
+                };
+                let past = word.stopped.iter().any(|ended| ended.covers(&word.ahead));
+                if !past && row.halts().next().is_none() {
+                    return Ok(None);
+                }
+                let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                Ok(way.gap.filter(|_| way.to.is_none()))
+            };
+            let last = match look() {
+                Ok(Some(last)) => last,
+                Ok(None) => continue,
                 Err(why) => {
                     faults.push(format!("{source}: {why}"));
                     continue;
                 }
-            }
+            };
             let shown = |all: &BTreeMap<u64, Earlier>| all.len() >= SHOWS;
             let all = match earlier(channel, kit, row, shown, scratch) {
                 Ok(all) => all,
@@ -1028,7 +1043,11 @@ pub fn lacking(channels: &[Channel], scratch: &Path) -> Res<(Vec<String>, Vec<St
                 ));
                 continue;
             }
-            said.push(format!("{source}: {kit} release {n} stands, and the channel has no word on what stood ahead of it"));
+            let of = match last == n {
+                true => "it".to_owned(),
+                false => format!("release {last}, which a `stop` passes over"),
+            };
+            said.push(format!("{source}: {kit} release {n} stands, and the channel has no word on what stood ahead of {of}"));
             for (m, one) in all.iter().rev() {
                 let what = match (one.bars(channel, kit, stands, scratch)?, one.led) {
                     (Some(why), _) => format!("no `stop` leads there: {why}"),
@@ -1094,16 +1113,19 @@ fn led(
     let row = head.kits.get(kit).ok_or("no release of it stands")?;
     let stands = row.stands.as_ref().ok_or("no release of it stands")?;
     let n = stands.generation;
-    let (word, over) = word(channel, kit, n, scratch)?;
-    if let Some(word) = word.filter(|word| word.why.is_none()) {
+    let way = ahead_of(channel, kit, (row, stands), scratch)?;
+    let last = way.gap.ok_or_else(|| {
+        let there = way.to.as_ref().map_or(0, |named| named.generation);
+        format!("the channel says already that release {there} stood ahead of release {n}")
+    })?;
+    let over = word(channel, kit, last, scratch)?.1;
+    if to >= last {
         return Err(format!(
-            "the channel says already that release {} stood ahead of release {n}",
-            word.ahead.generation
-        ));
-    }
-    if to >= n {
-        return Err(format!(
-            "release {n} stands, so an earlier one stood ahead of it"
+            "release {last} {}, so an earlier one stood ahead of it",
+            match last == n {
+                true => "stands",
+                false => "stood",
+            }
         ));
     }
     let all = earlier(
@@ -1132,7 +1154,7 @@ fn led(
     let ahead = Ahead {
         source: channel.source.clone(),
         kit: kit.to_owned(),
-        release: n,
+        release: last,
         ahead: Named::of(release),
         manifest: None,
         why: Some(why.to_owned()),

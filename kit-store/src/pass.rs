@@ -208,10 +208,17 @@ fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
         })
 }
 
+/// What this host lays nothing new of: the kit as a whole, or the one release of it that does harm and from which nothing leads back.
+#[derive(Clone, Copy)]
+struct Bar {
+    kit: bool,
+    harm: Option<u64>,
+}
+
 /// Revisions of `from`’s base release always qualify. For other releases, a stop covering `to`’s base disqualifies `to`,
-/// and `back` sets the minimum target generation when present. When `held` is true, only `to == back` qualifies
+/// and `back` sets the minimum target generation when present. What BAR names qualifies only where `to == back`
 /// among those targets.
-fn goes(top: &Top, key: &Subscription, held: bool, from: Option<u64>, to: u64) -> bool {
+fn goes(top: &Top, key: &Subscription, bar: Bar, from: Option<u64>, to: u64) -> bool {
     let base = |generation| base_of(top, key, generation).ok();
     let from = from.and_then(base);
     let own = from.is_some() && from == base(to);
@@ -224,7 +231,10 @@ fn goes(top: &Top, key: &Subscription, held: bool, from: Option<u64>, to: u64) -
         || !is_stopped(top, key, to)
             && match back {
                 Ok(Some(back)) if to <= back => false,
-                back => back.is_ok() && !held,
+                back => {
+                    let harm = |n| base(to).is_none_or(|to| to == n);
+                    back.is_ok() && !bar.kit && !bar.harm.is_some_and(harm)
+                }
             }
 }
 
@@ -352,7 +362,7 @@ fn furnish(
     seen: &Observation,
     tree: &Path,
     read: bool,
-    held_back: bool,
+    bar: Bar,
 ) -> Res<()> {
     if join.tree.is_none() {
         return Ok(());
@@ -366,7 +376,7 @@ fn furnish(
         lay::look(top, join)?;
     }
     let (key, from) = (key_of(join), Some(held.generation));
-    let goes = goes(top, &key, held_back, from, generation);
+    let goes = goes(top, &key, bar, from, generation);
     if !goes && is_stopped(top, &key, generation) {
         lay::take_back_cut(top, join)?;
         return lay::waive(top, join);
@@ -1431,7 +1441,7 @@ pub fn earlier(top: &Top, digest: &str) -> bool {
 
 // The program that runs this pass goes on to its end. The next pass runs the new one, and
 // `previous` stands ready for the unit that starts where that pass fails.
-fn renew(top: &Top, config: &Config, state: &mut State, held: bool) -> Res<()> {
+fn renew(top: &Top, config: &Config, state: &mut State, bar: Bar) -> Res<()> {
     let key = Subscription {
         campaign: HOST.into(),
         kit: SELF.into(),
@@ -1445,7 +1455,7 @@ fn renew(top: &Top, config: &Config, state: &mut State, held: bool) -> Res<()> {
     let current = digest_of(&top.program());
     let generation = seen.exercised.unwrap_or_default();
     if current.as_ref() == Some(&digest)
-        || !goes(top, &key, held, None, generation)
+        || !goes(top, &key, bar, None, generation)
         || earlier(top, &digest)
     {
         return Ok(());
@@ -1547,7 +1557,7 @@ pub fn older(at: &str, than: Duration) -> bool {
 }
 
 // Brings one campaign to its target, and its links to the release that passed.
-fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> Res<()> {
+fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<()> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
         return Ok(());
@@ -1575,7 +1585,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     if due && word.is_none() {
         let verifier = top.verifier(&key.campaign, &key.kit);
         let from = in_use(top, join)?.map(|(generation, _)| generation);
-        let may = |to| goes(top, key, held, from, to) && !waits(join, &seen, to);
+        let may = |to| goes(top, key, bar, from, to) && !waits(join, &seen, to);
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         let limit = join
             .check_seconds
@@ -1608,7 +1618,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     };
     let tree = store.join("releases").join(digest);
     if word.is_none() {
-        furnish(top, config, join, &seen, &tree, read, held)?;
+        furnish(top, config, join, &seen, &tree, read, bar)?;
     }
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
@@ -1847,14 +1857,25 @@ pub fn pass(top: &Top) -> Res<()> {
         let took = complete(top, &config, join)
             .and_then(|()| take(top, &config, join, force, &mut newest, &mut state));
         state.note(&format!("channel for {part}"), took);
-        let held = force.holds(&join.kit) || unkept.contains(&part);
-        state.note(&part, advance(top, &config, join, read, held));
+        let bar = Bar {
+            kit: force.holds(&join.kit) || unkept.contains(&part),
+            harm: force.harm(&join.kit),
+        };
+        state.note(&part, advance(top, &config, join, read, bar));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
         let active = force.head.as_ref().ok().and_then(Option::as_ref);
         let active = active.and_then(|head| head.kits.get(&join.kit)?.active());
         let runs = what_runs(top, join).ok().flatten();
         let runs = runs.and_then(|(own, _)| base_of(top, &key_of(join), own).ok());
+        // The files of a harm come here as those of each other release. They are laid nowhere, and the campaign hears why.
+        let store = top.store(&join.campaign, &join.kit);
+        let last = deployment::delivered(&store, &join.kit).ok().flatten();
+        let last = last.and_then(|last| base_of(top, &key_of(join), last.generation).ok());
+        if let Some(harm) = bar.harm.filter(|n| last == Some(*n) && runs != last) {
+            let why = format!("Release {harm} does harm and nothing leads back from it, so this host takes a later one");
+            state.held.entry(part.clone()).or_insert(why);
+        }
         if active.is_some_and(|active| Some(active.release.generation) == runs) {
             state.note(
                 &format!("launchers of {part}"),
@@ -1876,8 +1897,11 @@ pub fn pass(top: &Top) -> Res<()> {
     if unread.is_empty() {
         state.note("go", go::clear(top, &joins));
     }
-    let held = force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}"));
-    let own = renew(top, &config, &mut state, held);
+    let bar = Bar {
+        kit: force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}")),
+        harm: force.harm(SELF),
+    };
+    let own = renew(top, &config, &mut state, bar);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);

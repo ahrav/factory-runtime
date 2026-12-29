@@ -949,3 +949,25 @@ fn a_host_that_joins_later_gets_the_release_that_is_active_then() {
     let active = joins(7, 1);
     assert_ne!(active["release"], 2);
 }
+
+/// The direct release is the cure of a harm, from which nothing led back. Rejects an `activate` that does not tell both roles that no `stop` leads
+/// back to the harm, and a `stop` that leads there.
+#[test]
+fn a_stop_of_an_active_cure_leads_to_no_harm() {
+    let fleet = Fleet::new();
+    let out = fleet.call("stop", &["tool", "1", "it loses rows"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    fleet.publish("lift", &["tool"]);
+    fleet.installs_all(2);
+    let out = fleet.author(&refs(&fleet.activation("tool", "2")));
+    let harm = "release 1 does harm, so no `stop` of this one leads there for all that: it freezes the kit until a further cure";
+    assert!(text(&out.stdout).contains(harm), "{out:?}");
+    fleet.activate("2");
+    fleet.round();
+    let out = fleet.call("stop", &["tool", "2", "it prints a line twice"]);
+    lacks(&out, "Release 1 is passed over. Release 1 was stopped at ");
+    let kits = body(&fleet.host.dir.join("channel/head.json"))["frozen"]["kits"].take();
+    assert_eq!(kits, json!(["tool", "tool 2"]));
+    fleet.round();
+    (1..=5).for_each(|n| assert_eq!(fleet.work(n, 1), "release 2 x"));
+}
