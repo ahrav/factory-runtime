@@ -125,10 +125,6 @@ impl Refusal {
     }
 }
 
-/// The minutes for which the campaign's files read the same ahead of its own revision, where the join names none and a
-/// release waits for a file that follows from the others.
-pub const FOLLOWS: u64 = 30;
-
 /// How a lay ended.
 pub enum Lay {
     Done,
@@ -1513,14 +1509,16 @@ pub fn lay(
         if first && both.values().flatten().any(Entry::closed) {
             why += ". The store reads no closed file, so it compares one only once it is open to others";
         }
-        let follows = join.renew.is_some() && both.keys().all(|path| join.renewed.contains(path));
-        if follows {
-            let minutes = join.revise_after_minutes.unwrap_or(FOLLOWS);
+        // A revision goes to the channel, so the store makes one alone where the join lets it.
+        let derived = join.renew.is_some() && both.keys().all(|path| join.renewed.contains(path));
+        let minutes = join.revise_after_minutes.filter(|_| derived);
+        if let Some(minutes) = minutes {
             why += &format!(
                 ", which follows from the other files. It ends by itself: once the campaign's files have read the same for \
                  {minutes} minutes, its changes become its own revision, and the join's `renew` writes the list anew"
             );
         }
+        let follows = minutes.is_some();
         return Ok(Lay::Both { why, follows });
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of

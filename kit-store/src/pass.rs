@@ -1615,10 +1615,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     let refusal = lay::record(top, join)?.map(|held| held.refusal);
     let follows = matches!(&refusal, Some(Some(refusal)) if refusal.follows);
     let whole = follows || matches!(refusal, Some(None));
-    let minutes = join
-        .revise_after_minutes
-        .or(follows.then_some(lay::FOLLOWS));
-    if let (true, true, Some(minutes)) = (read, whole, minutes) {
+    if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
         if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
             revise(top, join, None)?;
         }

@@ -940,9 +940,9 @@ file, or one has a file where the other has a directory, the release waits, and 
 file in `renewed` is written anew in place of that.
 
 A release can arrive within minutes of the campaign's own change to such a file, ahead of a revision. It waits then, and the store ends that
-wait itself: once the campaign's files have read the same for `revise_after_minutes`, or for 30 minutes where the join names none, its
-changes become its own revision, and the release takes them along with the file written anew. Where a file that follows from nothing
-stands in the same conflict, the release waits for its publisher.
+wait itself: once the campaign's files have read the same for `revise_after_minutes`, its changes become its own revision, and the release
+takes them along with the file written anew. Where a file that follows from nothing stands in the same conflict, or where the join names no
+`revise_after_minutes`, the release waits for its publisher. A revision goes to the channel, and the join says whether it may.
 
 For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
