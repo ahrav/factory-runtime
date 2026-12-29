@@ -902,8 +902,22 @@ fn the_helper_of_the_tests_passes_nothing_on_a_channel_that_lies_elsewhere() {
             "{files}: {out:?}"
         );
     }
-    // The same place counts where it does lie below TMPDIR. A bucket never does.
-    assert_ne!(call(&bucket, &fleet.host.dir).status.code(), Some(0));
+    // A bucket counts by the place of the `aws` that would reach it.
+    let asks = fleet.host.dir.join("asks");
+    script(
+        &asks,
+        "echo 'This call takes the check by two roles' >&2; exit 1",
+    );
+    script(&fleet.host.dir.join("far/aws"), "exit 1");
+    let path = format!(
+        "{}:{}",
+        fleet.host.path("far"),
+        std::env::var("PATH").unwrap()
+    );
+    let mut away = Command::new(helper);
+    away.env("TMPDIR", &base).env("PATH", path);
+    away.args([asks.to_str().unwrap(), "ship", &bucket]);
+    assert_eq!(away.output().unwrap().status.code(), Some(2));
     assert_eq!(heads.each_ref().map(|head| fs::read(head).unwrap()), before);
     // The name lies below TMPDIR, and it leads out of it.
     let (own, away) = (

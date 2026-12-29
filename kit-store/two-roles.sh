@@ -1,6 +1,6 @@
 #!/bin/sh
 # two-roles.sh PROGRAM ARG ...: a call of the publisher on a made channel, for the tests and the rehearsals. Where the call takes the check by
-# two roles, two made sessions pass its text here and the call is made again. Each channel of the call has to be a directory below TMPDIR.
+# two roles, two made sessions pass its text here and the call is made again. Each channel of the call has to be a made one.
 program=$1; shift
 said=$(mktemp -d "${TMPDIR:-/tmp}/two-roles.XXXXXX") || exit 1
 PI_SESSION_ID=${PI_SESSION_ID:-the author}; export PI_SESSION_ID
@@ -9,12 +9,17 @@ status=$?
 if ! grep -q 'This call takes the check by two roles' "$said/err"; then
     cat "$said/text"; cat "$said/err" >&2; rm -r "$said"; exit $status
 fi
-# A made channel is a directory below TMPDIR. Its file alone says nothing, since a copy of a real one can lie there too.
+# A made channel is a directory below TMPDIR, or a bucket behind an `aws` that lies there. Its file alone says nothing, since a copy of a real
+# one can lie there too.
 base=$(readlink -f "${TMPDIR:-/tmp}")
 made() {
     source=$(tr -d '\n' <"$1" | grep -o '"source"[[:space:]]*:[[:space:]]*"[^"\\]*"') || return 1
-    source=${source%\"}; source=$(readlink -f "${source##*\"}") && [ -d "$source" ] || return 1
-    case $source in "$base"/*) ;; *) return 1 ;; esac
+    source=${source%\"}; source=${source##*\"}
+    case $source in
+    s3://*) place=$(command -v aws) && place=$(readlink -f "$place") || return 1 ;;
+    *) place=$(readlink -f "$source") && [ -d "$place" ] || return 1 ;;
+    esac
+    case $place in "$base"/*) ;; *) return 1 ;; esac
 }
 printf '%s\n' "$2" | tr ',' '\n' >"$said/files"
 while IFS= read -r file; do
