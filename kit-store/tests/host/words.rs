@@ -290,13 +290,21 @@ fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
         let state = state.as_object_mut().unwrap();
         state.remove("holds_since").unwrap();
     });
-    whole.say("KIT-STORE-HOLD", "", 34 * HOUR);
     whole.next("2");
-    whole.host.pass();
-    let first = json_at(&state)["holds_since"].clone();
-    let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "1", "{said}");
-    assert_eq!(json_at(&state)["holds_since"], first);
+    // An earlier build read no line `until:` in such a file, so one that has passed ends no hold from that time.
+    let hold = whole.say("KIT-STORE-HOLD", "", 34 * HOUR);
+    let passed = format!("until: {}\n", minute_after(&hold, 2 * HOUR));
+    let mut first = Value::Null;
+    for body in ["", &passed] {
+        whole.say("KIT-STORE-HOLD", body, 34 * HOUR);
+        whole.host.pass();
+        let since = json_at(&state)["holds_since"].clone();
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{body}: {said}");
+        assert_eq!(json_at(&state)["holds_since"], since);
+        assert!(first.is_null() || first == since);
+        first = since;
+    }
     change(&state, |state| {
         state["holds_since"] = ago(24 * 60 + 1).trim().into();
     });

@@ -665,7 +665,8 @@ takes its place while it waits for its checks or for its lay, also none that a `
 **A hold ends by itself.** It ends 24 hours after the last write of its file, and a new write of the file renews it. A line `until: TIME` in
 UTC names another end, at most 7 days after that write; a later time counts as 7 days, and a line that does not read counts as none. A name
 that can be meant as a word and is none, a timed hold without a time that reads, and a file whose text the store may not read end by the same
-rule. `status` says when. A hold that stood before the host had build 0.3.29 gets its time from the first pass of that build.
+rule. `status` says when. A hold that stood before the host had build 0.3.30 gets a full day from the first pass of that build, also
+where its line `until:` names an earlier time.
 
 **One hold has no hour: that of a campaign that its owner ended.** The name of its file contains `owner-stop`, such as
 `KIT-STORE-HOLD-owner-stop-20261228.md` or `KIT-STORE-HOLD-the-owner-stopped-this-campaign.md`. It is an end and no wait. A
