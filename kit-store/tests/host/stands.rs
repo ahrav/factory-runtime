@@ -1313,8 +1313,13 @@ fn a_word_counts_for_its_own_channel_and_leads_back_alone() {
         assert_eq!(head(), before, "{field}");
         fs::write(&file, &kept).unwrap();
     }
-    fleet.publish("lift", &[]);
-    fleet.publish("stop", &["tool", "3", "a doubt"]);
+    // The first call froze the kit, and the one that goes through says that this lasts.
+    let said = fleet.publish("stop", &["tool", "3", "a doubt"]);
+    let frozen = ". The kit is frozen since ";
+    assert!(
+        said.contains(frozen) && said.contains(", so a later release waits for a `lift`"),
+        "{said}"
+    );
 }
 
 /// Rejects a stop of a trial that a reason of the caller turns into one of a release that stood, and a `way-back` that goes beside another call of

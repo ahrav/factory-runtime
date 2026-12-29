@@ -2277,8 +2277,15 @@ fn stop_one(
         word += ". No release of this kit has stood yet, so a host goes back to the one that it ran ahead of this one. \
                  Where it ran none, it keeps these files until the next release";
     }
-    word += &held;
     let stands = row.stands.clone();
+    let frozen = head.freeze_of(kit).filter(|_| held.is_empty());
+    let frozen = frozen.map(|frozen| {
+        format!(
+            ". The kit is {}, so a later release waits for a `lift`",
+            frozen.sentence()
+        )
+    });
+    word += &frozen.unwrap_or(held);
     sign(channel, key, &mut head, over, scratch)?;
     Ok(Some((word, Some((of, stands)))))
 }

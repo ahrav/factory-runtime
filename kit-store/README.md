@@ -253,7 +253,7 @@ it again: once it stands, it is a way back like any other.
 
 **Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
 Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind a `lift`. The `lift` takes the freeze back, and
-nothing else changed.
+nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
 
 `advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
 planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
