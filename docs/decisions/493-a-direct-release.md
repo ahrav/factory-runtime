@@ -78,7 +78,7 @@ nothing over such a head. `rotate --stolen` alone does, and it can drop the fiel
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |
 | A host does not take the active release | with what holds it: a word of the campaign ends by its own hour, a changed file by its next revision | whoever the kind of the wait in `fleet` names | the one who watches the activation at 15 minutes, one hour and 24 hours, and then the author, who can `stop` |
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
-| A call was cut off | it is not in force | the same call again | the caller |
+| A call was cut off | it is in force whole or not at all, by the last write to the head. `fleet` says which | the same call again | the caller |
 
 **`activate` asks for four things:** nothing froze the kit, the way back in the manifest is what stands and a `stop` would lead there, both
 archives are in the channel, and each host with the kit has installed the release. It names each campaign that something holds and does not wait for
@@ -86,9 +86,14 @@ one. The hosts are no part of the text that both roles see, since each report wo
 start gets the release, where a live process runs it and where work has ended on it, for the first day, and name each host that lacks it until
 none does.
 
-**What is built:** `ship --direct`, the install at each host, the report of the five facts, `activate`, the end by itself, `stop` ahead of the
-activation and behind it, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. One part is not built: a launcher of the
-store starts the campaign's own program where the store cannot give the component.
+**From the first active release on, a launcher of the component starts a release of the store or nothing.** What the campaign had ahead of the store
+speaks other messages than its peers. The host closes its launchers in the pass that takes the release, and a later `stop` leaves them closed, since
+the way back is a release too. A start that gets none ends with status 127, says why, and stands in `status`. A launcher that somebody changed stays as
+it is. `effective` ends at 1 there, and `advance` names it. `leave` puts the campaign's former program into its records and nothing in its place. A
+`leave` by a build ahead of this one brings that program back.
+
+**What is built:** all of the above, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. A file of a larger kit cannot
+become a component by itself: no lay hands a path from one kit to another. So such a kit is the component as a whole.
 
 **What this changes**
 

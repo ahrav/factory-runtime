@@ -1,0 +1,263 @@
+//! From the first active release of a component on, its launchers start no program that the campaign had ahead of the store.
+
+use super::*;
+
+impl Fleet {
+    /// The launcher of the campaign on host N.
+    fn launcher(&self, n: u32) -> PathBuf {
+        self.host.dir.join(format!("work-{n}/tool"))
+    }
+
+    fn starts(&self, n: u32) -> Output {
+        Command::new(self.launcher(n)).arg("x").output().unwrap()
+    }
+}
+
+/// The store gives no release at three moments. Rejects a launcher that is closed ahead of the activation, and one that starts the program of the
+/// campaign behind it: with no store, with no release that fits, or once a `stop` led back.
+#[test]
+fn a_launcher_starts_nothing_beside_the_store_once_a_component_is_active() {
+    let fleet = Fleet::new();
+    let own = fleet.host.dir.join("work-1/tool.own");
+    let program = fleet.host.dir.join("store-1/program");
+    let away = fleet.host.dir.join("away");
+    let without = |n: u32| {
+        fs::rename(&program, &away).unwrap();
+        let out = fleet.starts(n);
+        fs::rename(&away, &program).unwrap();
+        out
+    };
+    assert_eq!(text(&without(1).stdout), "own x");
+    let first = fs::read(fleet.launcher(1)).unwrap();
+    fleet.installs_all(2);
+    assert!(fs::read(fleet.launcher(1)).unwrap() == first);
+    fleet.activate("2");
+    assert_eq!(text(&without(1).stdout), "own x");
+    fleet.round();
+    let mode = fs::metadata(fleet.launcher(1))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        (fleet.work(1, 1), mode & 0o111),
+        ("release 2 x".into(), 0o111)
+    );
+    let out = without(1);
+    assert_eq!(
+        (out.status.code(), text(&out.stdout)),
+        (Some(127), String::new())
+    );
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("does not start, so tool of c1 starts nothing"),
+        "{said}"
+    );
+    // No release here fits the campaign any more.
+    let policy = fleet
+        .host
+        .dir
+        .join("store-1/store/c1.tool/subscriptions/c1/tool/policy.json");
+    let kept = fs::read(&policy).unwrap();
+    change(&policy, |policy| policy["contract"] = "v2".into());
+    let out = fleet.starts(1);
+    assert_eq!(
+        (out.status.code(), text(&out.stdout)),
+        (Some(127), String::new()),
+        "{out:?}"
+    );
+    fs::write(&policy, kept).unwrap();
+    let said = text(&fleet.on(1, &["status"]).stdout);
+    assert!(
+        said.contains("c1 tool: runs release 2, the newest. But the last start started nothing: "),
+        "{said}"
+    );
+    assert!(own.exists());
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    fleet.round();
+    assert_eq!(fleet.work(1, 1), "release 1 x");
+    assert_eq!(text(&without(1).stdout), "");
+    // A pass that has nothing to close writes nothing.
+    let record = fleet.host.dir.join("store-1/joins/c1.tool.json");
+    let before = fs::metadata(&record).unwrap().modified().unwrap();
+    fleet.pass(1);
+    assert_eq!(fs::metadata(&record).unwrap().modified().unwrap(), before);
+}
+
+/// Rejects a launcher that stays open where the pass ended between its record and the file, one that takes the place of what somebody wrote there, and
+/// a changed one that nobody hears of.
+#[test]
+fn a_launcher_that_was_cut_off_or_changed_is_closed_or_named() {
+    let fleet = Fleet::new();
+    let open = fs::read_to_string(fleet.launcher(1)).unwrap();
+    fleet.installs_all(2);
+    fleet.activate("2");
+    // The campaign on host 2 starts its own program again by hand.
+    fs::copy(fleet.host.dir.join("work-2/tool.own"), fleet.launcher(2)).unwrap();
+    fleet.round();
+    let closed = fs::read_to_string(fleet.launcher(1)).unwrap();
+    assert_ne!(open, closed);
+    fs::write(fleet.launcher(1), &open).unwrap();
+    let place = fleet.host.path("work-1/tool");
+    change(&fleet.host.dir.join("store-1/joins/c1.tool.json"), |laid| {
+        laid["programs"][&place]["closed"]["before"] = open.clone().into()
+    });
+    fleet.pass(1);
+    assert_eq!(fs::read_to_string(fleet.launcher(1)).unwrap(), closed);
+    assert_eq!(fleet.effective(1, &[]).0, 0);
+    assert_eq!(text(&fleet.starts(2).stdout), "own x");
+    let (status, said) = fleet.effective(2, &[]);
+    let line = "work-2/tool was changed by hand, so the store no longer starts it";
+    assert!(
+        status == 1 && said["why"].to_string().contains(line),
+        "{status} {said}"
+    );
+    change(&fleet.host.dir.join("store-2/state.json"), |state| {
+        state["reported"] = Value::Null
+    });
+    fleet.pass(2);
+    let said = fleet.advance();
+    assert!(
+        said.contains("tool release 2 is active, and at h2 for c2: ") && said.contains(line),
+        "{said}"
+    );
+}
+
+/// Rejects a `leave` that brings the unguarded program back behind an activation, one that loses it, and one that keeps it from a campaign whose
+/// component was never active.
+#[test]
+fn a_leave_behind_an_activation_gives_no_unguarded_program_back() {
+    let fleet = Fleet::new();
+    fleet.installs_all(2);
+    let leave = |n: u32| {
+        let out = fleet.on(n, &["leave", &format!("c{n}"), "tool"]);
+        assert!(out.status.success(), "{out:?}");
+        text(&out.stdout)
+    };
+    assert!(leave(5).contains("c5 starts its own programs of tool again"));
+    assert_eq!(text(&fleet.starts(5).stdout), "own x");
+    fleet.shipped(61);
+    fleet.activate("2");
+    (1..=4).for_each(|n| drop(fleet.pass(n)));
+    let said = leave(1);
+    assert!(
+        said.contains("c1 starts nothing of tool from now on"),
+        "{said}"
+    );
+    let line = said
+        .lines()
+        .find(|line| {
+            line.contains(
+                "is gone, since the campaign's own program speaks other messages than its peers",
+            )
+        })
+        .unwrap();
+    let kept = line.rsplit_once("That one is ").unwrap().1;
+    assert!(!fleet.launcher(1).exists() && !fleet.host.dir.join("work-1/tool.own").exists());
+    assert_eq!(
+        text(&Command::new(kept).arg("x").output().unwrap().stdout),
+        "own x"
+    );
+}
+
+/// A unit of the campaign starts the component. Rejects a drop-in that falls back to the unit's own command behind the activation, one that systemd does
+/// not read anew, and a `leave` that lets the unit start its own command.
+#[test]
+fn a_unit_of_a_component_starts_nothing_beside_the_store() {
+    let fleet = Fleet::new();
+    let dir = &fleet.host.dir;
+    let own = fleet.host.path("work-1/desk");
+    script(Path::new(&own), "echo own \"$@\"");
+    let file = dir.join("config/systemd/user/made.service.d/50-store-1.conf");
+    let calls = dir.join("calls");
+    let body = format!(
+        "echo \"$*\" >>'{}'\ncase \"$*\" in\n*' cat made.service') echo '# /made.service'; echo 'ExecStart={own} now' ;;\n\
+         *IgnoreSIGPIPE*) echo yes ;;\n*'-p ExecStart '*) cat '{}' ;;\nesac",
+        calls.display(),
+        file.display()
+    );
+    script(&dir.join("bin/systemctl"), &body);
+    change(&dir.join("store-1/config.json"), |config| {
+        config["units"] = true.into()
+    });
+    let join = json!({"campaign": "c1", "kit": "desk", "contract": "v1", "checks": {"says": "says"}, "units": {"made.service": "bin/tool"}});
+    fs::write(dir.join("desk.json"), join.to_string()).unwrap();
+    let on = |words: &[&str]| {
+        let store = fleet.host.path("store-1");
+        let path = format!(
+            "{}:{}",
+            fleet.host.path("bin"),
+            std::env::var("PATH").unwrap()
+        );
+        let mut command = fleet.host.command();
+        command
+            .env("PATH", path)
+            .env("XDG_CONFIG_HOME", dir.join("config"));
+        let out = command
+            .args(["--top", &store, "--host", "h1"])
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        text(&out.stdout)
+    };
+    on(&["join", &fleet.host.path("desk.json")]);
+    // What the manager runs for the unit.
+    let start = || {
+        let text = fs::read_to_string(&file).unwrap();
+        let line = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("ExecStart="))
+            .next_back()
+            .unwrap();
+        Command::new("sh")
+            .arg("-c")
+            .arg(line.replace("$$", "$"))
+            .output()
+            .unwrap()
+    };
+    assert_eq!(super::text(&start().stdout), "own now");
+    fleet.publish("sign", &[]);
+    let first = fleet.draft_of("desk");
+    fleet.publish("ship", &["desk", "v1", &first, "says", "--urgent", "made"]);
+    fleet.head_with("desk", |row| {
+        row["stands"] = row["staged"]["release"].take();
+        row.as_object_mut().unwrap().remove("staged");
+    });
+    on(&["pass"]);
+    let mut said = direct::said(2);
+    said["targets"]["hosts"] = json!({"h1": ["c1"]});
+    fleet.checked("channel", &fleet.component("desk", "2", &said).words());
+    on(&["pass"]);
+    let words = fleet.activation("desk", "2");
+    fleet.checked(
+        "channel",
+        &words.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let reloads = || {
+        fs::read_to_string(&calls)
+            .unwrap()
+            .matches("daemon-reload")
+            .count()
+    };
+    let before = reloads();
+    on(&["pass"]);
+    assert_eq!(super::text(&start().stdout), "release 2 now");
+    assert_eq!(reloads(), before + 1);
+    on(&["pass"]);
+    assert_eq!(reloads(), before + 1);
+    fs::rename(dir.join("store-1/program"), dir.join("away")).unwrap();
+    let out = start();
+    assert!(!out.status.success() && out.stdout.is_empty(), "{out:?}");
+    fs::rename(dir.join("away"), dir.join("store-1/program")).unwrap();
+    let said = on(&["leave", "c1", "desk"]);
+    assert!(said.contains("stays and starts nothing, since the unit's own command speaks other messages than its peers"), "{said}");
+    let out = start();
+    assert!(
+        out.status.code() == Some(127) && out.stdout.is_empty(),
+        "{out:?}"
+    );
+    assert!(
+        super::text(&out.stderr).contains("keeps this unit from its own command"),
+        "{out:?}"
+    );
+}

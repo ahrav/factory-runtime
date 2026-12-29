@@ -19,6 +19,8 @@ use std::time::SystemTime;
 const LEASES: &str = "leases";
 const USES: &str = "uses.jsonl";
 const EARLIER_USES: &str = "uses.1.jsonl";
+/// The begin of a `fallback` where the caller named no program of its own, so nothing started.
+const NOTHING: &str = "nothing started";
 /// The size at which the file of the starts becomes the earlier one.
 const MAX_USES: u64 = 2 * 1024 * 1024;
 
@@ -77,6 +79,14 @@ fn note(root: &Path, key: &Subscription, start: &Start) -> io::Result<()> {
     }
     // One write of one line, so the lines of starts at one moment stay whole.
     open(&path)?.write_all(format!("{}\n", serde_json::to_string(start)?).as_bytes())
+}
+
+/// What became of the start WHO that got no release, by its `fallback` WHY.
+pub fn fell(who: &str, why: &str) -> String {
+    match why.strip_prefix(NOTHING) {
+        Some(why) => format!("{who} started nothing{why}"),
+        None => format!("{who} took the campaign's own program: {why}"),
+    }
 }
 
 /// Every start on record, the oldest first.
@@ -228,7 +238,10 @@ pub fn start(
         }
         Err(error) => error.to_string(),
     };
-    let Some(own) = own else { return why };
+    let Some(own) = own else {
+        record(None, Some(&format!("{NOTHING}: {why}")));
+        return why;
+    };
     say(&format!("kit: {why}; starting {}", own.display()));
     record(None, Some(&why));
     let mut command = Command::new(own);

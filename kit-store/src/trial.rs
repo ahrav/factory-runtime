@@ -500,9 +500,7 @@ impl Look<'_> {
         let mut starts = starts.map_err(unread)?;
         starts.retain(|start| start.at.as_str() >= since);
         if let Some(why) = starts.iter().find_map(|start| start.fallback.as_ref()) {
-            return Err(failed(format!(
-                "a start took the campaign's own program: {why}"
-            )));
+            return Err(failed(deployment::fell("a start", why)));
         }
         starts.retain(|start| {
             start

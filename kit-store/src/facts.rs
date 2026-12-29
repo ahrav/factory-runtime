@@ -1,7 +1,7 @@
 //! What is known of a communication component at this host: which release the publisher has in force, which one lies here, which one the next
 //! start gets, what each live process runs, and what work has ended on it. Each of these is an observation of its own.
 
-use crate::attach::Laid;
+use crate::attach::{self, Laid};
 use crate::deployment;
 use crate::direct;
 use crate::files::{self, Res};
@@ -317,7 +317,7 @@ fn used(top: &Top, join: &Join, own: &Selected) -> Res<Option<Value>> {
 }
 
 /// The facts on JOIN by STATE.
-fn facts(top: &Top, join: &Join, state: &State) -> (Value, Vec<String>) {
+fn facts(top: &Top, laid: &Laid, join: &Join, state: &State) -> (Value, Vec<String>) {
     let part = pass::part_of(join);
     let known = state.known.get(&part).cloned().unwrap_or_default();
     // A fact that did not read is unknown, and no other fact takes its place.
@@ -384,6 +384,7 @@ fn facts(top: &Top, join: &Join, state: &State) -> (Value, Vec<String>) {
         "loaded": read(processes),
         "used": read(work),
         "holds": holds,
+        "launchers": attach::obstacles(laid),
         "head": {"serial": known.serial, "read": known.read, "ends": known.ends},
     });
     unread.extend(faults);
@@ -394,9 +395,9 @@ fn facts(top: &Top, join: &Join, state: &State) -> (Value, Vec<String>) {
 /// yes, 1 for a no and 2 where a fact that decides is not known.
 pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<(u8, Value)> {
     let laid: Laid = files::read(&top.laid(campaign, kit))?;
-    let join = laid.join.ok_or("the join did not finish")?;
+    let join = laid.join.as_ref().ok_or("the join did not finish")?;
     let state = State::of(top);
-    let (mut row, unread) = facts(top, &join, &state);
+    let (mut row, unread) = facts(top, &laid, join, &state);
     let (mut no, mut open) = (Vec::new(), unread);
     let active = row["published"]["active"]["release"].as_u64();
     let selected = &row["selected"];
@@ -426,6 +427,8 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
             _ => {}
         },
     }
+    let launchers = row["launchers"].as_array().into_iter().flatten();
+    no.extend(launchers.filter_map(|why| Some(why.as_str()?.to_owned())));
     if let Some(pid) = pid {
         let rows = row["loaded"].as_array().into_iter().flatten();
         let mut own: Vec<_> = rows.filter(|row| row["pid"] == pid).collect();
@@ -461,10 +464,12 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
 
 /// The facts on each component of JOINS, for the report of this host. It counts the processes of each release.
 pub fn rows(top: &Top, joins: &[Laid], state: &State) -> Vec<Value> {
-    let joins = joins.iter().flat_map(|laid| &laid.join);
-    let joins = joins.filter(|join| state.known.contains_key(&pass::part_of(join)));
-    let row = |join: &Join| {
-        let (mut row, unread) = facts(top, join, state);
+    let joins = joins
+        .iter()
+        .filter_map(|laid| Some((laid, laid.join.as_ref()?)));
+    let joins = joins.filter(|(_, join)| state.known.contains_key(&pass::part_of(join)));
+    let row = |(laid, join): (&Laid, &Join)| {
+        let (mut row, unread) = facts(top, laid, join, state);
         let mut count = BTreeMap::<String, u64>::new();
         for process in row["loaded"].as_array().into_iter().flatten() {
             let release = process["release"].as_u64();

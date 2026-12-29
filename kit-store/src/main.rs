@@ -742,13 +742,15 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["leave", campaign, kit] => {
             let top = given(top)?;
             let _turn = top.turn()?;
+            let laid = files::optional::<attach::Laid>(&top.laid(campaign, kit))?;
             for line in host::leave(&top, campaign, kit)? {
                 say(&line);
             }
             pass::left(&top, campaign, kit)?;
-            say(&format!(
-                "{campaign} starts its own programs of {kit} again"
-            ));
+            say(&match laid.is_some_and(|laid| laid.is_closed()) {
+                true => format!("{campaign} starts nothing of {kit} from now on"),
+                false => format!("{campaign} starts its own programs of {kit} again"),
+            });
         }
         ["changed", campaign, kit, to] => {
             let top = given(top)?;

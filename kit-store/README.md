@@ -624,7 +624,10 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
   none is left. Where hosts have work and none has ended an hour later, its author looks at once.
 - **`stop CHANNEL.json KEY guard 7 WHY` leads each host back** to the release that the manifest names as its way back. It waits for no check. Where an
   earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1.
-- A call that was cut off is not in force. The same call with the same results finishes it.
+- A call that was cut off is in force whole or not at all, and `fleet` says which. The same call with the same results finishes it.
+- **From then on a launcher of the kit starts a release of the store or nothing.** What the campaign had ahead of the store speaks other messages than
+  its peers. A start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that
+  somebody changed by hand. A `leave` gives no program back then, and says where the former one lies.
 
 ### What a host knows of a component
 
@@ -1350,6 +1353,7 @@ whose last name is also the name of its units.
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
 `kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze, an urgent fix and its stop through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
+`kit-store/rehearse-direct.sh PROGRAM [EARLIER]` installs, activates and stops a release of a component on five hosts, by their own timers.
 `kit-store/rehearse-loss.sh PROGRAM` loses the key with its machine and ends with a new release on five hosts.
 `kit-store/drill.sh setup` runs these last two each day.
 `kit-store/rehearse-gate.sh PROGRAM` hands two trees in and lets two timers bring them to five hosts, with a kill of the gate between.

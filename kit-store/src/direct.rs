@@ -1304,6 +1304,11 @@ fn watched(kit: &str, n: u64, direct: &head::Direct, seen: &Seen) -> Vec<String>
             if row["used"]["release"] == n {
                 works.insert(host);
             }
+            let changed = row["launchers"].as_array().into_iter().flatten();
+            let campaign = row["campaign"].as_str().unwrap_or("a campaign");
+            behind.extend(changed.filter_map(Value::as_str).map(|why| {
+                format!("{kit} release {n} is active, and at {host} for {campaign}: {why}")
+            }));
         }
     }
     let young = since.is_some_and(|since| since + WAITS > SystemTime::now());
