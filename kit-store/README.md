@@ -625,6 +625,9 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
 - **`stop CHANNEL.json KEY guard 7 WHY` leads each host back** to the release that the manifest names as its way back. It waits for no check. Where an
   earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1.
 - A call that was cut off is not in force. The same call with the same results finishes it.
+- **From then on a launcher of the kit starts a release of the store or nothing.** What the campaign had ahead of the store speaks other messages than
+  its peers. A start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that
+  somebody changed by hand. A `leave` gives no program back then, and says where the former one lies.
 
 ### What a host knows of a component
 

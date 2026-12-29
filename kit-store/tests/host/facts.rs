@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 impl Fleet {
     /// The answer of host N on its component, with the status of the call.
-    fn effective(&self, n: u32, more: &[&str]) -> (i32, Value) {
+    pub fn effective(&self, n: u32, more: &[&str]) -> (i32, Value) {
         let campaign = format!("c{n}");
         let out = self.on(
             n,

@@ -8,7 +8,7 @@ const WHY: &str = "the guard needs it";
 
 impl Fleet {
     /// The words that activate release N of KIT.
-    fn activation(&self, kit: &str, n: &str) -> Vec<String> {
+    pub fn activation(&self, kit: &str, n: &str) -> Vec<String> {
         let [channel, key] = ["channel.json", "key"].map(|name| self.host.path(name));
         ["activate", &channel, &key, kit, n, WHY]
             .map(str::to_owned)
@@ -30,7 +30,7 @@ impl Fleet {
     }
 
     /// Lets the release that waits have been shipped MINUTES ago.
-    fn shipped(&self, minutes: i64) {
+    pub fn shipped(&self, minutes: i64) {
         self.head_with("tool", |row| {
             row["direct"]["until"] = ago(minutes - 24 * 60).into()
         });

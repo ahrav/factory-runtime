@@ -3,7 +3,7 @@
 //! others to run, and each fault stays in the state with the time it began.
 
 use crate::ahead::{self, Installed};
-use crate::attach::{obstacles, Laid};
+use crate::attach::{self, obstacles, Laid};
 use crate::channel::{Miss, Parcel, Release, MAX_REPORT};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
@@ -1851,6 +1851,17 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&part, advance(top, &config, join, read, held));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
+        let active = force.head.as_ref().ok().and_then(Option::as_ref);
+        let active = active.and_then(|head| head.kits.get(&join.kit)?.active());
+        let runs = what_runs(top, join).ok().flatten();
+        let runs = runs.and_then(|(own, _)| base_of(top, &key_of(join), own).ok());
+        if active.is_some_and(|active| Some(active.release.generation) == runs) {
+            state.note(
+                &format!("launchers of {part}"),
+                attach::close(top, &config, laid),
+            );
+        }
+        let Some(join) = &laid.join else { continue };
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
@@ -2027,7 +2038,7 @@ fn line(
     };
     if seen.exercised == Some(seen.desired) && !seen.paused {
         let fell = last.map_or(String::new(), |why| {
-            format!(". But the last start took the campaign's own program: {why}")
+            format!(". But {}", deployment::fell("the last start", why))
         });
         return format!("{name}: {runs}, the newest{fell}");
     }

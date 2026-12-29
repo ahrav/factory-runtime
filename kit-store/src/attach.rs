@@ -35,6 +35,8 @@ pub struct Unit {
     file: PathBuf,
     text: String,
     command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed: Option<Closed>,
 }
 
 /// A launcher, and the campaign's own program that it starts otherwise.
@@ -43,9 +45,26 @@ pub struct Program {
     own: PathBuf,
     text: String,
     sum: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed: Option<Closed>,
+}
+
+/// It starts releases of the store alone. An earlier build passes over this and starts what the text says.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Closed {
+    /// The text ahead of that, until the new one has taken its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
 }
 
 impl Laid {
+    /// Whether some launcher starts releases of the store alone.
+    pub fn is_closed(&self) -> bool {
+        let units = self.units.values().map(|held| &held.closed);
+        let mut all = units.chain(self.programs.values().map(|held| &held.closed));
+        all.any(Option::is_some)
+    }
+
     /// What this record holds beyond BEFORE.
     pub fn beyond(&self, before: &Laid) -> Laid {
         fn more<K: Ord + Clone, V: Clone>(
@@ -140,7 +159,13 @@ fn command_of(unit: &str, but: &Path) -> Res<String> {
     }
 }
 
-fn drop_in(top: &Top, join: &Join, unit: &str, command: &str, program: &str) -> Res<String> {
+fn drop_in(
+    top: &Top,
+    join: &Join,
+    unit: &str,
+    command: &str,
+    (program, closed): (&str, bool),
+) -> Res<String> {
     let (lenient, line) = match command.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", command),
@@ -166,11 +191,14 @@ fn drop_in(top: &Top, join: &Join, unit: &str, command: &str, program: &str) -> 
         "--ignore-pipe "
     };
     let start = call(top, join).replacen(" run ", &format!(" run {pipe}"), 1);
-    let line = format!(
-        "{} version >/dev/null 2>&1 && exec {start} --else {own} {program} \"$$@\"; \
-         exec {own} \"$$@\"",
-        top.program().display()
-    );
+    let line = match closed {
+        true => format!("exec {start} {program} \"$$@\""),
+        false => format!(
+            "{} version >/dev/null 2>&1 && exec {start} --else {own} {program} \"$$@\"; \
+             exec {own} \"$$@\"",
+            top.program().display()
+        ),
+    };
     Ok(format!(
         "# Laid by the kit store at {}. Its command `leave` removes this file.\n[Service]\n\
          ExecStart=\nExecStart={lenient}/bin/sh -c '{line}' {own} {words}\n",
@@ -195,6 +223,97 @@ fn launcher(top: &Top, join: &Join, path: &Path, own: &Path, program: &str) -> S
     )
 }
 
+/// What takes the place of a launcher from the first active release of a component on.
+fn alone(top: &Top, join: &Join, own: &Path, program: &str) -> String {
+    let start = call(top, join).replacen(" run ", " run $pipe ", 1);
+    let (name, store) = (
+        format!("{} of {}", join.kit, join.campaign),
+        top.path().display(),
+    );
+    format!(
+        "#!/bin/sh\n{MARK} at {store}. It starts a release of the store alone, since {name} exchanges messages with other hosts.\n\
+         # {} is what the campaign had ahead of the store.\n\
+         pipe=\nwhile read -r name bits; do\n    [ \"$name\" = SigIgn: ] || continue\n    \
+         case $bits in *[13579bdf]???) pipe=--ignore-pipe ;; esac\ndone </proc/$$/status\n\
+         {} version >/dev/null 2>&1 && exec {start} {program} \"$@\"\n\
+         echo \"the store at {store} does not start, so {name} starts nothing\" >&2\nexit 127\n",
+        own.display(),
+        top.program().display()
+    )
+}
+
+/// Lets each launcher of LAID start releases of the store alone. From the first active release of a component on, the program that the campaign
+/// had ahead of the store speaks other messages than its peers. A launcher that somebody changed stays as it is, and `obstacles` names it.
+pub fn close(top: &Top, config: &Config, laid: &mut Laid) -> Res<()> {
+    let Some(join) = laid.join.clone() else {
+        return Ok(());
+    };
+    let done = |closed: &Option<Closed>| {
+        closed
+            .as_ref()
+            .is_some_and(|closed| closed.before.is_none())
+    };
+    let units = laid.units.values().all(|held| done(&held.closed));
+    if units && laid.programs.values().all(|held| done(&held.closed)) {
+        return Ok(());
+    }
+    let record = top.laid(&join.campaign, &join.kit);
+    for (path, held) in laid
+        .programs
+        .iter_mut()
+        .filter(|(_, held)| held.closed.is_none())
+    {
+        let program = join
+            .programs
+            .get(path)
+            .ok_or("the join names no program for it")?;
+        let text = alone(top, &join, &held.own, program);
+        let before = Some(std::mem::replace(&mut held.text, text));
+        held.closed = Some(Closed { before });
+    }
+    for (unit, held) in laid
+        .units
+        .iter_mut()
+        .filter(|(_, held)| held.closed.is_none())
+    {
+        let program = join
+            .units
+            .get(unit)
+            .ok_or("the join names no program for it")?;
+        let text = drop_in(top, &join, unit, &held.command, (program, true))?;
+        let before = Some(std::mem::replace(&mut held.text, text));
+        held.closed = Some(Closed { before });
+    }
+    // An interrupted call finds both texts here, and goes on.
+    files::save(&record, laid)?;
+    let stands = |path: &Path, closed: &Option<Closed>| {
+        let before = closed.as_ref().and_then(|closed| closed.before.as_ref());
+        before.is_some_and(|before| fs::read_to_string(path).is_ok_and(|text| text == *before))
+    };
+    for (path, held) in laid
+        .programs
+        .iter()
+        .filter(|(path, held)| stands(path, &held.closed))
+    {
+        let mode = path.metadata().at(path.display())?.permissions().mode() & 0o777;
+        files::write(path, held.text.as_bytes(), mode)?;
+    }
+    for held in laid
+        .units
+        .values()
+        .filter(|held| stands(&held.file, &held.closed))
+    {
+        files::write(&held.file, held.text.as_bytes(), 0o644)?;
+    }
+    if !units && config.units {
+        systemctl(&["daemon-reload"])?;
+    }
+    let units = laid.units.values_mut().map(|held| &mut held.closed);
+    let all = units.chain(laid.programs.values_mut().map(|held| &mut held.closed));
+    all.flatten().for_each(|closed| closed.before = None);
+    files::save(&record, laid)
+}
+
 /// Puts each of a join's programs behind the store, and finishes a join that was interrupted.
 pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<()> {
     let record = top.laid(&join.campaign, &join.kit);
@@ -213,11 +332,13 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<(
         let dir = unit_directory()?.join(format!("{unit}.d"));
         let file = dir.join(format!("50-{}.conf", top.unit()));
         let command = command_of(unit, &file)?;
-        let text = drop_in(top, join, unit, &command, program)?;
+        let closed = laid.units.get(unit).and_then(|held| held.closed.clone());
+        let text = drop_in(top, join, unit, &command, (program, closed.is_some()))?;
         let made = Unit {
             file: file.clone(),
             text: text.clone(),
             command,
+            closed: closed.map(|_| Closed { before: None }),
         };
         laid.units.insert(unit.clone(), made);
         files::save(&record, laid)?;
@@ -233,7 +354,7 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<(
     for unit in reload {
         // Another drop-in of the campaign can stand behind this one and win.
         let now = systemctl(&["show", "-p", "ExecStart", "--value", unit])?;
-        if !now.contains(&format!(" {} {} --else ", join.campaign, join.kit)) {
+        if !now.contains(&format!(" {} {} ", join.campaign, join.kit)) {
             return Err(format!(
                 "{unit}: another file of the unit sets its command behind the store's"
             ));
@@ -308,6 +429,7 @@ fn attach_program(
             text: launcher(top, join, path, &own, program),
             sum: sum(path)?,
             own: own.clone(),
+            closed: None,
         };
         laid.programs.insert(path.to_owned(), made);
         files::save(record, laid)?;
@@ -338,7 +460,7 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     let launches =
         |path: &Path, held: &Program| fs::read_to_string(path).is_ok_and(|text| text == held.text);
     for (path, held) in &laid.programs {
-        if launches(path, held) && !held.own.exists() {
+        if launches(path, held) && !held.own.exists() && held.closed.is_none() {
             return Err(format!(
                 "{} is lost, so {} would start nothing without the store. Lay the campaign's \
                  program there, by name {}, and leave again",
@@ -358,6 +480,18 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
             ));
             continue;
         }
+        if held.closed.is_some() {
+            let file = held.file.display();
+            let text = format!(
+                "# The kit store at {} left this file. The unit's own command speaks other messages than its peers, so it does not start.\n\
+                 # Whoever takes this file away starts it again.\n[Service]\nExecStart=\n\
+                 ExecStart=/bin/sh -c 'echo \"{file} keeps this unit from its own command\" >&2; exit 127'\n",
+                top.path().display()
+            );
+            files::write(&held.file, text.as_bytes(), 0o644)?;
+            said.push(format!("{file} stays and starts nothing, since the unit's own command speaks other messages than its peers"));
+            continue;
+        }
         files::remove(&held.file)?;
         if let Some(dir) = held.file.parent() {
             let _ = fs::remove_dir(dir);
@@ -368,7 +502,24 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     }
     let mut behind = Vec::new();
     for (path, held) in &laid.programs {
-        if launches(path, held) {
+        if launches(path, held) && held.closed.is_some() {
+            // The campaign's program stays with its records, or beside the place where it was.
+            let to = kept.map(|dir| {
+                dir.join("programs")
+                    .join(path.strip_prefix("/").unwrap_or(path))
+            });
+            if let Some(to) = to.as_ref().filter(|_| held.own.exists()) {
+                files::directory(files::directory_of(to))?;
+                fs::copy(&held.own, to).at(to.display())?;
+                behind.push(&held.own);
+            }
+            files::remove(path)?;
+            said.push(format!(
+                "{} is gone, since the campaign's own program speaks other messages than its peers. That one is {}",
+                path.display(),
+                to.as_deref().unwrap_or(&held.own).display()
+            ));
+        } else if launches(path, held) {
             // The program is back ahead of the removal of its other name, which a launcher that
             // has begun still starts.
             // The link is refused where a file of this name stands.
@@ -454,7 +605,7 @@ pub fn obstacles(laid: &Laid) -> Vec<String> {
                 "{} was changed by hand, so the store no longer starts it",
                 path.display()
             ));
-        } else if !held.own.exists() {
+        } else if !held.own.exists() && held.closed.is_none() {
             said.push(format!(
                 "{} is lost, so nothing starts where the store cannot",
                 held.own.display()

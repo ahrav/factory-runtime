@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Keep, ASLEEP};
-pub use start::{last_start, start, starts, BrokenPipe};
+pub use start::{fell, last_start, start, starts, BrokenPipe};
 
 const DEADLINE: Duration = Duration::from_secs(600);
 /// The time that the checks of one release have where the caller names none.

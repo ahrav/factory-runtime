@@ -86,9 +86,14 @@ one. The hosts are no part of the text that both roles see, since each report wo
 start gets the release, where a live process runs it and where work has ended on it, for the first day, and name each host that lacks it until
 none does.
 
-**What is built:** `ship --direct`, the install at each host, the report of the five facts, `activate`, the end by itself, `stop` ahead of the
-activation and behind it, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. One part is not built: a launcher of the
-store starts the campaign's own program where the store cannot give the component.
+**From the first active release on, a launcher of the component starts a release of the store or nothing.** What the campaign had ahead of the store
+speaks other messages than its peers. The host closes its launchers in the pass that takes the release, and a later `stop` leaves them closed, since
+the way back is a release too. A start that gets none ends with status 127, says why, and stands in `status`. A launcher that somebody changed stays as
+it is. `effective` ends at 1 there, and `advance` names it. `leave` puts the campaign's former program into its records and nothing in its place. A
+`leave` by a build ahead of this one brings that program back.
+
+**What is built:** all of the above, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. A file of a larger kit cannot
+become a component by itself: no lay hands a path from one kit to another. So such a kit is the component as a whole.
 
 **What this changes**
 
