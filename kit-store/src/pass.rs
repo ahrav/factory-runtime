@@ -1284,6 +1284,15 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         };
     }
     let held = lay::record(top, join)?.unwrap_or_default();
+    // The release that waits comes behind this revision and takes its changes along, so the revision is of what the directory holds.
+    let follows = held.refusal.as_ref().is_some_and(|refusal| refusal.follows);
+    if tree.is_none() && follows && held.digest != base.digest {
+        base = PinnedRelease {
+            tree: whole(&store, &join.kit, &held.digest)?,
+            generation: held.generation,
+            digest: held.digest.clone(),
+        };
+    }
     // A tree in use whose files are not laid has files that the directory lacks.
     let copied = tree.is_none() && held.digest == base.digest;
     let made = top.scratch().join("revision");
@@ -1599,9 +1608,15 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     if word.is_none() {
         furnish(top, config, join, &seen, &tree, read, held)?;
     }
-    // A refused lay waits for the publisher, and a revision made then would hold half of it.
-    let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
-    if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
+    // A refused lay waits for the publisher, and a revision made then would hold half of it. One that waits for a file which
+    // follows from the others needs that revision: the join with it writes the file anew.
+    let refusal = lay::record(top, join)?.map(|held| held.refusal);
+    let follows = matches!(&refusal, Some(Some(refusal)) if refusal.follows);
+    let whole = follows || matches!(refusal, Some(None));
+    let minutes = join
+        .revise_after_minutes
+        .or(follows.then_some(lay::FOLLOWS));
+    if let (true, true, Some(minutes)) = (read, whole, minutes) {
         if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
             revise(top, join, None)?;
         }

@@ -16,6 +16,8 @@ use std::time::Duration;
 
 #[path = "host/cost.rs"]
 mod cost;
+#[path = "host/follows.rs"]
+mod follows;
 #[path = "host/gate.rs"]
 mod gate;
 #[path = "host/lapse.rs"]

@@ -1,0 +1,117 @@
+//! Files that follow from the others, in a release that comes while the campaign has written one of them itself.
+
+use super::*;
+
+const SUMS: &str =
+    "find . -type f ! -name SUMS ! -path './.kit/*' | LC_ALL=C sort | xargs cksum > SUMS";
+
+/// Release 2 comes to a campaign that changed `a`, B as named, and its list since release 1.
+fn met(b: &str) -> Whole {
+    let whole = Whole::new();
+    script(&whole.host.dir.join("renew.sh"), SUMS);
+    whole.renew(&[("renewed", json!(["SUMS"])), ("renew", "renew.sh".into())]);
+    let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+    whole.ship(&[
+        lead,
+        tick,
+        ("a", "1"),
+        ("b", "1"),
+        ("SUMS", "of release 1\n"),
+    ]);
+    whole.host.pass();
+    fs::write(whole.at("a"), "mine").unwrap();
+    fs::write(whole.at("b"), b).unwrap();
+    fs::write(whole.at("SUMS"), "of the campaign\n").unwrap();
+    whole.ship(&[
+        lead,
+        tick,
+        ("a", "1"),
+        ("b", "2"),
+        ("SUMS", "of release 2\n"),
+    ]);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("were not laid") && said.contains("both changed"),
+        "{said}"
+    );
+    whole
+}
+
+/// Rejects a store in which such a release waits until a person makes a revision.
+#[test]
+fn a_list_that_both_sides_wrote_anew_holds_no_release() {
+    for minutes in [None, Some(30)] {
+        let whole = met("1");
+        if let Some(minutes) = minutes {
+            whole.renew(&[("revise_after_minutes", minutes.into())]);
+        }
+        let said = whole.look(false);
+        assert!(said.contains("It ends by itself"), "{said}");
+        // Files that changed a moment ago can be half of a change, so no pass makes a revision of them.
+        whole.look(false);
+        assert_eq!(whole.desired(), 2000);
+        assert_eq!(
+            [whole.read("b"), whole.read("SUMS")],
+            ["1", "of the campaign\n"]
+        );
+        whole.look(true);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert!(
+            said.contains("holds release 2 in this campaign's own revision"),
+            "{said}"
+        );
+        assert!(!said.contains("were not laid"), "{said}");
+        assert_eq!([whole.read("a"), whole.read("b")], ["mine", "2"]);
+        // The sums come from the coreutils program and no code of the store.
+        let sum = |path: &str| {
+            let out = Command::new("cksum")
+                .arg(path)
+                .current_dir(whole.at(""))
+                .output();
+            text(&out.unwrap().stdout)
+        };
+        let wanted = ["./LEAD.md", "./a", "./b", "./ops/tick"]
+            .map(sum)
+            .join("\n");
+        assert_eq!(whole.read("SUMS").trim(), wanted);
+    }
+}
+
+/// Rejects a store that takes the end of one conflict for the end of each.
+#[test]
+fn a_file_that_follows_from_nothing_still_waits_for_its_publisher() {
+    let whole = met("mine");
+    for aged in [false, true, true] {
+        let said = whole.look(aged);
+        assert!(
+            said.contains("were not laid") && said.contains("both changed SUMS, b"),
+            "{said}"
+        );
+        assert!(!said.contains("It ends by itself"), "{said}");
+    }
+    assert_eq!(
+        [whole.read("b"), whole.read("SUMS")],
+        ["mine", "of the campaign\n"]
+    );
+}
+
+/// Rejects a store that lays a list which its program could not write.
+#[test]
+fn a_program_that_fails_leaves_the_files_as_they_are_and_is_named() {
+    let whole = met("1");
+    script(
+        &whole.host.dir.join("renew.sh"),
+        "echo no list today; exit 1",
+    );
+    whole.renew(&[]);
+    whole.look(false);
+    whole.look(true);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(said.contains("`renew` ended with"), "{said}");
+    assert_eq!(
+        [whole.read("a"), whole.read("b"), whole.read("SUMS")],
+        ["mine", "1", "of the campaign\n"]
+    );
+}

@@ -170,6 +170,11 @@ pub fn of_lay(why: &str) -> Kind {
         return Kind::Campaign;
     }
     if starts("the campaign and this release both changed ")
+        && why.contains(". It ends by itself: ")
+    {
+        return Kind::Time;
+    }
+    if starts("the campaign and this release both changed ")
         || starts("the campaign's words do not read: ")
     {
         return Kind::Hand;

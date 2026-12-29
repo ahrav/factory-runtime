@@ -90,6 +90,9 @@ pub struct Refusal {
     /// The campaign changed the same file. The publisher joins the two, and the release has no fault.
     #[serde(default)]
     pub both: bool,
+    /// Each file that both changed follows from the others, so the store ends this wait itself.
+    #[serde(default)]
+    pub follows: bool,
     /// The patch of this release, where the join names a place for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
@@ -122,6 +125,10 @@ impl Refusal {
     }
 }
 
+/// The minutes for which the campaign's files read the same ahead of its own revision, where the join names none and a
+/// release waits for a file that follows from the others.
+pub const FOLLOWS: u64 = 30;
+
 /// How a lay ended.
 pub enum Lay {
     Done,
@@ -130,7 +137,10 @@ pub enum Lay {
     /// The campaign has not given its go.
     Asks(Asks),
     /// The campaign changed a file that the release changes as well.
-    Both(String),
+    Both {
+        why: String,
+        follows: bool,
+    },
     Fails(String),
 }
 
@@ -1503,7 +1513,15 @@ pub fn lay(
         if first && both.values().flatten().any(Entry::closed) {
             why += ". The store reads no closed file, so it compares one only once it is open to others";
         }
-        return Ok(Lay::Both(why));
+        let follows = join.renew.is_some() && both.keys().all(|path| join.renewed.contains(path));
+        if follows {
+            let minutes = join.revise_after_minutes.unwrap_or(FOLLOWS);
+            why += &format!(
+                ", which follows from the other files. It ends by itself: once the campaign's files have read the same for \
+                 {minutes} minutes, its changes become its own revision, and the join's `renew` writes the list anew"
+            );
+        }
+        return Ok(Lay::Both { why, follows });
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
     // the campaign's change shows that the word is wrong.
@@ -2163,15 +2181,15 @@ pub fn waive(top: &Top, join: &Join) -> Res<()> {
 /// Notes a lay that did not happen, with its first time and its count.
 pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&str>) -> Res<()> {
     let asked;
-    let (why, waits, both) = match lay {
+    let (why, waits, both, follows) = match lay {
         Lay::Done => return Ok(()),
         Lay::Asks(asks) => {
             asked = format!("release {} waits for the campaign's go", asks.release);
-            (&asked, true, false)
+            (&asked, true, false, false)
         }
-        Lay::Waits(why) => (why, true, false),
-        Lay::Both(why) => (why, false, true),
-        Lay::Fails(why) => (why, false, false),
+        Lay::Waits(why) => (why, true, false, false),
+        Lay::Both { why, follows } => (why, false, true, *follows),
+        Lay::Fails(why) => (why, false, false, false),
     };
     let places = places(top, join);
     let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
@@ -2217,6 +2235,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         why: why.chars().take(REASON).collect(),
         waits,
         both,
+        follows,
         diff: diff.map(str::to_owned),
         asks,
         ends,
