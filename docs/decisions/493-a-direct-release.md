@@ -86,9 +86,9 @@ one. The hosts are no part of the text that both roles see, since each report wo
 start gets the release, where a live process runs it and where work has ended on it, for the first day, and name each host that lacks it until
 none does.
 
-**What is built:** `ship --direct`, the install at each host, the report of the five facts, `activate`, the end by itself, and `stop` ahead of the
-activation and behind it. Two parts are not built. A host that stands gets no join for a new kit without a `setup`, which takes each release that
-waits there. And a launcher of the store starts the campaign's own program where the store cannot give the component.
+**What is built:** `ship --direct`, the install at each host, the report of the five facts, `activate`, the end by itself, `stop` ahead of the
+activation and behind it, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. One part is not built: a launcher of the
+store starts the campaign's own program where the store cannot give the component.
 
 **What this changes**
 

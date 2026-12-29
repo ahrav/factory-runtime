@@ -20,6 +20,8 @@ mod activate;
 mod cost;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/enroll.rs"]
+mod enroll;
 #[path = "host/facts.rs"]
 mod facts;
 #[path = "host/gate.rs"]

@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.39";
+pub const VERSION: &str = "0.3.40";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -627,6 +627,22 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
 
 /// Enrolls one campaign, or renews its join. An error undoes what this call laid. The caller holds
 /// the store's turn.
+/// Gives the store that stands the join of FILE, or renews that one, and says whose it is. A pass or a call to systemd can end a hold of another
+/// campaign or bring it a release, so this does neither.
+pub fn enroll(top: &Top, file: &Path) -> Res<String> {
+    let scratch = top.scratch();
+    files::directory(&scratch)?;
+    let asked = Asked::read(file, &scratch)?.join;
+    let name = format!("{}/{}", asked.campaign, asked.kit);
+    if !asked.units.is_empty() {
+        return Err(format!(
+            "{name} has a unit, which needs systemd. `join` enrolls it, with a pass over each campaign of this host"
+        ));
+    }
+    join(top, file)?;
+    Ok(name)
+}
+
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
     let config = top.config()?;
     let scratch = top.scratch();

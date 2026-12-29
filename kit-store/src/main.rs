@@ -53,6 +53,8 @@ const USAGE: &str = "usage:
 On a campaign host:
   kit-store setup CHANNEL.json [JOIN.json ...]   lay the store, enroll the campaigns, take the newest releases
   kit-store join JOIN.json                       enroll one more campaign
+  kit-store enroll JOIN.json                     the same, or renew a join, on a host that stands. It runs no pass, takes no
+                                                 release that waits for any campaign, and asks systemd for nothing
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
@@ -724,6 +726,18 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             };
             pass::pass(&top)?;
             return ended(&top, &[pass::part_of(&joined)]);
+        }
+        ["enroll", file] => {
+            let top = given(top)?;
+            let _turn = {
+                // A turn makes its file, so this comes ahead of it where no store stands.
+                top.config()?;
+                top.turn()?
+            };
+            let name = host::enroll(&top, Path::new(file))?;
+            say(&format!(
+                "{name} is enrolled. The next pass of this store's timer looks for its release, and this call took none that waits here"
+            ));
         }
         ["leave", campaign, kit] => {
             let top = given(top)?;

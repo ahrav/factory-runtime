@@ -12,6 +12,7 @@ The host needs `aws` for an S3 channel, `tar` and `zstd`, and `diff` where a joi
 ```sh
 kit-store/on-host.sh HOST setup CHANNEL.json JOIN-DIRECTORY ...   # from the publisher's machine
 kit-store setup CHANNEL.json JOIN.json ...                        # on the host itself
+kit-store/on-host.sh HOST enroll JOIN-DIRECTORY                   # one more kit on a host that stands
 kit-store/on-host.sh HOST remove                                  # and the way back
 ```
 
@@ -30,6 +31,10 @@ it reads its programs from there until it ends, and `remove` ends no job. The fi
 the timer and says which job it is. The same call behind that job's end takes the rest. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
+
+**`setup` and `join` run a pass,** which takes each release that waits on the host, for every campaign, and `setup` starts a timer that somebody
+stopped. `enroll JOIN.json` does neither. It adds the join, or renews the one that stands, and the timer's next pass looks for its release. So it
+ends no hold and brings no other campaign a release. It takes no join with a unit, since that needs `daemon-reload`.
 
 A host that is gone without a `remove` still counts for the publisher. `kit-store forget CHANNEL.json KEY HOST WHY` puts a
 mark with the reason in the place of its report. It refuses a host whose last report is younger than 20 minutes, and one
