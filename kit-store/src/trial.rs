@@ -326,9 +326,7 @@ impl Look<'_> {
             .filter(|f| mine(f.generation) && f.at >= join.since)
         {
             if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
-                // Its last words name the check and its error.
-                let long = failure.why.chars().count().saturating_sub(400);
-                let why = failure.why.chars().skip(long).collect::<String>();
+                let why = failure.end();
                 return Err(match failure.slow {
                     // Its host ended each pass in the middle of the checks, so nobody has their answer. A release that ends the pass by itself
                     // does so at its first host too, and more slow hosts than passed ones stop it.

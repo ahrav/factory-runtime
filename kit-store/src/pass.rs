@@ -966,6 +966,11 @@ fn take(
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
     let target = target.unwrap_or_default();
+    let failure = observed(top, &key_of(join))?.and_then(|seen| seen.failure);
+    let failure = failure.filter(|failure| failure.generation == target.generation);
+    if let Some(failure) = failure.filter(|failure| !failure.interrupted) {
+        lay::failed(top, join, &target.digest, &failure.at, &failure.end())?;
+    }
     let found = wanted(top, config, join, force, newest, state, target.generation)?;
     let Some(Wanted { parcel, stopped }) = found else {
         return Ok(());
@@ -1286,6 +1291,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         };
     }
     let held = lay::record(top, join)?.unwrap_or_default();
+    let used = base.digest.clone();
     // The release that waits comes behind this revision and takes its changes along, so the revision is of what the directory holds.
     let follows = held.refusal.as_ref().is_some_and(|refusal| refusal.follows);
     if tree.is_none() && follows && held.digest != base.digest {
@@ -1360,7 +1366,7 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         checks,
         more: BTreeMap::new(),
     };
-    lay::revised(top, join, &base, tree, &description.digest)?;
+    lay::revised(top, join, &base, &used, tree, &description.digest)?;
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
     let generation = told(top, &key, generation);

@@ -370,7 +370,7 @@ impl Whole {
         json_at(&self.host.dir.join("store/state.json"))["trials"]["whole/camp"].clone()
     }
 
-    fn again(&self) {
+    pub fn again(&self) {
         let state = self.host.dir.join("store/state.json");
         change(&state, |state| state["reported"] = Value::Null);
         self.host.pass();

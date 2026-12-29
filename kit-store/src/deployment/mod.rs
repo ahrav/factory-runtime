@@ -238,6 +238,14 @@ pub struct Failure {
     pub slow: u32,
 }
 
+impl Failure {
+    /// The last 400 characters of `why`, which name the check and its error.
+    pub fn end(&self) -> String {
+        let long = self.why.chars().count().saturating_sub(400);
+        self.why.chars().skip(long).collect()
+    }
+}
+
 fn none(count: &u32) -> bool {
     *count == 0
 }

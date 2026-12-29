@@ -924,8 +924,9 @@ A revision passes the checks that the join names and those that the tree in use 
 on the last good one where it fails them.
 
 A revision of release 1 that the campaign makes while release 2 is refused is one of release 1, and `status` calls it so. A
-freeze lets it pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2
-again, with the campaign's changes in it.
+freeze lets it pass where release 2 has not passed its checks here. Where release 2 has passed them and only its files wait, the
+revision waits for the end of the freeze. No trial counts a use of it for release 2. Once its own checks have ended, the host takes
+release 2 again, with the campaign's changes in it.
 
 No release takes a revision away unseen. The store sends each revision to `revisions/` in the channel. The
 publisher joins it into the next release and names its digest behind the words of `ship`. The name is the
@@ -943,6 +944,16 @@ A release can arrive within minutes of the campaign's own change to such a file,
 wait itself: once the campaign's files have read the same for `revise_after_minutes`, its changes become its own revision, and the release
 takes them along with the file written anew. Where a file that follows from nothing stands in the same conflict, or where the join names no
 `revise_after_minutes`, the release waits for its publisher. A revision goes to the channel, and the join says whether it may.
+
+The store ends such a wait only where a revision can hold what the campaign did to each file of the conflict. In these cases the wait is a
+`hand`:
+
+- **The release in the directory does not have the file.** That is so on a first lay, and where the new release brings the file for the first time.
+- **The store may not read the file.** It is closed to others, or it is gone and the join's list of open files does not name it.
+- **A link has the place of the file.**
+- **The release that waits is a way back,** behind a stop or by a word of the campaign.
+- **The revision of these very files failed its checks,** or ran out of time. `status` then names the check. The store makes the next revision
+  once one of the campaign's files changes or the campaign joins anew with another join.
 
 For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A

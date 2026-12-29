@@ -187,6 +187,8 @@ pub struct Record {
     /// The same of the tree in use, where its files are not laid yet and `next` tells of a later tree.
     #[serde(default)]
     used: Option<(String, BTreeMap<String, Option<Entry>>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<Revision>,
     /// Each file that a lay brought although the join's list of open files lacks it. The campaign had none of that name.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     brought: BTreeSet<String>,
@@ -215,6 +217,15 @@ pub struct Record {
     /// The generation of the last lay that failed behind a go, its time and its reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<(u64, String, String)>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Revision {
+    digest: String,
+    of: String,
+    files: BTreeMap<String, Option<Entry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(String, String)>,
 }
 
 /// A directory that took the place of another.
@@ -452,6 +463,16 @@ impl Record {
     /// campaign took back of a release that it was joined to, and what it changed while a newer release was refused.
     pub fn earlier(&self) -> bool {
         self.kit.is_none() && !self.generation.is_multiple_of(STEP)
+    }
+
+    fn failed_as_it_reads(&self, join: &Join, dir: &Path) -> Option<&(String, String)> {
+        let last = self.revision.as_ref().filter(|last| last.of == self.digest);
+        let last = last.filter(|last| {
+            let mut now = changes(dir, self, &Open::of(join, self));
+            now.retain(|_, now| !now.as_ref().is_some_and(Entry::closed));
+            last.files == now
+        });
+        last?.failed.as_ref().filter(|(at, _)| *at >= join.since)
     }
 }
 
@@ -1321,6 +1342,8 @@ pub fn lay(
     let mut former_modes = BTreeMap::new();
     let (others, mut clash) = (others(top, join)?, BTreeMap::<_, Vec<_>>::new());
     let mut still_out = Tree::new();
+    let automatic = join.renew.is_some() && matches!(own, Own::No);
+    let mut minutes = join.revise_after_minutes.filter(|_| automatic);
     let paths = held.files.keys().chain(new.keys()).chain(&held.beyond);
     for path in paths.collect::<BTreeSet<_>>() {
         let (old, to) = (held.files.get(path), new.get(path));
@@ -1462,6 +1485,9 @@ pub fn lay(
             // The campaign changed it and this release does not. A file that the stopped release lacks holds up no way back.
             kept.insert(path.clone(), now);
         } else {
+            let readable = now.as_ref().map_or(!stands, |now| !now.closed());
+            let revisable = old.is_some() && may_read && readable && join.renewed.contains(path);
+            minutes = minutes.filter(|_| revisable);
             both.insert(path.clone(), now);
         }
     }
@@ -1509,16 +1535,19 @@ pub fn lay(
         if first && both.values().flatten().any(Entry::closed) {
             why += ". The store reads no closed file, so it compares one only once it is open to others";
         }
-        // A revision goes to the channel, so the store makes one alone where the join lets it.
-        let derived = join.renew.is_some() && both.keys().all(|path| join.renewed.contains(path));
-        let minutes = join.revise_after_minutes.filter(|_| derived);
-        if let Some(minutes) = minutes {
-            why += &format!(
+        let failed = minutes.and_then(|_| held.failed_as_it_reads(join, dir));
+        why += &match (minutes, failed) {
+            (None, _) => String::new(),
+            (_, Some((at, said))) => format!(
+                ", which follows from the other files. The campaign's own revision of its files as they read now failed its checks at \
+                 {at}, so the store makes none until one of them changes. The checks said: {said}"
+            ),
+            (Some(minutes), None) => format!(
                 ", which follows from the other files. It ends by itself: once the campaign's files have read the same for \
                  {minutes} minutes, its changes become its own revision, and the join's `renew` writes the list anew"
-            );
-        }
-        let follows = minutes.is_some();
+            ),
+        };
+        let follows = minutes.is_some() && failed.is_none();
         return Ok(Lay::Both { why, follows });
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of
@@ -1819,6 +1848,7 @@ pub fn lay(
         own,
         next: None,
         used: None,
+        revision: None,
         went: used,
         failed: None,
     };
@@ -1962,7 +1992,14 @@ fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
 
 /// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
 /// not say what it was made of: a newer release can have been refused in between.
-pub fn revised(top: &Top, join: &Join, base: &PinnedRelease, tree: &Path, digest: &str) -> Res<()> {
+pub fn revised(
+    top: &Top,
+    join: &Join,
+    base: &PinnedRelease,
+    in_use: &str,
+    tree: &Path,
+    digest: &str,
+) -> Res<()> {
     let held = record(top, join)?.unwrap_or_default();
     let of_base = |note: &(String, _)| note.0 == base.digest;
     let mut from = whole(&base.tree)?;
@@ -1981,14 +2018,33 @@ pub fn revised(top: &Top, join: &Join, base: &PinnedRelease, tree: &Path, digest
         from.extend(held.kit.map_or_else(|| kit(&base.tree), Ok)?);
         held.own
     };
-    note(
-        top,
-        join,
-        Some(&base.digest),
-        &origin(from, own),
-        tree,
-        digest,
-    )
+    let own = origin(from, own);
+    note(top, join, Some(in_use), &own, tree, digest)?;
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    held.revision = Some(Revision {
+        digest: digest.to_owned(),
+        of: base.digest.clone(),
+        files: beside(&whole(tree)?, &whole(&base.tree)?),
+        failed: None,
+    });
+    files::save(&places.record, &held)
+}
+
+pub fn failed(top: &Top, join: &Join, digest: &str, at: &str, why: &str) -> Res<()> {
+    let places = places(top, join);
+    let held = files::optional::<Record>(&places.record)?;
+    let Some(mut held) = held else {
+        return Ok(());
+    };
+    let last = held.revision.as_mut().filter(|last| last.digest == digest);
+    let Some(last) = last.filter(|last| last.failed.as_ref().is_none_or(|(of, _)| of != at)) else {
+        return Ok(());
+    };
+    last.failed = Some((at.to_owned(), why.to_owned()));
+    files::save(&places.record, &held)
 }
 
 /// Completes the record of a revision TREE that an earlier build laid, by the RELEASE that its number names. Where the
