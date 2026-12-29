@@ -209,6 +209,12 @@ pub struct Record {
     /// The generation of the last lay that failed behind a go, its time and its reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<(u64, String, String)>,
+    /// The files that `after` made anew behind the last lay and that no revision has yet, such as programs that it builds.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub built: BTreeSet<String>,
+    /// Each file that `after` made from the release that lies here, as it made it. No way back takes it along.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    derived: BTreeMap<String, Option<Entry>>,
 }
 
 /// A directory that took the place of another.
@@ -1436,6 +1442,9 @@ pub fn lay(
         } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
             // A list that `renew` made of the others goes back with them.
             let follows = matches!(own, Own::Back) && join.renewed.contains(path);
+            // So does a file that `after` made of the release that is left.
+            let made = held.derived.get(path).is_some_and(|made| *made == now);
+            let follows = follows || matches!(own, Own::Back) && made;
             let mut before = held.own.get(path).filter(|_| !follows).into_iter();
             if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
@@ -1780,7 +1789,7 @@ pub fn lay(
     used.extend(went);
     let brought = brought.cloned().collect();
     new.retain(|path, _| !still_out.contains_key(path));
-    let record = Record {
+    let mut record = Record {
         moved: held.moved.map(|moved| Moved {
             new: false,
             ..moved
@@ -1805,7 +1814,27 @@ pub fn lay(
         used: None,
         went: used,
         failed: None,
+        built: BTreeSet::new(),
+        derived: held.derived,
     };
+    if join.after.is_some() && join.revise_after_minutes.is_some() && !steps.is_empty() {
+        let now = self::changes(dir, &record, &Open::of(join, &record));
+        let made = now.iter().filter(|(path, now)| {
+            record.changed.get(*path) != Some(*now) && !now.as_ref().is_some_and(Entry::closed)
+        });
+        let made: BTreeMap<_, _> = made
+            .map(|(path, now)| (path.clone(), now.clone()))
+            .collect();
+        if !made.is_empty() {
+            record.built = made.keys().cloned().collect();
+            record.derived.extend(made);
+            record.changed_at = rfc3339(SystemTime::now());
+            record.changed = now;
+        }
+    }
+    let (own, changed) = (&record.own, &record.changed);
+    let stays = |path: &String| own.contains_key(path) || changed.contains_key(path);
+    record.derived.retain(|path, _| stays(path));
     files::save(&places.record, &record)?;
     for (path, last) in gone {
         files::remove(&places.was_of(&path, &last.0)?)?;
@@ -2005,6 +2034,7 @@ pub fn carry(
     tree: &Path,
     now: &Path,
     before: &[PathBuf],
+    back: bool,
 ) -> Res<Result<bool, Vec<String>>> {
     let (new, own) = (whole(tree)?, whole(now)?);
     let held = record(top, join)?.unwrap_or_default();
@@ -2033,6 +2063,15 @@ pub fn carry(
     for path in paths {
         let (now, was, to) = (own.get(path), base.get(path), new.get(path));
         if now == was || now == to || shut(path) {
+            continue;
+        }
+        // `after` made it from the release that is left. The tree of the way back has the one of its own release.
+        if back
+            && held
+                .derived
+                .get(path)
+                .is_some_and(|made| made.as_ref() == now)
+        {
             continue;
         }
         // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
@@ -2281,7 +2320,13 @@ pub fn note_went(top: &Top, join: &Join, went: go::Used) -> Res<()> {
 
 /// Copies each file that the campaign has changed to TO, for the publisher's next release, and
 /// returns the paths. A file that the campaign removed or closed to others is in the answer alone.
-pub fn changed(top: &Top, join: &Join, to: &Path, left_out: bool) -> Res<Vec<String>> {
+pub fn changed(
+    top: &Top,
+    join: &Join,
+    to: &Path,
+    left_out: bool,
+    alone: Option<&BTreeSet<String>>,
+) -> Res<Vec<String>> {
     let dir = join.tree.as_ref().ok_or("this kit lays no files")?;
     look(top, join)?;
     let mut held = record(top, join)?.unwrap_or_default();
@@ -2295,6 +2340,8 @@ pub fn changed(top: &Top, join: &Join, to: &Path, left_out: bool) -> Res<Vec<Str
     });
     let more: Vec<_> = more.collect();
     held.changed.extend(more);
+    held.changed
+        .retain(|path, _| alone.is_none_or(|alone| alone.contains(path)));
     for (path, now) in &held.changed {
         if let Some(Entry(_, program)) = now.as_ref().filter(|now| !now.closed()) {
             let target = to.join(path);
@@ -2317,6 +2364,16 @@ pub fn rested(top: &Top, join: &Join, age: Duration) -> Res<bool> {
     // A campaign that has ended takes its directory along, and that is no revision of the kit.
     let there = join.tree.as_ref().is_some_and(|dir| files::stands(dir));
     Ok(there && read && since.is_some_and(|since| since >= age))
+}
+
+/// Notes that a revision with the files that `after` made has ended its checks, or that none of them differs any more.
+pub fn taken_in(top: &Top, join: &Join) -> Res<()> {
+    let places = places(top, join);
+    let Some(mut held) = files::optional::<Record>(&places.record)? else {
+        return Ok(());
+    };
+    held.built.clear();
+    files::save(&places.record, &held)
 }
 
 /// The files of the release that the campaign has removed.

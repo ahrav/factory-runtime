@@ -972,6 +972,12 @@ fn take(
     };
     let part = part_of(join);
     let release = parcel.release.generation;
+    // A later release is joined with what the campaign has, so it comes behind the revision that holds what `after` built.
+    if stopped.is_none() && !lay::record(top, join)?.unwrap_or_default().built.is_empty() {
+        let why = format!("Release {release} comes behind this campaign's own revision with what its `after` built");
+        state.held.insert(part, why);
+        return Ok(());
+    }
     let tried = state.tried.get(&part).cloned().unwrap_or_default();
     let again = stopped.and_then(|_| tried.get(&release)).cloned();
     let of = state.before_of.get(&part);
@@ -1075,7 +1081,7 @@ fn take(
                     }
                 };
                 let now = whole(&store, &join.kit, &digest)?;
-                let merged = lay::carry(top, join, &tree, &now, &[base])?;
+                let merged = lay::carry(top, join, &tree, &now, &[base], true)?;
                 merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
             }
         };
@@ -1243,7 +1249,7 @@ fn carried(
         return Ok(Err("which stands in no directory of the campaign".into()));
     }
     let now = whole(&store, &join.kit, digest)?;
-    let joined = lay::carry(top, join, tree, &now, &before)?;
+    let joined = lay::carry(top, join, tree, &now, &before, false)?;
     Ok(joined.map_err(|both| format!("and both changed {}", lay::list(&both))))
 }
 
@@ -1272,6 +1278,16 @@ fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> 
 /// release with the files that the campaign has changed in its directory. It passes the same checks
 /// as a release, and the campaign stays on the last good one where it fails them.
 pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
+    revise_with(top, join, tree, None)
+}
+
+/// ALONE: the revision takes these changed files and leaves each other one as changed.
+fn revise_with(
+    top: &Top,
+    join: &Join,
+    tree: Option<&Path>,
+    alone: Option<&BTreeSet<String>>,
+) -> Res<String> {
     complete(top, &top.config()?, join)?;
     let key = key_of(join);
     let store = top.store(&join.campaign, &join.kit);
@@ -1298,11 +1314,12 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         }
         None => {
             copy(&base.tree, &made)?;
-            let changed = lay::changed(top, join, &made, false)?;
+            let changed = lay::changed(top, join, &made, false, alone)?;
             if changed.is_empty() {
                 return Err("the campaign has changed no file of the release".into());
             }
-            for path in lay::gone(top, join)? {
+            let gone = lay::gone(top, join)?.into_iter();
+            for path in gone.filter(|path| alone.is_none_or(|alone| alone.contains(path))) {
                 files::remove(&made.join(path))?;
             }
             &made
@@ -1603,6 +1620,11 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     }
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
+    if whole && take_in(top, join)? {
+        // Its checks run in this pass, so no later release is joined with the programs of before.
+        advance(top, config, join, false, held)?;
+        return take_in(top, join).map(|_| ());
+    }
     if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
         if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
             revise(top, join, None)?;
@@ -1618,6 +1640,28 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
         }
     }
     Ok(())
+}
+
+/// Makes what `after` built behind the last lay a revision, and says whether one waits for its checks. The files are read as they
+/// stand, and any other change of the campaign goes on resting.
+fn take_in(top: &Top, join: &Join) -> Res<bool> {
+    let key = key_of(join);
+    let built = lay::record(top, join)?.unwrap_or_default().built;
+    if built.is_empty() || join.revise_after_minutes.is_none() {
+        return Ok(false);
+    }
+    lay::look(top, join)?;
+    let held = lay::record(top, join)?.unwrap_or_default();
+    let differs = built.iter().any(|path| held.changed.contains_key(path));
+    if differs {
+        revise_with(top, join, None, Some(&built))?;
+    }
+    let desired = observed(top, &key)?.map_or(0, |seen| seen.desired);
+    if !differs || ended(top, &key, desired)? {
+        lay::taken_in(top, join)?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.

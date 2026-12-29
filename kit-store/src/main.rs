@@ -671,7 +671,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let _turn = top.turn()?;
             let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
             let join = laid.join.ok_or("the join did not finish")?;
-            for path in lay::changed(&top, &join, Path::new(to), true)? {
+            for path in lay::changed(&top, &join, Path::new(to), true, None)? {
                 say(&path);
             }
         }
