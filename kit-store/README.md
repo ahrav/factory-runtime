@@ -923,6 +923,14 @@ the channel keeps the given tree.
 A revision passes the checks that the join names and those that the tree in use has a test for, and the campaign stays
 on the last good one where it fails them.
 
+**What `after` builds becomes a revision in the same pass.** With `revise_after_minutes` in the join, each file that reads otherwise
+behind `after` than ahead of it, such as a program built from the new source, is taken in without a rest, and its checks run at once.
+Any other change of the campaign goes on resting. A later release waits for these checks, and is then joined with the new programs.
+A revision that fails them holds no later release, nor does one that ended three passes, one of a stopped release, or one that has not
+ended its checks within an hour. Where the campaign holds the revision, `status` names that word for the later release too. A way back
+treats these files like any other change of the campaign. The store cannot tell a file that a job of the campaign writes in the minutes
+of `after` from one that `after` made.
+
 A revision of release 1 that the campaign makes while release 2 is refused is one of release 1, and `status` calls it so. A
 freeze lets it pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2
 again, with the campaign's changes in it.
