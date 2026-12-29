@@ -29,7 +29,7 @@ const LAST_RETRY: Duration = Duration::from_secs(3600);
 const REPORT_EVERY: Duration = Duration::from_secs(600);
 /// How often a pass reads the whole tree of each release in use. A start that fell back asks at once.
 const READ_EVERY: Duration = Duration::from_secs(600);
-/// A lay that has waited this long for the campaign's moment is a fault for a person to see.
+/// A lay that has waited this long for the campaign's moment is a fault that `fleet` names.
 pub const PATIENCE: Duration = Duration::from_secs(24 * 3600);
 /// How long two passes may lie apart before the status calls the store silent.
 const SILENT: Duration = Duration::from_secs(600);

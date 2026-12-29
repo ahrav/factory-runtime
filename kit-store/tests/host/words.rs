@@ -862,7 +862,7 @@ fn a_word_in_another_spelling_counts_and_one_that_does_not_read_holds_and_is_nam
         let said = whole.host.pass();
         assert_eq!(whole.read("a"), "1", "{name}: {said}");
         assert!(
-            said.contains(&format!("{name} of 20")) && said.contains("a person has to read it"),
+            said.contains(&format!("{name} of 20")) && said.contains("campaign's driver reads it"),
             "{said}"
         );
         for file in [call, swap, copy] {
@@ -2067,7 +2067,9 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     std::os::unix::fs::symlink("../far/away", run.join("link")).unwrap();
     let hold = whole.host.dir.join("far/hold-lay");
-    fs::write(&hold, "hold-lay: a set until 23:59\n").unwrap();
+    // A fixed hour is one of the day before, for a file of the first hour of a day.
+    let set = format!("hold-lay: a set until {}\n", &ago(-120)[11..16]);
+    fs::write(&hold, &set).unwrap();
     fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
     let holds = |place: &str| {
         let mut call = whole.host.command();
@@ -2129,7 +2131,7 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
-    fs::write(&own, "hold-lay: a set until 23:59\n").unwrap();
+    fs::write(&own, &set).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
     assert_eq!(holds("").0, Some(0));

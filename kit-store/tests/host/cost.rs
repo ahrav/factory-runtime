@@ -6,7 +6,7 @@ use std::time::Instant;
 
 /// A made bucket with RELEASES releases of `tool` in each of CHANNELS channels. The last one stands at the host of its channel. The second
 /// value names the files of the channels.
-fn grown(releases: u64, channels: usize) -> (Fleet, String) {
+pub fn grown(releases: u64, channels: usize) -> (Fleet, String) {
     let (fleet, root) = limits::bucket(1000);
     let given = json_at(&fleet.host.dir.join("channel.json"));
     let (key, tree) = (fleet.host.path("key"), fleet.tool("one"));
@@ -62,7 +62,7 @@ fn lay(fleet: &Fleet, channel: &str, name: &str, body: &Value) {
 }
 
 /// Counts each start of `aws` from here on, and runs ACT ahead of it. A limit on the files of its caller ends here.
-fn hook(fleet: &Fleet, act: &str) {
+pub fn hook(fleet: &Fleet, act: &str) {
     let count = "ulimit -S -f unlimited; echo \"$*\" >> \"$MADE_S3/calls\"";
     let run = "exec \"${0%/*}/real\" \"$@\"";
     script(
@@ -304,8 +304,9 @@ fn a_withdrawal_between_the_listing_and_the_signature_counts() {
     lay(&fleet, "channel", place, &own);
     learn(&fleet, &files);
     let key = fleet.host.path("key");
+    let roles = concat!(env!("CARGO_MANIFEST_DIR"), "/two-roles.sh");
     let act = format!(
-        "case \"$*\" in *\"s3 cp\"*archives*) {PROGRAM} withdraw {files} {key} tool 5 'a secret' >&2 || exit 1\n\
+        "case \"$*\" in *\"s3 cp\"*archives*) {roles} {PROGRAM} withdraw {files} {key} tool 5 'a secret' >&2 || exit 1\n\
          echo went >> \"$MADE_S3/went\" ;; esac"
     );
     hook(&fleet, &act);
@@ -537,6 +538,8 @@ fn a_change_of_the_key_costs_one_more_read_of_each_release() {
             &next,
             "--gone",
             "h1",
+            "--why",
+            "it is away",
         ],
     );
     let own = fs::read_dir(&fleet.host.dir).unwrap().flatten();
