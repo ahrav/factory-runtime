@@ -19,7 +19,7 @@ impl Fleet {
     }
 
     /// Lets the release that is on trial at `*` stand.
-    fn stands(&self) {
+    fn settle(&self) {
         self.round();
         (1..=5).for_each(|n| drop(self.work(n, 5)));
         self.round();
@@ -115,7 +115,7 @@ fn the_number_of_a_stopped_trial_ends_nothing_that_stands() {
             "ship",
             &[&words[..], &["says", "a cure", "--urgent", "made"]].concat(),
         );
-        fleet.stands();
+        fleet.settle();
         if by_advance {
             // No join has the second check, so the first host refuses the release.
             fleet.publish(
@@ -183,9 +183,9 @@ fn a_number_is_that_of_a_trial_first_in_every_channel() {
 fn a_stop_of_a_release_that_stands_leads_each_host_to_the_one_ahead_of_it() {
     let fleet = Fleet::new();
     fleet.ship(2, "*");
-    fleet.stands();
+    fleet.settle();
     fleet.ship(3, "*");
-    fleet.stands();
+    fleet.settle();
     assert_eq!((fleet.runs(), fleet.latest()), ([3; 5], 3));
     let out = fleet.call("stop", &["tool", "it loses rows"]);
     lacks(&out, "One that stands is stopped by its number");
@@ -412,7 +412,7 @@ fn a_stop_over_a_change_of_the_contract_names_every_host() {
         fleet.on(n, &["join", file.to_str().unwrap()]);
     }
     fleet.publish("ship", &["tool", "v2", &two, "says", "--urgent", "made"]);
-    fleet.stands();
+    fleet.settle();
     let said = fleet.publish("stop", &["tool", "2", "it loses rows"]);
     for n in 1..=5 {
         let line = format!("h{n}: c{n}/tool can stay with release 2: release 1 has the contract v1, and its join has v2");
@@ -497,7 +497,7 @@ fn way_back_notes_what_stood_ahead_of_a_release_that_an_earlier_build_let_stand(
     fleet.ship(2, "h1 / *");
     fleet.publish("stop", &["tool", "2", "a slip"]);
     fleet.ship(4, "*");
-    fleet.stands();
+    fleet.settle();
     let word = fs::read(file("stood/4.json")).unwrap();
     assert!(!list().contains("tool"));
     fs::remove_file(file("stood/4.json")).unwrap();
@@ -581,7 +581,7 @@ fn way_back_notes_what_stood_ahead_of_a_release_that_an_earlier_build_let_stand(
     let fleet = Fleet::new();
     let file = |name: &str| fleet.host.dir.join("channel/tool").join(name);
     fleet.ship(2, "*");
-    fleet.stands();
+    fleet.settle();
     lacks(
         &fleet.call("way-back", &["the log", "tool=1"]),
         "the channel says already that release 1 stood ahead of release 2",
@@ -612,7 +612,7 @@ fn each_step_back_stands_behind_a_change_of_the_key() {
         let fleet = Fleet::new();
         for n in [2, 3] {
             fleet.ship(n, "*");
-            fleet.stands();
+            fleet.settle();
         }
         let more: &[&str] = if stolen { &["--stolen"] } else { &[] };
         fleet.rotate("key", "next", more);
@@ -647,7 +647,7 @@ fn a_stop_leads_past_the_same_tree_under_an_earlier_number() {
     let revision = "0".repeat(64);
     let words = ["tool", "v1", &tree, "says", "a cure"];
     fleet.publish("ship", &[&words[..], &["--urgent", "made"]].concat());
-    fleet.stands();
+    fleet.settle();
     let again = [&words[..], &[&revision, "--urgent", "made"]].concat();
     fleet.publish("ship", &again);
     let said = fleet.publish("stop", &["tool", "2", "it loses rows"]);
@@ -663,7 +663,7 @@ fn a_stop_leads_past_the_same_tree_under_an_earlier_number() {
     let words = ["tool", "v1", &tree, "says", "a cure"];
     for more in [&["--urgent", "made"][..], &[&revision, "--urgent", "made"]] {
         fleet.publish("ship", &[&words[..], more].concat());
-        fleet.stands();
+        fleet.settle();
     }
     fleet.publish("stop", &["tool", "3", "it loses rows"]);
     assert_eq!(state(&fleet.row("channel", "tool")), (1, vec![]));
