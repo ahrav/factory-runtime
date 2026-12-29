@@ -274,3 +274,24 @@ fn the_refusal_behind_the_stop_of_a_waiting_release_names_what_opens_the_way() {
     lets(&cure);
     stands();
 }
+
+/// Host 3 is gone for good and had desk, which release 3 of tool exchanges messages with. Rejects a text that names a gone host of tool alone.
+#[test]
+fn a_gone_host_of_a_component_that_the_call_meets_stands_in_the_text() {
+    let fleet = Fleet::silent_third();
+    fleet.desks();
+    fleet.sends("desk", &elsewhere(BOTH, FIRST));
+    fleet.round();
+    fleet.passed(&words(&fleet.act("desk", &[])));
+    fleet.round();
+    fleet.at_third(|report| report["at"] = ago(120).trim().into());
+    fleet.publish("forget", &["h3", "the machine was given back", "--gone"]);
+    fleet.at_third(|mark| mark["joins"] = json!({"desk": ["c3"]}));
+    let mut own = elsewhere(One("3", 1, [1, 2]), BOTH);
+    own["with"] = json!(["desk"]);
+    fleet.sends("tool", &own);
+    fleet.others();
+    let asked = fleet.passed(&words(&fleet.act("tool", &[])));
+    let line = "it counts as gone for good, so nobody asks what it hears: h3: the machine was given back\n";
+    assert!(asked.contains(line), "{asked}");
+}
