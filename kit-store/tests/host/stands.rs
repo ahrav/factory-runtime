@@ -1276,8 +1276,13 @@ fn a_stop_says_that_it_is_in_force_ahead_of_the_reports() {
         freeze.try_wait().unwrap().is_some()
     });
     let waits = call.try_wait().unwrap().is_none();
-    // From here on the call ends, whatever it did.
-    fs::write(&report, last).unwrap();
+    // From here on the call ends, whatever it did: a second read finds a file.
+    let mut pipe = fs::File::options().write(true).open(&report).unwrap();
+    let file = fleet.host.dir.join("report");
+    fs::write(&file, &last).unwrap();
+    fs::rename(&file, &report).unwrap();
+    pipe.write_all(&last).unwrap();
+    drop(pipe);
     assert!(call.wait().unwrap().success() && freeze.wait().unwrap().success());
     reader.join().unwrap();
     let line = line.expect("the call says nothing while a report hangs");
