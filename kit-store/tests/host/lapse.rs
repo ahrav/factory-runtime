@@ -1,0 +1,421 @@
+//! A release waiting for the campaign's go lapses after three days. A matching go still opens the lapsed release.
+
+use super::*;
+use std::time::{Duration, SystemTime};
+use words::sha256_of;
+
+const HOUR: u64 = 3600;
+const THREE_DAYS: i64 = 3 * 24 * 60;
+const URGENT: [&str; 2] = ["--urgent", "a made reason"];
+const LAPSED: &str = "since no word of the campaign came in three days";
+const LEAD: (&str, &str) = ("LEAD.md", "read this\n");
+const TICK_1: (&str, &str) = ("ops/tick", "echo own tick");
+
+impl Whole {
+    fn record(&self) -> PathBuf {
+        self.host.dir.join("store/lays/whole.camp.json")
+    }
+
+    fn refusal(&self) -> Value {
+        json_at(&self.record())["refusal"].clone()
+    }
+
+    fn owes_since(&self, minutes: i64) {
+        change(&self.record(), |held| {
+            let owes = held.pointer_mut("/refusal/owes").unwrap();
+            owes["since"] = ago(minutes).into();
+        });
+    }
+
+    fn state(&self) -> PathBuf {
+        self.host.dir.join("store/state.json")
+    }
+
+    fn back_since(&self, hours: i64) {
+        change(&self.state(), |state| {
+            let harms = state["harms"].as_object_mut().unwrap();
+            assert_eq!(harms.len(), 1, "{harms:?}");
+            harms.values_mut().next().unwrap()[1] = ago(hours * 60).into();
+        });
+    }
+}
+
+#[test]
+fn a_go_that_nobody_gives_lapses_after_three_days_and_still_opens_the_release() {
+    let whole = words::spoken();
+    let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
+    whole.next("2");
+    let said = whole.host.pass();
+    assert!(said.contains("waits for the campaign's go"), "{said}");
+    assert!(said.contains(". It lapses at 20"), "{said}");
+    whole.owes_since(THREE_DAYS - 1);
+    let said = whole.host.pass();
+    assert!(!said.contains(LAPSED), "{said}");
+    whole.owes_since(THREE_DAYS);
+    whole.host.top(&["pass"], 0);
+    let said = whole.host.pass();
+    assert!(said.contains("camp holds release 1"), "{said}");
+    assert!(
+        said.contains("camp release 2 lapsed at 20") && said.contains(LAPSED),
+        "{said}"
+    );
+    let line = format!("A line `camp release 2` in {} still opens it", go.display());
+    assert!(said.contains(&line), "{said}");
+    let offer = whole.offers();
+    assert!(
+        offer.contains("It lapsed at 20") && offer.contains("Go: echo 'camp release 2' > "),
+        "{offer}"
+    );
+    assert_eq!(whole.read("a"), "1");
+    whole.next("3");
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp release 3 waits for the campaign's go") && !said.contains(LAPSED),
+        "{said}"
+    );
+    whole.owes_since(THREE_DAYS);
+    whole.host.pass();
+    says(&go, "camp release 3\n").unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3", "{said}");
+}
+
+#[test]
+fn a_release_that_waits_for_the_line_of_a_pin_lapses_and_lays_nothing() {
+    let whole = words::spoken();
+    fs::write(
+        whole.host.dir.join("pins.tsv"),
+        "a\tthe look of the landing\tit ends at 12\n",
+    )
+    .unwrap();
+    whole.renew(&[("pins", "pins.tsv".into())]);
+    whole.next("2");
+    let said = whole.host.pass();
+    assert!(said.contains("keeps the campaign's pins: "), "{said}");
+    assert!(said.contains(". It lapses at 20"), "{said}");
+    whole.owes_since(THREE_DAYS - 1);
+    let hold = whole.say("KIT-STORE-HOLD", "", 5);
+    whole.host.pass();
+    assert_eq!(whole.refusal()["owes"], Value::Null);
+    fs::remove_file(hold).unwrap();
+    whole.host.pass();
+    let owed = whole.refusal()["owes"]["since"].clone();
+    assert!(owed.as_str().unwrap() > ago(5).as_str(), "{owed}");
+    whole.owes_since(THREE_DAYS);
+    whole.host.top(&["pass"], 0);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("camp release 2 lapsed at 20") && said.contains(LAPSED),
+        "{said}"
+    );
+    assert!(said.contains("a line `rest: camp 2`"), "{said}");
+    assert_eq!(whole.read("a"), "1");
+    whole.say("KIT-STORE-REST", "rest: camp 2\n", 0);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+#[test]
+fn a_lapse_behind_a_found_sum_is_no_fault_of_the_host() {
+    let whole = words::spoken();
+    let run = whole.host.dir.join("run");
+    directory(&run).unwrap();
+    whole.renew(&[("search", json!({"places": [run]}))]);
+    let sum = sha256_of("1");
+    script(&run.join("order.sh"), &format!("[ {} = x ]", &sum[..16]));
+    whole.next("2");
+    let said = whole.host.pass();
+    assert!(said.contains("holds the sum of a file"), "{said}");
+    change(&whole.record(), |held| {
+        held["refusal"]["since"] = ago(THREE_DAYS).into();
+    });
+    let said = whole.host.pass();
+    assert!(
+        said.contains("has waited for the campaign's moment"),
+        "{said}"
+    );
+    whole.owes_since(THREE_DAYS);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(said.contains(LAPSED), "{said}");
+    assert!(
+        !said.contains("has waited for the campaign's moment"),
+        "{said}"
+    );
+    assert_eq!(whole.read("a"), "1");
+}
+
+#[test]
+fn an_urgent_release_waits_for_the_word_without_an_end() {
+    let whole = words::spoken();
+    whole.publish(&["sign", "camp"]);
+    whole.waits_for("KIT-STORE-GO");
+    let files = [LEAD, TICK_1, ("a", "2"), ("b", "1"), ("sub/c", "1")];
+    whole.ship_on(&files, &URGENT);
+    whole.host.pass();
+    whole.owes_since(10 * 24 * 60);
+    let said = whole.host.pass();
+    assert!(
+        said.contains("waits for the campaign's go") && !said.contains("lapse"),
+        "{said}"
+    );
+    let owes = &whole.refusal()["owes"];
+    assert!(
+        owes["since"].is_string() && owes["lapses"].is_null(),
+        "{owes}"
+    );
+}
+
+fn first_asks_for_a_go() -> (Fleet, PathBuf) {
+    let (fleet, _) = owed::five_pages();
+    let intake = fleet.host.dir.join("intake");
+    directory(&intake).unwrap();
+    let go = intake.join("KIT-STORE-GO");
+    let join = fleet.host.dir.join("one.json");
+    change(&join, |join| join["go"] = go.to_str().unwrap().into());
+    let out = fleet.on(1, &["join", join.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    (fleet, go)
+}
+
+fn lapses(fleet: &Fleet) {
+    let record = fleet.host.dir.join("store-1/lays/one.page.json");
+    change(&record, |held| {
+        let owes = held.pointer_mut("/refusal/owes").unwrap();
+        owes["since"] = ago(THREE_DAYS).into();
+    });
+    let said = fleet.pass(1);
+    assert!(said.contains(LAPSED), "{said}");
+}
+
+#[test]
+fn a_lapse_at_the_first_host_sends_the_trial_to_one_more_host_alone() {
+    let (fleet, go) = first_asks_for_a_go();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(said.contains("page release 2 waits at h1: "), "{said}");
+    lapses(&fleet);
+    let alone = "goes on to h2 alone, without h1: its offer lapsed at 20";
+    let said = fleet.says();
+    assert!(said.contains(alone), "{said}");
+    let said = fleet.advance();
+    assert!(said.contains(&format!("page release 2 {alone}")), "{said}");
+    let said = fleet.advance();
+    assert!(said.contains("page release 2 waits at h1 h2: "), "{said}");
+    fleet.round();
+    assert_eq!([fleet.page("one"), fleet.page("three")], ["first", "first"]);
+    assert_eq!(fleet.page("two"), "second");
+    fleet.age(2, 90);
+    fleet.pass(2);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 2 goes on without h1: its offer lapsed at 20")
+            && said.contains("page release 2 goes on to *"),
+        "{said}"
+    );
+    fleet.round();
+    (2..=5).for_each(|n| fleet.age(n, 90));
+    fleet.round();
+    let said = fleet.advance();
+    assert!(said.contains("page release 2 stands"), "{said}");
+    assert_eq!([fleet.page("one"), fleet.page("five")], ["first", "second"]);
+    says(&go, "page release 2\n").unwrap();
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "second");
+}
+
+#[test]
+fn a_lapse_with_no_other_host_left_keeps_the_trial_open_and_calls_nobody() {
+    let (fleet, go) = first_asks_for_a_go();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1", "--rest", "60"]);
+    fleet.pass(1);
+    lapses(&fleet);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 2 waits at h1: h1: its offer lapsed at 20"),
+        "{said}"
+    );
+    let row = fleet.host.row("page", 2);
+    assert_eq!([&row["verdict"], &row["kind"]], ["waits", "campaign"]);
+    fleet.at_stage_for(26 * 60);
+    let none: [&str; 0] = [];
+    assert_eq!(fleet.host.faults_of_ours(), none);
+    says(&go, "page release 2\n").unwrap();
+    fleet.pass(1);
+    fleet.age(1, 90);
+    fleet.pass(1);
+    let said = fleet.advance();
+    assert!(said.contains("page release 2 stands"), "{said}");
+    fleet.round();
+
+    let third = fleet.draft("third", "third");
+    fleet.ship_draft(&third, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    lapses(&fleet);
+    fleet.publish("freeze", &["a doubt"]);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 3 waits: it is frozen"),
+        "{said}"
+    );
+}
+
+#[test]
+fn fleet_names_what_a_campaign_owes_from_its_second_day_until_it_lapses() {
+    let whole = words::spoken();
+    whole.publish(&["sign", "camp"]);
+    let host = &whole.host;
+    let waited = |minutes: i64, why: Option<&str>| {
+        change(&whole.record(), |held| {
+            let refusal = &mut held["refusal"];
+            refusal["since"] = ago(minutes).into();
+            if refusal["asks"].is_object() {
+                refusal["asks"]["since"] = ago(minutes).into();
+            }
+            refusal["owes"]["since"] = ago(minutes).into();
+        });
+        change(&whole.state(), |state| state["reported"] = Value::Null);
+        host.pass();
+        let mut fleet = host.command();
+        let out = fleet.args(["fleet", &host.path("channel.json")]).output();
+        let said = text(&out.unwrap().stdout);
+        let said = said
+            .lines()
+            .filter(|line| line.contains(" has waited since "));
+        let said: Vec<_> = said.collect();
+        let start = "WAITS for the campaign's word: made-host: whole/camp: release ";
+        match why {
+            None => assert!(said.is_empty(), "{minutes}: {said:?}"),
+            Some(why) => {
+                assert_eq!(said.len(), 1, "{minutes}: {said:?}");
+                for part in [start, why, ", until 20"] {
+                    assert!(said[0].contains(part), "{minutes}: {said:?}");
+                }
+            }
+        }
+    };
+    let day = 24 * 60;
+    fs::write(host.dir.join("pins.tsv"), "a\tthe look\tit ends at 12\n").unwrap();
+    whole.renew(&[("pins", "pins.tsv".into())]);
+    whole.next("2");
+    host.pass();
+    let pins = Some("keeps the campaign's pins: ");
+    for (minutes, why) in [(61, None), (day + 1, pins), (THREE_DAYS + 1, None)] {
+        waited(minutes, why);
+    }
+    whole.waits_for("KIT-STORE-GO");
+    whole.next("3");
+    host.pass();
+    let go = Some("release 3 waits for the campaign's go");
+    for (minutes, why) in [(61, None), (day + 1, go), (THREE_DAYS + 1, None)] {
+        waited(minutes, why);
+    }
+}
+
+fn back_at_2(body: &str) -> Whole {
+    let whole = words::three();
+    whole.say("KIT-STORE-HARM-a-look-stops.md", body, 5);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    whole
+}
+
+#[test]
+fn a_harm_ends_a_day_after_the_way_back_that_it_asked_for() {
+    let whole = back_at_2("Take it back.\n\nback: camp 2\n");
+    whole.whole_of("4", &URGENT);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(
+        said.contains("holds each lay until 20")
+            && said.contains("a day after the way back that it asked for"),
+        "{said}"
+    );
+    whole.back_since(23);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.back_since(24);
+    let said = whole.host.pass();
+    assert_eq!([whole.read("a"), whole.read("d")], ["4", "3"], "{said}");
+    let ended = "holds nothing, since the campaign went back a day ago as it asked";
+    let said = whole.host.pass();
+    assert!(said.contains(ended), "{said}");
+    for a in ["4", "5", "6"] {
+        whole.whole_of(a, &URGENT);
+        whole.host.pass();
+        whole.host.pass();
+        assert_eq!(whole.read("a"), a);
+    }
+    whole.say("KIT-STORE-HARM-a-look-stops.md", "back: camp 2\n", 0);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
+#[test]
+fn the_release_of_a_harm_stays_away_behind_the_end_of_the_harm() {
+    let whole = back_at_2("back: camp 2\n");
+    whole.host.pass();
+    whole.back_since(24);
+    for _ in 0..3 {
+        whole.host.pass();
+        assert_eq!(whole.read("a"), "2");
+    }
+    let said = whole.host.pass();
+    assert!(said.contains("holds nothing, since"), "{said}");
+}
+
+#[test]
+fn a_harm_that_is_written_again_and_another_harm_stand() {
+    let whole = back_at_2("back: camp 2\n");
+    whole.whole_of("4", &URGENT);
+    whole.back_since(25);
+    whole.say("KIT-STORE-HARM-a-look-stops.md", "back: camp 2\nstill\n", 1);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole.back_since(25);
+    let other = whole.say("KIT-STORE-HARM-another.md", "It stops the look.\n", 0);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    fs::remove_file(other).unwrap();
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "4");
+}
+
+#[test]
+fn a_harm_stands_without_an_end_until_all_that_it_asks_for_is_done() {
+    for body in [
+        "It stops the look.\n",
+        "back: camp 2\nback: camp two or three\n",
+        "back: camp two or three\nback: camp 2\n",
+        "back: camp 2\nback: another 1\n",
+    ] {
+        let whole = words::three();
+        whole.say("KIT-STORE-HARM", body, 30 * 24 * HOUR);
+        whole.whole_of("4", &URGENT);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert_eq!(json_at(&whole.state())["harms"], Value::Null, "{body}");
+        assert!(
+            said.contains("until a day after each way back that it asks for is done"),
+            "{body}: {said}"
+        );
+    }
+    let whole = words::three();
+    whole.test("ready", "echo a job is at work; exit 1");
+    whole.say("KIT-STORE-HARM", "back: camp 2\n", 5);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "3");
+    assert_eq!(json_at(&whole.state())["harms"], Value::Null);
+    whole.test("ready", "exit 0");
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    let harms = &json_at(&whole.state())["harms"];
+    let since = harms["whole/KIT-STORE-HARM"][1].as_str().unwrap();
+    let said = Command::new("date").args(["-d", since, "+%s"]).output();
+    let since: u64 = text(&said.unwrap().stdout).parse().unwrap();
+    let since = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    assert!(since.elapsed().is_ok_and(|ago| ago.as_secs() < 60));
+}

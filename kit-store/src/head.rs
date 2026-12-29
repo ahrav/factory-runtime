@@ -1489,6 +1489,11 @@ enum Stage {
     /// With a sentence on each host that stays behind, since the checks ran out of time there alone.
     Passed(Vec<String>),
     Waits(Vec<Wait>),
+    /// Each campaign that has it let the offer lapse. The next host tries it alone, since no campaign has shown that it is good.
+    Lapsed {
+        next: String,
+        why: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -1511,7 +1516,11 @@ fn stuck(staged: &Staged, judged: &Stage) -> Option<String> {
         return None;
     }
     match judged {
-        Stage::Waits(waits) if !waits.iter().all(|wait| late::timed(&wait.said)) => {
+        Stage::Waits(waits)
+            if !waits
+                .iter()
+                .all(|wait| wait.lapsed || late::timed(&wait.said)) =>
+        {
             Some(waits::said(waits).join("; "))
         }
         Stage::Passed(_) => Some(
@@ -1538,6 +1547,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         .map(|why| Wait::of(Kind::Channel, why))
         .collect();
     let (mut found, mut passed, mut slow) = (false, 0, Vec::new());
+    let mut lapsed = Vec::new();
     let mut stood = false;
     let own = staged.release.generation;
     let parcel = |n: usize, release: u64| {
@@ -1689,6 +1699,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             } else {
                 // The word of a slow host counts as each other word does: from a fresh report in which every join reads.
                 slow.extend(late.map(|trial| format!("{host}: {}", trial.why)));
+                let quiet = trials.iter().find(|trial| trial.verdict == Verdict::Lapsed);
+                lapsed.extend(quiet.map(|trial| (host.to_owned(), trial.why.clone())));
                 continue;
             };
             waits.push(wait);
@@ -1705,10 +1717,44 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     }
     // A release that is slow for good is so at most hosts. It stops, and one that others run well goes on without the slow ones. Where it
     // stands in another channel, the hosts of all of them have decided that, and those of the other one say no word on it any more.
-    match slow.first() {
-        _ if !waits.is_empty() => Stage::Waits(waits),
-        Some(why) if slow.len() > passed && !stood => Stage::Failed(why.clone()),
-        _ => Stage::Passed(slow),
+    if !waits.is_empty() {
+        return Stage::Waits(waits);
+    }
+    if let Some(why) = slow.first().filter(|_| slow.len() > passed && !stood) {
+        return Stage::Failed(why.clone());
+    }
+    let why = lapsed.iter().map(|(host, why)| format!("{host}: {why}"));
+    if passed > 0 || stood || lapsed.is_empty() {
+        return Stage::Passed(slow.into_iter().chain(why).collect());
+    }
+    // A lapse is no word on the release, so without one good host it goes to one more and never to all at once.
+    let here = all[at].as_ref().into_iter().flat_map(|seen| &seen.reports);
+    let asked = |host: &str| {
+        staged
+            .then
+            .first()
+            .is_some_and(|next| next.contains(ALL) || next.contains(host))
+    };
+    let mut next = here.flatten().filter(|report| {
+        let has = all[at]
+            .as_ref()
+            .is_ok_and(|seen| seen.has(report, kit) == Some(true));
+        let host = host_of(report);
+        has && !staged.lists(host)
+            && asked(host)
+            && age(report).is_some_and(|age| age < crate::pass::QUIET)
+    });
+    match next.next() {
+        Some(report) => Stage::Lapsed {
+            next: host_of(report).to_owned(),
+            why: why.collect(),
+        },
+        None => Stage::Waits(
+            lapsed
+                .iter()
+                .map(|(host, why)| Wait::at(host, Kind::Campaign, why).lapsed())
+                .collect(),
+        ),
     }
 }
 
@@ -1847,6 +1893,21 @@ fn step(
                 }
                 Stage::Failed(why) => stop_row(channel, key, kit, &mut new, release, &why, scratch)
                     .map(|()| format!("is stopped: {why}")),
+                Stage::Lapsed { next, why } => {
+                    if let Some(frozen) = frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
+                        said.push(format!("{name} waits: it is {}", frozen.sentence()));
+                        continue;
+                    }
+                    let trials = new.earlier.iter_mut().chain(&mut new.staged);
+                    for staged in trials.filter(|staged| staged.release.generation == release) {
+                        staged.hosts.insert(next.clone());
+                        staged.since = rfc3339(SystemTime::now());
+                    }
+                    Ok(format!(
+                        "goes on to {next} alone, without {}",
+                        why.join("; ")
+                    ))
+                }
                 Stage::Passed(behind) => {
                     match frozen.as_ref().filter(|frozen| frozen.covers(kit)) {
                         Some(frozen) => {
@@ -2404,6 +2465,7 @@ fn rows(all: &[Res<Seen>]) -> Vec<Judged<'_>> {
             let (word, why, mut waits) = match judged {
                 Stage::Passed(behind) => ("passed", behind, Vec::new()),
                 Stage::Failed(why) => ("failed", vec![why], Vec::new()),
+                Stage::Lapsed { why, .. } => ("lapsed", why, Vec::new()),
                 Stage::Waits(waits) => ("waits", waits::said(&waits), waits),
             };
             let frozen = head.freeze_of(kit).filter(|_| word != "failed");
@@ -2569,6 +2631,9 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
                         false => format!("it goes on without {}", behind.join("; ")),
                     },
                     Stage::Failed(why) => format!("it failed at {why}"),
+                    Stage::Lapsed { next, why } => {
+                        format!("it goes on to {next} alone, without {}", why.join("; "))
+                    }
                     Stage::Waits(waits) => {
                         format!("it waits for {}", waits::said(waits).join("; "))
                     }

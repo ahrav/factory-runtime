@@ -2,6 +2,7 @@
 //! publisher's to end. `fleet` names each one, and only a timed run of the campaign keeps it out.
 
 use crate::head;
+use crate::lapse;
 use crate::pass::{older, PATIENCE, QUIET, STEP};
 use crate::waits::{self, Kind};
 use crate::words;
@@ -61,6 +62,9 @@ pub struct Lay {
     kit: String,
     release: u64,
     why: String,
+    /// What the campaign owes, and the time at which that wait lapses. None: the wait is ours to end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owed: Option<String>,
 }
 
 impl Lay {
@@ -72,8 +76,13 @@ impl Lay {
             kit,
             release,
             why,
+            owed,
         } = self;
-        format!("  FAULT of ours: {host}: {campaign}/{kit}: release {release} has waited since {since}: {why}")
+        let (word, ends) = match owed {
+            Some(ends) => ("WAITS for the campaign's word", format!(", {ends}")),
+            None => ("FAULT of ours", String::new()),
+        };
+        format!("  {word}: {host}: {campaign}/{kit}: release {release} has waited since {since}{ends}: {why}")
     }
 }
 
@@ -81,11 +90,33 @@ fn directories(report: &Value) -> impl Iterator<Item = &Value> {
     report["directories"].as_array().into_iter().flatten()
 }
 
+/// What ends the wait of ROW where the campaign owes the word on it. A store of an earlier build says no end.
+fn owed(row: &Value) -> Option<String> {
+    let refusal = &row["refusal"];
+    let asks = &refusal["asks"];
+    let goes = asks.is_object() && asks["given"] != true;
+    let why = refusal["why"].as_str().unwrap_or_default();
+    // Nobody at the campaign can end a wait for a file that the store cannot read.
+    let shut = goes && asks["lacks"].as_str().is_some_and(waits::unread);
+    let owed = goes || waits::for_a_line(why);
+    (owed && !shut && refusal["waits"] == true).then(|| {
+        let end = refusal["owes"]["lapses"].as_str();
+        end.map_or("with no end known".to_owned(), |end| {
+            format!("until {end} at the latest")
+        })
+    })
+}
+
 fn lay(report: &Value, row: &Value) -> Option<Lay> {
     let since = since(row)?;
     let why = row["refusal"]["why"].as_str()?;
-    // The campaign's own word and its pins hold a lay for as long as the campaign wants.
-    if timed(why) || why.starts_with("keeps the campaign's ") || !older(since, LONG) {
+    let owed = owed(row);
+    let long = owed.as_ref().map_or(LONG, |_| PATIENCE);
+    let end = row["refusal"]["owes"]["lapses"].as_str();
+    let lapsed = owed.is_some() && end.is_some_and(lapse::past);
+    // The campaign's own word names its own end.
+    if timed(why) || why.starts_with("keeps the campaign's word: ") || lapsed || !older(since, long)
+    {
         return None;
     }
     Some(Lay {
@@ -95,6 +126,7 @@ fn lay(report: &Value, row: &Value) -> Option<Lay> {
         kit: row["kit"].as_str()?.to_owned(),
         release: release(report, row)?,
         why: why.replace('\n', " | "),
+        owed,
     })
 }
 
@@ -134,7 +166,7 @@ fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
 
 pub fn rows(report: &Value, frozen: impl Fn(&str) -> bool) -> Vec<Value> {
     let row = |row: &Value| {
-        let lay = lay(report, row)?;
+        let lay = lay(report, row).filter(|lay| lay.owed.is_none())?;
         let kind = kind(report, row, &lay, frozen(&lay.kit));
         let mut row = serde_json::json!(lay);
         row["kind"] = serde_json::json!(kind);

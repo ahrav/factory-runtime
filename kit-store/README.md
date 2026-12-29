@@ -773,8 +773,13 @@ rule. `status` says when. A hold that stood before the host had build 0.3.32 get
 where its line `until:` names an earlier time.
 
 **One hold has no hour: that of a campaign that its owner ended.** The name of its file contains `owner-stop`, such as
-`KIT-STORE-HOLD-owner-stop-20261228.md` or `KIT-STORE-HOLD-the-owner-stopped-this-campaign.md`. It is an end and no wait. A
-`KIT-STORE-HARM` keeps its own rule: it stands until its file is gone or a later `FREE` ends it.
+`KIT-STORE-HOLD-owner-stop-20261228.md` or `KIT-STORE-HOLD-the-owner-stopped-this-campaign.md`. It is an end and no wait.
+
+**A harm ends a day after the way back that it asked for.** The day begins with the pass that finds each line `back:` of the file done: the
+store did that way back, and the campaign runs the release that it led to. `status` then says until when the harm holds. The store keeps
+the campaign from the release that did harm by its own record, so that release stays away behind the end, and a later one is laid like any
+other. A new write of the file begins that anew. A harm stands until its file is gone or a later `FREE` ends it where it has no line
+`back:`, where a line does not read, or where one names a kit that this host does not have.
 
 **These are written by hand, so each is read in any case and with other spaces, dots or low lines:** `kit store hold.md`, `**Back:** Camp release 2`. A
 name that can be meant as a word and is none, such as `KIT-STORE-FREEZE`, `-STOP`, `-PAUSE`, `-RESTORE` or a `-TIMED` without a time, holds each lay, and so do a `FREE`
@@ -936,7 +941,8 @@ The campaign's programs get `GENERATION` as 1,000 times the release, plus the nu
 **A wait of more than an hour is the publisher's fault,** since the store finds the moment of each lay by program. `fleet` puts
 a line `FAULT of ours` behind the head's for each release that has waited so long in a campaign's directory, whatever it waits
 for, and for each one that has stayed so long at a stage with hosts behind it, also where it has passed there and no `advance`
-moved it on or a freeze holds it. The line has the start of the wait and the reason. One thing keeps a wait out of it: a timed run of the campaign that holds the lay and says until when. The last words of
+moved it on or a freeze holds it. The line has the start of the wait and the reason. Two things keep a wait out of it: a line that the
+campaign owes, and a timed run of the campaign that holds the lay and says until when. The last words of
 `ready` then have `hold-lay` and the hour, such as `hold-lay: a run of an hour until 23:00`. Where such a run ends and another
 reason holds the lay on, the line counts from the start of the whole wait.
 
@@ -945,6 +951,23 @@ sample editor: runs release N. release N+1 failed 3 times since TIME: ... no suc
 sample editor: runs release N. release N+2 does not fit: it lacks the checks starts
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
+
+### A release that nobody answers lapses
+
+A release can wait for one line of the campaign alone: its go, or a line `rest: KIT N` for a file of `pins` or one whose old sum a program of
+the campaign holds. **Such a wait lapses three days after the first pass in which nothing else was lacking.** A pass that finds another
+reason, such as a hold of the campaign, ends the count, and a later one begins it anew. Behind the lapse:
+
+- **The campaign stays on what it has.** Nothing is laid, so a file whose sum one of its programs holds stays as it is.
+- **The same line still opens the release,** and `offers` goes on showing it. The next release of the kit asks for its own three days.
+- **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
+  none has, `advance` sends it to one more host alone, of those that the next stage names. Where no other host is left, the trial stays
+  open and is nobody's fault.
+
+`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
+it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It
+is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour. A wait that stood
+before the host had build 0.3.34 gets its three days from the first pass of that build.
 
 ### What a release waits for
 
@@ -999,6 +1022,8 @@ its next pass ends, such as `channel` for an archive that is late once.
 passed has such a wait too. A release that nothing holds has the kind null and no waits, and so has one that failed, which `advance`
 stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
 one, and the wait is of the one that needs attention most. The list `late` also has the lays of a release that is on trial no more.
+
+A trial has the verdict `lapsed` where each campaign that has the release let the offer lapse and `advance` is about to send it to one more host.
 
 Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, the last new use as `moved`, and the end that a
 hold or a `ready` names as `until`. For a report by
@@ -1062,9 +1087,9 @@ one of these as a whole line:
 | `release N` | the same, where one kit alone reads the file |
 | `all` | each release that waited when the file was last written |
 
-- **What waits.** `status` and `fleet` say `KIT release N waits for the campaign's go in FILE since TIME`, and what a file that stands
-  lacks. The host counts this wait as no fault, however long it lasts, and it changes nothing in the campaign. `fleet` names it
-  behind an hour like any other wait.
+- **What waits.** `status` and `fleet` say `KIT release N waits for the campaign's go in FILE since TIME`, what a file that stands
+  lacks, and when the wait lapses. The host counts this wait as no fault, and it changes nothing in the campaign.
+- **It lapses after three days** (below).
 - **One go, one lay.** A second line for the same kit does not count. The store then calls the file `KIT-STORE-USED-KIT-release-N-TIME`. Where another kit still waits for a line
   in it, the file keeps its name until that one is laid. A lay that failed asks for a new go and says how it ended. One that a
   change of the campaign stopped goes on with the same go.

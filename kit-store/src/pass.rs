@@ -114,6 +114,9 @@ pub struct State {
     pub urgent: BTreeMap<String, BTreeMap<u64, String>>,
     #[serde(default)]
     pub holds_since: String,
+    /// Each file of a harm whose way back is done, as `campaign/file`: the time of the file, and that of the pass which found the campaign back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harms: BTreeMap<String, (String, String)>,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -416,13 +419,23 @@ fn furnish(
     match laid {
         Lay::Waits(why) => {
             let waiting = lay::record(top, join)?.and_then(|held| held.refusal);
-            match waiting.filter(|refusal| overdue(&refusal.since, &why)) {
+            let late = |refusal: &lay::Refusal| {
+                refusal.lapsed().is_none() && overdue(&refusal.since, &why)
+            };
+            match waiting.filter(late) {
                 Some(refusal) => Err(refusal.overdue(top, &key)),
                 None => shown,
             }
         }
         _ => shown,
     }
+}
+
+/// Whether the release of GENERATION came to JOIN by `ship --urgent`.
+pub fn urgent(top: &Top, join: &Join, generation: u64) -> bool {
+    let release = base_of(top, &key_of(join), generation).unwrap_or(generation / STEP);
+    let known = State::of(top).urgent.remove(&part_of(join));
+    known.is_some_and(|known| known.contains_key(&release))
 }
 
 /// Tells whether `revise` made `generation` of the release that the directory holds as generation `laid`. A record that does
@@ -1679,6 +1692,48 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
     }
 }
 
+/// `State::harms` behind this pass. A harm counts from the first pass in which each kit that it names is back at the release that its word led
+/// to. It stays noted for as long as the campaign does not write the file again.
+fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (String, String)>> {
+    let joins: Vec<_> = joins.iter().flat_map(|laid| &laid.join).collect();
+    let campaigns: BTreeSet<_> = joins.iter().map(|join| &*join.campaign).collect();
+    let back = |campaign: &str, file: &str, (kit, line): &(String, String)| -> Res<bool> {
+        let mut joins = joins.iter();
+        let join =
+            joins.find(|join| join.campaign == campaign && join.kit.eq_ignore_ascii_case(kit));
+        let Some(join) = join else { return Ok(false) };
+        let line = line.replacen(kit, &join.kit, 1);
+        let asked = state.asked.get(&part_of(join)).into_iter().flatten();
+        let asked = asked
+            .into_iter()
+            .any(|(of, done, _)| of == file && *done == line);
+        let Some(last) = state.recalls.get(&part_of(join)).filter(|_| asked) else {
+            return Ok(false);
+        };
+        let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
+        Ok(base_of(top, &key_of(join), runs)? == last.to.generation)
+    };
+    let mut all = BTreeMap::new();
+    for campaign in campaigns.into_iter().filter(|campaign| *campaign != HOST) {
+        for harm in words::harms(top, campaign)? {
+            let name = format!("{campaign}/{}", harm.file);
+            let last = state.harms.get(&name).filter(|(at, _)| *at == harm.at);
+            let mut lines = harm.back.iter();
+            let done = last.is_some()
+                || !harm.back.is_empty()
+                    && lines.try_fold(true, |done, line| {
+                        Ok::<_, String>(done && back(campaign, &harm.file, line)?)
+                    })?;
+            if done {
+                let since =
+                    last.map_or_else(|| rfc3339(SystemTime::now()), |(_, since)| since.clone());
+                all.insert(name, (harm.at, since));
+            }
+        }
+    }
+    Ok(all)
+}
+
 pub fn pass(top: &Top) -> Res<()> {
     let _turn = top.turn()?;
     let mut config = top.config()?;
@@ -1773,6 +1828,13 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&part, advance(top, &config, join, read, held));
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
+    }
+    match harms(top, &joins, &state) {
+        Ok(harms) => {
+            state.harms = harms;
+            state.note("harms", Ok(()));
+        }
+        why => state.note("harms", why.map(|_| ())),
     }
     // A join that does not read can still wait for a word in one of these files.
     if unread.is_empty() {
@@ -2101,6 +2163,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             Verdict::Failed => "failed its trial here",
             Verdict::Passed => "passed its trial here",
             Verdict::Slow => "stays out of use here",
+            Verdict::Lapsed => "waits here for no one any more",
         };
         lines.push(format!(
             "{part}: release {} {word}: {}",
