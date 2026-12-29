@@ -90,7 +90,7 @@ fn an_installed_tree_that_lost_its_modes_comes_again() {
         change(&state, |state| {
             state["read_at"] = ago(60).into();
             let own = &mut state["installed"]["c1/tool"];
-            (own["ready"], own["at"]) = (ready.into(), ago(600).into());
+            (own["ready"], own["tries"]) = (ready.into(), 0.into());
         });
         fleet.pass(1);
         assert_eq!(
