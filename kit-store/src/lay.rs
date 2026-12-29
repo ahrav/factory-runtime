@@ -1512,7 +1512,8 @@ pub fn lay(
         let derived = both.keys().all(|path| join.renewed.contains(path));
         if !first && derived && matches!(own, Own::No) {
             why += &format!(
-                ", which is written from the other files. `kit-store revise {} {}` ends this wait, by the campaign and once its files are at rest: this                  release then comes with the campaign's own {named}, and its checks read that",
+                ", which is written from the other files. `kit-store revise {} {}` ends this wait, by the campaign and once its files are at rest: this release \
+                 then comes with the campaign's own {named}, and its checks read that",
                 join.campaign, join.kit
             );
         }

@@ -30,7 +30,7 @@ fn changed(files: &[&str]) -> Whole {
     whole
 }
 
-const CALL: &str = "`kit-store revise whole camp` ends this wait";
+const CALL: &str = "`kit-store revise whole camp` ends this wait, by the campaign and once its files are at rest: this release then comes with the campaign's own ";
 
 /// `status` recommends `kit-store revise whole camp` for the `SUMS` conflict. The command lets release 2 proceed with the campaign's `a` and `SUMS`.
 #[test]
