@@ -889,4 +889,108 @@ fn a_stop_over_the_head_of_another_key_names_a_host_that_ran_that_release_alone(
     assert_eq!(fleet.runs(), [1; 5]);
     let act = fleet.asks("channel", &["lift", &channel, &key]);
     assert!(act.contains("over the head by the key"), "{act}");
+/// A call ended behind its first record, and then behind both and ahead of the archive. Rejects a new check for the rest of a withdrawal that
+/// both roles passed, and an archive that stays readable meanwhile.
+#[test]
+fn a_withdrawal_that_was_cut_off_goes_on_with_the_same_results() {
+    for cut in [&["3"][..], &["3", "1"]] {
+        let fleet = Fleet::new();
+        let [channel, key] = places(&fleet);
+        fleet.ship(2, "h1 / *");
+        // Release 3 is release 1 again, with the same archive.
+        fleet.publish("stop", &["tool", "2", "it loses rows"]);
+        fleet.ship(4, "*");
+        fleet.stands();
+        let words = ["withdraw", &channel, &key, "tool", "1", "a secret"];
+        let passed = fleet.pass_of(&fleet.asks("channel", &words));
+        let archives = fleet.kept("tool");
+        for n in cut {
+            let place = format!("channel/tool/releases/{n}.json");
+            let mut record = body(&fleet.host.dir.join(&place));
+            record["withdrawn"] = json!({"at": ago(0), "why": "a secret"});
+            let own = lost::signed_as(&fleet, &record.to_string(), "key", Value::Null);
+            fs::write(fleet.host.dir.join(&place), own).unwrap();
+        }
+        passes(&fleet.again(&words, &passed));
+        assert_eq!(fleet.kept("tool"), archives - 1, "{cut:?}");
+        passes(&fleet.author(&words));
+    }
+}
+
+/// Rejects an act that goes through with both results where nothing says which session makes the call.
+#[test]
+fn a_call_with_both_results_names_its_session() {
+    let fleet = Fleet::new();
+    let [channel, key] = places(&fleet);
+    let tree = fleet.draft_of("2");
+    let words = [
+        "ship", &channel, &key, "tool", "v1", &tree, "says", "--urgent", "a cure",
+    ];
+    let passed = fleet.pass_of(&fleet.asks("channel", &words));
+    let passed: Vec<_> = passed.iter().map(String::as_str).collect();
+    let all = [&words[..], &passed].concat();
+    let out = fleet.as_session("", &all).output().unwrap();
+    lacks(&out, "PI_SESSION_ID does not say which session makes it");
+    assert!(!fleet.host.dir.join("channel/checks").exists());
+    let out = fleet.as_session("two", &all).output().unwrap();
+    lacks(&out, "asked for the check or makes this call");
+    passes(&fleet.as_session("the author", &all).output().unwrap());
+}
+
+/// The helper of the tests plays both roles. Rejects one that does it for a channel which lies elsewhere than below TMPDIR: by a copy of its
+/// file, as the second file of one word, in a bucket, or by a link.
+#[test]
+fn the_helper_of_the_tests_passes_nothing_on_a_channel_that_lies_elsewhere() {
+    let (fleet, _) = gate::two_channels();
+    let base = fleet.host.dir.join("tmp");
+    directory(base.join("made/kits")).unwrap();
+    let key = fleet.host.path("key");
+    let real = json_at(&fleet.host.dir.join("channel.json"));
+    let file = |name: &str, source: &str| {
+        let mut channel = real.clone();
+        channel["source"] = source.into();
+        let file = base.join(name);
+        fs::write(&file, serde_json::to_string_pretty(&channel).unwrap()).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let elsewhere = file("copy.json", &fleet.host.path("channel"));
+    let bucket = file("bucket.json", "s3://a-real-bucket/kits");
+    let helper = concat!(env!("CARGO_MANIFEST_DIR"), "/two-roles.sh");
+    let tree = fleet.draft_of("2");
+    let heads = ["channel", "other"].map(|name| fleet.host.dir.join(name).join("head.json"));
+    let before = heads.each_ref().map(|head| fs::read(head).unwrap());
+    let made = fleet.host.path("channel.json");
+    let call = |files: &str, at: &Path| {
+        let mut call = Command::new(helper);
+        call.env("HOME", &fleet.host.dir)
+            .env("TMPDIR", at)
+            .env("PI_SESSION_ID", "the author");
+        call.args([
+            PROGRAM, "ship", files, &key, "tool", "v1", &tree, "says", "--urgent", "a cure",
+        ]);
+        call.output().unwrap()
+    };
+    for files in [elsewhere.clone(), format!("{made},{elsewhere}")] {
+        let out = call(&files, &base);
+        assert_eq!(out.status.code(), Some(2), "{files}: {out:?}");
+        assert!(
+            text(&out.stderr).contains("is no made channel below"),
+            "{files}: {out:?}"
+        );
+    }
+    // The same place counts where it does lie below TMPDIR. A bucket never does.
+    assert_ne!(call(&bucket, &fleet.host.dir).status.code(), Some(0));
+    assert_eq!(heads.each_ref().map(|head| fs::read(head).unwrap()), before);
+    // The name lies below TMPDIR, and it leads out of it.
+    let (own, away) = (
+        fleet.host.dir.join("channel"),
+        fleet.host.dir.with_extension("away"),
+    );
+    fs::rename(&own, &away).unwrap();
+    std::os::unix::fs::symlink(&away, &own).unwrap();
+    let out = call(&made, &fleet.host.dir);
+    fs::remove_file(&own).unwrap();
+    fs::rename(&away, &own).unwrap();
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    passes(&call(&made, &fleet.host.dir));
 }

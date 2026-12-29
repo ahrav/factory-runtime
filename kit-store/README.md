@@ -524,7 +524,7 @@ kit-store ship ... --urgent "release 7 loses rows" --looked ONE --looked TWO   #
 - **A `failed` is a result too.** Correct what it found and name it in the WHY of the next call, so that the next two sessions read of it.
 - **The channel keeps both results,** signed, below `checks/`. `fleet` prints those of the last 30 days. Behind a change of the key a copy of the
   earlier `CHANNEL.json` reads the earlier ones, as with the urgent entries.
-- A call that ended between two channels goes on with the same results.
+- A call that ended between two channels, or a `withdraw` that ended between two records, goes on with the same results.
 
 A `stop`, a `freeze`, the `lift` of any other freeze and `rotate --stolen` wait for no check. A publishing machine with an earlier build
 asks for none, so give each one this build first.

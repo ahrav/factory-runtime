@@ -1295,10 +1295,13 @@ impl Channel {
         let row = row.unwrap_or(&known);
         let given = row.names().into_iter().map(|(n, _)| n).max();
         let given = given.filter(|_| head.is_some());
+        // A call that was cut off marked some of them. The text names those too, so that its results hold for the rest. Where each one is
+        // marked, both roles have passed it and the archive alone is left.
+        let open = (records.iter()).any(|(_, parcel, _)| parcel.withdrawn.is_none());
         let named = records.iter().map(|(_, parcel, _)| parcel);
         let named = named.filter(|parcel| {
             let n = parcel.release.generation;
-            parcel.withdrawn.is_none() && (head.is_none() || given.is_some_and(|given| n <= given))
+            open && (head.is_none() || given.is_some_and(|given| n <= given))
         });
         let mut named: Vec<_> = named.map(|parcel| parcel.release.generation).collect();
         named.sort_unstable();
