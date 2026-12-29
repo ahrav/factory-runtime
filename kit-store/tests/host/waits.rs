@@ -961,6 +961,29 @@ fn signed() -> Whole {
     whole
 }
 
+#[test]
+fn a_failure_of_an_earlier_form_of_the_join_is_no_word_on_the_release() {
+    let whole = signed();
+    let strict = |body: &str| {
+        script(&whole.host.dir.join("strict"), body);
+        whole.renew(&[("checks", json!({"reads": "strict"}))]);
+    };
+    strict("exit 9");
+    whole.next("2");
+    assert!(whole.host.pass().contains("release 2 failed once"));
+    let hold = whole.say("KIT-STORE-HOLD", "", 60);
+    strict("exit 0");
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(!said.contains("failed"), "{said}");
+        assert!(said.contains("release 2 has arrived"), "{said}");
+    }
+    let report = json_at(&whole.host.dir.join("channel/hosts/made-host.json"));
+    assert!(!report.to_string().contains("exit status: 9"), "{report}");
+    fs::remove_file(hold).unwrap();
+    assert!(whole.host.pass().contains("camp holds release 2\n"));
+}
+
 /// When a trial omits `kind`, an unreadable campaign word implies `hand` even if `why` reports an expiry.
 #[test]
 fn a_word_that_nobody_can_read_needs_a_hand() {

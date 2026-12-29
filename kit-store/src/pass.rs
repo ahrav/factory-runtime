@@ -2118,10 +2118,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let (mut rows, mut directories) = (Vec::new(), Vec::new());
     let program = digest_of(&top.program());
     let (joins, _) = top.joins()?;
-    let files_alone = |key: &Subscription| {
+    let of = |key: &Subscription| {
         let mut joins = joins.iter().flat_map(|laid| &laid.join);
-        let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
-        join.is_some_and(|j| j.tree.is_some())
+        joins.find(|j| j.campaign == key.campaign && j.kit == key.kit)
     };
     let mut all = Vec::new();
     let mut kits = BTreeSet::new();
@@ -2134,7 +2133,14 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         let held = state.held.get(&format!("{}/{}", key.campaign, key.kit));
         let mut held = held.map_or(String::new(), |why| format!(". {why}"));
         match seen {
-            Ok(seen) => {
+            Ok(mut seen) => {
+                let join = of(&key);
+                // The report treats `failure.at < join.since` as stale for the matching campaign and kit.
+                let failure = seen.failure.as_ref().zip(join);
+                if failure.is_some_and(|(failure, join)| failure.at < join.since) {
+                    (seen.failed, seen.failure) = (None, None);
+                }
+                let files_alone = join.is_some_and(|join| join.tree.is_some());
                 let known = state.urgent.get(&format!("{}/{}", key.campaign, key.kit));
                 let exercised = seen.exercised.unwrap_or_default();
                 // A record that does not read is a fault of the join's own pass, and the rest of the report stands.
@@ -2145,7 +2151,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                let said = line(top, &key, &seen, last.as_deref(), files_alone(&key));
+                let said = line(top, &key, &seen, last.as_deref(), files_alone);
                 let digest = seen.exercised_digest.as_deref();
                 let own = digest.filter(|digest| key.campaign == HOST && earlier(top, digest));
                 let said = match own {
