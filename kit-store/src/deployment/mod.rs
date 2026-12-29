@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Keep, ASLEEP};
-pub use start::{fell, last_start, start, starts, BrokenPipe};
+pub use start::{fell, last_start, leased, start, starts, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);
 /// The time that the checks of one release have where the caller names none.
@@ -904,7 +904,8 @@ pub fn keep(root: &Path, cache: &Path, tree: &Path, digest: &str) -> io::Result<
     bundle::prepare(tree, cache, digest).map(|_| ())
 }
 
-/// Runs the checks of the release in FILE in TREE for a subscription that goes on with what it has. No record of it changes.
+/// Runs the checks of the release in FILE in TREE for a subscription that goes on with what it has. No record of it changes. A release that is made for
+/// other campaigns is `Unsupported`, and none of its checks ran then.
 pub fn try_out(
     root: &Path,
     verify: &Path,
@@ -919,7 +920,7 @@ pub fn try_out(
     let dir = key.dir(root)?;
     let _writer = lock(&dir.join("installation.lock"))?;
     if let Some(why) = release.misfit(&policy(&dir)?) {
-        return Err(Error::other(why));
+        return Err(Error::new(ErrorKind::Unsupported, why));
     }
     release.validate(key, &policy(&dir)?)?;
     exercise(&dir, tree, verify, key, &release, limit)

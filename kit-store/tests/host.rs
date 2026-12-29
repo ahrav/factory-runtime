@@ -16,18 +16,26 @@ use std::time::Duration;
 
 #[path = "host/activate.rs"]
 mod activate;
+#[path = "host/answers.rs"]
+mod answers;
 #[path = "host/closed.rs"]
 mod closed;
 #[path = "host/cost.rs"]
 mod cost;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/edge.rs"]
+mod edge;
 #[path = "host/enroll.rs"]
 mod enroll;
 #[path = "host/facts.rs"]
 mod facts;
 #[path = "host/gate.rs"]
 mod gate;
+#[path = "host/hosted.rs"]
+mod hosted;
+#[path = "host/installs.rs"]
+mod installs;
 #[path = "host/lapse.rs"]
 mod lapse;
 #[path = "host/limits.rs"]
@@ -38,14 +46,22 @@ mod looked;
 mod lost;
 #[path = "host/owed.rs"]
 mod owed;
+#[path = "host/party.rs"]
+mod party;
 #[path = "host/proof.rs"]
 mod proof;
+#[path = "host/rebuilt.rs"]
+mod rebuilt;
 #[path = "host/reports.rs"]
 mod reports;
 #[path = "host/slow.rs"]
 mod slow;
 #[path = "host/stands.rs"]
 mod stands;
+#[path = "host/uncounted.rs"]
+mod uncounted;
+#[path = "host/unseen.rs"]
+mod unseen;
 #[path = "host/waits.rs"]
 mod waits;
 #[path = "host/words.rs"]

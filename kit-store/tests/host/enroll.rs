@@ -28,6 +28,95 @@ impl Fleet {
     }
 }
 
+/// No head reads as a campaign begins with a component. Rejects an `enroll` that ends at 0 there, since the campaign's own program then starts
+/// beside the active release, and one that leaves something behind.
+#[test]
+fn enroll_waits_for_a_head_and_changes_nothing_without_one() {
+    let fleet = Fleet::new();
+    let head = fleet.host.dir.join("channel/head.json");
+    let file = fleet.desk(1, json!({}));
+    let tool = fleet.host.dir.join("work-1/desk");
+    let before = fs::read(&tool).unwrap();
+    fs::rename(&head, fleet.host.dir.join("aside")).unwrap();
+    let out = fleet.on(1, &["enroll", &file]);
+    looked::lacks(
+        &out,
+        "So nothing says whether desk is an active component, and nothing of this campaign changed",
+    );
+    assert_eq!(fs::read(&tool).unwrap(), before);
+    assert!(!fleet.host.dir.join("store-1/joins/c1.desk.json").exists());
+    fs::rename(fleet.host.dir.join("aside"), &head).unwrap();
+    looked::passes(&fleet.on(1, &["enroll", &file]));
+}
+
+/// The directory of a store is lost, with its record of what it laid. Its launcher still lies in the place of the campaign's program, which
+/// lies beside it. Rejects an `enroll` that takes that launcher for a program of the campaign, one that lays it for a program that is gone, and
+/// one that takes over the launcher of a store at another place, one of another
+/// campaign, or a program of the campaign that calls the store by itself.
+#[test]
+fn enroll_takes_over_the_launcher_of_a_store_that_is_lost() {
+    let fleet = Fleet::new();
+    let channel = fleet.host.path("channel.json");
+    let lose = |n: u32| {
+        let store = fleet.host.path(&format!("store-{n}"));
+        for words in [["chmod", "-R", "u+w"], ["rm", "-r", "-f"]] {
+            let done = Command::new(words[0])
+                .args(&words[1..])
+                .arg(&store)
+                .status();
+            assert!(done.unwrap().success());
+        }
+        looked::passes(&fleet.on(n, &["setup", &channel]));
+    };
+    let join = |n: u32| fleet.on(n, &["enroll", &fleet.host.path(&format!("c{n}.json"))]);
+    let tool = |n: u32| fleet.host.dir.join(format!("work-{n}/tool"));
+    lose(3);
+    looked::passes(&join(3));
+    fleet.pass(3);
+    assert_eq!(fleet.work(3, 1), "release 1 x");
+    looked::passes(&fleet.on(3, &["leave", "c3", "tool"]));
+    assert_eq!(fleet.work(3, 1), "own x");
+    lose(4);
+    fs::rename(
+        fleet.host.dir.join("work-4/tool.own"),
+        fleet.host.dir.join("aside"),
+    )
+    .unwrap();
+    looked::lacks(
+        &join(4),
+        "it is a launcher of an earlier store here, and the campaign's own program is not beside it",
+    );
+    fs::rename(
+        fleet.host.dir.join("aside"),
+        fleet.host.dir.join("work-4/tool.own"),
+    )
+    .unwrap();
+    looked::passes(&join(4));
+    lose(5);
+    let text = fs::read_to_string(tool(5)).unwrap();
+    for (own, other) in [
+        ("store-5", "store-6"),
+        (" c5 tool ", " c6 tool "),
+        (
+            "# Laid by the kit store",
+            "# By a hand, as the kit store does it",
+        ),
+    ] {
+        assert!(text.contains(own), "{text}");
+        write_program(&tool(5), ">", text.replace(own, other).as_bytes());
+        assert!(!join(5).status.success(), "{other}");
+    }
+    // Its first line names another store, and the call in it is as one of this store.
+    write_program(
+        &tool(5),
+        ">",
+        text.replacen("store-5", "store-6", 1).as_bytes(),
+    );
+    assert!(!join(5).status.success());
+    write_program(&tool(5), ">", text.as_bytes());
+    looked::passes(&join(5));
+}
+
 /// Release 2 of tool waits at host 1 for the next pass. Rejects an `enroll` that brings it, as a `join` does, one that the timer does not finish, and
 /// one that takes a program from the campaign before a release is there.
 #[test]

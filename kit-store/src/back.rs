@@ -3,6 +3,7 @@
 //! number of a `stop` means over several channels, and names each campaign that keeps a stopped release.
 
 use crate::channel::{turn, Channel, Miss, Parcel, When};
+use crate::direct;
 use crate::files::Res;
 use crate::head::{self, Back, Head, Named, Row, Sealed, Seen, STOOD};
 use crate::late;
@@ -204,6 +205,8 @@ pub fn ahead_of(
     ended.extend(kept(channel, kit, stops.iter(), scratch)?);
     let mut said = Vec::new();
     let mut last = of;
+    // The first release with `word.why.is_some()` takes precedence over the final `last` when reporting `gap`.
+    let mut by_hand = None;
     loop {
         let Some(word) = word(channel, kit, last, scratch)?.0 else {
             said.push(format!(
@@ -216,10 +219,11 @@ pub fn ahead_of(
                 to: None,
                 manifest: None,
                 said,
-                gap: Some(last),
+                gap: by_hand.or(Some(last)),
             });
         };
         let gap = word.why.is_some().then_some(last);
+        by_hand = by_hand.or(gap);
         ended.extend(word.stopped);
         let (ahead, manifest) = (word.ahead, word.manifest);
         last = ahead.generation;
@@ -299,9 +303,20 @@ pub fn bars(
     let word = word(channel, kit, stands.generation, scratch)?.0;
     ended.extend(word.into_iter().flat_map(|word| word.stopped));
     if let Some(Ended { stop, .. }) = ended.iter().find(|ended| ended.covers(stands)) {
+        let n = stands.generation;
+        let way = ahead_of(channel, kit, (row, stands), scratch)?;
+        let opens = match &way.to {
+            Some(to) => format!(
+                "What opens the way is a `stop` with the number {n}. It leads to release {}, and a `ship --direct` goes through behind it",
+                to.generation
+            ),
+            None => format!(
+                "What opens the way is a `stop` with the number {n}, once that leads to an earlier release: {}",
+                way.said.join(". ")
+            ),
+        };
         return Ok(Some(format!(
-            "a `stop` would lead past release {}, which stands, since release {} has its tree. {}",
-            stands.generation,
+            "a `stop` would lead past release {n}, which stands, since release {} has its tree. {}. {opens}",
             stop.of,
             stop.sentence()
         )));
@@ -356,6 +371,8 @@ pub fn rekey(
 struct Place {
     /// It stands, or stood until a `stop` with its number. Otherwise it is on trial or was.
     stands: bool,
+    /// It waits for its `activate`, or waited until a `stop`. That is no trial.
+    waits: bool,
     digest: Option<String>,
     /// The stop that ended it.
     ended: Option<SystemTime>,
@@ -364,6 +381,7 @@ struct Place {
 fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) -> Option<Place> {
     let live = |stands: bool, named: &Named| Place {
         stands,
+        waits: false,
         digest: Some(named.digest.clone()),
         ended: None,
     };
@@ -371,7 +389,10 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
         return Some(live(false, &staged.release));
     }
     if let Some(sealed) = row.sealed().filter(|s| s.release.generation == release) {
-        return Some(live(false, &sealed.release));
+        return Some(Place {
+            waits: true,
+            ..live(false, &sealed.release)
+        });
     }
     if let Some(stands) = row.stands.as_ref().filter(|s| s.generation == release) {
         return Some(live(true, stands));
@@ -384,10 +405,36 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
     let parcel = parcel.ok().flatten().filter(|_| stop.is_some());
     let at = stop.map(|stop| &*stop.at).or(row.stopped_at(release));
+    let stood = stop.is_some_and(Back::stood);
+    // A trial has no manifest. So a call that was cut off behind this channel ends the active release of another one the next time.
+    let direct = || channel.version(&direct::object(kit, release), scratch);
     Some(Place {
-        stands: stop.is_some_and(Back::stood),
+        stands: stood,
+        waits: !stood && direct().is_ok_and(|at| at != When::Absent),
         digest: parcel.map(|(parcel, _)| parcel.release.digest),
         ended: Some(at.and_then(parse_rfc3339).unwrap_or(SystemTime::UNIX_EPOCH)),
+    })
+}
+
+/// The place of RELEASE behind a stop that the head has forgotten, since a later release stands. The word on the way back from that one keeps it. A trial is absent
+/// here, since the number can be that of a release that stands elsewhere by now.
+fn forgotten(
+    channel: &Channel,
+    kit: &str,
+    row: &Row,
+    release: u64,
+    scratch: &Path,
+) -> Option<Place> {
+    let stop = past(channel, kit, row, scratch).remove(&release)?;
+    let direct = || channel.version(&direct::object(kit, release), scratch);
+    let waits = !stop.stood() && direct().is_ok_and(|at| at != When::Absent);
+    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
+    let (parcel, _) = parcel.ok()??;
+    (waits || stop.stood()).then(|| Place {
+        stands: stop.stood(),
+        waits,
+        digest: Some(parcel.release.digest),
+        ended: Some(parse_rfc3339(&stop.at).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
 }
 
@@ -399,6 +446,8 @@ pub struct Meant {
     tree: Option<String>,
     /// When a `stop` ended it, where it goes on in no channel. What was shipped since is another shipment, also of the same tree.
     ended: Option<SystemTime>,
+    /// When the first `stop` ended it in some channel, whether it goes on in another one or not.
+    first: Option<SystemTime>,
 }
 
 /// HEADS has the publisher's word on each of CHANNELS, or why there is none.
@@ -410,10 +459,34 @@ pub fn meant(
 ) -> Res<Meant> {
     let rows = channels.iter().zip(heads).filter_map(|(channel, head)| {
         let row = head.as_ref().ok()?.kits.get(kit)?;
-        place(channel, kit, row, release, scratch)
+        // The head names a release that it forgot by its number alone, once a later one was stopped too.
+        let place = place(channel, kit, row, release, scratch)?;
+        let named = place.digest.is_some();
+        (named || forgotten(channel, kit, row, release, scratch).is_none()).then_some(place)
     });
-    let rows: Vec<_> = rows.collect();
-    let stands = !rows.is_empty() && rows.iter().all(|place| place.stands);
+    let mut rows: Vec<_> = rows.collect();
+    // A stop that a head has forgotten says when its tree ended, and names that tree where no head has the number any more.
+    let more = channels.iter().zip(heads).filter_map(|(channel, head)| {
+        let row = head.as_ref().ok()?.kits.get(kit)?;
+        let knows =
+            place(channel, kit, row, release, scratch).is_some_and(|place| place.digest.is_some());
+        (!knows).then(|| forgotten(channel, kit, row, release, scratch))?
+    });
+    let more: Vec<_> = more.collect();
+    let of =
+        |rows: &[Place]| -> BTreeSet<_> { rows.iter().map(|place| place.digest.clone()).collect() };
+    let trees = match rows.is_empty() {
+        true => of(&more),
+        false => of(&rows),
+    };
+    if trees.len() == 1 {
+        if more.iter().any(|place| !trees.contains(&place.digest)) {
+            return Err(format!("{kit}: release {release} was stopped in one channel, and another tree has that number in the other one, so nothing is ended. Stop it in one channel at a time"));
+        }
+        rows.extend(more);
+    }
+    let stands = rows.iter().any(|place| place.stands)
+        && rows.iter().all(|place| place.stands || place.waits);
     let silent = channels.iter().zip(heads);
     let mut silent = silent.filter_map(|(channel, head)| Some((channel, head.as_ref().err()?)));
     if let (true, Some((channel, why))) = (stands, silent.next()) {
@@ -423,21 +496,48 @@ pub fn meant(
             channel.source
         ));
     }
-    let mine: Vec<_> = rows.iter().filter(|place| place.stands == stands).collect();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|place| place.stands == stands || place.waits)
+        .collect();
     let trees: BTreeSet<_> = mine
         .iter()
         .filter_map(|place| place.digest.clone())
         .collect();
     if trees.len() > 1 {
+        // One of them can be stopped already, and the caller can mean that one or the other.
+        let heads = channels.iter().zip(heads);
+        let ended = heads.filter_map(|(channel, head)| {
+            let stop = head.as_ref().ok()?.kits.get(kit)?.sentence(release)?;
+            Some(format!(". In {}: {stop}", channel.source))
+        });
         return Err(format!(
-            "{kit}: each channel has another release under this number, so nothing is ended. Stop it in one channel at a time"
+            "{kit}: each channel has another release under this number, so nothing is ended. Stop it in one channel at a time{}",
+            ended.collect::<String>()
         ));
     }
     let live = mine.iter().any(|place| place.ended.is_none());
+    let first = mine.iter().filter_map(|place| place.ended).min();
+    // One that goes on under this number and came behind an earlier stop of the tree is what the call means, with each other shipment that lives.
+    let shipped = |(channel, head): (&Channel, &Res<Head>)| {
+        let row = head.as_ref().ok()?.kits.get(kit)?;
+        let here = place(channel, kit, row, release, scratch)?.ended.is_none();
+        let (parcel, _) = channel
+            .parcel(kit, &format!("releases/{release}"), scratch)
+            .ok()??;
+        parse_rfc3339(&parcel.release.ready_at).filter(|_| here)
+    };
+    let anew = channels
+        .iter()
+        .zip(heads)
+        .filter_map(shipped)
+        .any(|at| first.is_some_and(|first| at > first));
+    let first = first.filter(|_| !anew);
     Ok(Meant {
         release,
         stands,
         tree: trees.into_iter().next(),
+        first,
         ended: mine
             .iter()
             .filter_map(|place| place.ended)
@@ -447,16 +547,26 @@ pub fn meant(
 }
 
 impl Meant {
-    pub fn ended(&self) -> Option<SystemTime> {
-        self.ended
+    /// The time that the `stop` of release OF in CHANNEL gets, which is that of the first call. None: now, also where OF was shipped behind that call.
+    pub fn first(
+        &self,
+        channel: &Channel,
+        kit: &str,
+        of: u64,
+        scratch: &Path,
+    ) -> Option<SystemTime> {
+        let first = self.first?;
+        let parcel = channel.parcel(kit, &format!("releases/{of}"), scratch);
+        let shipped = parcel.ok()??.0.release.ready_at;
+        (parse_rfc3339(&shipped)? <= first).then_some(first)
     }
 
     fn is(&self, channel: &Channel, kit: &str, named: &Named, scratch: &Path) -> Res<bool> {
-        let Some(ended) = self
-            .ended
-            .filter(|_| Some(&named.digest) == self.tree.as_ref())
-        else {
-            return Ok(Some(&named.digest) == self.tree.as_ref());
+        if Some(&named.digest) != self.tree.as_ref() {
+            return Ok(false);
+        }
+        let Some(ended) = self.ended.or(self.first) else {
+            return Ok(true);
         };
         let parcel = channel.numbered(kit, named, scratch)?;
         let shipped = parse_rfc3339(&parcel.release.ready_at);
@@ -466,7 +576,9 @@ impl Meant {
     /// The release of ROW that the number means in CHANNEL.
     pub fn of(&self, channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Res<Option<u64>> {
         let given: Vec<_> = match self.stands {
-            true => row.stands.iter().collect(),
+            true => (row.stands.iter())
+                .chain(row.sealed().map(|sealed| &sealed.release))
+                .collect(),
             false => (row.trials().map(|staged| &staged.release))
                 .chain(row.sealed().map(|sealed| &sealed.release))
                 .collect(),
@@ -477,6 +589,21 @@ impl Meant {
             }
         }
         Ok(None)
+    }
+
+    /// The release of ROW that has the tree and goes on as another shipment, with the way to end it.
+    pub fn again(&self, channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Option<String> {
+        let trials = row.trials().map(|staged| &staged.release);
+        let waits = row.sealed().map(|sealed| &sealed.release);
+        let mut live = trials.chain(waits).chain(&row.stands);
+        let other = live.find(|named| {
+            let same = Some(&named.digest) == self.tree.as_ref();
+            same && !self.is(channel, kit, named, scratch).unwrap_or(true)
+        })?;
+        Some(format!(
+            "release {} has the tree of release {} and came behind that one, so it is another shipment and goes on. `stop` with its own number ends it",
+            other.generation, self.release
+        ))
     }
 
     /// The release of ROW that the caller can have meant too and that goes on, with the way to end it.
@@ -512,7 +639,7 @@ impl Meant {
     }
 }
 
-/// A release that stands in one channel, although a `stop` ended its tree behind the last stage in another one.
+/// A release that stands or waits for its `activate` in one channel, although a `stop` ended its tree in another one, where it was no trial.
 pub struct Half {
     /// The channel where it stands.
     pub at: usize,
@@ -527,7 +654,12 @@ pub struct Half {
 }
 
 /// Each release of CHANNELS that a `stop` reached in one of them alone. A tree that was shipped behind that stop is another shipment.
-pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Half>, Vec<String>) {
+pub fn half(
+    channels: &[Channel],
+    all: &[Res<Seen>],
+    key: Option<&Path>,
+    scratch: &Path,
+) -> (Vec<Half>, Vec<String>) {
     let rows = |n: usize| {
         let head = all[n].as_ref().ok().and_then(|seen| seen.head.as_ref());
         head.into_iter().flat_map(|head| &head.kits)
@@ -535,8 +667,26 @@ pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Hal
     let (mut found, mut faults) = (Vec::<Half>::new(), Vec::new());
     for (n, first) in channels.iter().enumerate() {
         for (kit, row) in rows(n) {
-            for stop in row.halts().filter(|stop| stop.stood()) {
-                let place = place(first, kit, row, stop.of, scratch);
+            let direct =
+                |at: usize| rows(at).any(|(name, row)| name == kit && row.direct.is_some());
+            let direct = (0..channels.len()).any(direct);
+            // A head forgets a stop once a later release stands, and the word on the way back keeps it.
+            let kept = if direct {
+                past(first, kit, row, scratch)
+            } else {
+                BTreeMap::new()
+            };
+            let stops = row
+                .halts()
+                .chain(kept.values())
+                .filter(|stop| direct || stop.stood());
+            for stop in stops {
+                // The head names a release that it forgot by its number alone, once a later one was stopped too.
+                let place = place(first, kit, row, stop.of, scratch)
+                    .filter(|place| place.digest.is_some())
+                    .or_else(|| forgotten(first, kit, row, stop.of, scratch));
+                // A trial that was stopped here says nothing on a release that stands elsewhere.
+                let place = place.filter(|place| place.stands || place.waits);
                 let Some((tree, ended)) =
                     place.and_then(|place| Some((place.digest?, place.ended)))
                 else {
@@ -547,6 +697,7 @@ pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Hal
                     stands: true,
                     tree: Some(tree.to_owned()),
                     ended,
+                    first: ended,
                 };
                 for (at, channel) in channels.iter().enumerate().filter(|(at, _)| *at != n) {
                     let row = rows(at).find(|(name, _)| *name == kit).map(|(_, row)| row);
@@ -557,18 +708,32 @@ pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Hal
                     let known = found.iter().any(|half| (half.at, &half.kit) == (at, kit));
                     let look = || -> Res<Option<Half>> {
                         let meant = meant(&tree);
-                        if known || meant.of(channel, kit, row, scratch)?.is_none() {
+                        let Some(release) =
+                            meant.of(channel, kit, row, scratch)?.filter(|_| !known)
+                        else {
                             return Ok(None);
-                        }
-                        let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                        };
+                        // One that waits for its `activate` leads nobody back, so nothing bars its end.
+                        let bars = if release == stands.generation {
+                            let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                            match &way.to {
+                                None => Some(way.said.join(". ")),
+                                Some(to) => {
+                                    let own = (&mut row.clone(), stands.generation);
+                                    direct::ends((channel, key), kit, own, to, scratch).err()
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         Ok(Some(Half {
                             at,
                             kit: kit.clone(),
-                            release: stands.generation,
+                            release,
                             stopped: format!("{}: {}", first.source, stop.sentence()),
                             why: stop.why.trim_start_matches(STOOD).to_owned(),
                             meant,
-                            bars: way.to.is_none().then(|| way.said.join(". ")),
+                            bars,
                         }))
                     };
                     match look() {
@@ -631,15 +796,18 @@ fn kind(join: &Join, kit: &str) -> Kind {
     late::holds(join.report, kit).map_or(own, |fault| fault.max(own))
 }
 
-/// Each campaign of REPORT with KIT, and the release that it has.
-pub fn joins<'a>(report: &'a Value, kit: &str) -> Vec<(String, u64, Join<'a>)> {
+/// Each campaign of REPORT with a join of KIT, whether it has a release or not.
+pub fn campaigns<'a>(report: &'a Value, kit: &str) -> BTreeSet<&'a str> {
     let rows = |name: &str| report[name].as_array().into_iter().flatten();
     let own = rows("campaigns").map(|row| &row["subscription"]);
-    let own = own
-        .chain(rows("directories"))
-        .filter(|row| row["kit"] == kit);
-    let names: BTreeSet<_> = own.filter_map(|row| row["campaign"].as_str()).collect();
-    let all = names.into_iter().filter_map(|campaign| {
+    let own = own.chain(rows("directories")).chain(rows("components"));
+    let own = own.filter(|row| row["kit"] == kit);
+    own.filter_map(|row| row["campaign"].as_str()).collect()
+}
+
+/// Each campaign of REPORT with KIT, and the release that it has.
+pub fn joins<'a>(report: &'a Value, kit: &str) -> Vec<(String, u64, Join<'a>)> {
+    let all = campaigns(report, kit).into_iter().filter_map(|campaign| {
         let join = Join::of(report, campaign, kit);
         let (release, _) = join.holds()?;
         Some((campaign.to_owned(), release, join))
@@ -689,7 +857,7 @@ pub fn reason(join: &Join, campaign: &str, kit: &str, stopped: &str) -> String {
 }
 
 /// Each stop that the words on what stands by ROW, and on what was stopped behind that, keep. A word that does not read says nothing.
-fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64, Back> {
+pub fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64, Back> {
     let own = word(channel, kit, row.stands_at(), scratch).ok();
     let own = own.and_then(|(word, _)| word);
     let own = own.into_iter().flat_map(|word| word.stopped);
@@ -700,26 +868,66 @@ fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64
     all.map(|stop| (stop.of, stop)).collect()
 }
 
+/// `counted` supplements current reports with prior reports when a host's report or a join record is unreadable. A `Some` in the second tuple field identifies the
+/// read failure that prompted the fallback.
+fn counted(seen: &Seen) -> Vec<(&Value, Option<String>)> {
+    let reports = || seen.reports.iter().flatten();
+    let mut all: Vec<_> = reports().map(|report| (report, None)).collect();
+    let lacks = reports().filter(|report| report["faults"]["joins"].is_array());
+    let lacks = lacks.filter_map(|report| seen.last.get(head::host_of(report)));
+    let lacks = lacks.filter(|last| !last["removed"].is_string());
+    let why = "a record of a join there does not read";
+    all.extend(lacks.map(|last| (last, Some(why.to_owned()))));
+    all.extend(seen.before().map(|last| {
+        let why = seen.lost.get(head::host_of(last));
+        (
+            last,
+            why.map(|why| format!("its report does not read: {why}")),
+        )
+    }));
+    all
+}
+
+fn has_now(seen: &Seen, last: &Value, campaign: &str, kit: &str) -> bool {
+    let host = head::host_of(last);
+    let mut present = seen.reports.iter().flatten();
+    let present = present.find(|report| head::host_of(report) == host);
+    present.is_some_and(|report| campaigns(report, kit).contains(campaign))
+}
+
+pub fn stops_on(
+    channel: &Channel,
+    kit: &str,
+    row: &Row,
+    digest: &str,
+    scratch: &Path,
+) -> Vec<Back> {
+    let ended = |stop: &Back| {
+        let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
+        let parcel = parcel.ok().flatten();
+        parcel.is_some_and(|(parcel, _)| parcel.release.digest == digest)
+    };
+    let all = past(channel, kit, row, scratch).into_values();
+    all.filter(ended).collect()
+}
+
 /// Each campaign that still has a stopped release, as the hosts of SEEN report.
 pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
     let mut all = Vec::new();
     let Some(head) = &seen.head else { return all };
-    let reports = || {
-        let read = seen.reports.iter().flatten().map(|report| (report, None));
-        read.chain(
-            seen.before()
-                .map(|last| (last, seen.lost.get(head::host_of(last)))),
-        )
-    };
+    let reports = counted(seen);
     for (kit, row) in &head.kits {
         let stands = row.stands_at();
         let halted =
             |release: u64| release > stands && row.stops_at(release) && !row.leads_by(release);
         let has = || {
-            reports().flat_map(|(report, lost)| {
-                joins(report, kit)
-                    .into_iter()
-                    .map(move |join| (report, lost, join))
+            reports.iter().flat_map(|(report, lost)| {
+                let all = joins(report, kit).into_iter();
+                let all = all.filter(|(campaign, _, _)| {
+                    lost.is_none() || !has_now(seen, report, campaign, kit)
+                });
+                all.map(move |join| (*report, lost, join))
+                    .collect::<Vec<_>>()
             })
         };
         // The head forgets a stop once a later release stands. The word on that one keeps it, also where that one was stopped since.
@@ -737,10 +945,7 @@ pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
             let Some((at, stopped)) = stop else { continue };
             let since =
                 parse_rfc3339(report["at"].as_str().unwrap_or_default()) > parse_rfc3339(at);
-            let why = match lost {
-                Some(why) => Some(format!("its report does not read: {why}")),
-                None => silent(report),
-            };
+            let why = lost.clone().or_else(|| silent(report));
             let (why, kind) = match why {
                 None if since => {
                     let why = reason(&join, &campaign, kit, &stopped);
@@ -834,20 +1039,11 @@ pub fn will_stay(
     };
     let contracts = back.and_then(|back| contract(of).zip(contract(back.generation)));
     let mut said = Vec::new();
-    let read = seen.reports.iter().flatten().map(|report| (report, None));
-    let all = read.chain(
-        seen.before()
-            .map(|last| (last, seen.lost.get(head::host_of(last)))),
-    );
-    for (report, lost) in all {
-        for (campaign, _, join) in joins(report, kit)
-            .into_iter()
-            .filter(|(_, has, _)| *has == of)
-        {
-            let mut why: Vec<String> = lost
-                .map(|why| format!("its report does not read: {why}"))
-                .into_iter()
-                .collect();
+    for (report, lost) in counted(&seen) {
+        for (campaign, _, join) in joins(report, kit).into_iter().filter(|(campaign, has, _)| {
+            *has == of && (lost.is_none() || !has_now(&seen, report, campaign, kit))
+        }) {
+            let mut why: Vec<String> = lost.clone().into_iter().collect();
             why.extend(silent(report).filter(|_| lost.is_none()));
             if report.get("head").is_none() {
                 why.push("its store reads no head".into());

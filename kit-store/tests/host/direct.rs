@@ -4,7 +4,7 @@
 use super::looked::{lacks, passes};
 use super::*;
 
-fn sum(text: &[u8]) -> String {
+pub fn sum(text: &[u8]) -> String {
     use aws_lc_rs::digest::{digest, SHA256};
     let sum = digest(&SHA256, text);
     sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
@@ -15,7 +15,7 @@ pub fn said(n: u64) -> Value {
     let hosts = (1..=5).map(|n| (format!("h{n}"), json!([format!("c{n}")])));
     let hosts: serde_json::Map<_, _> = hosts.collect();
     json!({"speaks": n, "hears": [1, n], "state": {"reads": [1, n], "writes": n},
-        "recovery": {"speaks": 1, "hears": [1, n], "reads": [1, n]},
+        "recovery": {"speaks": 1, "hears": [1, n], "reads": [1, n], "build": "build 1"},
         "targets": {"inventory": sum(b"the made hosts"), "hosts": hosts},
         "build": format!("build {n}"), "author": "order G"})
 }
@@ -53,6 +53,12 @@ impl Fleet {
             "ship", &channel, &key, kit, "v1", tree, "says", "a cure", "--direct", &draft,
         ];
         Made(words.map(str::to_owned).to_vec())
+    }
+
+    /// The publisher stands at a machine that never read the head of the channel NAME.
+    pub fn never_read(&self, name: &str) {
+        let copy = format!("key.head.{}", sum(self.host.path(name).as_bytes()));
+        let _ = fs::remove_file(self.host.dir.join(copy));
     }
 
     pub fn row_of(&self, kit: &str) -> Value {
@@ -390,7 +396,7 @@ fn a_direct_release_that_nobody_activates_ends_by_itself() {
     let row = fleet.row_of("tool");
     assert_eq!(
         (&row["direct"], &row["stands"]["generation"]),
-        (&json!({}), &json!(1))
+        (&Value::Null, &json!(1))
     );
     fleet.publish("lift", &[]);
     fleet.checked("channel", &made.words());
@@ -511,7 +517,10 @@ fn a_host_that_cannot_use_a_direct_release_says_why_and_keeps_what_it_has() {
     let said = fleet.says();
     assert!(
         said.contains("tool release 2 is installed at h1, h2, h5 and not active")
-            && said.contains("tool release 2 is not installed at h3: c3: "),
+            && said.contains(
+                "tool release 2 is not installed at h3, since its checks FAILED there: c3: "
+            )
+            && said.contains("tool release 2 is not installed at h4: c4: "),
         "{said}"
     );
     // The check is right again, and its next try comes.
@@ -630,7 +639,7 @@ fn a_host_lets_a_direct_release_go_once_the_head_names_it_no_more() {
 
 impl Fleet {
     /// Another session makes CALLS while the next call of the publisher packs its tree, ahead of the turn of the key.
-    fn in_between(&self, calls: &[Vec<String>]) -> PathBuf {
+    pub fn in_between(&self, calls: &[Vec<String>]) -> PathBuf {
         let quoted = |word: &String| format!("'{}'", word.replace('\'', "'\\''"));
         let line = |call: &Vec<String>| {
             let words: Vec<_> = call.iter().map(quoted).collect();

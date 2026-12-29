@@ -5,7 +5,7 @@ use crate::attach::Laid;
 use crate::channel::Release;
 use crate::deployment::{self, bundle, PROBE};
 use crate::direct;
-use crate::files::{self, At, Res};
+use crate::files::{self, At};
 use crate::head::{Force, Row, Sealed};
 use crate::host::{Config, Join, Top};
 use crate::pass::{self, State, STEP};
@@ -14,6 +14,7 @@ use crate::words;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
@@ -29,9 +30,28 @@ pub struct Installed {
     /// The tree is here and has passed the checks that the join and the release name.
     pub ready: bool,
     pub tries: u32,
+    /// Its checks failed at the last try.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
     /// What keeps it from that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+/// The letters of a reason that a report has. The publisher reads the reports of hosts with many campaigns.
+const REASON: usize = 300;
+
+/// Why an install did not go through.
+enum Miss {
+    /// The tree is here and does not pass its checks.
+    Checks(String),
+    Road(String),
+}
+
+impl From<String> for Miss {
+    fn from(why: String) -> Miss {
+        Miss::Road(why)
+    }
 }
 
 /// The place of the tree DIGEST in the store of JOIN. `take` looks there ahead of the channel.
@@ -65,7 +85,7 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
     });
     let tree = place(top, join, &release.digest);
     let here = match read {
-        true => bundle::digest(&tree).is_ok_and(|digest| digest == release.digest),
+        true => bundle::verify(&tree, &release.digest).is_ok(),
         false => tree.is_dir(),
     };
     if now.ready && here {
@@ -81,10 +101,27 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
         None => words::holds(top, join, release.generation, false),
     };
     if waits.is_some() {
+        // A campaign that holds tries nothing, so it says nothing on the checks.
+        now.failed &= force.holds(&join.kit);
         now.why = waits;
     } else if now.tries == 0 || pass::older(&now.at, pass::retry_after(now.tries)) {
         now.tries = now.tries.saturating_add(1);
-        now.why = install(top, config, join, sealed).err();
+        // Saving `tries` before `install` preserves the attempt count even if `install` terminates the caller.
+        now.failed = false;
+        now.why = Some("its install has begun and has not ended".into());
+        now.at = rfc3339(SystemTime::now());
+        state.installed.insert(part.clone(), now.clone());
+        let begun = files::save(&top.at("state.json"), state).map_err(Miss::Road);
+        let (failed, why) = match begun.and_then(|()| install(top, config, join, sealed)) {
+            Ok(()) => (false, None),
+            Err(Miss::Checks(why)) => (true, Some(why)),
+            Err(Miss::Road(why)) => (false, Some(why)),
+        };
+        now.failed = failed;
+        now.why = why.map(|why| match why.chars().count() > REASON {
+            true => why.chars().take(REASON).chain(['…']).collect(),
+            false => why,
+        });
         now.ready = now.why.is_none();
         now.at = rfc3339(SystemTime::now());
     }
@@ -92,20 +129,21 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
 }
 
 /// Gets the tree of SEALED and runs its checks there.
-fn install(top: &Top, config: &Config, join: &Join, sealed: &Sealed) -> Res<()> {
+fn install(top: &Top, config: &Config, join: &Join, sealed: &Sealed) -> Result<(), Miss> {
     let (kit, scratch) = (&join.kit, top.scratch());
     let release = &sealed.release;
     let manifest = direct::manifest(&config.channel, kit, sealed, &scratch)?;
     let parcel = config.channel.numbered(kit, release, &scratch)?;
     if let Some(gone) = &parcel.withdrawn {
-        return Err(format!("it was withdrawn at {}: {}", gone.at, gone.why));
+        return Err(format!("it was withdrawn at {}: {}", gone.at, gone.why).into());
     }
     if !(parcel.release).carries(&manifest.digest, &manifest.contract, &manifest.checks) {
-        return Err("its record and its manifest say different things".into());
+        let why = "its record and its manifest say different things";
+        return Err(why.to_owned().into());
     }
     let store = top.store(&join.campaign, kit);
     let tree = place(top, join, &release.digest);
-    if !bundle::digest(&tree).is_ok_and(|digest| digest == release.digest) {
+    if bundle::verify(&tree, &release.digest).is_err() {
         let sent = pass::arrived(top, config, join, &parcel).map_err(String::from)?;
         let registry = store.join("registry").join(kit);
         deployment::keep(&store, &registry, &sent, &release.digest).at("its tree")?;
@@ -122,7 +160,12 @@ fn install(top: &Top, config: &Config, join: &Join, sealed: &Sealed) -> Res<()> 
     let key = pass::key_of(join);
     let verifier = top.verifier(&join.campaign, kit);
     let limit = join.check_seconds.map_or(PROBE, Duration::from_secs);
-    deployment::try_out(&store, &verifier, &key, &file, &tree, limit).map_err(|why| why.to_string())
+    let tried = deployment::try_out(&store, &verifier, &key, &file, &tree, limit);
+    tried.map_err(|why| match why.kind() {
+        ErrorKind::Other | ErrorKind::TimedOut => Miss::Checks(why.to_string()),
+        // A host without room or with another contract says nothing on the release.
+        _ => Miss::Road(why.to_string()),
+    })
 }
 
 /// What the report says of each direct release here: its data, and a sentence.

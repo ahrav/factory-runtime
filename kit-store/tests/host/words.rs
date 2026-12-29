@@ -2619,3 +2619,26 @@ fn a_hold_and_its_later_word_that_arrive_in_one_go_end_as_they_were_written() {
         assert_eq!(whole.read("a"), "3", "{name}: {said}");
     }
 }
+
+/// A word on an earlier hold was seen first, and a later one arrives with its old time behind a new hold. Rejects a store that asks the one with the latest text alone.
+#[test]
+fn each_rest_that_names_the_release_can_end_a_hold() {
+    let whole = spoken();
+    whole.next("2");
+    whole.puts("KIT-STORE-REST-first.md", "rest: camp 3\n", HOUR);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    std::thread::sleep(Duration::from_millis(1100));
+    whole.puts(
+        "KIT-STORE-HOLD-my-run.md",
+        "my run reads these files\n",
+        3 * HOUR,
+    );
+    whole.next("3");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    std::thread::sleep(Duration::from_millis(1100));
+    whole.puts("KIT-STORE-REST-second.md", "rest: camp 3\n", 2 * HOUR);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3", "{said}");
+}

@@ -108,7 +108,7 @@ pub fn result(act: &Path, role: &str, passed: bool, output: &Path) -> Res<String
                 act.display()
             )
         })?;
-    if asked == session {
+    if asked.eq_ignore_ascii_case(&session) {
         return Err("this session asked for the check. Another one looks".into());
     }
     let look = Look {
@@ -157,7 +157,8 @@ impl Passed {
         if one.role == two.role {
             return Err(format!("both results are of `{}`", one.role.name()));
         }
-        if one.session == two.session {
+        // The harness writes a name in small letters, and another spelling is no other session.
+        if one.session.eq_ignore_ascii_case(&two.session) {
             return Err("one session gave both results".into());
         }
         if one.output == two.output {
@@ -169,8 +170,8 @@ impl Passed {
             )
         })?;
         for look in &looks {
-            let asked = [&one.asked, &two.asked].contains(&&look.session);
-            if asked || own == look.session {
+            let is = |other: &String| look.session.eq_ignore_ascii_case(other);
+            if is(&one.asked) || is(&two.asked) || is(&own) {
                 return Err(format!(
                     "the session {} asked for the check or makes this call, and it gave a result too",
                     shown(&look.session)
@@ -248,6 +249,40 @@ pub fn takes(passed: Option<&Passed>, what: &str, lines: &[String]) -> Res<()> {
          this call again with --looked RESULT --looked RESULT"
             .into(),
     )
+}
+
+/// The lines NOW of an act, each of which begins with one of MARKS and names who goes without it. Where both roles passed each of these and more, the ones that they
+/// passed stand: whoever is no longer without it voids no look. One line that they did not read does.
+pub fn still(passed: Option<&Passed>, marks: &[&str], now: Vec<String>) -> String {
+    let all = passed
+        .into_iter()
+        .flat_map(|passed| passed.0[0].act.lines());
+    let was = all.filter(|line| marks.iter().any(|mark| line.starts_with(mark)));
+    let was: Vec<_> = was.map(str::to_owned).collect();
+    let all = match now.iter().all(|line| was.contains(line)) {
+        true => was,
+        false => now,
+    };
+    all.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// The line that begins with MARK in the text that both roles passed.
+pub fn line<'a>(passed: Option<&'a Passed>, mark: &str) -> Option<&'a str> {
+    let mut all = passed?.0[0].act.lines();
+    all.find(|line| line.starts_with(mark))
+}
+
+/// The last text of the last 30 days in CHANNEL that both roles passed and that begins with WHAT, but for one that begins with BUT.
+pub fn last(channel: &Channel, what: &str, but: &str, scratch: &Path) -> Option<String> {
+    let after = stamp(&rfc3339(SystemTime::now() - RECENT));
+    let names = channel.names(PLACE, &after).ok()?;
+    names.iter().rev().find_map(|name| {
+        let entry = channel.signed::<Entry>(&format!("{PLACE}/{name}"), "it", scratch);
+        let (entry, _) = entry.ok()??;
+        let act = &entry.looks[0].act;
+        let own = entry.source == channel.source && act.starts_with(what) && !act.starts_with(but);
+        own.then(|| act.clone())
+    })
 }
 
 /// The results of the last 30 days in each channel.

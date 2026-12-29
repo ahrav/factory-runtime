@@ -481,7 +481,8 @@ impl Channel {
         self.seal_text(key, envelope.body, at)
     }
 
-    fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
+    /// Signs the text BODY as it is.
+    pub fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
         let mut envelope = Envelope {
             signature: signature(&self.pair(key)?, &body),
             body,
@@ -1037,7 +1038,7 @@ impl Channel {
         let holds = &wanted.holds;
         let _turn = turn(key)?;
         let (mut head, over) = head::current(self, key, scratch)?;
-        if let Some(why) = direct::refusal(head.as_ref(), kit) {
+        if let Some(why) = direct::refusal(self, head.as_ref(), kit, scratch)? {
             return Err(why);
         }
         // Where the head names the kit, its newest release is of no concern here.
@@ -1460,8 +1461,15 @@ impl Channel {
             .map(|_| ())
     }
 
-    /// Puts a mark in the place of the last report of HOST. None says that no report of it stands here.
-    pub fn forget(&self, key: &Path, host: &str, why: &str, scratch: &Path) -> Res<Option<String>> {
+    /// `forget` replaces the latest report for `host` with a removal mark that retains the last known joins. Setting `gone` marks the
+    /// removal as permanent. `Ok(None)` indicates a missing host report.
+    pub fn forget(
+        &self,
+        key: &Path,
+        (host, gone): (&str, bool),
+        why: &str,
+        scratch: &Path,
+    ) -> Res<Option<String>> {
         self.pair(key)?;
         let name = format!("{host}.json");
         if !self.names("hosts", "")?.contains(&name) {
@@ -1472,7 +1480,8 @@ impl Channel {
             return Ok(None);
         };
         let last: serde_json::Value = files::read(&file).unwrap_or_default();
-        if let Some(at) = last["removed"].as_str() {
+        let more = gone && last["gone"] != true && last["forgotten"].is_string();
+        if let Some(at) = last["removed"].as_str().filter(|_| !more) {
             return Ok(Some(format!("{host} is gone since {at}")));
         }
         let recent = |at: &&str| {
@@ -1480,7 +1489,7 @@ impl Channel {
             let apart = |at: SystemTime| at.elapsed().unwrap_or_else(|ahead| ahead.duration());
             parse_rfc3339(at).is_some_and(|at| apart(at) < QUIET)
         };
-        if let Some(at) = last["at"].as_str().filter(recent) {
+        if let Some(at) = last["at"].as_str().filter(|at| !more && recent(at)) {
             return Err(format!(
                 "{host} still reports, last at {at}. `remove` its store there, or call again once no report came for \
                  {} minutes",
@@ -1488,9 +1497,25 @@ impl Channel {
             ));
         }
         let now = rfc3339(SystemTime::now());
-        let mark = serde_json::json!({"host": host, "at": now, "removed": now, "forgotten": why});
+        let mut mark =
+            serde_json::json!({"host": host, "at": now, "removed": now, "forgotten": why});
+        // Upgrading a `forgotten` mark preserves the original report time (`last`) and joins (`joins`).
+        if more {
+            for name in ["last", "joins"] {
+                mark[name] = last[name].clone();
+            }
+        } else {
+            let kept = self.last(host).unwrap_or_default();
+            let joins = head::joins_of(&last).or_else(|| head::joins_of(&kept));
+            mark["last"] = last["at"].clone();
+            mark["joins"] = serde_json::json!(joins);
+        }
+        if gone {
+            mark["gone"] = true.into();
+        }
         files::save(&file, &mark)?;
         match self.put(&file, &object, When::Still(version))? {
+            true if gone => Ok(Some(format!("{host} counts as gone for good"))),
             true => Ok(Some(format!("{host} is forgotten"))),
             false => Err(format!("{host} has reported meanwhile")),
         }

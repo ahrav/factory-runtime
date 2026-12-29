@@ -23,6 +23,7 @@ mod looked;
 mod modes;
 mod owed;
 mod pass;
+mod procs;
 mod rotate;
 mod search;
 mod text;
@@ -54,14 +55,16 @@ On a campaign host:
   kit-store setup CHANNEL.json [JOIN.json ...]   lay the store, enroll the campaigns, take the newest releases
   kit-store join JOIN.json                       enroll one more campaign
   kit-store enroll JOIN.json                     the same, or renew a join, on a host that stands. It runs no pass, takes no
-                                                 release that waits for any campaign, and asks systemd for nothing
+                                                 release that waits for any campaign, and asks systemd for nothing. It
+                                                 changes nothing while no head of the channel reads
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
   kit-store effective CAMPAIGN KIT [--json] [--pid PID]
                                                  whether the next start of a communication component gets the active
                                                  release, and whether process PID runs it. 1: no, and why. 2: a fact
-                                                 that decides is not known here. --json gives each fact by itself
+                                                 that decides is not known here. A yes also names what changes nothing
+                                                 on it, as a job that failed. --json gives each fact by itself
   kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
   kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
@@ -88,9 +91,15 @@ At the publisher:
                                                  installs it, and nothing runs it. SAID.json is what its author says of it.
                                                  HOST goes without it
   kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS
+                 [--behind 'HOST WHY' ...] [--behind 'HOST/CAMPAIGN WHY' ...]
                                                  the installed direct RELEASE stands at every host. It goes to the first
                                                  channel, and has to understand what stands in each other one. Name each
-                                                 channel that has KIT. `stop` with its number leads back
+                                                 channel that has KIT, or it refuses. `stop` with its number leads back. It
+                                                 refuses while a `stop` has not reached one of these channels, and while
+                                                 no report proves that a host or a campaign hears it, and --behind leaves
+                                                 that one behind.
+                                                 This one and `ship --direct` end at 3 where the release is in force and
+                                                 something behind it is not written. The same call writes it
   kit-store looked TEXT proof|break passed|failed OUTPUT
                                                  print what this session found on an act that takes the check by two
                                                  roles; OUTPUT has what it ran and what that printed. Such a call
@@ -111,7 +120,8 @@ At the publisher:
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands. One that stands gives
                                                  way to the release that stood ahead of it. Where none is
-                                                 left, the call freezes KIT and ends with status 1
+                                                 left, the call freezes KIT and ends with status 1. The same call again goes
+                                                 on where a channel did not answer, and ends with 0 where nothing is left
   kit-store way-back CHANNEL.json [KEY WHY KIT=N ...]
                                                  note that release N of KIT stood ahead of the one that stands, where an
                                                  earlier build left no word on that. A `stop` leads there. Without KEY it
@@ -135,7 +145,9 @@ At the publisher:
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
                                                  EARLIER has and EXPECTED lost stays in the list
-  kit-store forget CHANNEL.json KEY HOST WHY     count a host no more that reports no more; its next report undoes it
+  kit-store forget CHANNEL.json KEY HOST WHY [--gone]
+                                                 count a host no more that reports no more; its next report undoes it.
+                                                 An `activate` still names it, unless --gone says that it is gone for good
   kit-store withdraw CHANNEL.json KEY KIT RELEASE WHY [RESULTS]
                                                  delete the archive of a release in every version; its record stays
   kit-store serial CHANNEL.json                  the serial of the channel's head, for a new host's `least`
@@ -318,7 +330,7 @@ fn options<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Vec<&'a str>> {
 /// The final release of a communication component, by the DRAFT of its author.
 fn ship_direct(mut words: Vec<&str>, draft: &str) -> Res<ExitCode> {
     let passed = results(&mut words)?;
-    let fenced = direct::fences(&options(&mut words, "--fence")?)?;
+    let fenced = direct::fences("--fence", &options(&mut words, "--fence")?)?;
     let open = flag(&mut words, "--open-closed-files");
     if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
         return Err(format!("{word}: --direct takes no such option"));
@@ -345,10 +357,9 @@ fn ship_direct(mut words: Vec<&str>, draft: &str) -> Res<ExitCode> {
         fenced,
         open,
     };
-    tell(&within(|scratch| {
+    finished(&within(|scratch| {
         direct::ship(channel, Path::new(key), asked, passed.as_ref(), scratch)
-    })?);
-    Ok(ExitCode::SUCCESS)
+    })?)
 }
 
 fn ship(words: &[&str]) -> Res<ExitCode> {
@@ -630,6 +641,9 @@ fn fleet(channels: &[Channel]) -> Res<ExitCode> {
         if report["removed"].is_string() {
             let (host, at) = (text("host"), text("removed"));
             say(&shown(&match report["forgotten"].as_str() {
+                Some(why) if report["gone"] == true => {
+                    format!("{host}: gone for good since {at}, by the publisher: {why}")
+                }
                 Some(why) => format!("{host}: the publisher forgot it at {at}: {why}"),
                 None => format!("{host}: its store was removed at {at}"),
             }));
@@ -759,7 +773,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let _turn = top.turn()?;
             let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
             let join = laid.join.ok_or("the join did not finish")?;
-            for path in lay::changed(&top, &join, Path::new(to), true)? {
+            for path in lay::changed(&top, &join, Path::new(to), true, None)? {
                 say(&path);
             }
         }
@@ -852,7 +866,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             if json {
                 say(&row.to_string());
             } else {
-                let why = row["why"].as_array().into_iter().flatten();
+                let why = ["why", "beside"].map(|name| row[name].as_array());
+                let why = why.into_iter().flatten().flatten();
                 let why: Vec<_> = why.filter_map(serde_json::Value::as_str).collect();
                 let active = &row["published"]["active"]["release"];
                 say(&shown(&format!(
@@ -936,15 +951,20 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["activate", rest @ ..] => {
             let mut words = rest.to_vec();
             let passed = results(&mut words)?;
+            let behind = direct::fences("--behind", &options(&mut words, "--behind")?)?;
+            if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
+                return Err(format!("{word}: `activate` has no such option"));
+            }
             let [file, key, kit, release, why] = words[..] else {
                 return usage();
             };
             let channels = channels(file)?;
             let act = (kit, release.parse().at("RELEASE")?, why);
             let done = within(|scratch| {
-                direct::activate(&channels, Path::new(key), act, passed.as_ref(), scratch)
+                let key = Path::new(key);
+                direct::activate(&channels, key, act, &behind, passed.as_ref(), scratch)
             });
-            tell(&done?);
+            return finished(&done?);
         }
         ["stop", rest @ ..] => {
             let mut words = rest.to_vec();
@@ -990,8 +1010,9 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 back::lead(channel, Path::new(key), why, &pairs, scratch)
             })?);
         }
-        ["forget", files, key, host, why] => {
+        ["forget", files, key, host, why, ref more @ ..] if matches!(more, [] | ["--gone"]) => {
             let channels = channels(files)?;
+            let host = (*host, !more.is_empty());
             each(within(|scratch| {
                 head::forget(&channels, Path::new(key), host, why, scratch)
             })?)?;
@@ -1067,6 +1088,22 @@ fn start(words: &[OsString]) -> Res<ExitCode> {
     }
     let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
     Ok(ExitCode::from(127))
+}
+
+/// The status of a call that is in force, where it did not write all that lies behind the head.
+const SHORT: u8 = 3;
+
+/// Tells what a direct act did, and its status.
+fn finished(done: &direct::Done) -> Res<ExitCode> {
+    tell(&done.said);
+    let Some(why) = &done.short else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let line = format!(
+        "kit-store: it is in force, and this is open: {why}. The same call again writes it"
+    );
+    let _ = writeln!(io::stderr(), "{}", shown(&line));
+    Ok(ExitCode::from(SHORT))
 }
 
 fn usage() -> Res<ExitCode> {

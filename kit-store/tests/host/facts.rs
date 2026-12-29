@@ -19,7 +19,7 @@ impl Fleet {
     }
 
     /// A job of the campaign on host N that goes on until it is ended.
-    fn job(&self, n: u32) -> Child {
+    pub fn job(&self, n: u32) -> Child {
         let tool = self.host.dir.join(format!("work-{n}/tool"));
         let mut job = Command::new(tool);
         let job = job.arg("wait").stdout(Stdio::null()).spawn().unwrap();
@@ -39,8 +39,10 @@ impl Fleet {
     /// Release N of the component, whose program waits where its caller says so.
     fn waiting(&self, n: u64) -> direct::Made {
         let mut said = direct::said(2);
+        said["build"] = format!("build {n}").into();
         if n > 2 {
-            said["recovery"] = json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2]});
+            said["recovery"] =
+                json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2], "build": "build 2"});
         }
         let made = self.component("tool", &n.to_string(), &said);
         let tool = Path::new(made.words()[5]).join("bin/tool");
@@ -59,6 +61,20 @@ impl Fleet {
         let n = &self.row_of("tool")["direct"]["installs"]["release"]["generation"];
         self.activate(&n.to_string());
     }
+}
+
+/// The start of the process PID in ticks of this boot.
+pub fn ticks(pid: u32) -> u64 {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let mut rest = text.rsplit(") ").next().unwrap().split(' ');
+    rest.nth(19).unwrap().parse().unwrap()
+}
+
+/// What JOB leaves in FILE at its start, as a build of the name BUILD.
+pub fn receipt(file: &Path, job: &Child, build: &str) {
+    let row =
+        json!({"pid": job.id(), "start_ticks": ticks(job.id()), "guard": build, "at": ago(0)});
+    fs::write(file, row.to_string()).unwrap();
 }
 
 fn end(mut job: Child) {
@@ -92,9 +108,10 @@ fn each_fact_on_a_component_is_an_observation_of_its_own() {
     );
     fleet.work(1, 1);
     let (_, said) = fleet.effective(1, &[]);
+    // Nothing says how that start ended.
     assert_eq!(
-        (&said["used"]["release"], &said["used"]["count"]),
-        (&json!(1), &json!(1))
+        (&said["used"], &said["ended"]),
+        (&json!("unknown"), &json!(1))
     );
 
     fleet.active();
@@ -104,6 +121,8 @@ fn each_fact_on_a_component_is_an_observation_of_its_own() {
     let (status, said) = fleet.effective(2, &["--pid", &pid]);
     assert_eq!(status, 0, "{said}");
     assert_eq!(said["selected"]["release"], 2);
+    // This one goes on.
+    assert!(said["ended"].is_null(), "{said}");
     assert_eq!(
         (&said["loaded"][0]["pid"], &said["loaded"][0]["release"]),
         (&json!(job.id()), &json!(2))
@@ -223,17 +242,6 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
     let place = fleet.host.dir.join("running/v1");
     directory(&place).unwrap();
     let jobs = [0; 3].map(|_| Command::new("sleep").arg("60").spawn().unwrap());
-    let ticks = |pid: u32| -> u64 {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        text.rsplit(") ")
-            .next()
-            .unwrap()
-            .split(' ')
-            .nth(19)
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
     for (job, (build, less)) in jobs
         .iter()
         .zip([("build 2", 0), ("build 7", 0), ("build 2", 1)])
@@ -262,5 +270,64 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
         status == 1 && said["why"].to_string().contains("runs the build build 7"),
         "{status} {said}"
     );
+    // A pipe in that place holds up nobody who looks there. Its writer comes behind half a minute, and it is still on its way behind each look.
+    let pipe = place.join("pipe.json");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let mut later = Command::new("sh");
+    let later = later.args(["-c", "sleep 30; : > \"$0\""]).arg(&pipe);
+    let mut later = later.spawn().unwrap();
+    assert_eq!(with(one).0, 0);
+    assert!(
+        later.try_wait().unwrap().is_none(),
+        "`effective` read the pipe"
+    );
+    fleet.pass(1);
+    assert!(later.try_wait().unwrap().is_none(), "a pass read the pipe");
+    end(later);
+    // A session outlives many releases, and each of them is known by its number for as long.
+    let row = || {
+        change(&fleet.host.dir.join("store-1/state.json"), |state| {
+            state["reported"] = Value::Null
+        });
+        fleet.pass(1);
+        let report = json_at(&fleet.host.dir.join("channel/hosts/h1.json"));
+        report["components"][0]["loaded"].clone()
+    };
+    fs::remove_file(&pipe).unwrap();
+    // The build of the second session is of no release.
+    fs::remove_file(place.join(format!("{two}.json"))).unwrap();
+    for n in 3..=7 {
+        let mut said = direct::said(2);
+        said["running"] = json!({"place": "running/v1", "build": "guard"});
+        said["build"] = format!("build of {n}").into();
+        said["recovery"] = json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2], "running": said["running"],
+            "build": if n == 3 { "build 2".into() } else { format!("build of {}", n - 1) }});
+        fleet.checked(
+            "channel",
+            &fleet.component("tool", &n.to_string(), &said).words(),
+        );
+        fleet.round();
+        fleet.activate(&n.to_string());
+        fleet.round();
+    }
+    // The words of 32 releases stay.
+    let state = fleet.host.dir.join("store-1/state.json");
+    change(&state, |state| {
+        let known = state["known"].as_object_mut().unwrap();
+        let (_, known) = known.iter_mut().next().unwrap();
+        let briefs = known["briefs"].as_object_mut().unwrap();
+        let one = briefs["2"].clone();
+        for n in 100..140 {
+            briefs.insert(n.to_string(), one.clone());
+        }
+    });
+    row();
+    let state = json_at(&state);
+    let known = state["known"].as_object().unwrap().values().next().unwrap();
+    assert_eq!(known["briefs"].as_object().unwrap().len(), 32, "{known}");
     jobs.into_iter().for_each(end);
 }

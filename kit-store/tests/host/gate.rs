@@ -906,6 +906,11 @@ fn a_ship_signs_only_what_the_channel_still_has_and_never_over_a_later_one() {
 
 /// H1 has the kit `tool` from one channel and H2 from another one. The second value names both files.
 pub fn two_channels() -> (Fleet, String) {
+    two_channels_with("echo one")
+}
+
+/// The same with a first release whose tool runs TEXT.
+pub fn two_channels_with(text: &str) -> (Fleet, String) {
     let fleet = Fleet { host: Host::bare() };
     let dir = fleet.host.dir.clone();
     let mut other = json_at(&dir.join("channel.json"));
@@ -918,7 +923,7 @@ pub fn two_channels() -> (Fleet, String) {
         fleet.host.path("channel.json"),
         fleet.host.path("other.json"),
         fleet.host.path("key"),
-        fleet.tool("one"),
+        fleet.tree("one", text),
     ];
     let files = format!("{first},{second}");
     fleet.host.ok(&[

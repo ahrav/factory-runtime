@@ -1158,19 +1158,28 @@ pub fn holds(top: &Top, join: &Join, release: u64, back: bool) -> Option<String>
 pub fn stays(top: &Top, join: &Join, release: u64) -> bool {
     let words = words(top, &join.campaign).ok().flatten();
     let words = words.unwrap_or_default();
-    let rest = rest(&words, join, release);
-    let mut all = standing(&words).filter(|word| rest.is_none_or(|rest| !rest.ends(word)));
+    let rests = rests(&words, join, release);
+    let mut all = standing(&words).filter(|word| !rests.clone().any(|rest| rest.ends(word)));
     all.any(|word| !word.timed() || word.kind != Kind::Hold)
 }
 
-/// The latest word that names RELEASE with a line `rest: KIT N`. One with a line that does not read lets nothing by.
-fn rest<'a>(words: &'a [Word], join: &Join, release: u64) -> Option<&'a Word> {
-    let names = |(kit, n): &(String, _)| kit.eq_ignore_ascii_case(&join.kit) && *n == Some(release);
-    let rests = |word: &&Word| {
+/// `rests` yields matching `rest: KIT N` words newest first. A malformed `rest` line leaves standing words in effect.
+fn rests<'a>(
+    words: &'a [Word],
+    join: &'a Join,
+    release: u64,
+) -> impl Iterator<Item = &'a Word> + Clone {
+    let names =
+        move |(kit, n): &(String, _)| kit.eq_ignore_ascii_case(&join.kit) && *n == Some(release);
+    let rests = move |word: &&Word| {
         let (read, lost) = word.names("rest");
         word.kind == Kind::Rest && lost.is_empty() && read.iter().any(names)
     };
-    words.iter().rev().find(rests)
+    words.iter().rev().filter(rests)
+}
+
+fn rest<'a>(words: &'a [Word], join: &'a Join, release: u64) -> Option<&'a Word> {
+    rests(words, join, release).next()
 }
 
 fn held(
@@ -1186,10 +1195,10 @@ fn held(
             changes.is_none_or(|changes| files.iter().any(|name| changes(name)))
         }
     };
-    let rest = rest(words, join, release);
+    let rests = rests(words, join, release);
     let last = standing(words)
         .filter(needs)
-        .filter(|word| rest.is_none_or(|rest| !rest.ends(word)))
+        .filter(|word| !rests.clone().any(|rest| rest.ends(word)))
         .max_by_key(|word| word.counts())?;
     if back && last.kind == Kind::Harm {
         return None;

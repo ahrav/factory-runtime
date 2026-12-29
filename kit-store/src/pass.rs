@@ -34,6 +34,8 @@ const REPORT_EVERY: Duration = Duration::from_secs(600);
 const READ_EVERY: Duration = Duration::from_secs(600);
 /// A lay that has waited this long for the campaign's moment is a fault that `fleet` names.
 pub const PATIENCE: Duration = Duration::from_secs(24 * 3600);
+/// So long a later release comes behind the revision with what `after` built. Its checks end in one pass as a rule.
+const BUILT: Duration = Duration::from_secs(3600);
 /// How long two passes may lie apart before the status calls the store silent.
 const SILENT: Duration = Duration::from_secs(600);
 /// A host with nothing new reports every ten minutes, so its last report can be that old.
@@ -101,6 +103,9 @@ pub struct State {
     /// and the time of the file at that pass, by the clock of its writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub asked: BTreeMap<String, BTreeSet<(String, String, String)>>,
+    /// Where each word of `asked` led, by its join, its file and its line: the number of that release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub led: BTreeMap<String, u64>,
     /// For each join that no longer has a stopped release, or never got it, the sentence on that stop.
     #[serde(default)]
     pub stops: BTreeMap<String, String>,
@@ -825,13 +830,21 @@ fn recall(
             "release {to} is the one that runs here, so name the release to go back to"
         ));
     }
+    // It goes back all the same, and whoever asked for that hears what it costs.
+    let apart = direct::beside(&config.channel, &join.kit, row, to, &top.scratch());
+    let apart = apart.map_or(String::new(), |why| format!(". {why}"));
     Ok(Recall {
-        why: format!("this campaign alone goes back to release {to}, by {by}"),
+        why: format!("this campaign alone goes back to release {to}, by {by}{apart}"),
         at: rfc3339(SystemTime::now()),
         from: last.map_or(from, |last| last.from),
         of,
         to: Named::of(&parcel.release),
     })
+}
+
+/// The name in `State::led` of a word of the campaign: its join, its file and its line.
+fn word_of(part: &str, file: &str, line: &str) -> String {
+    format!("{part}\t{file}\t{line}")
 }
 
 /// The row of a join that went back by a word of its own, while no later release than those of that time stands. The way back that stands goes
@@ -867,6 +880,8 @@ fn recalled(
         let row =
             row.ok_or("the channel's head does not read, or it names no release of this kit")?;
         let last = recall((top, config, join), row, state, (&ask.said, ask.release))?;
+        let to = last.to.generation;
+        state.led.insert(word_of(&part, &ask.file, &ask.line), to);
         state.recalls.insert(part.clone(), last);
         state.asked.entry(part.clone()).or_default().insert((
             ask.file,
@@ -991,6 +1006,12 @@ fn take(
     };
     let part = part_of(join);
     let release = parcel.release.generation;
+    // A later release is joined with what the campaign has, so it comes behind the revision that holds what `after` built.
+    if let (None, Some(waits)) = (stopped, behind_built(top, join)?) {
+        let why = format!("Release {release} comes behind this campaign's own revision with what its `after` built{waits}");
+        state.held.insert(part, why);
+        return Ok(());
+    }
     let tried = state.tried.get(&part).cloned().unwrap_or_default();
     let again = stopped.and_then(|_| tried.get(&release)).cloned();
     let of = state.before_of.get(&part);
@@ -1291,6 +1312,16 @@ fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> 
 /// release with the files that the campaign has changed in its directory. It passes the same checks
 /// as a release, and the campaign stays on the last good one where it fails them.
 pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
+    revise_with(top, join, tree, None)
+}
+
+/// ALONE: the revision takes these changed files and leaves each other one as changed.
+fn revise_with(
+    top: &Top,
+    join: &Join,
+    tree: Option<&Path>,
+    alone: Option<&BTreeSet<String>>,
+) -> Res<String> {
     complete(top, &top.config()?, join)?;
     let key = key_of(join);
     let store = top.store(&join.campaign, &join.kit);
@@ -1317,11 +1348,12 @@ pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
         }
         None => {
             copy(&base.tree, &made)?;
-            let changed = lay::changed(top, join, &made, false)?;
+            let changed = lay::changed(top, join, &made, false, alone)?;
             if changed.is_empty() {
                 return Err("the campaign has changed no file of the release".into());
             }
-            for path in lay::gone(top, join)? {
+            let gone = lay::gone(top, join)?.into_iter();
+            for path in gone.filter(|path| alone.is_none_or(|alone| alone.contains(path))) {
                 files::remove(&made.join(path))?;
             }
             &made
@@ -1556,11 +1588,21 @@ pub fn older(at: &str, than: Duration) -> bool {
     since.is_none_or(|since| since >= than)
 }
 
-// Brings one campaign to its target, and its links to the release that passed.
+// Brings one campaign to its target. What `after` built behind the lay has its checks in the same pass, so no later release is
+// joined with the programs of before. They run once: a revision that does not end here waits for the next pass.
 fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<()> {
+    if bring(top, config, join, read, bar)? {
+        bring(top, config, join, false, bar)?;
+    }
+    Ok(())
+}
+
+// One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
+// its checks.
+fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<bool> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
-        return Ok(());
+        return Ok(false);
     };
     let store = top.store(&key.campaign, &key.kit);
     let fell = deployment::last_start(&store, key)
@@ -1601,7 +1643,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res
         return Err(why);
     }
     let Some(seen) = observed(top, key)? else {
-        return Ok(());
+        return Ok(false);
     };
     // What passed ahead of the word and is not laid yet, such as the way back, goes on by its own rules.
     let laid = lay::record(top, join)?.map_or(0, |held| held.generation);
@@ -1614,7 +1656,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res
         }
     }
     let Some(digest) = &seen.exercised_digest else {
-        return Ok(());
+        return Ok(false);
     };
     let tree = store.join("releases").join(digest);
     if word.is_none() {
@@ -1622,7 +1664,9 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res
     }
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
-    if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
+    let waits = whole && take_in(top, join)?;
+    let rests = read && whole && !waits;
+    if let Some(minutes) = join.revise_after_minutes.filter(|_| rests) {
         if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
             revise(top, join, None)?;
         }
@@ -1636,7 +1680,55 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res
             _ => files::link(&tree, link)?,
         }
     }
-    Ok(())
+    Ok(waits)
+}
+
+/// Why a later release comes behind the revision with what `after` built. A stop of the release that lies here, a failed lay and the
+/// time `BUILT` each end that, so no fault of a revision holds a release for good.
+fn behind_built(top: &Top, join: &Join) -> Res<Option<String>> {
+    let key = key_of(join);
+    let held = lay::record(top, join)?.unwrap_or_default();
+    if lay::built(join, &held).is_none() || is_stopped(top, &key, held.generation) {
+        return Ok(None);
+    }
+    let Some(refusal) = &held.refusal else {
+        return Ok((!older(&held.built_at, BUILT)).then(String::new));
+    };
+    let same = base_of(top, &key, refusal.generation)? == base_of(top, &key, held.generation)?;
+    Ok((refusal.waits && same).then(|| format!(", and that one waits: {}", refusal.why)))
+}
+
+/// Makes what `after` built behind the last lay a revision, and says whether one waits for its checks. The files are read as they
+/// stand, and any other change of the campaign goes on resting.
+fn take_in(top: &Top, join: &Join) -> Res<bool> {
+    let key = key_of(join);
+    let held = lay::record(top, join)?.unwrap_or_default();
+    let Some(built) = lay::built(join, &held) else {
+        return Ok(false);
+    };
+    lay::look(top, join)?;
+    let changed = lay::record(top, join)?.unwrap_or_default().changed;
+    let differs = built.iter().any(|path| changed.contains_key(path));
+    // Nothing is entered over the way back from a stopped release, and a file that changes in each pass ends with the hour.
+    let goes = differs && !is_stopped(top, &key, held.generation) && !older(&held.built_at, BUILT);
+    if goes {
+        revise_with(top, join, None, Some(built))?;
+    }
+    let seen = observed(top, &key)?.filter(|_| goes);
+    let waits = seen.is_some_and(|seen| {
+        let failed = seen
+            .failure
+            .filter(|failure| failure.generation == seen.desired);
+        // A revision that ended so many passes gives way to a later release, like one that failed.
+        let failed = failed.is_some_and(|failure| {
+            !failure.interrupted || failure.attempts >= deployment::INTERRUPTED_TRIES
+        });
+        seen.exercised != Some(seen.desired) && !failed
+    });
+    if !waits {
+        lay::taken_in(top, join)?;
+    }
+    Ok(waits)
 }
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.
@@ -1718,7 +1810,7 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
 }
 
 /// `State::harms` behind this pass. A harm counts from the first pass in which each kit that it names is back at the release that its word led
-/// to. It stays noted for as long as the campaign does not write the file again.
+/// to, or at an earlier one, as another word can lead there. It stays noted for as long as the campaign does not write the file again.
 fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (String, String)>> {
     let joins: Vec<_> = joins.iter().flat_map(|laid| &laid.join).collect();
     let campaigns: BTreeSet<_> = joins.iter().map(|join| &*join.campaign).collect();
@@ -1736,7 +1828,10 @@ fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (Stri
             return Ok(false);
         };
         let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
-        Ok(base_of(top, &key_of(join), runs)? == last.to.generation)
+        let runs = base_of(top, &key_of(join), runs)?;
+        let led = state.led.get(&word_of(&part_of(join), file, &line));
+        // An earlier build did not note where a word led, and there the last way back counts for each of them.
+        Ok(led.map_or(runs == last.to.generation, |led| runs <= *led))
     };
     let mut all = BTreeMap::new();
     for campaign in campaigns.into_iter().filter(|campaign| *campaign != HOST) {
@@ -1819,6 +1914,14 @@ fn one(top: &Top, anew: bool) -> Res<()> {
     state.broken.retain(|part, _| stands(part));
     state.recalls.retain(|part, _| stands(part));
     state.asked.retain(|part, _| stands(part));
+    // A word goes from both at once.
+    let asked = &state.asked;
+    state.led.retain(|word, _| {
+        let mut parts = word.splitn(3, '\t');
+        let [part, file, line] = [(); 3].map(|()| parts.next().unwrap_or_default());
+        let mut done = asked.get(part).into_iter().flatten();
+        done.any(|(of, said, _)| of == file && said == line)
+    });
     state.urgent.retain(|part, _| stands(part));
     state.installed.retain(|part, _| stands(part));
     state.known.retain(|part, _| stands(part));
@@ -1877,8 +1980,7 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         state.note(&part, advance(top, &config, join, read, bar));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
-        let active = force.head.as_ref().ok().and_then(Option::as_ref);
-        let active = active.and_then(|head| head.kits.get(&join.kit)?.active());
+        let closed = force.is_closed(&join.kit);
         let runs = what_runs(top, join).ok().flatten();
         let runs = runs.and_then(|(own, _)| base_of(top, &key_of(join), own).ok());
         // The files of a harm come here as those of each other release. They are laid nowhere, and the campaign hears why.
@@ -1889,7 +1991,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
             let why = format!("Release {harm} does harm and nothing leads back from it, so this host takes a later one");
             state.held.entry(part.clone()).or_insert(why);
         }
-        if active.is_some_and(|active| Some(active.release.generation) == runs) {
+        // Also at a campaign that has no release yet: what it had ahead of the store speaks other messages than its peers.
+        if closed {
             state.note(
                 &format!("launchers of {part}"),
                 attach::close(top, &config, laid),
@@ -1906,6 +2009,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         }
         why => state.note("harms", why.map(|_| ())),
     }
+    facts::sweep(&mut state);
+    facts::remember(top, &config, &joins, &mut state);
     // A join that does not read can still wait for a word in one of these files.
     if unread.is_empty() {
         state.note("go", go::clear(top, &joins));
@@ -2049,14 +2154,22 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     Ok(())
 }
 
+/// What a campaign without a release that fits starts.
+fn starts(closed: bool) -> &'static str {
+    match closed {
+        true => "starts nothing",
+        false => "starts its own programs",
+    }
+}
+
 /// What one campaign runs of a kit and, where that is not the newest release, why.
-/// Where a kit is laid as files alone, the sentence on its directory says what the campaign runs.
+/// Where a kit is laid as files alone, the sentence on its directory says what the campaign runs. A launcher that is CLOSED starts releases of the store alone.
 fn line(
     top: &Top,
     key: &Subscription,
     seen: &Observation,
     last: Option<&str>,
-    files_alone: bool,
+    (files_alone, closed): (bool, bool),
 ) -> String {
     let named = |generation| named(told(top, key, generation));
     let name = format!("{} {}", key.campaign, key.kit);
@@ -2067,11 +2180,12 @@ fn line(
         Some(generation) if !seen.paused => format!("runs {}", named(generation)),
         Some(generation) => {
             format!(
-                "starts its own programs: {} does not fit its policy",
+                "{}: {} does not fit its policy",
+                starts(closed),
                 named(generation)
             )
         }
-        None => "starts its own programs: no release has passed yet".into(),
+        None => format!("{}: no release has passed yet", starts(closed)),
     };
     if seen.exercised == Some(seen.desired) && !seen.paused {
         let fell = last.map_or(String::new(), |why| {
@@ -2136,6 +2250,12 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
         join.is_some_and(|j| j.tree.is_some())
     };
+    let closed = |key: &Subscription| {
+        let own = |laid: &&Laid| {
+            (laid.join.as_ref()).is_some_and(|j| j.campaign == key.campaign && j.kit == key.kit)
+        };
+        joins.iter().find(own).is_some_and(Laid::is_closed)
+    };
     let mut all = Vec::new();
     let mut kits = BTreeSet::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
@@ -2158,7 +2278,13 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                let said = line(top, &key, &seen, last.as_deref(), files_alone(&key));
+                let said = line(
+                    top,
+                    &key,
+                    &seen,
+                    last.as_deref(),
+                    (files_alone(&key), closed(&key)),
+                );
                 let digest = seen.exercised_digest.as_deref();
                 let own = digest.filter(|digest| key.campaign == HOST && earlier(top, digest));
                 let said = match own {
@@ -2181,8 +2307,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                     .into(),
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => lines.push(format!(
-                "{} {}: starts its own programs: no release has arrived yet{held}",
-                key.campaign, key.kit
+                "{} {}: {}: no release has arrived yet{held}",
+                key.campaign,
+                key.kit,
+                starts(closed(&key))
             )),
             Err(error) => lines.push(format!(
                 "{} {}: does not read: {error}",
@@ -2227,6 +2355,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     }
     let (installed, own) = ahead::rows(&joins, state);
     lines.extend(own);
+    let (components, own) = facts::rows(top, &config, &joins, state);
+    lines.extend(own);
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));
@@ -2262,7 +2392,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "form": head::FORM,
         "communication": direct::FORM,
         "installed": installed,
-        "components": facts::rows(top, &joins, state),
+        "components": components,
         "lines": lines,
         "campaigns": rows,
         "kits": kits,

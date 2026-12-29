@@ -2,7 +2,7 @@
 //! release on by it. A quiet host is no evidence, so each word counts ordinary uses that ended well.
 
 use crate::deployment::{self, INTERRUPTED_TRIES};
-use crate::files::At;
+use crate::files::{At, Res};
 use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
@@ -508,17 +508,7 @@ impl Look<'_> {
                 .is_some_and(|generation| base_in(&bases, generation) == release)
                 && !Path::new(&format!("/proc/{}", start.pid)).exists()
         });
-        let mut last = BTreeMap::new();
-        for unit in join.units.keys().filter(|_| self.config.units) {
-            let said = systemctl(&["show", "-p", "ExecMainPID", "-p", "Result", unit]);
-            let said = said.map_err(unread)?;
-            let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
-            let result = value("Result=").unwrap_or_default().to_owned();
-            last.insert(
-                value("ExecMainPID=").unwrap_or_default().to_owned(),
-                (unit, result),
-            );
-        }
+        let last = last_runs(self.config, join).map_err(unread)?;
         let mut ended = Vec::new();
         for start in starts {
             match last.get(&start.pid.to_string()) {
@@ -531,6 +521,18 @@ impl Look<'_> {
         }
         Ok(ended)
     }
+}
+
+/// The unit and the result of the last start of each unit of JOIN, by the number of its process.
+pub fn last_runs(config: &Config, join: &Join) -> Res<BTreeMap<String, (String, String)>> {
+    let mut last = BTreeMap::new();
+    for unit in join.units.keys().filter(|_| config.units) {
+        let said = systemctl(&["show", "-p", "ExecMainPID", "-p", "Result", unit])?;
+        let value = |name: &str| said.lines().find_map(|line| line.strip_prefix(name));
+        let of = |name: &str| value(name).unwrap_or_default().to_owned();
+        last.insert(of("ExecMainPID="), (unit.clone(), of("Result=")));
+    }
+    Ok(last)
 }
 
 /// The word on a join that lays files and counts no use of them: they stood for the time that the publisher named, and

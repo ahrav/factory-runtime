@@ -110,17 +110,28 @@ pub fn check(go: &Path) -> Res<()> {
     }
 }
 
-/// The go files of this path that read now, with the last one that was written first.
-fn standing(go: &Path) -> Vec<Seen> {
+/// The go files of this path that read now, with the last one that was written first. The second value names each one that stands and does
+/// not read, or their directory where that does not.
+fn standing(go: &Path) -> (Vec<Seen>, Vec<String>) {
     let dir = go.parent().unwrap_or(go);
-    let all = fs::read_dir(dir).into_iter().flatten().flatten();
-    let all = all.map(|entry| entry.path());
-    let mut seen: Vec<_> = all
-        .filter(|path| covers(go, path))
-        .filter_map(read)
-        .collect();
+    let unread = |path: &Path, why: std::io::Error| {
+        format!("{}: {why}, so nobody reads a go there", path.display())
+    };
+    let all = match fs::read_dir(dir) {
+        Ok(all) => all.flatten().map(|entry| entry.path()),
+        Err(why) => return (Vec::new(), vec![unread(dir, why)]),
+    };
+    let (mut seen, mut lost) = (Vec::new(), Vec::new());
+    for path in all.filter(|path| covers(go, path)) {
+        match read(path.clone()) {
+            Ok(file) => seen.extend(file),
+            Err(why) if why.kind() == ErrorKind::NotFound => {}
+            Err(why) => lost.push(unread(&path, why)),
+        }
+    }
     seen.sort_by_key(|seen| std::cmp::Reverse(seen.at));
-    seen
+    lost.sort();
+    (seen, lost)
 }
 
 /// A file as it stands: its number, its length and the time of its last write.
@@ -129,14 +140,14 @@ fn mark(meta: &fs::Metadata) -> String {
     format!("{} {} {at}.{more:09}", meta.ino(), meta.len())
 }
 
-fn read(path: PathBuf) -> Option<Seen> {
-    let mut file = lay::regular(CWD, &path).ok()?;
-    let meta = file.metadata().ok()?;
+/// None: the campaign writes the file at this moment, and the next pass reads it.
+fn read(path: PathBuf) -> std::io::Result<Option<Seen>> {
+    let mut file = lay::regular(CWD, &path)?;
+    let meta = file.metadata()?;
     let mut text = Vec::new();
-    (&mut file).take(LONGEST + 1).read_to_end(&mut text).ok()?;
-    // The next pass reads a file that the campaign writes at this moment.
-    if mark(&file.metadata().ok()?) != mark(&meta) {
-        return None;
+    (&mut file).take(LONGEST + 1).read_to_end(&mut text)?;
+    if mark(&file.metadata()?) != mark(&meta) {
+        return Ok(None);
     }
     // The end of a longer file would be a part of a line.
     if text.len() as u64 > LONGEST {
@@ -144,13 +155,13 @@ fn read(path: PathBuf) -> Option<Seen> {
     }
     let text = String::from_utf8_lossy(&text).into_owned();
     let mark = mark(&meta);
-    let at = meta.modified().ok()?;
-    Some(Seen {
+    let at = meta.modified()?;
+    Ok(Some(Seen {
         path,
         text,
         at,
         mark,
-    })
+    }))
 }
 
 /// The joins of this store beside this one that read PATH.
@@ -185,7 +196,8 @@ pub fn stays(join: &Join) -> Option<String> {
 }
 
 /// Whether the campaign has given its go for RELEASE, which waits since SINCE. USED holds the mark of each file that this
-/// join used. The error says what the file that stands lacks, or nothing where none stands.
+/// join used. The error says what the file that stands lacks, or nothing where none stands. One that does not read comes first there, since
+/// the campaign can have given its go in it.
 pub fn given(
     top: &Top,
     join: &Join,
@@ -198,8 +210,9 @@ pub fn given(
     };
     let (joins, unread) = top.joins()?;
     let since = since.and_then(parse_rfc3339);
-    let mut lacks = None;
-    for seen in standing(go) {
+    let (all, lost) = standing(go);
+    let mut lacks = lost.into_iter().next();
+    for seen in all {
         if used.contains_key(&seen.mark) {
             continue;
         }
@@ -255,7 +268,7 @@ pub fn clear(top: &Top, joins: &[Laid]) -> Res<()> {
         if went.is_empty() {
             continue;
         }
-        for seen in standing(go) {
+        for seen in standing(go).0 {
             let Some(release) = went.get(&seen.mark) else {
                 continue;
             };
@@ -492,15 +505,15 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("GO");
         fs::write(&path, "a release 1").unwrap();
-        let seen = read(path.clone()).unwrap();
+        let seen = read(path.clone()).unwrap().unwrap();
         fs::write(dir.join("new"), "a release 2").unwrap();
         fs::rename(dir.join("new"), &path).unwrap();
         put_by(&seen, "USED").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "a release 2");
         assert!(!dir.join("USED").exists());
-        put_by(&read(path.clone()).unwrap(), "USED").unwrap();
+        put_by(&read(path.clone()).unwrap().unwrap(), "USED").unwrap();
         fs::write(&path, "a release 3").unwrap();
-        put_by(&read(path.clone()).unwrap(), "USED").unwrap();
+        put_by(&read(path.clone()).unwrap().unwrap(), "USED").unwrap();
         for (name, text) in [("USED", "a release 2"), ("USED-2", "a release 3")] {
             assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), text);
         }

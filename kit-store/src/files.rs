@@ -98,8 +98,12 @@ pub fn version(seen: &Metadata) -> String {
 /// the later file then stands there again. The two files change places in one step, so another writer's file that arrives
 /// behind the caller's read is found here and not lost.
 pub fn swap(path: &Path, seen: &str, bytes: &[u8]) -> Res<bool> {
+    swap_as(path, seen, bytes, 0o600)
+}
+
+pub fn swap_as(path: &Path, seen: &str, bytes: &[u8], mode: u32) -> Res<bool> {
     let other = beside(path).with_extension("swap");
-    write(&other, bytes, 0o600)?;
+    write(&other, bytes, mode)?;
     if let Err(error) = renameat_with(CWD, &other, CWD, path, RenameFlags::EXCHANGE) {
         let _ = fs::remove_file(&other);
         return Err(error).at(path.display());

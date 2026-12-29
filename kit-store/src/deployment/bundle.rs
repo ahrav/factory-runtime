@@ -125,7 +125,7 @@ fn tree_hash(root: &Path, sealed: bool) -> io::Result<String> {
 }
 
 /// Recheck both the bytes and the read-only modes before using a cached tree.
-pub(super) fn verify(root: &Path, expected: &str) -> io::Result<()> {
+pub fn verify(root: &Path, expected: &str) -> io::Result<()> {
     if tree_hash(root, true)? != expected {
         return Err(invalid("bundle digest mismatch"));
     }

@@ -19,7 +19,7 @@ work it is, or a program that needs neither. The last table names each one.
 - **The program compares that text again under the turn of the key,** right ahead of the signature. So a stop or another release since the look
   makes the results void, and a later call from the history of a session ships nothing. No clock is needed for that.
 - **Two results need two sessions.** The program refuses a result by the session that asked or calls, both results by one session, and one output for both
-  roles. The harness names the session.
+  roles. The harness names the session, and another spelling of that name in large and small letters is no other one.
 - **Both results lie in the channel,** signed, at `checks/`. `fleet` prints the checks of the last 30 days, and an urgent release names its own.
   An entry of an earlier build reads `with no check`.
 

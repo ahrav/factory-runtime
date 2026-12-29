@@ -47,7 +47,7 @@ impl Fleet {
     }
 
     /// What SESSION found on the act ACT as ROLE, in a file.
-    fn finds(&self, session: &str, act: &str, role: &str, word: &str, ran: &str) -> Output {
+    pub fn finds(&self, session: &str, act: &str, role: &str, word: &str, ran: &str) -> Output {
         let [act, ran] = [("act", act), ("ran", ran)].map(|(name, body)| {
             fs::write(self.host.dir.join(name), body).unwrap();
             self.host.path(name)
@@ -404,19 +404,22 @@ fn a_stop_waits_for_no_result() {
     let fleet = Fleet::new();
     let [channel, key] = places(&fleet);
     fleet.ship(2, "h1 / *");
-    // Nobody reads what this withdrawal prints, and the pipe is full.
-    let mut reader = Command::new("sleep")
-        .arg("60")
+    // Nobody reads what this withdrawal prints, and the pipe is full. The end of the reader lets each call go on that waits for one of the two.
+    let pipe = fleet.host.path("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    let mut reader = Command::new("sh")
+        .args(["-c", "sleep 120; exec <&-; : > \"$0\"", &pipe])
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
     let full = reader.stdin.take().unwrap();
-    let pipe = format!("/proc/self/fd/{}", full.as_raw_fd());
+    let inlet = format!("/proc/self/fd/{}", full.as_raw_fd());
     let mut more = fs::File::options();
     let more = more
         .write(true)
         .custom_flags(OFlags::NONBLOCK.bits() as i32);
-    let mut more = more.open(pipe).unwrap();
+    let mut more = more.open(inlet).unwrap();
     let full_at = loop {
         match more.write_all(&[b'x'; 4096]) {
             Ok(()) => {}
@@ -431,9 +434,6 @@ fn a_stop_waits_for_no_result() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let pipe = fleet.host.path("pipe");
-    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
-    assert!(made.success());
     let tree = fleet.draft_of("3");
     let words = [
         "ship", &channel, &key, "tool", "v1", &tree, "says", "--urgent", "a cure", "--looked",
@@ -445,24 +445,21 @@ fn a_stop_waits_for_no_result() {
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(300));
-    assert!(waits.try_wait().unwrap().is_none());
-    assert!(asks.try_wait().unwrap().is_none());
-    let mut stop = fleet
+    let stop = fleet
         .as_session(
             "anybody",
             &["stop", &channel, &key, "tool", "2", "it loses rows"],
         )
-        .spawn()
+        .output()
         .unwrap();
-    let ended = (0..1000).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(10));
-        stop.try_wait().unwrap()
-    });
+    // Both wait still as it has ended, so it waited for neither.
+    let still = [&mut waits, &mut asks].map(|call| call.try_wait().unwrap());
     for mut call in [waits, asks, reader] {
         call.kill().unwrap();
         call.wait().unwrap();
     }
-    assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
+    passes(&stop);
+    assert_eq!(still, [None, None]);
 }
 
 /// Host 3 has sent nothing for half an hour. Rejects a change of the key that leaves it behind on one session's word: by --gone, by a

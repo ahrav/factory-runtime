@@ -4,12 +4,83 @@ use super::*;
 
 impl Fleet {
     /// The launcher of the campaign on host N.
-    fn launcher(&self, n: u32) -> PathBuf {
+    pub fn launcher(&self, n: u32) -> PathBuf {
         self.host.dir.join(format!("work-{n}/tool"))
     }
 
-    fn starts(&self, n: u32) -> Output {
+    pub fn starts(&self, n: u32) -> Output {
         Command::new(self.launcher(n)).arg("x").output().unwrap()
+    }
+
+    /// The drop-in of the unit of `with_unit`.
+    pub fn drop_in(&self) -> PathBuf {
+        let dir = self.host.dir.join("config/systemd/user");
+        dir.join("made.service.d/50-store-1.conf")
+    }
+
+    /// Gives the campaign on host 1 the kit desk, which a unit starts, under a made `systemctl`. That one writes each of its calls into `calls`, and `ended`
+    /// has what it says of the last job of the unit.
+    pub fn with_unit(&self) {
+        let dir = &self.host.dir;
+        let own = self.host.path("work-1/desk");
+        script(Path::new(&own), "echo own \"$@\"");
+        let body = format!(
+            "echo \"$*\" >>'{0}/calls'\ncase \"$*\" in\n*' cat made.service') echo '# /made.service'; echo 'ExecStart={own} now' ;;\n\
+             *IgnoreSIGPIPE*) echo yes ;;\n*'-p Result '*) cat '{0}/ended' ;;\n*'-p ExecStart '*) cat '{1}' ;;\nesac",
+            dir.display(),
+            self.drop_in().display()
+        );
+        script(&dir.join("bin/systemctl"), &body);
+        change(&dir.join("store-1/config.json"), |config| {
+            config["units"] = true.into()
+        });
+        let join = json!({"campaign": "c1", "kit": "desk", "contract": "v1", "checks": {"says": "says"}, "units": {"made.service": "bin/tool"}});
+        fs::write(dir.join("desk.json"), join.to_string()).unwrap();
+        self.under_units(&["join", &self.host.path("desk.json")]);
+    }
+
+    /// WORDS to host 1, which finds that `systemctl`.
+    pub fn under_units(&self, words: &[&str]) -> String {
+        let (store, bin) = (self.host.path("store-1"), self.host.path("bin"));
+        let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
+        let mut command = self.host.command();
+        command
+            .env("PATH", path)
+            .env("XDG_CONFIG_HOME", self.host.dir.join("config"));
+        let out = command
+            .args(["--top", &store, "--host", "h1"])
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(out.status.code().is_some_and(|code| code < 2), "{out:?}");
+        text(&out.stdout)
+    }
+
+    /// What the manager runs for the unit.
+    pub fn unit_starts(&self) -> Command {
+        let text = fs::read_to_string(self.drop_in()).unwrap();
+        let line = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("ExecStart="))
+            .next_back()
+            .unwrap();
+        let mut command = Command::new("sh");
+        // The manager starts the line itself, so its number is that of the program. Some shells keep a process of their own around the last command.
+        command
+            .arg("-c")
+            .arg(format!("exec {}", line.replace("$$", "$")));
+        command
+    }
+
+    /// Lets release 1 of desk stand.
+    pub fn desk_stands(&self) {
+        self.publish("sign", &[]);
+        let first = self.draft_of("desk");
+        self.publish("ship", &["desk", "v1", &first, "says", "--urgent", "made"]);
+        self.head_with("desk", |row| {
+            row["stands"] = row["staged"]["release"].take();
+            row.as_object_mut().unwrap().remove("staged");
+        });
     }
 }
 
@@ -117,7 +188,7 @@ fn a_launcher_that_was_cut_off_or_changed_is_closed_or_named() {
     fleet.pass(2);
     let said = fleet.advance();
     assert!(
-        said.contains("tool release 2 is active, and at h2 for c2: ") && said.contains(line),
+        said.contains("tool release 2 is active, and h2 has it for c2. ") && said.contains(line),
         "{said}"
     );
 }
@@ -165,64 +236,12 @@ fn a_leave_behind_an_activation_gives_no_unguarded_program_back() {
 fn a_unit_of_a_component_starts_nothing_beside_the_store() {
     let fleet = Fleet::new();
     let dir = &fleet.host.dir;
-    let own = fleet.host.path("work-1/desk");
-    script(Path::new(&own), "echo own \"$@\"");
-    let file = dir.join("config/systemd/user/made.service.d/50-store-1.conf");
     let calls = dir.join("calls");
-    let body = format!(
-        "echo \"$*\" >>'{}'\ncase \"$*\" in\n*' cat made.service') echo '# /made.service'; echo 'ExecStart={own} now' ;;\n\
-         *IgnoreSIGPIPE*) echo yes ;;\n*'-p ExecStart '*) cat '{}' ;;\nesac",
-        calls.display(),
-        file.display()
-    );
-    script(&dir.join("bin/systemctl"), &body);
-    change(&dir.join("store-1/config.json"), |config| {
-        config["units"] = true.into()
-    });
-    let join = json!({"campaign": "c1", "kit": "desk", "contract": "v1", "checks": {"says": "says"}, "units": {"made.service": "bin/tool"}});
-    fs::write(dir.join("desk.json"), join.to_string()).unwrap();
-    let on = |words: &[&str]| {
-        let store = fleet.host.path("store-1");
-        let path = format!(
-            "{}:{}",
-            fleet.host.path("bin"),
-            std::env::var("PATH").unwrap()
-        );
-        let mut command = fleet.host.command();
-        command
-            .env("PATH", path)
-            .env("XDG_CONFIG_HOME", dir.join("config"));
-        let out = command
-            .args(["--top", &store, "--host", "h1"])
-            .args(words)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        text(&out.stdout)
-    };
-    on(&["join", &fleet.host.path("desk.json")]);
-    // What the manager runs for the unit.
-    let start = || {
-        let text = fs::read_to_string(&file).unwrap();
-        let line = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("ExecStart="))
-            .next_back()
-            .unwrap();
-        Command::new("sh")
-            .arg("-c")
-            .arg(line.replace("$$", "$"))
-            .output()
-            .unwrap()
-    };
+    fleet.with_unit();
+    let on = |words: &[&str]| fleet.under_units(words);
+    let start = || fleet.unit_starts().output().unwrap();
     assert_eq!(super::text(&start().stdout), "own now");
-    fleet.publish("sign", &[]);
-    let first = fleet.draft_of("desk");
-    fleet.publish("ship", &["desk", "v1", &first, "says", "--urgent", "made"]);
-    fleet.head_with("desk", |row| {
-        row["stands"] = row["staged"]["release"].take();
-        row.as_object_mut().unwrap().remove("staged");
-    });
+    fleet.desk_stands();
     on(&["pass"]);
     let mut said = direct::said(2);
     said["targets"]["hosts"] = json!({"h1": ["c1"]});
