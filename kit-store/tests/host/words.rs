@@ -631,7 +631,7 @@ fn keeps(whole: &Whole) {
 const URGENT: [&str; 2] = ["--urgent", "a made reason"];
 
 /// Three releases stand here, and the third one brings `d`.
-fn three() -> Whole {
+pub fn three() -> Whole {
     let whole = spoken();
     whole.publish(&["sign", "camp"]);
     keeps(&whole);
@@ -648,7 +648,7 @@ fn three() -> Whole {
 
 impl Whole {
     /// Ships a release with this text in `a`, and with `d` from the third one on.
-    fn whole_of(&self, a: &str, words: &[&str]) {
+    pub fn whole_of(&self, a: &str, words: &[&str]) {
         let mut files = vec![LEAD, TICK_1, ("a", a), ("b", "1"), ("sub/c", "1")];
         files.extend((a > "2").then_some(("d", "3")));
         self.ship_on(&files, words);

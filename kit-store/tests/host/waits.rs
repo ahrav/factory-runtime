@@ -63,7 +63,7 @@ impl Host {
         own
     }
 
-    fn faults_of_ours(&self) -> Vec<String> {
+    pub fn faults_of_ours(&self) -> Vec<String> {
         let file = self.path("channel.json");
         let fleet = |more: &[&str]| {
             let mut command = self.command();
@@ -103,7 +103,7 @@ impl Host {
 }
 
 impl Fleet {
-    fn at_stage_for(&self, minutes: i64) {
+    pub fn at_stage_for(&self, minutes: i64) {
         let head = self.host.dir.join("channel/head.json");
         let mut old = body(&head);
         let row = &mut old["kits"]["page"];
@@ -235,14 +235,12 @@ fn a_late_lay_is_calm_only_while_its_reason_ends_by_itself() {
     assert_eq!(host.row("camp", 3)["kind"], "time");
     let report = host.dir.join("channel/hosts/made-host.json");
     let last = fs::read(&report).unwrap();
-    let asks = json!({"release": 3, "since": ago(61), "given": false});
     let shut = "/x is closed to others (mode 700), so nobody reads a go in it";
     let closed = json!({"release": 3, "since": ago(61), "given": false, "lacks": shut});
     let given = json!({"release": 3, "since": ago(61), "given": true});
     for (name, value, kind) in [
         ("waits", false.into(), "hand"),
         ("both", true.into(), "hand"),
-        ("asks", asks, "campaign"),
         ("asks", closed, "hand"),
         ("asks", given, "time"),
         ("since", ago(25 * 60).into(), "unknown"),
@@ -752,7 +750,7 @@ impl Host {
         row.unwrap().clone()
     }
 
-    fn row(&self, kit: &str, release: u64) -> Value {
+    pub fn row(&self, kit: &str, release: u64) -> Value {
         self.row_in(&self.path("channel.json"), kit, release)
     }
 

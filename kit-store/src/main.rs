@@ -13,6 +13,7 @@ mod gate;
 mod go;
 mod head;
 mod host;
+mod lapse;
 mod late;
 mod lay;
 mod looked;

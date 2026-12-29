@@ -383,6 +383,8 @@ struct Word {
     since: SystemTime,
     /// When the campaign put it there, by the first pass that saw it. A file that is moved here keeps the time of its text.
     put: SystemTime,
+    /// For a harm: the pass that found the campaign back at each release that the file asks for.
+    back: Option<SystemTime>,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
     meta: Metadata,
@@ -413,6 +415,7 @@ impl Word {
             listed: false,
             since: SystemTime::UNIX_EPOCH,
             put: meta.modified().at(path.display())?.min(came(&meta)),
+            back: None,
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
                 _ => None,
@@ -526,7 +529,7 @@ impl Word {
 
     fn bound(&self) -> Option<SystemTime> {
         match Kind::of(&self.name) {
-            Some(Kind::Harm) => return None,
+            Some(Kind::Harm) => return self.back.map(|back| back + HOLD_LASTS),
             Some(Kind::Hold | Kind::Unread) if plain(&self.name).contains(OWNER_STOP) => {
                 return None
             }
@@ -578,10 +581,19 @@ impl Word {
     fn stands(&self) -> String {
         let Some(end) = self.until() else {
             return match Kind::of(&self.name) {
-                Some(Kind::Harm) => String::new(),
+                Some(Kind::Harm) => {
+                    " until a day after each way back that it asks for is done".into()
+                }
                 _ => " and has no hour, since the owner ended this campaign".into(),
             };
         };
+        if Kind::of(&self.name) == Some(Kind::Harm) {
+            let end = rfc3339(end);
+            return format!(
+                " until {}Z, a day after the way back that it asked for",
+                &end[..16]
+            );
+        }
         let line = match self.text() {
             Some(_) => ", or with a line `until: YYYY-MM-DDTHH:MMZ` at most 7 days ahead",
             None => "",
@@ -1026,6 +1038,11 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     let own = place.parent().unwrap_or(&place).to_owned();
     let by = (own, place.join(campaign));
     let (since, sights, mut found) = (since(top), sights(top), Vec::new());
+    let state = files::optional::<Value>(&top.at("state.json"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let harms = &state["harms"];
     for name in all {
         let path = dir.join(name);
         let Some(mut word) = Word::of(&from, &path, None)? else {
@@ -1044,6 +1061,9 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
                 .unwrap_or_else(|| came(&word.meta))
                 .min(SystemTime::now());
         }
+        let back = &harms[format!("{campaign}/{}", word.name)];
+        let same = back[0].as_str().is_some_and(|at| at == rfc3339(word.at));
+        word.back = back[1].as_str().filter(|_| same).and_then(parse_rfc3339);
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
@@ -1141,7 +1161,9 @@ fn held(
             )
         }
         (Some(_), _) => format!("{}. It ends sooner {way}", last.stands()),
-        (None, Kind::Harm) => format!(". It ends {way}"),
+        (None, Kind::Harm) => format!(
+            ". It ends {way}. By itself it ends a day after the way back, which a line `back: KIT N` in it asks for"
+        ),
         (None, _) => last.stands(),
     };
     let shut = last.shut.as_ref();
@@ -1274,6 +1296,42 @@ pub fn asks(top: &Top, join: &Join) -> Res<Option<Asked>> {
     }))
 }
 
+/// A file of a harm, for `State::harms`.
+pub struct Harm {
+    pub file: String,
+    pub at: String,
+    /// The last line `back:` for each kit: the kit, and the line as `Ask` has it. Empty: one does not read, or none is there.
+    pub back: Vec<(String, String)>,
+}
+
+pub fn harms(top: &Top, campaign: &str) -> Res<Vec<Harm>> {
+    let words = match all_of(top, campaign) {
+        Err(Lost::Shut(_)) => return Ok(Vec::new()),
+        Err(Lost::Unread(why)) => return Err(why),
+        Ok(words) => words.unwrap_or_default(),
+    };
+    let harms = words
+        .iter()
+        .filter(|word| Kind::of(&word.name) == Some(Kind::Harm));
+    let harm = |word: &Word| {
+        let (named, lost) = word.names("back");
+        let mut back = BTreeMap::new();
+        for (kit, release) in named.into_iter().filter(|_| lost.is_empty()) {
+            let number = release.map_or(String::new(), |n| format!(" {n}"));
+            back.insert(
+                kit.to_ascii_lowercase(),
+                (kit.clone(), format!("{kit}{number}")),
+            );
+        }
+        Harm {
+            file: word.name.clone(),
+            at: rfc3339(word.at),
+            back: back.into_values().collect(),
+        }
+    };
+    Ok(harms.map(harm).collect())
+}
+
 /// The words of CAMPAIGN that its publisher has to know, and a sentence on each. KITS are those of the campaign at this host. None: the
 /// campaign has no place for a word here.
 pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, String)>> {
@@ -1314,11 +1372,16 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
                 "is no word of the store. It holds no lay, and the campaign's driver reads it"
                     .into()
             }
+            Kind::Past if Kind::of(&word.name) == Some(Kind::Harm) => {
+                "holds nothing, since the campaign went back a day ago as it asked".into()
+            }
             Kind::Past => "holds nothing, since its hour has passed".into(),
             Kind::Rest if named.is_empty() => "names no release, so it lets nothing by".into(),
             Kind::Rest if !word.names("rest").1.is_empty() => "lets nothing by".into(),
             Kind::Rest => "lets a release by".into(),
-            Kind::Harm if named.is_empty() => format!("{holds}, and asks for no release"),
+            Kind::Harm if named.is_empty() => {
+                format!("{holds}, and asks for no release, so it has no end of its own")
+            }
             Kind::Harm => {
                 let all = named.iter().take(4).map(|(kit, release)| match release {
                     Some(release) => format!("{kit} {release}"),

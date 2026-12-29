@@ -403,7 +403,11 @@ pub fn offers(top: &Top, campaign: Option<&str>) -> Res<Vec<String>> {
             continue;
         };
         let stands = pass::told(top, &pass::key_of(join), held.generation);
-        said.push(line(join, go, asks, stands));
+        let mut line = line(join, go, asks, stands);
+        if let Some(at) = held.refusal.as_ref().and_then(|refusal| refusal.lapsed()) {
+            line += &format!(". It lapsed at {at}, and the go still opens it");
+        }
+        said.push(line);
     }
     let of = campaign.map_or("a campaign on this host".to_owned(), str::to_owned);
     let count = match said.len() {
