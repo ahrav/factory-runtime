@@ -19,8 +19,9 @@ kit-store/on-host.sh HOST remove                                  # and the way 
 Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
 use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
-file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
-under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
+file or one of its scripts changed, what failed the checks of the earlier form is tried again at once, and a trial that failed
+under it begins anew, with no failure counted. The renewal does not try a release again that the earlier form refused by its contract,
+or since it lacks a check. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
 campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and

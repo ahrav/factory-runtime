@@ -744,6 +744,69 @@ fn a_new_link_leads_to_the_release_in_use_also_where_it_does_not_fit_the_join() 
 }
 
 #[test]
+fn a_release_that_an_earlier_join_refused_is_named_so_and_one_behind_it_is_not() {
+    let host = Host::new();
+    let made = host.path("made.json");
+    let ships = |says: &str, contract: &str| {
+        let out = host.ship_as(&format!("echo {says} \"$@\""), contract, "says");
+        assert!(out.status.success(), "{out:?}");
+        host.pass()
+    };
+    ships("release one", "v1");
+    let said = ships("release two", "v2");
+    assert!(
+        said.contains("release 2 does not fit: it is made for contract v2"),
+        "{said}"
+    );
+    change(Path::new(&made), |join| join["contract"] = "v2".into());
+    for _ in 0..2 {
+        let said = host.top(&["join", &made], 0);
+        let line =
+            "release 2 did not fit an earlier form of the `join`, and nothing has tried it since\n";
+        assert!(said.contains(line), "{said}");
+        assert_eq!(host.start(), "own x");
+    }
+    let hold = host.dir.join("said/made/KIT-STORE-HOLD");
+    directory(hold.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store/words")).unwrap();
+    fs::write(&hold, "a long run\n").unwrap();
+    open_all(&host.dir.join("said"));
+    let said = ships("a fault", "v2");
+    assert!(
+        said.contains("release 3 has arrived and takes its turn"),
+        "{said}"
+    );
+    fs::remove_file(&hold).unwrap();
+    let said = host.pass();
+    assert!(said.contains("release 3 failed once since "), "{said}");
+    let said = ships("release four", "v2");
+    assert!(said.contains("runs release 4, the newest"), "{said}");
+}
+
+#[test]
+fn a_trial_of_a_release_that_an_earlier_join_refused_waits_and_says_why() {
+    let fleet = Fleet::new();
+    let tree = fleet.host.made("next", "echo release 2 \"$@\"");
+    let words = ["tool", "v2", &tree, "says", "--stages", "h1 / *"];
+    fleet.publish("ship", &words);
+    fleet.pass(1);
+    let file = fleet.host.dir.join("c1.json");
+    change(&file, |join| join["contract"] = "v2".into());
+    let out = fleet.on(1, &["join", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let why = "it did not fit an earlier form of the `join`, and nothing has tried it since";
+    let told = json_at(&fleet.host.dir.join("channel/hosts/h1.json"));
+    let trial = &told["trials"][0];
+    let word = ["verdict", "kind", "why"].map(|name| trial[name].as_str().unwrap());
+    assert_eq!(word, ["waits", "time", why]);
+    let said = fleet.advance();
+    assert!(
+        said.contains(&format!("tool release 2 waits at h1: h1: {why}")),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_release_that_waited_is_laid_also_behind_a_change_of_contract() {
     let whole = Whole::new();
     whole.test("ready", "test -e open");

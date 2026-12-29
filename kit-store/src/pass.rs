@@ -2083,10 +2083,19 @@ fn line(
             failure.since,
             failure.why.replace('\n', " | ")
         )
+    } else if refused_earlier(seen) {
+        format!("{} {REFUSED_EARLIER}", named(seen.desired))
     } else {
         format!("{} has arrived and takes its turn", named(seen.desired))
     };
     format!("{name}: {runs}. {why}")
+}
+
+pub const REFUSED_EARLIER: &str =
+    "did not fit an earlier form of the `join`, and nothing has tried it since";
+
+pub fn refused_earlier(seen: &Observation) -> bool {
+    seen.misfit.is_none() && seen.incompatible == Some(seen.desired)
 }
 
 fn times(attempts: u32) -> String {

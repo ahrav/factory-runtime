@@ -7,7 +7,8 @@ use crate::head::Staged;
 use crate::host::{systemctl, Config, Join, Top, HOST};
 use crate::lay;
 use crate::pass::{
-    base_in, bases, earlier, key_of, observed, older, part_of, State, PATIENCE, STEP,
+    base_in, bases, earlier, key_of, observed, older, part_of, refused_earlier, State, PATIENCE,
+    REFUSED_EARLIER, STEP,
 };
 use crate::text::rfc3339;
 use crate::waits::{self, Kind};
@@ -318,6 +319,7 @@ impl Look<'_> {
                 (None, None) => waits(Kind::Time, "it has not arrived"),
             });
         };
+        let refused = refused_earlier(&seen);
         if let Some(misfit) = seen.misfit {
             return Err(failed(misfit));
         }
@@ -387,6 +389,7 @@ impl Look<'_> {
                 Err(waits(Kind::Time, "its files are not laid"))
             }
             (Some(generation), Some(digest)) => Ok(Some((generation, digest))),
+            _ if refused => Err(waits(Kind::Time, format!("it {REFUSED_EARLIER}"))),
             _ => Err(waits(Kind::Time, "its checks have not ended")),
         }
     }
