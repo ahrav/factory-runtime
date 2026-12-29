@@ -882,6 +882,8 @@ fn came(meta: &Metadata) -> SystemTime {
 pub struct Sight {
     /// The time of the text.
     wrote: String,
+    /// The file itself. Another one that takes its place with a text of the same time has come anew.
+    node: u64,
     /// When the file came to its place.
     put: String,
 }
@@ -918,6 +920,7 @@ pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>, whole: bool
             Ok(words) => all.extend(words.into_iter().flatten().map(|word| {
                 let sight = Sight {
                     wrote: rfc3339(word.at),
+                    node: word.meta.ino(),
                     put: rfc3339(word.put),
                 };
                 (key(&word.name), sight)
@@ -1033,7 +1036,9 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
         word.since = since;
         if let Some(sights) = &sights {
             let sight = sights.get(&format!("{campaign}/{}", word.name));
-            let sight = sight.filter(|sight| sight.wrote == rfc3339(word.at));
+            let sight = sight.filter(|sight| {
+                (sight.node, &*sight.wrote) == (word.meta.ino(), &*rfc3339(word.at))
+            });
             let put = sight.and_then(|sight| parse_rfc3339(&sight.put));
             word.put = put
                 .unwrap_or_else(|| came(&word.meta))

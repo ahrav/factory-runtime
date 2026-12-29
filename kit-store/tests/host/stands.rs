@@ -971,10 +971,7 @@ fn a_stop_with_nothing_sound_ahead_keeps_the_release_from_each_new_host() {
         lacks(&out, " for tool: tool release 2 does harm: a small fault. No way back from tool release 2. Release 1 is passed over, since it has the tree of release 3. Release 3 was stopped at ");
         lacks(&out, "Release 1 stood here, and the channel has no word by this key on what stood ahead of it. Its harm ends at one campaign by `go-back`");
         assert_eq!(fleet.row("channel", "tool"), before);
-        assert_eq!(
-            frozen()["kits"],
-            json!(["tool", "tool release 2 has no way back"])
-        );
+        assert_eq!(frozen()["kits"], json!(["tool", "tool 2"]));
     };
     stop();
     fleet.add(6, "channel.json");
@@ -1007,7 +1004,7 @@ fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() 
     let out = fleet.call("stop", &["tool", "1", "it loses rows. All of them"]);
     lacks(&out, "no new host takes it, since the kit is frozen since ");
     let both = frozen();
-    let mark = "tool release 1 has no way back";
+    let mark = "tool 1";
     assert_eq!(
         (&both["kits"], &both["at"]),
         (&json!(["other", "tool", mark]), &first["at"])
@@ -1027,6 +1024,18 @@ fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() 
         assert_eq!(fs::read(&head).unwrap() == before, !changes);
         assert!(fleet.says().contains("No way back from tool release 1"));
     }
+    // The publisher's copy is one step ahead of the channel, as a call that failed at its last write leaves it. The same call lays it.
+    let before = fs::read(&head).unwrap();
+    fleet.publish("freeze", &["a move", "other"]);
+    let both = fs::read(&head).unwrap();
+    fleet.publish("lift", &[]);
+    assert_eq!(alone().0, json!(["tool", mark]));
+    fs::write(&head, both).unwrap();
+    assert!(fleet
+        .publish("lift", &[])
+        .contains("the kit stays frozen since"));
+    assert_eq!(alone().0, json!(["tool", mark]));
+    assert!(fs::read(&head).unwrap() != before);
     fleet.add(6, "channel.json");
     fleet.pass(6);
     assert_eq!(fleet.work(6, 1), "own x");
@@ -1085,7 +1094,7 @@ fn a_reason_that_was_cut_frees_no_harmful_release() {
     }
     let mut left: Vec<_> = kits
         .iter()
-        .flat_map(|kit| [kit.to_string(), format!("{kit} release 1 has no way back")])
+        .flat_map(|kit| [kit.to_string(), format!("{kit} 1")])
         .collect();
     left.sort();
     for _ in 0..2 {

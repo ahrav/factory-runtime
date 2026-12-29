@@ -257,7 +257,7 @@ Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `shi
 freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
 **Whoever called the `stop` finishes it within the day,** by one of these.
 
-That freeze has an entry "KIT release N has no way back" beside the kit, in `kits` of the head too. A `lift` without a kit leaves such a kit frozen as
+That freeze marks the release beside its kit, as `KIT N` in `kits` of the head. A `lift` without a kit leaves such a kit frozen as
 long as release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of
 other kits that stood by then keeps its reason, its time and its hour.
 

@@ -37,7 +37,8 @@ impl Whole {
         let state = self.host.dir.join("store/state.json");
         if ago > 0 {
             let at = json!(stamp(&path));
-            let sight = json!({"wrote": at, "put": at});
+            let node = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).unwrap());
+            let sight = json!({"wrote": at, "put": at, "node": node});
             change(&state, |state| {
                 state["holds_seen"][format!("whole/{name}")] = sight.clone()
             });
@@ -244,6 +245,19 @@ fn a_hold_that_is_moved_to_its_place_counts_from_then() {
         said.contains("holds nothing, since its hour has passed"),
         "{said}"
     );
+    // Another file with a text of the same time takes the place of the ended one.
+    let next = hold.with_file_name("next.md");
+    assert!(Command::new("cp")
+        .arg("-p")
+        .args([&hold, &next])
+        .status()
+        .unwrap()
+        .success());
+    fs::rename(&next, &hold).unwrap();
+    whole.next("4");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert_eq!(end(&said)[..13], first[..13]);
     // The build before this one noted no such moment. A hold that had ended there stays ended.
     whole.puts("KIT-STORE-HOLD-my-run.md", "", 47 * HOUR);
     change(&state, |state| {

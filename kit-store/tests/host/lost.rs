@@ -749,7 +749,7 @@ fn a_freeze_over_a_strange_head_forgets_no_harmful_release() {
     .unwrap();
     fleet.publish("freeze", &["--over-head-of", &wrong, "a bad week"]);
     let frozen = || body(&head)["frozen"]["kits"].take();
-    let mark = "tool release 1 has no way back";
+    let mark = "tool 1";
     assert_eq!(frozen(), json!(["*", mark]));
     fleet.publish("lift", &[]);
     assert_eq!(frozen(), json!(["tool", mark]));
