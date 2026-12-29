@@ -163,10 +163,14 @@ impl Passed {
         if one.output == two.output {
             return Err("both roles handed in one output. Each runs its own work".into());
         }
-        let own = session();
+        let own = session().ok_or_else(|| {
+            format!(
+                "this call goes by two results, and {SESSION} does not say which session makes it"
+            )
+        })?;
         for look in &looks {
             let asked = [&one.asked, &two.asked].contains(&&look.session);
-            if asked || own.as_ref() == Some(&look.session) {
+            if asked || own == look.session {
                 return Err(format!(
                     "the session {} asked for the check or makes this call, and it gave a result too",
                     shown(&look.session)

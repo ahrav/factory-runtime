@@ -1,6 +1,6 @@
 #!/bin/sh
 # two-roles.sh PROGRAM ARG ...: a call of the publisher on a made channel, for the tests and the rehearsals. Where the call takes the check by
-# two roles, two made sessions pass its text here and the call is made again. The channel's file has to lie below TMPDIR.
+# two roles, two made sessions pass its text here and the call is made again. Each channel of the call has to be a directory below TMPDIR.
 program=$1; shift
 said=$(mktemp -d "${TMPDIR:-/tmp}/two-roles.XXXXXX") || exit 1
 PI_SESSION_ID=${PI_SESSION_ID:-the author}; export PI_SESSION_ID
@@ -9,10 +9,17 @@ status=$?
 if ! grep -q 'This call takes the check by two roles' "$said/err"; then
     cat "$said/text"; cat "$said/err" >&2; rm -r "$said"; exit $status
 fi
-case $(readlink -f "${2%%,*}") in
-"$(readlink -f "${TMPDIR:-/tmp}")"/*) ;;
-*) echo "two-roles.sh: $2 is no made channel below ${TMPDIR:-/tmp}, so two sessions have to look" >&2; exit 2 ;;
-esac
+# A made channel is a directory below TMPDIR. Its file alone says nothing, since a copy of a real one can lie there too.
+base=$(readlink -f "${TMPDIR:-/tmp}")
+made() {
+    source=$(tr -d '\n' <"$1" | grep -o '"source"[[:space:]]*:[[:space:]]*"[^"\\]*"') || return 1
+    source=${source%\"}; source=$(readlink -f "${source##*\"}") && [ -d "$source" ] || return 1
+    case $source in "$base"/*) ;; *) return 1 ;; esac
+}
+printf '%s\n' "$2" | tr ',' '\n' >"$said/files"
+while IFS= read -r file; do
+    made "$file" || { echo "two-roles.sh: $file is no made channel below $base, so two sessions have to look" >&2; rm -r "$said"; exit 2; }
+done <"$said/files"
 for role in proof break; do
     echo "$role: the made cases ran" >"$said/ran"
     PI_SESSION_ID="the made one of $role" "$program" looked "$said/text" $role passed "$said/ran" >"$said/$role" || exit 1
