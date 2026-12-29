@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A communication component on five made hosts: rehearse-direct.sh PROGRAM [EARLIER]. PROGRAM is a build of kit-store, and EARLIER one of today, which
-# host-5 runs. Each host is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds. The
+# A communication component on five made hosts: rehearse-direct.sh PROGRAM [EARLIER]. PROGRAM is a build of kit-store, and EARLIER an earlier one, which
+# host-5 runs. One ahead of 0.3.36 reads no manifest, so its host is fenced. Each host is a store with a timer of its own under this login's systemd, around a campaign whose unit starts every two seconds. The
 # script starts no pass. A direct release gets to each host by the host's own timer and runs nowhere. A publisher that is killed in its `activate`
 # leaves the release in force or not, and the same call finishes it: each host takes it at its next pass. The campaign on host-4 holds, keeps what
 # it runs, and takes the release behind its hold. Behind the activation no unit starts what the campaign had ahead of the store. A `stop` leads each
@@ -10,7 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 program=$(readlink -f "$1") earlier=${2:+$(readlink -f "$2")} name=kit-direct-rehearsal-$$ hosts="1 2 3 4 5"
 dir=$(mktemp -d "${TMPDIR:-/tmp}/$name.XXXXXX"); dir=$(cd "$dir" && pwd -P)
 base=$(cd ~ && pwd -P)/.local/share/systemd/$name units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-channel=$dir/channel.json key=$dir/key
+channel=$dir/channel.json key=$dir/key deaf=$earlier
+[ -z "$earlier" ] || [ "$(printf '0.3.36\n%s\n' "$("$earlier" version)" | sort -V | head -n 1)" != 0.3.36 ] || deaf=
 s() { systemctl --user "$@"; }
 say() { printf '%s %s\n' "$(date -u +%T)" "$*"; }
 end() {
@@ -67,10 +68,10 @@ until_true 100 "a report of each host behind the head" sh -c "! grep -L '\"form\
 targets=$(for n in $hosts; do printf '"host-%s":["camp-%s"],' "$n" "$n"; done)
 printf '{"speaks":2,"hears":[1,2],"state":{"reads":[1,2],"writes":2},"recovery":{"speaks":1,"hears":[1,2],"reads":[1,2],"build":"first"},
  "targets":{"inventory":"%s","hosts":{%s}},"build":"second","author":"the rehearsal"}' "$(sha256sum < "$channel" | cut -c 1-64)" "${targets%,}" > "$dir/said.json"
-fence=(); [ -z "$earlier" ] || fence=(--fence "host-5 its store is an earlier build")
+fence=(); [ -z "$deaf" ] || fence=(--fence "host-5 its store is an earlier build")
 publish ship "$channel" "$key" made v1 "$second" says "the made cases" --direct "$dir/said.json" "${fence[@]}" | sed 's/^/         /'
 echo "a run that reads these files" > "$words/camp-4/KIT-STORE-HOLD"
-at="host-1, host-2, host-3"; [ -n "$earlier" ] || at="$at, host-5"
+at="host-1, host-2, host-3"; [ -n "$deaf" ] || at="$at, host-5"
 until_true 150 "the release at $at" fleet_says "is installed at $at"
 until_true 150 "the word on the hold of host-4" fleet_says "is not installed at host-4"
 say "the release lies at each host that reads it, and runs nowhere:"; runs; ! grep -l second "$dir"/ticks-*
@@ -80,7 +81,7 @@ grep -F 'is not installed at host-4' "$dir/said" | sed 's/^/         /'
 change() { "$program" fleet "$channel" --json | jq -r '.channels[0].head.kits.made.direct.active.release.generation // "none"'; }
 act=("$channel" "$key" made 2 "the made cases passed")
 # An earlier store says nothing on the processes there, so no report proves that they hear the release.
-[ -z "$earlier" ] || act+=(--behind "host-5 its store is an earlier build")
+[ -z "$deaf" ] || act+=(--behind "host-5 its store is an earlier build")
 rm "$words/camp-4/KIT-STORE-HOLD"; until_true 150 "the release at host-4" fleet_says "host-3, host-4"
 echo "a run that reads these files" > "$words/camp-4/KIT-STORE-HOLD"
 # The call with both results is the one that writes. It is killed ahead of its end.
@@ -92,7 +93,7 @@ at=$(date +%s); publish activate "${act[@]}" | sed 's/^/         /'
 [ "$(change)" = 2 ]
 until_true 100 "the active release at each host without a hold" all "1 2 3 5" second
 say "$(($(date +%s) - at)) s behind the call each host runs it that does not hold:"; runs; last 4 first
-if [ -n "$earlier" ]; then
+if [ -n "$deaf" ]; then
     ! "$earlier" advance "$channel" "$key" 2> "$dir/err"; say "the earlier build as the publisher: $(cut -c 1-200 "$dir/err" | sed "s|$dir/||")"
 fi
 until_true 100 "the names of the hosts" fleet_says "is active, and host-4 has release 1 for camp-4"
