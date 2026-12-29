@@ -154,7 +154,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         units: false,
         archive: None,
     };
-    setup(&top, &config, &[])?;
+    setup(&top, config.clone(), None, &[])?;
     let script = |path: &Path, text: &str| files::write(path, text.as_bytes(), 0o755);
     script(&dir.join("own"), "#!/bin/sh\necho own $1\n")?;
     script(
@@ -166,7 +166,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         "checks":{"says":"says"},"programs":{dir.join("own").to_string_lossy():"bin/tool"},
         "links":[dir.join("kit")]});
     files::save(&file, &made)?;
-    setup(&top, &config, &[&file.to_string_lossy()])?;
+    setup(&top, config, None, &[&file.to_string_lossy()])?;
     if let Some(other) = other {
         files::link(other, &top.program())?;
     }

@@ -981,7 +981,12 @@ fn blind(top: &Top, config: &Config) -> Res<bool> {
 
 /// Lays the store of this host, or renews one that stands, and enrolls each campaign of JOINS. It
 /// ends with the timer running.
-pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<Vec<String>> {
+pub fn setup(
+    top: &Top,
+    mut config: Config,
+    name: Option<String>,
+    joins: &[&str],
+) -> Res<Vec<String>> {
     config.channel.check()?;
     // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
     // work makes its lock first, so what it has laid by then is judged behind that lock.
@@ -1005,6 +1010,11 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<Vec<String>> {
     files::directory(top.path())?;
     let _turn = top.turn()?;
     let standing: Option<Config> = files::optional(&top.at("config.json"))?;
+    let last = standing.as_ref().map(|config| config.host.clone());
+    if let Some(name) = name.or(last) {
+        config.host = name;
+    }
+    let config = &config;
     if let (None, Some(name)) = (&standing, strange()) {
         return foreign(name);
     }
