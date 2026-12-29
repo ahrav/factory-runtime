@@ -1,6 +1,8 @@
 //! The check by two roles, ahead of each act of the publisher that no later call takes back. Each case starts the program itself.
 
 use super::*;
+use rustix::fs::OFlags;
+use std::os::fd::AsRawFd;
 
 /// The channel's file, the key and what lies in the channel.
 fn places(fleet: &Fleet) -> [String; 2] {
@@ -408,8 +410,20 @@ fn a_stop_waits_for_no_result() {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut full = reader.stdin.take().unwrap();
-    std::io::Write::write_all(&mut full, &[b'x'; 65_536]).unwrap();
+    let full = reader.stdin.take().unwrap();
+    let pipe = format!("/proc/self/fd/{}", full.as_raw_fd());
+    let mut more = fs::File::options();
+    let more = more
+        .write(true)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32);
+    let mut more = more.open(pipe).unwrap();
+    let full_at = loop {
+        match more.write_all(&[b'x'; 4096]) {
+            Ok(()) => {}
+            Err(why) => break why.kind(),
+        }
+    };
+    assert_eq!(full_at, std::io::ErrorKind::WouldBlock);
     let words = ["withdraw", &channel, &key, "tool", "1", "a secret"];
     let mut asks = fleet.as_session("the author", &words);
     let mut asks = asks
