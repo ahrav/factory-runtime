@@ -1,6 +1,7 @@
 //! `kit-store`: brings each new release of a kit into the campaigns of a host.
 
 mod attach;
+mod back;
 mod channel;
 mod check;
 mod deployment;
@@ -89,7 +90,12 @@ At the publisher:
                                                  candidate that would ship: 0 ships it, 1 refuses it with the words of
                                                  PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
-  kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N that is on trial back
+  kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands. One that stands gives
+                                                 way to the release that stood ahead of it
+  kit-store way-back CHANNEL.json [KEY WHY KIT=N ...]
+                                                 note that release N of KIT stood ahead of the one that stands, where an
+                                                 earlier build left no word on that. A `stop` leads there. Without KEY it
+                                                 names each kit that lacks the word, with its earlier releases
   kit-store freeze CHANNEL.json KEY WHY [KIT ...]  no host takes a new release of KIT, or of any kit
                                                  `stop` and `freeze` take --over-head-of OTHER-KEY, for a head of the
                                                  channel by a key that is not yours. The fault of the call names it. Every kit
@@ -809,6 +815,30 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             each(within(|scratch| {
                 head::stop(&channels, key, of, why, scratch)
             })?)?;
+        }
+        ["way-back", files] => {
+            let channels = channels(files)?;
+            each(within(|scratch| back::lacking(&channels, scratch))?)?;
+        }
+        ["way-back", files, key, why, pairs @ ..] if !pairs.is_empty() => {
+            let channels = channels(files)?;
+            let [channel] = &channels[..] else {
+                return Err(
+                    "way-back: each channel counts its releases by itself, so name the file of one"
+                        .into(),
+                );
+            };
+            let pair = |pair: &&str| -> Res<_> {
+                let (kit, n) = pair
+                    .split_once("=")
+                    .ok_or_else(|| format!("{pair}: expected KIT=RELEASE"))?;
+                Ok((kit.to_owned(), n.parse::<u64>().at(pair)?))
+            };
+            let pairs = pairs.iter().map(pair).collect::<Res<Vec<_>>>()?;
+            let pairs: Vec<_> = pairs.iter().map(|(kit, n)| (&**kit, *n)).collect();
+            tell(&within(|scratch| {
+                back::lead(channel, Path::new(key), why, &pairs, scratch)
+            })?);
         }
         ["forget", files, key, host, why] => {
             let channels = channels(files)?;

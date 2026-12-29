@@ -3,6 +3,7 @@
 //! the new one and takes nothing by the old one from then on. The holder of a stolen key can sign such an
 //! object too, so there the hosts get the new key by `setup`, outside the channel.
 
+use crate::back;
 use crate::channel::{self, Channel, Miss, Parcel, When, MAX_ENVELOPE, PLACES};
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named};
@@ -500,6 +501,14 @@ fn change(
                  next ship"
             ));
             continue;
+        }
+        // The holder of a stolen key can have signed the words on the way back too.
+        let stands = row.and_then(|row| row.stands.as_ref());
+        if let Some(stands) = stands.filter(|_| !wanted.stolen) {
+            let both = (&way.old, &way.new);
+            if let Err(why) = back::rekey(both, wanted.new, kit, stands, scratch) {
+                faults.push(why);
+            }
         }
         match again(way, wanted.new, kit, row, &mut said, &mut faults, scratch) {
             Ok(newest) => past.push((kit, newest)),
