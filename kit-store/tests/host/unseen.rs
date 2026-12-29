@@ -1213,6 +1213,17 @@ fn a_host_that_forget_took_out_of_the_second_channel_is_a_party_of_the_first() {
     first();
     let act = pair.act(0, &[]);
     lacks(&pair.fleet.author(&words(&act)), "h2: no report since ");
+    // The mark of an earlier build does not say what the host had, and it is the one host of that channel.
+    let mark = fs::read(&report).unwrap();
+    change(&report, |mark| {
+        for name in ["last", "joins"] {
+            mark.as_object_mut().unwrap().remove(name);
+        }
+    });
+    let without = pair.act(0, &[]);
+    let who = "h2: the publisher forgot it at ";
+    lacks(&pair.fleet.author(&words(&without)), who);
+    fs::write(&report, mark).unwrap();
     let act = pair.act(0, &["--behind", "h2 its hold ends tomorrow"]);
     let asked = pair.fleet.asks("channel", &words(&act));
     assert!(

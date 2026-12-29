@@ -1226,7 +1226,7 @@ fn nobody(seen: &Seen, kit: &str) -> bool {
     let mut reports = seen.reports.iter().flatten().chain(seen.before());
     let mut marks = seen.forgotten(false);
     !reports.any(|report| seen.has(report, kit) != Some(false))
-        && !marks.any(|mark| head::had(mark, kit) == Some(true))
+        && !marks.any(|mark| head::had(mark, kit) != Some(false))
 }
 
 /// When the host's removal mark contains a `forgotten` string, the host's next report ends the wait. Otherwise, `clock` supplies the deadline for `who`.
