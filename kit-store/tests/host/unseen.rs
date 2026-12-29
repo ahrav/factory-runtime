@@ -1429,3 +1429,40 @@ fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
         lacks(&out, "one channel at a time");
     }
 }
+
+#[test]
+fn a_stop_of_the_tree_while_its_archive_goes_up_ends_the_record_of_a_cut_off_call() {
+    let pair = Pair::new();
+    let head = pair.fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    fs::write(&head, before).unwrap();
+    pair.fleet.never_read("channel");
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    std::thread::sleep(Duration::from_millis(20));
+    let mut own = said(BOTH, FIRST);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    let made = pair.fleet.component("tool", "2", &own);
+    let mut call = made.words();
+    call[5] = &tree;
+    let passed = pair.fleet.pass_of(&pair.fleet.asks("channel", &call));
+    let stop = [
+        "stop",
+        &pair.own[1],
+        &pair.key,
+        "tool",
+        "2",
+        "it loses rows",
+    ];
+    let between = pair.fleet.in_between(&[stop.map(str::to_owned).to_vec()]);
+    let out = pair.fleet.again(&call, &passed);
+    assert!(
+        fs::read_to_string(between).unwrap().contains("is stopped"),
+        "{out:?}"
+    );
+    lacks(&out, "another call took the number 2 meanwhile");
+    assert_eq!(pair.now(0)[2], Value::Null);
+    std::thread::sleep(Duration::from_millis(20));
+    pair.ship(0, (BOTH, FIRST), Some(&tree), 9);
+    assert_eq!(pair.now(0)[2], 3, "{}", pair.row(0));
+}
