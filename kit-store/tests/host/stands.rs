@@ -319,6 +319,8 @@ fn a_stop_names_each_host_that_stays_and_advance_goes_on_with_that() {
     let words = fleet.host.dir.join("said/two");
     directory(&words).unwrap();
     fs::write(words.join("KIT-STORE-HOLD"), "").unwrap();
+    // A word in a closed place is of another kind.
+    open_all(&fleet.host.dir.join("said"));
     let place = fleet.host.dir.join("store-2/words");
     std::os::unix::fs::symlink(fleet.host.dir.join("said"), place).unwrap();
     script(
