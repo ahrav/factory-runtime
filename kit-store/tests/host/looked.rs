@@ -932,3 +932,81 @@ fn the_helper_of_the_tests_passes_nothing_on_a_channel_that_lies_elsewhere() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     passes(&call(&made, &fleet.host.dir));
 }
+
+/// Host 6 joined while release 3 was on trial everywhere, so it ran only that one. Rejects a stop over the head of another key that leaves it on
+/// that release and does not say so, and a way back named there that does not work under the freeze.
+#[test]
+fn a_stop_over_the_head_of_another_key_names_a_host_that_ran_that_release_alone() {
+    let fleet = Fleet::new();
+    let [channel, key] = places(&fleet);
+    let wrong = lost::make(&fleet, "wrong");
+    let head = fleet.host.dir.join("channel/head.json");
+    let settle = || {
+        fleet.round();
+        (1..=5).for_each(|n| drop(fleet.work(n, 5)));
+        fleet.round();
+        fleet.advance();
+    };
+    fleet.ship(2, "*");
+    settle();
+    fleet.ship(3, "*");
+    fleet.add(6, "channel.json");
+    fleet.round();
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 3 x");
+    let strange = |serial: u64| {
+        let mut test = body(&head);
+        (test["serial"], test["kits"]) = (serial.into(), json!({}));
+        fs::write(
+            &head,
+            lost::signed_as(&fleet, &test.to_string(), "wrong", json!(wrong)),
+        )
+        .unwrap();
+    };
+    strange(99);
+    let stop = |n: &str| {
+        fleet.author(&[
+            "stop",
+            &channel,
+            &key,
+            "tool",
+            n,
+            "it loses rows",
+            "--over-head-of",
+            &wrong,
+        ])
+    };
+    let out = stop("3");
+    passes(&out);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("tool release 3 is stopped. The channel is frozen"),
+        "{said}"
+    );
+    let line = "h6: c6/tool can stay with release 3: it ran no earlier release, and the kit is frozen. At that host `kit-store go-back c6 tool 2 WHY`";
+    assert!(said.contains(line), "{said}");
+    fleet.round();
+    fleet.pass(6);
+    assert_eq!(
+        (fleet.runs(), fleet.work(6, 1)),
+        ([2; 5], "release 3 x".into())
+    );
+    let out = fleet.on(6, &["go-back", "c6", "tool", "2", "it loses rows"]);
+    assert!(out.status.success(), "{out:?}");
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 2 x");
+    // The same over a strange head for the release that stands.
+    strange(300);
+    let out = stop("2");
+    passes(&out);
+    let said = text(&out.stdout);
+    assert!(
+        said.contains("release 2 is stopped, which stood. Release 1")
+            && said.contains("The channel is frozen"),
+        "{said}"
+    );
+    fleet.round();
+    assert_eq!(fleet.runs(), [1; 5]);
+    let act = fleet.asks("channel", &["lift", &channel, &key]);
+    assert!(act.contains("over the head by the key"), "{act}");
+}

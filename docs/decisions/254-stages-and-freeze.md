@@ -7,7 +7,8 @@ each freeze. `ship` starts a release at one host.
 times as the publisher asked, or has kept its files for the time that he named.
 `advance` stops it at the first fault that a host reports, and the hosts that ran
 it go back to the release before it. A kit's first release has none before it and
-stays until the next one or a `leave`.
+stays until the next one or a `leave`. A `stop` by hand also ends a release
+that passed its last stage (`493-a-stop-of-a-release-that-stands.md`).
 
 The head has a serial and ends 72 hours behind its signing. `advance` signs it
 anew each hour. A host keeps the greatest serial that it has seen and takes

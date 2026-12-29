@@ -127,8 +127,8 @@ may not read or enter. They name the first five and say how many there are. The 
 stay. `chmod -R o+rX TREE` opens the rest and keeps the digest. A tree that was made at umask 077 needs that. `--open-closed-files` takes
 the tree as it is.
 
-To take a release back, ship the earlier tree again. It becomes the next generation, and `--urgent "WHY"` below takes
-it to every host at once. `stop` takes back one that is still on trial.
+To take a release back, `stop` it, on trial or [behind its last stage](#stop-a-release-that-stands). An earlier tree that is shipped again
+becomes the next generation, and `--urgent "WHY"` below takes it to every host at once.
 
 ## A release goes from host to host
 
@@ -139,7 +139,7 @@ names for each kit the release that stands, each one on trial and the hosts that
 kit-store sign CHANNEL.json KEY editor kit-store          # once: the head; each kit stands at its newest release
 kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --stages "host-a / host-b host-c / *"
 kit-store advance CHANNEL.json KEY                        # a timer calls this every five minutes
-kit-store stop CHANNEL.json KEY editor 4 "it loses rows"  # takes release 4, which is on trial, back by hand
+kit-store stop CHANNEL.json KEY editor 4 "it loses rows"  # takes release 4 back by hand
 ```
 
 A release takes the first stage at once. `*` is every host with the kit. A kit that more than one host has
@@ -172,7 +172,7 @@ where it is in use keeps it until the next one or a `leave`, and `status` says s
 and keeps the files that `tree` laid. Where none of the kit has stood yet, a host goes back to the last release that ran there
 ahead of the stopped one and was not stopped itself. The earlier tree shipped again takes the files away in any case.
 
-No host lays a stopped release. A campaign that still waits with it does not get it at a later word of its `ready`
+No host lays a stopped release, except as [its own way back](#stop-a-release-that-stands). A campaign that still waits with it does not get it at a later word of its `ready`
 either, and `status` says since when it is stopped and why. A stop leads to what the campaign ran, so it asks for no go. Each host keeps the last stop that it read, so it holds without the channel too. Where that file does not read, the
 host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
 the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
@@ -211,9 +211,67 @@ stands or is stopped by what its hosts say of it alone:
 - **The later one stands first.** It takes the place of the earlier one everywhere. The same tree shipped again takes the
   place of its own trial at once.
 
-`stop` needs the number of the release where more than one was shipped since the last one stood. With several channels it is
-the number in any of them, and the others find the release by its tree. A host with a build ahead of 0.3.8 reads the newest
-release on trial alone, and a stop leads it back to the release that stands.
+`stop` needs the number of the release where more than one was shipped since the last one stood. A host with a build ahead of 0.3.8 reads
+the newest release on trial alone, and a stop leads it back to the release that stands.
+
+**With several channels a number is that of a trial first.** Each channel counts by itself, so one number can be a trial in one of them and
+a release that stands in another one. Where any of them has a trial under the number, or had one that was stopped, the call ends trials
+alone. Each other channel finds the trial by its tree. The number is one of a release that stands where no channel has such a trial, and the
+others then find the release that stands with that tree. What the call leaves with the same tree or the same number is named with the way to
+end it, at status 1. The same call again ends what an earlier one could not reach, and otherwise it ends nothing and says so. A tree that was
+shipped again since then is another shipment.
+
+### Stop a release that stands
+
+A fault can show at real work alone, once the release has passed its last stage. `stop` with its number ends it then too. The release that
+stood ahead of it is in force again in the same head, and each host goes back at its next pass, with what its campaign changed since. A new
+host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
+
+Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
+changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
+last reports say so already, and `advance` and `fleet` name each one that still has the release, with the reason that its host gives, until
+none has it.** That goes on behind the next release that stands. What ends the wait is the end of the hold, a `ready` that passes, the two texts
+joined by the agent that holds the campaign, a release of the join's own contract, or the next pass of the timer. `fleet --json` has each such
+campaign in `stays`, with the `kind` of the one who ends it ([the list](#what-a-release-waits-for)) and `since`, the time of the stop.
+
+Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift`. `stop` names it, and there `kit-store go-back
+CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none of the other waits.
+
+**`stop` says first that it is in force, and then names the hosts,** since their reports can take long to read.
+
+**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its
+call, for the same reason. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and
+`fleet` name it with the `stop` that freezes it. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one
+channel alone needs another tree in the other one.
+
+**A host first goes back to what its campaign ran ahead of the stopped release, and then takes the one in force.** A campaign that held for some
+time can have run an earlier one there, also one that was stopped meanwhile. It then runs that one again for a pass, and under a freeze until the
+`lift`. `stop` names each such host with the release, and says of a stopped one when and why.
+
+**A tree that a stop ended is no way back, under any number.** `stop` passes over each such release, over one with the tree that it stops, and
+over one whose archive a `withdraw` took, and names each of them. A tree whose last trial failed for a reason of one host is passed over too. Ship
+it again: once it stands, it is a way back like any other.
+
+**Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
+Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind a `lift`. The `lift` takes the freeze back, and
+nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
+
+`advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
+planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
+is left for `stop`, and `way-back` writes it. The word is missing for a release that stood ahead of version 0.3.33 of the publisher, for
+one that an earlier build let stand since, for the first one of a kit, and behind `rotate --stolen`, since the thief can have signed it.
+
+```sh
+kit-store way-back CHANNEL.json                                             # names each kit that lacks the word, with its earlier releases
+kit-store way-back CHANNEL.json KEY "the log of advance" editor=4 linter=2  # notes that these stood ahead of the ones that stand
+```
+
+Call it once for each channel when this build is installed. The first form changes nothing and says of each earlier release what the channel
+knows: that it or its tree was stopped, that it stood, or neither. The second one refuses a release whose tree was stopped under any later number,
+one with the tree that stands and one whose archive is gone, and then it notes none of them. It replaces no word of `advance`. A wrong word sends every host to a wrong release at
+the next `stop`, so the reason says how you know that each of them stood.
+
+### Take an archive out of the channel, and freeze it
 
 ```sh
 kit-store withdraw CHANNEL.json KEY editor 3 "it held a file of the campaign"
@@ -261,8 +319,8 @@ A channel without a head has no stages. The first release of a kit goes to every
 logged. For a later one of a kit that more than one host has, `ship` asks for the head, which `sign` makes, or for
 `--urgent`.
 
-Where an `advance` or a `stop` reaches some of the channels alone, the next `advance` brings the others to the same
-end.
+Where an `advance` or the `stop` of a trial reaches some of the channels alone, the next `advance` brings the others to the same
+end. Where the `stop` of a release that stands does, run the same call again.
 An earlier build of the store reads no head. It takes each release, an urgent one too, once
 that stands, and it counts for no `*`. A build that reads a head and knows no freeze refuses a frozen head whole, so it takes nothing of any kit, and no way
 back either. Its `status` says "the channel's head: unknown field `frozen`". It goes on by itself behind the lift. It
@@ -430,7 +488,8 @@ kit-store ship CHANNEL.json KEY editor v1 TREE reads,starts "commit 1a2b3c" --ur
 **It goes through behind [the check by two roles](#the-check-by-two-roles).** Where release 7 does harm and is still on trial, `stop` it ahead of that.
 
 Every host takes this release at its next pass. Its own checks run first, as for any release. The release is then on
-trial at every host, and one failure at one host stops it: each host goes back to what it ran before. A tree that is on
+trial at every host, and one failure at one host stops it: each host goes back to what it ran before. **Where the release that does harm stands
+already, `stop` with its number is the shorter way,** since it needs no new tree, and `go-back` takes one campaign back at its host. A tree that is on
 trial at some hosts goes to all of them by the same call, under a new number. On a channel without a head there is no
 trial, so nothing takes the release back.
 
@@ -454,6 +513,8 @@ Some releases still reach every host at once with no entry:
 - a kit that no host reports, where `ship` sends it. The publisher then knows no host to begin at. The gate waits for the first join instead;
 - one call for each channel, where each channel has one host with the kit. Name the channels in one call;
 - two hosts that report under one name, which count as one;
+- the release that a `stop` of a later one puts in force again. The head holds the reason until the next release stands, and the word on that one
+  keeps it then;
 - the newest release of a kit that `sign` names for the first time;
 - a release that an earlier build of the publisher's program sends, or one that it left on trial at `*`.
 
@@ -1032,7 +1093,7 @@ To put an offer into that list:
 6. Look with `kit-store offers CAMPAIGN` on the host a few minutes later, and write no letter of your own.
 7. A later release of the same kit takes the place of one that still waits. Where the later one is stopped, the earlier one
    is in the list again.
-8. `kit-store stop CHANNEL.json KEY KIT N WHY` takes the offer of release N, which is on trial, out of the list, or the
+8. `kit-store stop CHANNEL.json KEY KIT N WHY` takes the offer of release N out of the list, or the
    release back where it was laid.
 
 ### What a release changes
@@ -1162,7 +1223,7 @@ start, so a campaign's sandbox shows this place read-only or not at all. `--top 
 whose last name is also the name of its units.
 
 `kit-store/rehearse.sh PROGRAM` takes the whole life of a store through a real login of systemd, and
-`kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze and an urgent fix through five hosts.
+`kit-store/rehearse-stages.sh PROGRAM` a good release, a bad one, a freeze, an urgent fix and its stop through five hosts.
 `kit-store/rehearse-rotation.sh PROGRAM` changes the key on five hosts, on a plan and behind a theft.
 `kit-store/rehearse-loss.sh PROGRAM` loses the key with its machine and ends with a new release on five hosts.
 `kit-store/drill.sh setup` runs these last two each day.
