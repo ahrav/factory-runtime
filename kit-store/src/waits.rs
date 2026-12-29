@@ -92,6 +92,9 @@ pub struct Wait {
     pub said: String,
     #[serde(skip)]
     pub later: Vec<(usize, u64)>,
+    /// The campaign let the offer lapse, and no host that could prove the release is left.
+    #[serde(skip)]
+    pub lapsed: bool,
 }
 
 impl Wait {
@@ -103,6 +106,7 @@ impl Wait {
             why,
             since: None,
             later: Vec::new(),
+            lapsed: false,
         }
     }
 
@@ -111,6 +115,11 @@ impl Wait {
             host: Some(host.to_owned()),
             ..Wait::of(kind, format!("{host}: {why}"))
         }
+    }
+
+    pub fn lapsed(self) -> Wait {
+        let lapsed = true;
+        Wait { lapsed, ..self }
     }
 
     pub fn since(self, since: Option<&str>) -> Wait {
@@ -127,6 +136,12 @@ pub fn said(waits: &[Wait]) -> Vec<String> {
 pub fn unread(text: &str) -> bool {
     text.contains(", so nobody reads ")
         || text.contains(", so nobody can say whether it holds a lay")
+}
+
+/// Whether a line `rest: KIT N` of the campaign is all that the lay waits for.
+pub fn for_a_line(why: &str) -> bool {
+    why.starts_with("keeps the campaign's pins: ")
+        || why.starts_with("a program of the campaign holds the sum of a file ")
 }
 
 pub fn of_lay(why: &str) -> Kind {
@@ -151,10 +166,7 @@ pub fn of_lay(why: &str) -> Kind {
             false => Kind::Campaign,
         };
     }
-    if starts("keeps the campaign's pins: ")
-        || starts("a program of the campaign holds the sum of a file ")
-        || starts("release ") && why.ends_with(" waits for the campaign's go")
-    {
+    if for_a_line(why) || starts("release ") && why.ends_with(" waits for the campaign's go") {
         return Kind::Campaign;
     }
     if starts("the campaign and this release both changed ")

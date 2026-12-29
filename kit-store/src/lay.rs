@@ -17,7 +17,8 @@ use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go::{self, Asks};
 use crate::host::{Join, Top};
-use crate::pass::{key_of, named, older, told, STEP};
+use crate::lapse::Owes;
+use crate::pass::{self, key_of, named, older, told, STEP};
 use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::words;
@@ -98,9 +99,16 @@ pub struct Refusal {
     /// What the lay would end by the last look of the join's program `ends`: its time, and one line for each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<(String, Vec<String>)>,
+    /// Where nothing but the campaign's own word is lacking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owes: Option<Owes>,
 }
 
 impl Refusal {
+    pub fn lapsed(&self) -> Option<&str> {
+        self.owes.as_ref()?.lapsed()
+    }
+
     pub fn asks_for_go(&self) -> Option<&Asks> {
         self.asks.as_ref().filter(|asks| !asks.given)
     }
@@ -2192,6 +2200,8 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
             ..asks
         }),
     };
+    let last = earlier.as_ref().and_then(|refusal| refusal.owes.as_ref());
+    let owes = Owes::of(lay, last, pass::urgent(top, join, generation));
     let given = |asks: &Option<Asks>| asks.as_ref().is_some_and(|asks| asks.given);
     let earlier = earlier.filter(|r| r.waits == waits && given(&r.asks) == given(&asks));
     // A new join is tried anew, and the first hour of the wait stays.
@@ -2210,6 +2220,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         diff: diff.map(str::to_owned),
         asks,
         ends,
+        owes,
     });
     files::save(&places.record, &held)
 }
@@ -2602,7 +2613,31 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             list(&changed)
         );
     }
-    if let Some((asks, go)) = held
+    let owes = held
+        .refusal
+        .as_ref()
+        .and_then(|refusal| refusal.owes.clone());
+    let lapsed = owes.as_ref().and_then(Owes::lapsed);
+    if let (Some(at), Some(refusal)) = (lapsed, &held.refusal) {
+        let opens = match (refusal.asks_for_go(), &join.go) {
+            (Some(asks), Some(go)) => format!(
+                "A line `{} release {}` in {} still opens it",
+                join.kit,
+                asks.release,
+                go::written(go).display()
+            ),
+            _ => format!(
+                "Its own word still opens it: {}",
+                refusal.why.replace('\n', " | ")
+            ),
+        };
+        said += &format!(
+            ". {} {} lapsed at {at}, since no word of the campaign came in three days. The campaign stays on what it \
+             has, and the next release asks anew. {opens}",
+            join.kit,
+            named(told(top, &key_of(join), refusal.generation))
+        );
+    } else if let Some((asks, go)) = held
         .refusal
         .as_ref()
         .and_then(Refusal::asks_for_go)
@@ -2617,6 +2652,9 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         );
         if let Some(lacks) = &asks.lacks {
             said += &format!(": {lacks}");
+        }
+        if let Some(end) = owes.as_ref().and_then(|owes| owes.lapses.as_ref()) {
+            said += &format!(". It lapses at {end}");
         }
         if let Some(why) = &asks.failed {
             said += &format!(
@@ -2639,6 +2677,9 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             refusal.since,
             refusal.why.replace('\n', " | ")
         );
+        if let Some(end) = owes.and_then(|owes| owes.lapses) {
+            said += &format!(". It lapses at {end}");
+        }
         if let Some(file) = refusal.diff {
             said += &format!(". What it changes stands in {file}");
         }

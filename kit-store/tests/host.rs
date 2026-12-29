@@ -18,6 +18,8 @@ use std::time::Duration;
 mod cost;
 #[path = "host/gate.rs"]
 mod gate;
+#[path = "host/lapse.rs"]
+mod lapse;
 #[path = "host/limits.rs"]
 mod limits;
 #[path = "host/looked.rs"]
@@ -14385,12 +14387,11 @@ fn a_lay_that_waits_for_more_than_an_hour_is_a_fault_in_the_fleet_and_a_timed_ru
     waited("/refusal/since", 5);
     assert_eq!(late(&fleet()), [""; 0]);
     waited("/refusal/asks/since", 61);
+    assert_eq!(late(&fleet()), [""; 0]);
+    waited("/refusal/asks/since", 24 * 60 + 1);
     let now = fleet();
-    let named = late(&now);
-    assert!(
-        named.len() == 1 && named[0].contains("release 2 waits for the campaign's go"),
-        "{now}"
-    );
+    let owed = "WAITS for the campaign's word: made-host: whole/camp: release 2 has waited since ";
+    assert!(late(&now).is_empty() && now.contains(owed), "{now}");
     // And for one whose file the campaign changed too.
     whole.renew(&[("go", Value::Null)]);
     fs::write(whole.at("a"), "mine").unwrap();

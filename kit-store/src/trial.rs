@@ -32,6 +32,8 @@ pub enum Verdict {
     /// The checks ran out of time here twice in a row. That says more on this host than on the release, so it holds only this host. An
     /// earlier build reads it as a wait.
     Slow,
+    /// The campaign let the offer lapse. It says nothing on the release, so it holds no other host. An earlier build reads it as a wait.
+    Lapsed,
 }
 
 impl From<String> for Verdict {
@@ -40,6 +42,7 @@ impl From<String> for Verdict {
             "failed" => Verdict::Failed,
             "passed" => Verdict::Passed,
             "slow" => Verdict::Slow,
+            "lapsed" => Verdict::Lapsed,
             _ => Verdict::Waits,
         }
     }
@@ -358,6 +361,10 @@ impl Look<'_> {
             }
             if !refusal.waits && !refusal.both {
                 return Err(failed(format!("its files were not laid: {}", refusal.why)));
+            }
+            if let Some(at) = refusal.lapsed() {
+                let why = format!("its offer lapsed at {at}, since no word of the campaign came");
+                return Err(Short::of(Verdict::Lapsed, why));
             }
             let kind = match (refusal.asks_for_go(), refusal.both) {
                 (Some(_), _) => Kind::Campaign,
