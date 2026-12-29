@@ -6,6 +6,7 @@ mod channel;
 mod check;
 mod deployment;
 mod diff;
+mod direct;
 mod durable;
 mod earlier;
 mod files;
@@ -73,14 +74,19 @@ At the publisher:
                                                  Where a head stands, it goes on trial at the first stage, which
                                                  is one host. --urgent sends it to every host at once and logs WHY.
                                                  --open-closed-files ships entries that are closed to other logins
+  kit-store ship --direct SAID.json CHANNEL.json KEY KIT CONTRACT TREE CHECK[,CHECK ...] FROM RESULTS
+                 [--fence 'HOST WHY' ...] [--open-closed-files]
+                                                 the final release of a communication component. Each host with the kit
+                                                 installs it, and nothing runs it. SAID.json is what its author says of it.
+                                                 HOST goes without it
   kit-store looked TEXT proof|break passed|failed OUTPUT
                                                  print what this session found on an act that takes the check by two
                                                  roles; OUTPUT has what it ran and what that printed. Such a call
                                                  prints TEXT and ends. RESULTS are --looked FILE --looked FILE, one of
                                                  each role, and the same call goes through with them. The calls are
-                                                 `ship --urgent`, `sign --over-head-of`, `rotate` without a host,
-                                                 `withdraw` of a release that a head has named, and `lift` behind a
-                                                 `freeze --over-head-of`
+                                                 `ship` with `--urgent` or `--direct`, `sign --over-head-of`,
+                                                 `rotate` without a host, `withdraw` of a release that a head has
+                                                 named, and `lift` behind a `freeze --over-head-of`
   kit-store hand-in INBOX KIT CONTRACT TREE CHECK[,CHECK ...] [FROM [REVISION ...]]
                  [--stages ...] [--uses N] [--rest MINUTES] [--open-closed-files]
                                                  lay a copy of TREE in INBOX for the gate; it needs no key
@@ -288,8 +294,56 @@ fn count(words: &mut Vec<&str>, name: &str) -> Res<Option<u64>> {
     text.map(number).transpose()
 }
 
+/// Takes each place of the option NAME and its value out of WORDS.
+fn options<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Vec<&'a str>> {
+    let mut found = Vec::new();
+    while let Some(value) = option(words, name)? {
+        found.push(value);
+    }
+    Ok(found)
+}
+
+/// The final release of a communication component, by the DRAFT of its author.
+fn ship_direct(mut words: Vec<&str>, draft: &str) -> Res<ExitCode> {
+    let passed = results(&mut words)?;
+    let fenced = direct::fences(&options(&mut words, "--fence")?)?;
+    let open = flag(&mut words, "--open-closed-files");
+    if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
+        return Err(format!("{word}: --direct takes no such option"));
+    }
+    let [file, key, kit, contract, tree, checks, from] = words[..] else {
+        return Err(
+            "a direct release takes one text on where it comes from, and it holds no revision"
+                .into(),
+        );
+    };
+    let [channel] = &channels(file)?[..] else {
+        return Err(
+            "a manifest names its channel, so a direct release goes to one channel by each call"
+                .into(),
+        );
+    };
+    let asked = direct::Asked {
+        kit,
+        contract,
+        checks: checks.split(',').map(str::to_owned).collect(),
+        tree: Path::new(tree),
+        from,
+        said: files::read(Path::new(draft))?,
+        fenced,
+        open,
+    };
+    tell(&within(|scratch| {
+        direct::ship(channel, Path::new(key), asked, passed.as_ref(), scratch)
+    })?);
+    Ok(ExitCode::SUCCESS)
+}
+
 fn ship(words: &[&str]) -> Res<ExitCode> {
     let mut words = words.to_vec();
+    if let Some(draft) = option(&mut words, "--direct")? {
+        return ship_direct(words, draft);
+    }
     let stages = option(&mut words, "--stages")?;
     let uses = count(&mut words, "--uses")?;
     let rest = count(&mut words, "--rest")?;
@@ -304,6 +358,12 @@ fn ship(words: &[&str]) -> Res<ExitCode> {
     }
     if urgent.is_none() && passed.is_some() {
         return Err("--looked goes with --urgent alone".into());
+    }
+    // As the name of a revision it would let the tree out by the usual road.
+    if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
+        return Err(format!(
+            "{word}: `ship` has no such option, so nothing is shipped"
+        ));
     }
     let [files, key, kit, contract, tree, checks, from @ ..] = &words[..] else {
         return usage();

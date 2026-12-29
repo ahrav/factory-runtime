@@ -256,7 +256,7 @@ pub fn ahead_of(
     }
 }
 
-fn has_tree(channel: &Channel, kit: &str, parcel: &Parcel, scratch: &Path) -> Res<bool> {
+pub fn has_tree(channel: &Channel, kit: &str, parcel: &Parcel, scratch: &Path) -> Res<bool> {
     let archive = format!("{kit}/archives/{}.tar.zst", parcel.archive);
     Ok(parcel.withdrawn.is_none() && channel.version(&archive, scratch)? != When::Absent)
 }
@@ -307,6 +307,9 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     };
     if let Some(staged) = row.trial(release) {
         return Some(live(false, &staged.release));
+    }
+    if let Some(sealed) = row.sealed().filter(|s| s.release.generation == release) {
+        return Some(live(false, &sealed.release));
     }
     if let Some(stands) = row.stands.as_ref().filter(|s| s.generation == release) {
         return Some(live(true, stands));
@@ -402,7 +405,9 @@ impl Meant {
     pub fn of(&self, channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Res<Option<u64>> {
         let given: Vec<_> = match self.stands {
             true => row.stands.iter().collect(),
-            false => row.trials().map(|staged| &staged.release).collect(),
+            false => (row.trials().map(|staged| &staged.release))
+                .chain(row.sealed().map(|sealed| &sealed.release))
+                .collect(),
         };
         for named in given {
             if self.is(channel, kit, named, scratch)? {
