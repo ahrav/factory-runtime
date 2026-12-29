@@ -34,6 +34,8 @@ mod proof;
 mod reports;
 #[path = "host/slow.rs"]
 mod slow;
+#[path = "host/stands.rs"]
+mod stands;
 #[path = "host/waits.rs"]
 mod waits;
 #[path = "host/words.rs"]

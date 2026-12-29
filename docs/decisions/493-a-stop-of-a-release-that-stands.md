@@ -1,0 +1,59 @@
+## 2026-12-28: `stop` also ends a release that stands, and names each host that stays
+
+**Decision:** `stop` with the number of a release that passed its last stage puts the release that stood ahead of it in force again, in one
+signed head. Each host goes back at its next pass. It waits for nothing but the turn of the key.
+
+- **The channel knows the way back.** `advance` signs what stood ahead of a release in `KIT/stood/N.json` when that release comes to stand. A
+  planned `rotate` signs each of these words anew.
+- **No stop leads to a tree that a stop ended, under any number.** The word keeps the digest of each stopped release, since the head forgets a
+  stop once a later release stands. `stop` passes over such a release, over the tree that it stops itself and over one whose archive is gone, and
+  names each with the reason. A tree that was shipped again behind its stop and then stood is a way back.
+- **Where nothing is left, `stop` freezes the kit, ends at status 1 and names the next acts.** No new host takes the release then, and a `lift`
+  takes that back. This holds without the word too, and `way-back` writes that.
+- **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
+  under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
+  status 1. A second call with the same number ends what the first one could not reach, and nothing else.
+- **The reason in the head begins with "after it stood: ".** By that a later call tells such a stop from the one of a trial. The head gets no
+  new field, so an earlier build of the publisher signs over it and each host reads it. A head that is full cuts the reasons first. A later
+  call then ends nothing in the other channel and names what stands there.
+- **`stop` names each campaign that is known to stay, with the reason,** by the last report of its host. `advance` and `fleet` name each one that
+  still has the release until none has it, also behind each later release that stands or is stopped.
+- **`advance` finishes a stop that reached one channel alone,** as it does for a trial: it ends the release with the same tree in each other
+  channel of its call, with the same reason. `fleet` names it until then. Where nothing is left there, `advance` names it and does not freeze the
+  kit, since it would take each `lift` back at its next run.
+- **`stop` says first that it is in force,** and reads the reports of the hosts behind that.
+- **`stop` names each host that goes back to an earlier release of its own first,** and says so where that one was stopped. A host prefers what
+  its campaign ran ahead of the stopped release, and takes the one in force at the pass behind that.
+- **`way-back` writes the word for what stands today.** One call for each channel takes all kits. It refuses a tree that was stopped under this
+  or a later number, the tree that stands and one whose archive is gone. It replaces no word of `advance`.
+
+**Reason:** a fault that shows only at real work outlasted every stop. `freeze` left each host on the bad release, and the earlier tree
+by the urgent road needs that tree at hand.
+
+A stop that is meant for a trial must not end a healthy release. The first form of this change did that: with one tree on trial and standing,
+the same call twice ended both, and over two channels one call ended the release that stands in the second one and left its trial. So the
+kind is settled over all channels ahead of the first write.
+
+A stop that sends the hosts to a tree which was itself stopped changes one harm for another, at every host and without a word. The head names a
+stopped release by its number alone, and one tree can have several numbers. So the digest decides.
+
+"Each host goes back" is false for a campaign that holds, that changed the file, or whose timer rests. Each of these holds is right to hold. The
+publisher has to know whom the harm still reaches, and for how long.
+
+**Not taken:** a stop that guesses the way back from the numbers in the channel. An earlier number can be a release that was stopped for its
+own harm, or one that a later release overtook on trial. The channel tells the first case and not the second.
+
+**Not taken:** a head that ends the release and puts none in force, where nothing is left. The hosts would keep it all the same, a wrong stop
+could not be taken back, and `way-back` would come too late.
+
+**The price:** a tree whose last trial failed for a reason of one host is passed over too, so a stop can lead one release further back than it
+had to. A `stop` moves every host at once, and nothing tries the earlier release at one of them first. It ran there before. State
+that the stopped release wrote stays as it is. A wrong word by `way-back` shows only at the next `stop`.
+
+**Still open, each in a change behind this one:** the host's own program passes over a stopped release on its way back. An old call for two channels
+can end a healthy release in one of them, where the head of the other one forgot the stopped trial. `way-back` takes the check by two roles; until
+then two sessions look at each call. `go-back` says that it goes also where the earlier release has another contract. `withdraw` of the release
+that is the way back says nothing of that. `rotate` signs the words ahead of the head, and holds the key for that time. A second publishing
+machine whose copy of a silent channel is old can take a trial there for no trial.
+
+**What would change it:** a release that can say whether it reads what the later one wrote. Then `stop` asks that first.
