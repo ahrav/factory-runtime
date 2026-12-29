@@ -626,6 +626,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 paths.any(|path| words::means(name, path)) || !lay::stands_here(name)
             };
             let changes: words::Changes = &changes;
+            // A store at another place than the usual one names itself to the program that it asks.
+            let top = top.or_else(|| std::env::var_os("KIT_STORE_TOP").map(PathBuf::from));
             let since = given(top).map_or(SystemTime::UNIX_EPOCH, |top| words::since(&top));
             let held = words::holding(&places, all.as_ref().map(|_| changes), since)?;
             if let Some(why) = &held {

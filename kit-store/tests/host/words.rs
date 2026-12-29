@@ -312,6 +312,38 @@ fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
     assert_eq!(whole.read("a"), "2", "{said}");
 }
 
+/// Rejects a `ready` whose question `"$KIT_STORE" holds` is answered from the records of the usual place and not of the store that asks it.
+#[test]
+fn a_hold_that_ready_asks_for_gets_its_day_from_the_store_that_asks() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    directory(&run).unwrap();
+    fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
+    let hold = whole.say("hold-lay", "hold-lay: until I say so\n", 34 * HOUR);
+    let place = run.join("hold-lay");
+    fs::rename(hold, &place).unwrap();
+    let asks = format!(
+        "said=$(\"$KIT_STORE\" holds {}) || {{ echo \"$said\"; exit 1; }}",
+        place.display()
+    );
+    whole.test("ready", &asks);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let state = state.as_object_mut().unwrap();
+        state.remove("holds_since").unwrap();
+    });
+    whole.next("2");
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{said}");
+    }
+    change(&state, |state| {
+        state["holds_since"] = ago(24 * 60 + 1).trim().into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
 #[test]
 fn a_hold_in_a_place_of_a_run_ends_as_one_of_the_campaign_does() {
     let whole = spoken();
