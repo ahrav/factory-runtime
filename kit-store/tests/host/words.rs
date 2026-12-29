@@ -21,9 +21,32 @@ pub fn spoken() -> Whole {
     whole
 }
 
+/// The time of the text at PATH as the store writes it.
+fn stamp(path: &Path) -> String {
+    let at = Command::new("date")
+        .args(["-u", "+%FT%T.%3NZ", "-r"])
+        .arg(path)
+        .output();
+    text(&at.unwrap().stdout)
+}
+
 impl Whole {
-    /// Writes the campaign's file NAME, as old as AGO seconds.
+    /// Writes the campaign's file NAME, as old as AGO seconds. The store has seen one since then that is not new.
     pub fn say(&self, name: &str, body: &str, ago: u64) -> PathBuf {
+        let path = self.puts(name, body, ago);
+        let state = self.host.dir.join("store/state.json");
+        if ago > 0 {
+            let at = json!(stamp(&path));
+            let sight = json!({"wrote": at, "put": at});
+            change(&state, |state| {
+                state["holds_seen"][format!("whole/{name}")] = sight.clone()
+            });
+        }
+        path
+    }
+
+    /// Lays a file whose text is AGO seconds old in this moment, as `mv` and `cp -p` do.
+    pub fn puts(&self, name: &str, body: &str, ago: u64) -> PathBuf {
         let path = self.host.dir.join("said/whole").join(name);
         fs::write(&path, body).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
@@ -171,6 +194,57 @@ fn a_hold_that_nobody_wrote_again_for_a_day_holds_no_lay() {
     }
 }
 
+/// The text was written two days ago, in another place. Rejects a hold that has ended as it comes, one that a later pass or a change of its mode
+/// renews, and one that lasts for good.
+#[test]
+fn a_hold_that_is_moved_to_its_place_counts_from_then() {
+    let whole = spoken();
+    whole.next("2");
+    let hold = whole.puts(
+        "KIT-STORE-HOLD-my-run.md",
+        "my run reads these files\n",
+        48 * HOUR,
+    );
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    let end = |said: &str| {
+        let line = said
+            .lines()
+            .find(|line| line.contains("holds each lay until "))
+            .unwrap_or_else(|| panic!("{said}"));
+        line.split("until ").nth(1).unwrap()[..16].to_owned()
+    };
+    let first = end(&said);
+    // The pass that saw it first was ten hours ago.
+    let state = whole.host.dir.join("store/state.json");
+    let back = |hours: i64| {
+        change(&state, |state| {
+            state["holds_seen"]["whole/KIT-STORE-HOLD-my-run.md"]["put"] =
+                ago(hours * 60).trim().into()
+        });
+    };
+    back(10);
+    fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "1", "{said}");
+    assert!(end(&said) < first, "{first}: {said}");
+    back(25);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert!(
+        said.contains("holds nothing, since its hour has passed"),
+        "{said}"
+    );
+    // The build before this one noted no such moment. A hold that had ended there stays ended.
+    whole.puts("KIT-STORE-HOLD-my-run.md", "", 47 * HOUR);
+    change(&state, |state| {
+        drop(state.as_object_mut().unwrap().remove("holds_seen"))
+    });
+    whole.next("3");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3", "{said}");
+}
+
 #[test]
 fn a_hold_says_until_when_it_stands_and_a_new_write_renews_it() {
     let whole = spoken();
@@ -289,6 +363,7 @@ fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
     change(&state, |state| {
         let state = state.as_object_mut().unwrap();
         state.remove("holds_since").unwrap();
+        state.remove("holds_seen").unwrap();
     });
     whole.next("2");
     // An earlier build read no line `until:` in such a file, so one that has passed ends no hold from that time.

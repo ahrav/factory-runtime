@@ -128,7 +128,14 @@ impl Head {
 
     /// Freezes KITS beside what is frozen, for WHY, and says so. OTHER is the strange key whose head gives way to this one. That holds every
     /// kit, since all of them come from this head then.
-    fn hold(&mut self, kits: BTreeSet<String>, other: Option<&str>, why: &str) -> String {
+    /// What says that a kit does harm and has no way back stays in the reason, and so does what the first freeze said where such a word joins it.
+    fn hold(
+        &mut self,
+        kits: BTreeSet<String>,
+        other: Option<&str>,
+        harm: &str,
+        why: &str,
+    ) -> String {
         // A second freeze takes nothing out of the first.
         let first = self.frozen.take();
         let over = first.as_ref().filter(|first| first.is_over());
@@ -138,6 +145,19 @@ impl Head {
             Some(other) => format!("{OVER}{}. ", crate::rotate::short(other)),
             None => over.map_or(String::new(), |over| format!("{over}. ")),
         };
+        let (mut hour, mut harms, mut why) = (String::new(), harm.to_owned(), why.to_owned());
+        let mut at = rfc3339(SystemTime::now());
+        if let Some(first) = &first {
+            let (until, own, rest) = first.parts();
+            let gone = |one: &&str| !harm.starts_with(one.split(NO_WAY).next().unwrap_or(one));
+            harms.extend(own.into_iter().filter(gone).map(|own| format!("{own}. ")));
+            if !harm.is_empty() {
+                (hour, why) = (until.to_owned(), rest.to_owned());
+                at.clone_from(&first.at);
+            }
+        } else if !harm.is_empty() {
+            why.clear();
+        }
         let mut all = first.map_or(BTreeSet::new(), |frozen| frozen.kits);
         all.extend(kits);
         if other.is_some() {
@@ -145,8 +165,11 @@ impl Head {
         }
         let frozen = Frozen {
             kits: all,
-            at: rfc3339(SystemTime::now()),
-            why: clip(&format!("{over}{why}"), REASON),
+            at,
+            why: clip(
+                format!("{over}{hour}{harms}{why}").trim_end_matches([' ', '.']),
+                REASON,
+            ),
         };
         let word = frozen.sentence();
         self.frozen = Some(frozen);
@@ -162,23 +185,25 @@ impl Head {
         known(Some(self.clone())).err()
     }
 
-    /// When the freeze covers `kit`, the refusal directs the publisher to `lift` the freeze and refreeze the other
-    /// covered kits before shipping `kit`.
+    /// Why no release of `kit` goes out under a freeze, with the call that ends it for `kit`. A freeze of every kit ends as a whole, so the
+    /// others get one of their own.
     pub fn refusal(&self, kit: &str) -> Option<String> {
         let frozen = self.freeze_of(kit)?;
-        let all = frozen.kits.contains(ALL);
-        let covered = self.kits.keys().filter(|_| all).chain(&frozen.kits);
-        let others: BTreeSet<_> = covered
-            .filter(|name| *name != kit && *name != ALL)
-            .collect();
+        let sentence = frozen.sentence();
+        if !frozen.kits.contains(ALL) {
+            return Some(format!(
+                "{sentence}. `lift` with the name {kit} first, and then ship this one"
+            ));
+        }
+        let others = self.kits.keys().chain(&frozen.kits);
+        let others: BTreeSet<_> = others.filter(|name| *name != kit && *name != ALL).collect();
         let again: String = others.iter().map(|name| format!(" {name}")).collect();
         let again = match again.is_empty() {
             true => again,
             false => format!(", `freeze`{again} again"),
         };
-        let frozen = frozen.sentence();
         Some(format!(
-            "{frozen}. `lift` that first{again}, and then ship this one"
+            "{sentence}. `lift` that first{again}, and then ship this one"
         ))
     }
 }
@@ -198,6 +223,67 @@ const OVER: &str = "over the head by the key ";
 const LIFT: &str = "lift a freeze that went over the head by another key, so that the head of this publisher takes its place\n";
 
 impl Frozen {
+    /// The hour that its reason begins with, what it says of each kit without a way back, and the rest.
+    fn parts(&self) -> (&str, Vec<&str>, &str) {
+        let mut rest = &*self.why;
+        if self.is_over() {
+            rest = rest.split_once(". ").map_or("", |(_, rest)| rest);
+        }
+        let hour = rest
+            .strip_prefix("until ")
+            .and_then(|text| text.find("Z: "));
+        let (hour, mut rest) = rest.split_at(hour.map_or(0, |at| "until Z: ".len() + at));
+        let mut harms = Vec::new();
+        loop {
+            let (first, more) = rest.split_once(". ").unwrap_or((rest, ""));
+            if !first.contains(NO_WAY) {
+                return (hour, harms, rest);
+            }
+            harms.push(first);
+            rest = more;
+        }
+    }
+
+    /// What a `lift` of KITS leaves of it under HEAD. One that names no kit ends all but the freeze of a kit without a way back: an hour ends no
+    /// harm, so a hand has to name that one.
+    fn less(&self, head: &Head, kits: &[&str]) -> Res<Option<Frozen>> {
+        if self.kits.contains(ALL) && !kits.is_empty() {
+            let why = self.sentence();
+            return Err(format!(
+                "every kit is {why}. `lift` that first, without a name"
+            ));
+        }
+        if let Some(kit) = kits.iter().find(|kit| !self.kits.contains(**kit)) {
+            return Err(format!("{kit} is not frozen by itself"));
+        }
+        let harms = self.harms(head).filter(|(kit, _)| !kits.contains(kit));
+        let (named, harms): (BTreeSet<_>, Vec<_>) =
+            harms.map(|(kit, harm)| (kit.to_owned(), harm)).unzip();
+        let (hour, _, rest) = self.parts();
+        let (left, why) = match kits {
+            [] => (named, harms.join(". ")),
+            kits => {
+                let left = self.kits.iter().filter(|kit| !kits.contains(&kit.as_str()));
+                let why = [&harms[..], &[rest]].concat().join(". ");
+                (left.cloned().collect(), format!("{hour}{why}"))
+            }
+        };
+        Ok((!left.is_empty()).then(|| Frozen {
+            kits: left,
+            at: self.at.clone(),
+            why: why.trim_end_matches(". ").to_owned(),
+        }))
+    }
+
+    /// What it says of each kit under HEAD whose release does harm, has no way back and still stands.
+    fn harms<'a>(&'a self, head: &'a Head) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.parts().1.into_iter().filter_map(|harm| {
+            let (kit, n) = harm.split_once(NO_WAY)?.0.split_once(" release ")?;
+            let stands = head.kits.get(kit)?.stands_at();
+            (n.parse() == Ok(stands)).then_some((kit, harm))
+        })
+    }
+
     fn is_over(&self) -> bool {
         self.why.starts_with(OVER)
     }
@@ -375,6 +461,11 @@ impl Row {
     pub fn halted(&self, release: u64) -> bool {
         let full = self.stops.len() >= STOPS && self.trial(release).is_none();
         full || self.halts().any(|stop| stop.of == release)
+    }
+
+    /// Whether it can have lost the names of earlier stops.
+    pub fn is_full(&self) -> bool {
+        self.stops.len() >= STOPS
     }
 
     /// The stops since a release last stood, the last one at the end.
@@ -1910,8 +2001,8 @@ fn go_on(
     if !channel.put(&file, &latest, over)? {
         return Err("another call changed the newest release meanwhile. Run this one again".into());
     }
-    let ended = row.halts().filter(|stop| stop.of < release);
-    let ended: Vec<_> = ended.cloned().collect();
+    let mut ended = back::stops_of(channel, kit, row, scratch)?;
+    ended.retain(|stop| stop.of < release);
     // What is later than this one goes its own way, on trial or stopped.
     row.earlier
         .retain(|later| later.release.generation > release);
@@ -1937,7 +2028,7 @@ fn stop_stands(
     kit: &str,
     row: &mut Row,
     (of, ahead): (u64, Named),
-    why: &str,
+    (why, at): (&str, Option<SystemTime>),
     scratch: &Path,
 ) -> Res<()> {
     let file = scratch.join(format!("{kit}.releases.{}.json", ahead.generation));
@@ -1948,7 +2039,7 @@ fn stop_stands(
     }
     row.stands = Some(ahead);
     let (all, why) = (BTreeSet::from([ALL.to_owned()]), format!("{STOOD}{why}"));
-    halt(channel, key, kit, row, (of, &all), &why, scratch)
+    halt(channel, key, kit, row, (of, &all), (&why, at), scratch)
 }
 
 /// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
@@ -2020,23 +2111,42 @@ fn freeze_one(
     let state = Head::state(Some(&head), &channel.source);
     let word = match why {
         None => match head.frozen.take() {
-            Some(frozen) if frozen.is_over() => {
-                let passed = passed.ok_or("this lift takes the check by two roles")?;
-                // The first read of this channel can have failed, and then nothing compared it yet.
-                passed.covers(LIFT, &state)?;
-                passed.lay(channel, key, scratch)?;
-                format!("lifted, {}", frozen.sentence())
-            }
             None if shows(channel, &head, scratch) => return Ok("no freeze stands".into()),
             None => "lifted".into(),
-            Some(frozen) => format!("lifted, {}", frozen.sentence()),
+            Some(frozen) => {
+                if frozen.is_over() {
+                    let passed = passed.ok_or("this lift takes the check by two roles")?;
+                    // The first read of this channel can have failed, and then nothing compared it yet.
+                    passed.covers(LIFT, &state)?;
+                    passed.lay(channel, key, scratch)?;
+                }
+                let left = frozen.less(&head, kits)?;
+                let stays = left.as_ref().map_or(String::new(), |left| {
+                    let harm = left.harms(&head).next().is_some();
+                    let ends = match harm {
+                        true => {
+                            ". `way-back` and the same `stop` lead each host back, and `lift` with the name of the kit frees it for a cure"
+                        }
+                        false => "",
+                    };
+                    format!("{} stays {}{ends}", names(&left.kits), left.sentence())
+                });
+                if left.as_ref().is_some_and(|left| left.kits == frozen.kits) {
+                    return Ok(stays);
+                }
+                head.frozen = left;
+                [format!("lifted, {}", frozen.sentence()), stays]
+                    .join(". ")
+                    .trim_end_matches(". ")
+                    .to_owned()
+            }
         },
         Some(why) => {
             let named = match kits {
                 [] => BTreeSet::from([ALL.to_owned()]),
                 kits => kits.iter().map(|kit| (*kit).to_owned()).collect(),
             };
-            head.hold(named, other.as_deref(), why)
+            head.hold(named, other.as_deref(), "", why)
         }
     };
     let over = match over {
@@ -2213,8 +2323,8 @@ fn stop_one(
         return Ok(None);
     }
     // The stop goes out now, and nothing else of this head does ahead of the check by two roles.
-    let held =
-        strange(channel, key, scratch).map(|other| head.hold(BTreeSet::new(), Some(&other), why));
+    let held = strange(channel, key, scratch)
+        .map(|other| head.hold(BTreeSet::new(), Some(&other), "", why));
     let held = held.map_or(String::new(), |held| format!(". The channel is {held}"));
     let row = head.kits.entry(kit.to_owned()).or_default();
     let of = match meant {
@@ -2231,6 +2341,8 @@ fn stop_one(
         let left = meant.and_then(|meant| meant.left(channel, kit, row, scratch));
         return left.map_or(Ok(None), Err);
     };
+    // A stop that ended the same shipment in another channel keeps its time, so what was shipped behind it stays another shipment everywhere.
+    let at = meant.and_then(Meant::ended);
     let stood = row.stands.clone().filter(|stands| stands.generation == of);
     let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
     let way = way.transpose()?;
@@ -2238,23 +2350,20 @@ fn stop_one(
     if let Some(Way { to, said }) = way {
         let said: String = said.iter().map(|why| format!(". {why}")).collect();
         let Some(to) = to else {
-            // No new host takes it from here on. The release itself can still be right, so a `lift` takes this back.
-            if !head
-                .frozen
-                .as_ref()
-                .is_some_and(|frozen| frozen.covers(kit))
-            {
-                head.hold(BTreeSet::from([kit.to_owned()]), None, why);
-            }
+            // No new host takes it from here on. The release itself can still be right, so a `lift` that names the kit takes this back.
+            let harm = clip(&why.replace(". ", "; "), REASON / 4);
+            let harm = format!("{kit} release {of}{NO_WAY}{}. ", harm.trim_end_matches('.'));
+            head.hold(BTreeSet::from([kit.to_owned()]), None, &harm, why);
             let frozen = head.frozen.as_ref().map(Frozen::sentence);
             sign(channel, key, &mut head, over, scratch)?;
             return Err(format!(
                 "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
-                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift`",
+                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift` with the name of the kit. Whoever \
+                 called this finishes it within the day",
                 frozen.unwrap_or_default()
             ));
         };
-        stop_stands(channel, key, kit, row, (of, to), why, scratch)?;
+        stop_stands(channel, key, kit, row, (of, to), (why, at), scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
              holds it there. `advance` names each host that stays",
@@ -2292,6 +2401,8 @@ fn stop_one(
 
 /// The most stops that a row keeps. An earlier one goes by the range of the last.
 const STOPS: usize = 8;
+/// Between a release that stands and the reason of the `stop` that found no way back from it. The reason of a freeze has it.
+const NO_WAY: &str = " does harm and has no way back: ";
 
 // A host of an earlier build counts by the numbers of the channel alone, so what stood gets a number above each one that
 // was given. The hosts that took none of the stopped release stay where they are.
@@ -2309,7 +2420,15 @@ fn stop_row(
     };
     // The words of another channel can be the reason of a trial here.
     let why = why.trim_start_matches(STOOD);
-    halt(channel, key, kit, row, (of, &staged.hosts), why, scratch)
+    halt(
+        channel,
+        key,
+        kit,
+        row,
+        (of, &staged.hosts),
+        (why, None),
+        scratch,
+    )
 }
 
 // Notes the stop of OF, which HOSTS had, and signs what stands again behind it.
@@ -2319,12 +2438,13 @@ fn halt(
     kit: &str,
     row: &mut Row,
     (of, hosts): (u64, &BTreeSet<String>),
-    why: &str,
+    (why, at): (&str, Option<SystemTime>),
     scratch: &Path,
 ) -> Res<()> {
-    let at = rfc3339(SystemTime::now());
+    let now = SystemTime::now();
+    let at = rfc3339(at.unwrap_or(now));
     let generation = match &row.stands {
-        Some(stands) => again(channel, key, kit, stands, of, at.clone(), scratch)?,
+        Some(stands) => again(channel, key, kit, stands, of, rfc3339(now), scratch)?,
         None => of,
     };
     // An earlier release that ran at one of these hosts can be the cause.

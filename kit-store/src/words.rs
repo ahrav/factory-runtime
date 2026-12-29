@@ -10,7 +10,7 @@ use crate::text::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::os::fd::OwnedFd;
@@ -20,6 +20,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const START: &str = "KIT-STORE-";
+/// The field of `state.json` with the first look at each word.
+const SEEN: &str = "holds_seen";
 const AT_ONCE: &str = "AT-ONCE";
 const FREE: &str = "KIT-STORE-FREE";
 const REST: &str = "KIT-STORE-REST";
@@ -379,6 +381,8 @@ struct Word {
     /// Whether the store knows its name by a listing alone. Then others have to be able to list its directory up to the read.
     listed: bool,
     since: SystemTime,
+    /// When the campaign put it there, by the first pass that saw it. A file that is moved here keeps the time of its text.
+    put: SystemTime,
     /// What keeps the store from the text, by the modes. Nobody opens such a file.
     shut: Option<String>,
     meta: Metadata,
@@ -408,6 +412,7 @@ impl Word {
             by: None,
             listed: false,
             since: SystemTime::UNIX_EPOCH,
+            put: meta.modified().at(path.display())?.min(came(&meta)),
             shut: match look(from, path) {
                 Stands::Shut(why) => Some(why),
                 _ => None,
@@ -519,12 +524,6 @@ impl Word {
         end_of(&self.hold()?)?.at(self.at)
     }
 
-    fn came(&self) -> SystemTime {
-        let part = |part: i64| u64::try_from(part).unwrap_or_default();
-        let (seconds, nanos) = (part(self.meta.ctime()), part(self.meta.ctime_nsec()));
-        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_nanos(nanos)
-    }
-
     fn bound(&self) -> Option<SystemTime> {
         match Kind::of(&self.name) {
             Some(Kind::Harm) => return None,
@@ -533,7 +532,7 @@ impl Word {
             }
             _ => {}
         }
-        let wrote = self.at.min(self.came());
+        let wrote = self.put;
         let from = wrote.max(self.since);
         let lines = self.text().unwrap_or_default().lines();
         let line = lines.filter_map(|line| behind(line, UNTIL)).next_back();
@@ -871,6 +870,56 @@ pub fn since(top: &Top) -> SystemTime {
     since.map_or(now, |since| since.min(now))
 }
 
+/// When the entry of META last changed, which a write, a move and a change of the mode do.
+fn came(meta: &Metadata) -> SystemTime {
+    let part = |part: i64| u64::try_from(part).unwrap_or_default();
+    let (seconds, nanos) = (part(meta.ctime()), part(meta.ctime_nsec()));
+    SystemTime::UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_nanos(nanos)
+}
+
+/// The first look at one text of a campaign's file. A later change of the mode renews no hold by this.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Sight {
+    /// The time of the text.
+    wrote: String,
+    /// When the file came to its place.
+    put: String,
+}
+
+/// By the campaign and the name of the file.
+pub type Sights = BTreeMap<String, Sight>;
+
+/// None: a build that noted none wrote the state, so the time of the text counts as it did there.
+fn sights(top: &Top) -> Option<Sights> {
+    match files::optional::<Value>(&top.at("state.json")) {
+        Ok(Some(mut state)) => serde_json::from_value(state.get_mut(SEEN)?.take()).ok(),
+        _ => Some(Sights::new()),
+    }
+}
+
+/// What the last pass noted, with each file of CAMPAIGNS that stands now. The words of a campaign that do not read now stay as they were.
+pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>) -> Sights {
+    let last = sights(top).unwrap_or_default();
+    let mut all = Sights::new();
+    for campaign in campaigns.collect::<BTreeSet<_>>() {
+        let key = |name: &str| format!("{campaign}/{name}");
+        match words(top, campaign) {
+            Ok(words) => all.extend(words.into_iter().flatten().map(|word| {
+                let sight = Sight {
+                    wrote: rfc3339(word.at),
+                    put: rfc3339(word.put),
+                };
+                (key(&word.name), sight)
+            })),
+            Err(_) => {
+                let own = last.iter().filter(|(name, _)| name.starts_with(&key("")));
+                all.extend(own.map(|(name, sight)| (name.clone(), sight.clone())));
+            }
+        }
+    }
+    all
+}
+
 /// Why the words of a campaign are not known.
 enum Lost {
     /// The campaign keeps others out of its directory. That is its own choice, and it holds each lay.
@@ -962,7 +1011,7 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
     let place = top.at("words");
     let own = place.parent().unwrap_or(&place).to_owned();
     let by = (own, place.join(campaign));
-    let (since, mut found) = (since(top), Vec::new());
+    let (since, sights, mut found) = (since(top), sights(top), Vec::new());
     for name in all {
         let path = dir.join(name);
         let Some(mut word) = Word::of(&from, &path, None)? else {
@@ -971,6 +1020,14 @@ fn listed(top: &Top, campaign: &str) -> Result<Listed, Lost> {
         word.by = Some(by.clone());
         word.listed = true;
         word.since = since;
+        if let Some(sights) = &sights {
+            let sight = sights.get(&format!("{campaign}/{}", word.name));
+            let sight = sight.filter(|sight| sight.wrote == rfc3339(word.at));
+            let put = sight.and_then(|sight| parse_rfc3339(&sight.put));
+            word.put = put
+                .unwrap_or_else(|| came(&word.meta))
+                .min(SystemTime::now());
+        }
         if let Some(kind) = word.now() {
             word.kind = kind;
             found.push(word);
@@ -1285,7 +1342,7 @@ pub fn rows(top: &Top, campaign: &str, kits: &[&str]) -> Option<Vec<(Value, Stri
     let new = |word: &&Word| {
         // A file can come with an older date, and its place there is new.
         let ended = word.until().filter(|_| word.kind == Kind::Past);
-        let came = ended.map_or(word.came(), |ended| ended.max(word.came()));
+        let came = ended.map_or(came(&word.meta), |ended| ended.max(came(&word.meta)));
         let calls = match word.kind {
             Kind::Rest => {
                 let (named, lost) = word.asked(kits);

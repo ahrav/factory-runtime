@@ -250,11 +250,16 @@ time can have run an earlier one there, also one that was stopped meanwhile. It 
 
 **A tree that a stop ended is no way back, under any number.** `stop` passes over each such release, over one with the tree that it stops, and
 over one whose archive a `withdraw` took, and names each of them. A tree whose last trial failed for a reason of one host is passed over too. Ship
-it again: once it stands, it is a way back like any other.
+it again: once it stands, it is a way back like any other. Where that tree was stopped behind its last stage before, `stop` says when and why.
 
 **Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
-Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind a `lift`. The `lift` takes the freeze back, and
-nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
+Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind `lift CHANNEL.json KEY KIT`. That `lift` takes the
+freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
+**Whoever called the `stop` finishes it within the day,** by one of these.
+
+The reason of that freeze begins with "KIT release N does harm and has no way back". A `lift` without a kit leaves such a kit frozen as long as
+release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of other
+kits that stood by then keeps its reason, its time and its hour.
 
 `advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
 planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
@@ -300,13 +305,13 @@ shorter, those of the earlier stops first.
 
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
-kit-store lift CHANNEL.json KEY                           # and the end of it
+kit-store lift CHANNEL.json KEY [KIT ...]                 # and the end of it, or of the part of these kits
 ```
 
 Under a freeze a host takes no release, tries none again, lays none that waits and changes no program of the store.
 `ship` refuses the kit, and `advance` moves nothing on. A campaign's own revisions go on, and so does the way back to
 what a host ran ahead of a stopped release. Each host keeps the freeze of the last valid head that it saw. So an older
-head or none does not lift it; `lift` does.
+head or none does not lift it; `lift` does. A freeze of every kit ends by a `lift` without a name alone.
 
 `kit-store serial CHANNEL.json` prints the number of the head. As `"least"` in the `CHANNEL.json` of a new host it
 keeps an older head from that host.
@@ -504,8 +509,8 @@ the channel reads WHY, so it is no place for a secret.
 signed and says so for each; `OLD-KEY.urgent.jsonl` still holds them, so keep that file when the old key goes. A host's `status` gives the reason while it runs such a release. A call that
 was killed can leave an entry without a release, so an entry says that someone began this and not that it arrived.
 
-A freeze holds this road as well. `ship` then says how to go on: `lift`, `freeze` the other kits again, and ship. Each
-host can take what waited for it between the first two.
+A freeze holds this road as well. `ship` then says how to go on: `lift` with the name of the kit, and ship. A freeze of every kit ends as a
+whole. So there it is `lift`, `freeze` the other kits, and ship, and each host can take what waited for it between the first two.
 
 Some releases still reach every host at once with no entry:
 
@@ -766,7 +771,8 @@ no form and no open mode.
 Of a hold and a harm that both stand, the later one counts, so a way back passes an older hold and waits for a newer one. No later release
 takes its place while it waits for its checks or for its lay, also none that a `rest:` line names.
 
-**A hold ends by itself.** It ends 24 hours after the last write of its file, and a new write of the file renews it. A line `until: TIME` in
+**A hold ends by itself.** It ends 24 hours after the last write of its file, and a new write of the file renews it. A file that `mv` or `cp -p`
+brings to its place with an older time counts from the moment when it came there. A later change of its mode renews nothing. A line `until: TIME` in
 UTC names another end, at most 7 days after that write; a later time counts as 7 days, and a line that does not read counts as none. A name
 that can be meant as a word and is none, a timed hold without a time that reads, and a file whose text the store may not read end by the same
 rule. `status` says when. A hold that stood before the host had build 0.3.32 gets a full day from the first pass of that build, also

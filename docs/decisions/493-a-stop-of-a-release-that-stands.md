@@ -7,9 +7,12 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
   planned `rotate` signs each of these words anew.
 - **No stop leads to a tree that a stop ended, under any number.** The word keeps the digest of each stopped release, since the head forgets a
   stop once a later release stands. `stop` passes over such a release, over the tree that it stops itself and over one whose archive is gone, and
-  names each with the reason. A tree that was shipped again behind its stop and then stood is a way back.
-- **Where nothing is left, `stop` freezes the kit, ends at status 1 and names the next acts.** No new host takes the release then, and a `lift`
-  takes that back. This holds without the word too, and `way-back` writes that.
+  names each with the reason. A tree that was shipped again behind its stop and then stood is a way back, and `stop` names that earlier stop. The
+  head keeps nine stops. The record of each way back names the others, so a tenth trial that fails behind one release hides none.
+- **Where nothing is left, `stop` freezes the kit, ends at status 1 and names the next acts.** No new host takes the release then. This holds
+  without the word too, and `way-back` writes that. The reason of the freeze says that the release does harm and has no way back. A `lift` leaves
+  such a kit frozen until the release stands no more or a hand names the kit, and says so each time.
+- **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
   status 1. A second call with the same number ends what the first one could not reach, and nothing else.
@@ -19,7 +22,8 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
 - **`stop` names each campaign that is known to stay, with the reason,** by the last report of its host. `advance` and `fleet` name each one that
   still has the release until none has it, also behind each later release that stands or is stopped.
 - **`advance` finishes a stop that reached one channel alone,** as it does for a trial: it ends the release with the same tree in each other
-  channel of its call, with the same reason. `fleet` names it until then. Where nothing is left there, `advance` names it and does not freeze the
+  channel of its call, with the same reason and the time of the first stop. So a tree that went out again behind that is another shipment in
+  every channel. `fleet` names it until then. Where nothing is left there, `advance` names it and does not freeze the
   kit, since it would take each `lift` back at its next run.
 - **`stop` says first that it is in force,** and reads the reports of the hosts behind that.
 - **`stop` names each host that goes back to an earlier release of its own first,** and says so where that one was stopped. A host prefers what
@@ -45,6 +49,9 @@ own harm, or one that a later release overtook on trial. The channel tells the f
 
 **Not taken:** a head that ends the release and puts none in force, where nothing is left. The hosts would keep it all the same, a wrong stop
 could not be taken back, and `way-back` would come too late.
+
+**Not taken:** a freeze of a harmful release that ends by an hour. The hour of a freeze says when a wait of others is over. It says nothing about
+the harm, and behind it each new host took the release again with no word from anybody.
 
 **The price:** a tree whose last trial failed for a reason of one host is passed over too, so a stop can lead one release further back than it
 had to. A `stop` moves every host at once, and nothing tries the earlier release at one of them first. It ran there before. State
