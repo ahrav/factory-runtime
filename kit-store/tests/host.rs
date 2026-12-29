@@ -14287,7 +14287,8 @@ fn the_cleanup_leaves_the_tree_that_was_on_trial_ahead_of_a_later_release() {
     whole.host.pass();
     whole.host.config(0, 0);
     for text in ["mine too", "mine again"] {
-        fs::write(whole.at("ops/tick"), format!("#!/bin/sh\necho {text}\n")).unwrap();
+        let tick = format!("#!/bin/sh\necho {text}\n");
+        write_program(&whole.at("ops/tick"), ">", tick.as_bytes());
         whole.revise();
         whole.host.pass();
     }

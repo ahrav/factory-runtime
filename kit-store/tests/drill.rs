@@ -63,7 +63,13 @@ impl Login {
     fn program(&self, name: &str, text: &str) {
         let path = self.at(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, text).unwrap();
+        let mut writer = Command::new("sh");
+        writer.args(["-c", "exec cat >\"$0\""]).arg(&path);
+        let mut writer = writer.stdin(Stdio::piped()).spawn().unwrap();
+        let mut input = writer.stdin.take().unwrap();
+        input.write_all(text.as_bytes()).unwrap();
+        drop(input);
+        assert!(writer.wait().unwrap().success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
     fn build(&self, version: &str) {
