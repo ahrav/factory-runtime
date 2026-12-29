@@ -78,7 +78,7 @@ nothing over such a head. `rotate --stolen` alone does, and it can drop the fiel
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |
 | A host does not take the active release | with what holds it: a word of the campaign ends by its own hour, a changed file by its next revision | whoever the kind of the wait in `fleet` names | the one who watches the activation at 15 minutes, one hour and 24 hours, and then the author, who can `stop` |
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
-| A call was cut off | it is not in force | the same call again | the caller |
+| A call was cut off | it is in force whole or not at all, by the last write to the head. `fleet` says which | the same call again | the caller |
 
 **`activate` asks for four things:** nothing froze the kit, the way back in the manifest is what stands and a `stop` would lead there, both
 archives are in the channel, and each host with the kit has installed the release. It names each campaign that something holds and does not wait for
