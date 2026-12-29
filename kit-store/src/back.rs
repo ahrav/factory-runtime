@@ -4,11 +4,13 @@
 
 use crate::channel::{turn, Channel, Miss, Parcel, When};
 use crate::files::Res;
-use crate::head::{self, Back, Head, Named, Row, Seen};
+use crate::head::{self, Back, Head, Named, Row, Seen, STOOD};
+use crate::late;
 use crate::lay;
 use crate::owed::Join;
 use crate::pass::QUIET;
 use crate::text::parse_rfc3339;
+use crate::waits::{self, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -403,6 +405,93 @@ impl Meant {
     }
 }
 
+/// A release that stands in one channel, although a `stop` ended its tree behind the last stage in another one.
+pub struct Half {
+    /// The channel where it stands.
+    pub at: usize,
+    pub kit: String,
+    pub release: u64,
+    /// The stop in the other channel, as a sentence and as the reason alone.
+    pub stopped: String,
+    pub why: String,
+    pub meant: Meant,
+    /// None: a `stop` leads to an earlier release here. Otherwise why it leads to none.
+    pub bars: Option<String>,
+}
+
+/// Each release of CHANNELS that a `stop` reached in one of them alone. A tree that was shipped behind that stop is another shipment.
+pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Half>, Vec<String>) {
+    let rows = |n: usize| {
+        let head = all[n].as_ref().ok().and_then(|seen| seen.head.as_ref());
+        head.into_iter().flat_map(|head| &head.kits)
+    };
+    let (mut found, mut faults) = (Vec::<Half>::new(), Vec::new());
+    for (n, first) in channels.iter().enumerate() {
+        for (kit, row) in rows(n) {
+            for stop in row.halts().filter(|stop| stop.stood()) {
+                let place = place(first, kit, row, stop.of, scratch);
+                let Some((tree, ended)) =
+                    place.and_then(|place| Some((place.digest?, place.ended)))
+                else {
+                    continue;
+                };
+                let meant = |tree: &str| Meant {
+                    release: stop.of,
+                    stands: true,
+                    tree: Some(tree.to_owned()),
+                    ended,
+                };
+                for (at, channel) in channels.iter().enumerate().filter(|(at, _)| *at != n) {
+                    let row = rows(at).find(|(name, _)| *name == kit).map(|(_, row)| row);
+                    let Some((row, stands)) = row.and_then(|row| Some((row, row.stands.as_ref()?)))
+                    else {
+                        continue;
+                    };
+                    let known = found.iter().any(|half| (half.at, &half.kit) == (at, kit));
+                    let look = || -> Res<Option<Half>> {
+                        let meant = meant(&tree);
+                        if known || meant.of(channel, kit, row, scratch)?.is_none() {
+                            return Ok(None);
+                        }
+                        let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                        Ok(Some(Half {
+                            at,
+                            kit: kit.clone(),
+                            release: stands.generation,
+                            stopped: format!("{}: {}", first.source, stop.sentence()),
+                            why: stop.why.trim_start_matches(STOOD).to_owned(),
+                            meant,
+                            bars: way.to.is_none().then(|| way.said.join(". ")),
+                        }))
+                    };
+                    match look() {
+                        Ok(half) => found.extend(half),
+                        Err(why) => faults.push(format!("{}: {kit}: {why}", channel.source)),
+                    }
+                }
+            }
+        }
+    }
+    (found, faults)
+}
+
+impl Half {
+    /// What a reader of the channel has to know until it has ended.
+    pub fn line(&self) -> String {
+        let Half { kit, release, .. } = self;
+        let end = match &self.bars {
+            None => "The next `advance` ends it here too".to_owned(),
+            Some(why) => format!(
+                "{why}. So `advance` leaves it. `stop` with the file of this channel alone and the number {release} keeps it from each new host"
+            ),
+        };
+        format!(
+            "{kit} release {release} stands here, and a `stop` ended its tree in {}. {end}",
+            self.stopped
+        )
+    }
+}
+
 /// A campaign that has a stopped release of KIT.
 #[derive(Serialize)]
 pub struct Stays {
@@ -414,6 +503,25 @@ pub struct Stays {
     stopped: String,
     /// None: the host has not reported since the stop.
     why: Option<String>,
+    /// Who ends it.
+    kind: Kind,
+    /// When the stop called the campaign back.
+    since: String,
+}
+
+/// Who ends what keeps the campaign of JOIN on its stopped release.
+fn kind(join: &Join, kit: &str) -> Kind {
+    let refusal = join.directory.map(|row| &row["refusal"]);
+    let refusal = refusal.filter(|refusal| refusal["why"].is_string());
+    let own = match refusal {
+        Some(refusal) if refusal["both"] == true || refusal["waits"] != true => Kind::Hand,
+        Some(refusal) => waits::of_lay(refusal["why"].as_str().unwrap_or_default()),
+        None => match waits::of_lay(join.line.unwrap_or_default()) {
+            Kind::Unknown => waits::of(join.line.unwrap_or_default()),
+            kind => kind,
+        },
+    };
+    late::holds(join.report, kit).map_or(own, |fault| fault.max(own))
 }
 
 /// Each campaign of REPORT with KIT, and the release that it has.
@@ -508,10 +616,19 @@ pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
                 parse_rfc3339(report["at"].as_str().unwrap_or_default()) > parse_rfc3339(at);
             let why = match lost {
                 Some(why) => Some(format!("its report does not read: {why}")),
-                None => silent(report)
-                    .or_else(|| since.then(|| reason(&join, &campaign, kit, &stopped))),
+                None => silent(report),
+            };
+            let (why, kind) = match why {
+                None if since => {
+                    let why = reason(&join, &campaign, kit, &stopped);
+                    (Some(why), kind(&join, kit))
+                }
+                None => (None, Kind::Time),
+                why => (why, Kind::Host),
             };
             all.push(Stays {
+                kind,
+                since: at.to_owned(),
                 host: head::host_of(report).to_owned(),
                 campaign,
                 kit: kit.clone(),
@@ -535,6 +652,7 @@ pub fn sentences(all: &[Stays]) -> Vec<String> {
         release,
         stopped,
         why,
+        ..
     } in all
     {
         match why {

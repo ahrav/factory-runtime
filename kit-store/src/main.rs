@@ -812,9 +812,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let (channels, key) = (channels(files)?, (Path::new(key), past));
             let release = release.map(|n| n.parse().at("RELEASE"));
             let of = (kit, release.transpose()?);
-            each(within(|scratch| {
-                head::stop(&channels, key, of, why, scratch)
-            })?)?;
+            let done = within(|scratch| head::stop(&channels, key, of, why, scratch))?;
+            // The reports of the hosts can take long, and the caller has the word on the stop by then.
+            tell(&done.said);
+            for fault in &done.faults {
+                let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {fault}")));
+            }
+            tell(&within(|scratch| Ok(done.stay(&channels, kit, scratch)))?);
+            return Ok(ExitCode::from(u8::from(!done.faults.is_empty())));
         }
         ["way-back", files] => {
             let channels = channels(files)?;

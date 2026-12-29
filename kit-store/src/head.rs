@@ -290,7 +290,7 @@ pub struct Back {
 
 /// The first words of the reason of a stop that ended a release which stood. The head has no other mark of it, so an earlier build reads it
 /// and signs over it.
-const STOOD: &str = "after it stood: ";
+pub const STOOD: &str = "after it stood: ";
 
 impl Back {
     /// Whether the stop ended a release that stood, and no trial.
@@ -1763,6 +1763,33 @@ pub fn advance(
         said.extend(seen.unread());
         faults.extend(keep(channel, seen));
     }
+    // A call that ended between two channels, or that one of them did not answer, left the release in force there.
+    let (open, unread) = back::half(channels, &all, scratch);
+    faults.extend(unread);
+    for half in &open {
+        let (channel, kit) = (&channels[half.at], &half.kit);
+        let source = &channel.source;
+        if half.bars.is_some() {
+            said.push(format!("{source}: {}", half.line()));
+            continue;
+        }
+        let ended = stop_one(
+            channel,
+            (key, None),
+            kit,
+            Some(&half.meant),
+            &half.why,
+            scratch,
+        );
+        match ended {
+            Ok(None) => {}
+            Ok(Some((word, _))) => said.push(format!(
+                "{source}: {kit} {word}. It ended first in {}",
+                half.stopped
+            )),
+            Err(why) => faults.push(format!("{source}: {kit}: {why}")),
+        }
+    }
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
         let seen = all[at].as_ref().ok();
@@ -2093,15 +2120,15 @@ pub fn withdraw(
 
 /// Takes RELEASE of KIT back, which is on trial or stands, by the publisher's own word. He may leave its number out where it is the only one on
 /// trial. Each channel counts by itself, and `Meant` says which release of each one the number is. The hosts then go back at their next
-/// passes, and the call names those of which it is known that they can stay.
+/// passes, and `Halted::stay` names those of which it is known that they can stay.
 pub fn stop(
     channels: &[Channel],
     (key, past): (&Path, Option<&str>),
     (kit, release): (&str, Option<u64>),
     why: &str,
     scratch: &Path,
-) -> Res<(Vec<String>, Vec<String>)> {
-    let turn = turn(key)?;
+) -> Res<Halted> {
+    let _turn = turn(key)?;
     // The publisher's own copy speaks for a channel that does not answer.
     let word = |channel| match current_past(channel, key, past, scratch) {
         Ok((head, _)) => Ok(head.unwrap_or_default()),
@@ -2114,25 +2141,16 @@ pub fn stop(
     let meant = release.map(|n| back::meant(channels, &heads, (kit, n), scratch));
     let meant = meant.transpose()?;
     let (mut said, mut faults, mut ended) = (Vec::new(), Vec::new(), Vec::new());
-    for channel in channels {
+    for (at, channel) in channels.iter().enumerate() {
         let source = &channel.source;
         match stop_one(channel, (key, past), kit, meant.as_ref(), why, scratch) {
             Ok(None) => {}
             Ok(Some((word, of))) => {
                 said.push(format!("{source}: {kit} {word}"));
-                ended.extend(of.map(|(of, back)| (channel, of, back)));
+                ended.extend(of.map(|(of, back)| (at, of, back)));
             }
             Err(why) => faults.push(format!("{source}: {kit}: {why}")),
         }
-    }
-    // The stop is in force, and no other call waits for the reports.
-    drop(turn);
-    for (channel, of, back) in ended {
-        let stay = back::will_stay(channel, (kit, of), back.as_ref(), scratch);
-        said.extend(
-            stay.iter()
-                .map(|line| format!("{}: {line}", channel.source)),
-        );
     }
     if said.is_empty() && faults.is_empty() {
         let Some(n) = release else {
@@ -2147,7 +2165,35 @@ pub fn stop(
             "no release {n} of {kit} is on trial, and none stands under this number, so nothing is ended{stops}"
         ));
     }
-    Ok((said, faults))
+    Ok(Halted {
+        said,
+        faults,
+        ended,
+    })
+}
+
+/// What a `stop` did. It is in force by then, and no other call waits for what comes behind it.
+pub struct Halted {
+    pub said: Vec<String>,
+    pub faults: Vec<String>,
+    /// The channel, the release that it ended there, and the one that the hosts are led to.
+    ended: Vec<(usize, u64, Option<Named>)>,
+}
+
+impl Halted {
+    /// The campaigns of KIT of which it is known that they can stay. This reads the report of each host.
+    pub fn stay(&self, channels: &[Channel], kit: &str, scratch: &Path) -> Vec<String> {
+        let mut said = Vec::new();
+        for (at, of, back) in &self.ended {
+            let channel = &channels[*at];
+            let stay = back::will_stay(channel, (kit, *of), back.as_ref(), scratch);
+            said.extend(
+                stay.iter()
+                    .map(|line| format!("{}: {line}", channel.source)),
+            );
+        }
+        said
+    }
 }
 
 /// What a stop ended in one channel, in words, and its number with the release that the hosts are led to.
@@ -2451,7 +2497,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
 /// What is in force in each channel and what each release on trial waits for, in sentences.
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
-    let mut said = Vec::new();
+    let (open, mut said) = back::half(channels, &all, scratch);
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
         let head = match seen.as_ref().map(|seen| &seen.head) {
@@ -2498,6 +2544,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             .flat_map(|seen| back::stays(channel, seen, scratch));
         let stays = back::sentences(&stays.collect::<Vec<_>>());
         said.extend(stays.iter().map(|line| format!("  {line}")));
+        let open = open.iter().filter(|half| half.at == at);
+        said.extend(open.map(|half| format!("  {}", half.line())));
         for (kit, row) in &head.kits {
             let stops = row.halts();
             said.extend(stops.map(|stop| {

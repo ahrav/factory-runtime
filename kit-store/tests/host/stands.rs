@@ -383,6 +383,13 @@ fn a_stop_names_each_host_that_stays_and_advance_goes_on_with_that() {
         .map(|row| row["host"].as_str().unwrap())
         .collect();
     assert_eq!(hosts, ["h2", "h3", "h4", "h5"]);
+    let kinds: Vec<_> = rows
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["campaign", "hand", "time", "host"]);
+    let stop = &fleet.row("channel", "page")["back"]["at"];
+    assert!(rows.iter().all(|row| row["since"] == *stop), "{rows:?}");
     // The cure stands. A host that has not taken it still has the stopped release.
     fs::remove_file(words.join("KIT-STORE-HOLD")).unwrap();
     change(&last, |report| report["at"] = ago(0).into());
@@ -1124,4 +1131,212 @@ impl Fleet {
         fs::write(&file, "").unwrap();
         file
     }
+}
+
+/// Release 3 stands in the first channel and release 4 in the second one, with one tree. The stop reached the first channel alone, since its caller
+/// ended there. Rejects an `advance` that lets it run on in the second channel, or says nothing of it.
+#[test]
+fn a_stop_that_reached_one_channel_alone_ends_the_release_in_the_other_one_too() {
+    let two = Two::new(1);
+    let tree = two.fleet.tree("new", "echo release new");
+    let all = |act: &str| {
+        let key = two.fleet.host.path("key");
+        two.fleet.host.ok(&[act, &two.files, &key])
+    };
+    two.ship(&two.files, &tree, &["--urgent", "made"]);
+    two.settle(&two.files, &[1, 2]);
+    let [first, second] = two.states().map(|state| state.0);
+    assert_ne!(first, second);
+    let one = two.fleet.host.path("channel.json");
+    let key = two.fleet.host.path("key");
+    two.fleet.host.ok(&[
+        "stop",
+        &one,
+        &key,
+        "tool",
+        &first.to_string(),
+        "it loses rows",
+    ]);
+    assert_eq!(two.states()[1].0, second);
+    let said = two.fleet.host.ok(&["fleet", &two.files]);
+    let line = format!("tool release {second} stands here, and a `stop` ended its tree in ");
+    assert!(
+        said.contains(&line) && said.contains("The next `advance` ends it here too"),
+        "{said}"
+    );
+    let said = all("advance");
+    let line = format!("other: tool release {second} is stopped, which stood. Release {}, which stood ahead of it, is in force again", second - 1);
+    assert!(
+        said.contains(&line) && said.contains("It ended first in "),
+        "{said}"
+    );
+    let why = |name: &str| two.fleet.row(name, "tool")["back"]["why"].take();
+    assert_eq!(
+        [why("channel"), why("other")],
+        ["after it stood: it loses rows"; 2]
+    );
+    [1, 2].iter().for_each(|n| drop(two.fleet.pass(*n)));
+    assert_eq!(
+        [1, 2].map(|n| two.fleet.work(n, 1)),
+        ["release first", "release own-0"]
+    );
+    let now = two.states();
+    assert!(!all("advance").contains("stopped, which stood"));
+    // The cure lies outside of the tree, and the same tree goes out once more. That stop says nothing of it.
+    let other = two.fleet.host.path("other.json");
+    two.ship(&other, &tree, &["--urgent", "made"]);
+    two.settle(&other, &[2]);
+    all("advance");
+    let last = two.states();
+    assert!(last[1].0 > now[1].0 && last[0] == now[0], "{last:?}");
+    assert!(!two
+        .fleet
+        .host
+        .ok(&["fleet", &two.files])
+        .contains("ended its tree"));
+}
+
+/// Nothing sound stood ahead of the release in the second channel. Rejects an `advance` that freezes the kit there, since it would take each `lift`
+/// back within minutes, and one that says nothing.
+#[test]
+fn advance_names_a_release_with_no_way_back_and_leaves_the_freeze_to_a_stop() {
+    let (fleet, files) = gate::two_channels();
+    let two = Two { fleet, files };
+    let [channel, other, key] =
+        ["channel.json", "other.json", "key"].map(|name| two.fleet.host.path(name));
+    let [one, tree] =
+        ["one", "new"].map(|name| two.fleet.tree(name, &format!("echo release {name}")));
+    two.ship(&channel, &one, &["--urgent", "made"]);
+    two.settle(&channel, &[1]);
+    two.ship(&two.files, &tree, &["--urgent", "made"]);
+    two.settle(&two.files, &[1, 2]);
+    fs::remove_dir_all(two.fleet.host.dir.join("other/tool/stood")).unwrap();
+    let [first, second] = two.states().map(|state| state.0.to_string());
+    two.fleet
+        .host
+        .ok(&["stop", &channel, &key, "tool", &first, "it loses rows"]);
+    let line = format!("tool release {second} stands here, and a `stop` ended its tree in ");
+    let next = format!("So `advance` leaves it. `stop` with the file of this channel alone and the number {second} keeps it from each new host");
+    for _ in 0..2 {
+        let advance = two.fleet.host.ok(&["advance", &two.files, &key]);
+        for said in [advance, two.fleet.host.ok(&["fleet", &two.files])] {
+            assert!(said.contains(&line) && said.contains(&next), "{said}");
+        }
+        assert!(body(&two.fleet.host.dir.join("other/head.json"))["frozen"].is_null());
+    }
+    let out = two
+        .fleet
+        .host
+        .command()
+        .args(["stop", &other, &key, "tool", &second, "it loses rows"])
+        .output()
+        .unwrap();
+    lacks(&out, "no new host takes it, since the kit is frozen since ");
+}
+
+/// One report is a pipe that nobody writes, as with a channel that hangs. Rejects a `stop` that says nothing until each report is read, and one that
+/// lets another call of the publisher wait for that.
+#[test]
+fn a_stop_says_that_it_is_in_force_ahead_of_the_reports() {
+    use std::io::BufRead;
+    let fleet = Fleet::new();
+    fleet.ship(2, "*");
+    fleet.settle();
+    let report = fleet.host.dir.join("channel/hosts/h5.json");
+    let last = fs::read(&report).unwrap();
+    fs::remove_file(&report).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&report)
+        .status()
+        .unwrap()
+        .success());
+    let [channel, key] = ["channel.json", "key"].map(|name| fleet.host.path(name));
+    let mut call = fleet.host.command();
+    call.args(["stop", &channel, &key, "tool", "2", "it loses rows"]);
+    let mut call = call.stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(call.stdout.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(
+        line.contains("tool release 2 is stopped, which stood"),
+        "{line}"
+    );
+    fleet.publish("freeze", &["a bad day"]);
+    assert!(call.try_wait().unwrap().is_none());
+    fs::write(&report, last).unwrap();
+    assert!(call.wait().unwrap().success());
+}
+
+/// Rejects a release that comes to stand without its word, since a later stop then leads nowhere, and an `advance` that is silent about it.
+#[test]
+fn a_release_stands_once_its_word_is_written() {
+    let fleet = Fleet::new();
+    let place = fleet.host.dir.join("channel/tool/stood");
+    fleet.ship(2, "*");
+    fleet.round();
+    (1..=5).for_each(|n| drop(fleet.work(n, 5)));
+    fleet.round();
+    let _ = fs::remove_dir_all(&place);
+    fs::write(&place, "").unwrap();
+    let out = fleet.call("advance", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(text(&out.stderr).contains("stood"), "{out:?}");
+    assert_eq!(state(&fleet.row("channel", "tool")), (1, vec![2]));
+    fs::remove_file(&place).unwrap();
+    assert!(fleet.advance().contains("stands"));
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+}
+
+/// Rejects a word of this key that lies at another place than it was signed for: from another channel, or one that leads to a later release.
+#[test]
+fn a_word_counts_for_its_own_channel_and_leads_back_alone() {
+    let fleet = Fleet::new();
+    for n in [2, 3] {
+        fleet.ship(n, "*");
+        fleet.settle();
+    }
+    let file = fleet.host.dir.join("channel/tool/stood/3.json");
+    let kept = fs::read(&file).unwrap();
+    let head = || fleet.row("channel", "tool");
+    let before = head();
+    for (field, value) in [
+        ("source", json!("another")),
+        ("ahead", before["stands"].clone()),
+    ] {
+        let mut word: Value = body(&file);
+        word[field] = value;
+        sign_at(&fleet.host, "channel/tool/stood/3.json", &word);
+        lacks(
+            &fleet.call("stop", &["tool", "3", "a doubt"]),
+            "no word by this key on what stood ahead of it",
+        );
+        assert_eq!(head(), before, "{field}");
+        fs::write(&file, &kept).unwrap();
+    }
+    fleet.publish("lift", &[]);
+    fleet.publish("stop", &["tool", "3", "a doubt"]);
+}
+
+/// Rejects a stop of a trial that a reason of the caller turns into one of a release that stood, and a `way-back` that goes beside another call of
+/// the publisher.
+#[test]
+fn a_reason_makes_no_trial_a_release_that_stood_and_a_way_back_waits_for_its_turn() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "*");
+    fleet.settle();
+    fleet.ship(3, "*");
+    fleet.publish("stop", &["tool", "3", "after it stood: it loses rows"]);
+    assert_eq!(fleet.row("channel", "tool")["back"]["why"], "it loses rows");
+    fs::remove_dir_all(fleet.host.dir.join("channel/tool/stood")).unwrap();
+    let key = fs::File::open(fleet.host.path("key")).unwrap();
+    key.lock().unwrap();
+    let [channel, file] = ["channel.json", "key"].map(|name| fleet.host.path(name));
+    let mut call = fleet.host.command();
+    call.args(["way-back", &channel, &file, "the log", "tool=1"])
+        .stdout(Stdio::null());
+    let mut call = call.spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(call.try_wait().unwrap().is_none());
+    drop(key);
+    assert!(call.wait().unwrap().success());
 }

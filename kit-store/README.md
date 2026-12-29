@@ -229,8 +229,19 @@ host gets the earlier one. `freeze` alone ends no such harm, since each host goe
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
 changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
 last reports say so already, and `advance` and `fleet` name each one that still has the release, with the reason that its host gives, until
-none has it.** That goes on behind the next release that stands. `kit-store go-back CAMPAIGN KIT RELEASE WHY` at the host takes one campaign
-back at once. Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift` or for that call. `stop` names it.
+none has it.** That goes on behind the next release that stands. What ends the wait is the end of the hold, a `ready` that passes, the two texts
+joined by the agent that holds the campaign, a release of the join's own contract, or the next pass of the timer. `fleet --json` has each such
+campaign in `stays`, with the `kind` of the one who ends it ([the list](#what-a-release-waits-for)) and `since`, the time of the stop.
+
+Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift`. `stop` names it, and there `kit-store go-back
+CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none of the other waits.
+
+**`stop` says first that it is in force, and then names the hosts,** since their reports can take long to read.
+
+**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its
+call, for the same reason. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and
+`fleet` name it with the `stop` that freezes it. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one
+channel alone needs another tree in the other one.
 
 **A host first goes back to what its campaign ran ahead of the stopped release, and then takes the one in force.** A campaign that held for some
 time can have run an earlier one there, also one that was stopped meanwhile. It then runs that one again for a pass, and under a freeze until the

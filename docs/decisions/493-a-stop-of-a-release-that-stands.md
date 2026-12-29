@@ -18,6 +18,10 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
   call then ends nothing in the other channel and names what stands there.
 - **`stop` names each campaign that is known to stay, with the reason,** by the last report of its host. `advance` and `fleet` name each one that
   still has the release until none has it, also behind each later release that stands or is stopped.
+- **`advance` finishes a stop that reached one channel alone,** as it does for a trial: it ends the release with the same tree in each other
+  channel of its call, with the same reason. `fleet` names it until then. Where nothing is left there, `advance` names it and does not freeze the
+  kit, since it would take each `lift` back at its next run.
+- **`stop` says first that it is in force,** and reads the reports of the hosts behind that.
 - **`stop` names each host that goes back to an earlier release of its own first,** and says so where that one was stopped. A host prefers what
   its campaign ran ahead of the stopped release, and takes the one in force at the pass behind that.
 - **`way-back` writes the word for what stands today.** One call for each channel takes all kits. It refuses a tree that was stopped under this
@@ -49,6 +53,7 @@ that the stopped release wrote stays as it is. A wrong word by `way-back` shows 
 **Still open, each in a change behind this one:** the host's own program passes over a stopped release on its way back. An old call for two channels
 can end a healthy release in one of them, where the head of the other one forgot the stopped trial. `way-back` takes the check by two roles; until
 then two sessions look at each call. `go-back` says that it goes also where the earlier release has another contract. `withdraw` of the release
-that is the way back says nothing of that. `rotate` signs the words ahead of the head, and holds the key for that time.
+that is the way back says nothing of that. `rotate` signs the words ahead of the head, and holds the key for that time. A second publishing
+machine whose copy of a silent channel is old can take a trial there for no trial.
 
 **What would change it:** a release that can say whether it reads what the later one wrote. Then `stop` asks that first.
