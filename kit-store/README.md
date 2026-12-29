@@ -928,9 +928,9 @@ behind `after` than ahead of it, such as a program built from the new source, is
 Any other change of the campaign goes on resting. A later release waits for these checks, and is then joined with the new programs.
 A revision that fails them holds no later release, nor does one that ended three passes, one of a stopped release, or one that has not
 ended its checks within an hour. Where the campaign holds the revision, `status` names that word for the later release too. A way back
-takes none of these files along: it has those of its own release. An `after` that fails can leave a file behind that it made. The next
-try, a later release and a way back write over that file, as it is no change of the campaign. The store cannot tell a file that a job of
-the campaign writes in the minutes of `after` from one that `after` made.
+takes none of these files along: it has those of its own release. It keeps a file that the campaign had changed ahead of `after`, and a
+program that the campaign built by itself. The store cannot tell a file that a job of the campaign writes in the minutes of `after` from
+one that `after` made. What an `after` leaves behind that fails is no such file: it stays, and counts as a change of the campaign.
 
 A revision of release 1 that the campaign makes while release 2 is refused is one of release 1, and `status` calls it so. A
 freeze lets it pass, and no trial counts a use of it for release 2. Once its own checks have ended, the host takes release 2

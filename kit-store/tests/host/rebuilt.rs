@@ -5,7 +5,7 @@ use super::words::spoken;
 use super::*;
 
 const URGENT: [&str; 2] = ["--urgent", "a made reason"];
-const AFTER: &str = "n=$((GENERATION / 1000)); [ $n -lt 2 ] || echo \"prog of $n from $(cat src/prog)\" > bin/prog; [ $n != 3 ] || echo worker of 3 > bin/worker; [ $n != 3 ] || [ ! -e bin/new ] || echo new of 3 > bin/new";
+const AFTER: &str = "n=$((GENERATION / 1000)); [ $n -lt 2 ] || echo \"prog of $n from $(cat src/prog)\" > bin/prog; [ $n != 3 ] || echo worker of 3 > bin/worker; [ ! -e bin/new ] || echo new of $n > bin/new";
 
 fn ship(whole: &Whole, n: &str, words: &[&str]) {
     ship_with(whole, n, words, &[]);
@@ -84,17 +84,10 @@ impl Whole {
     }
 
     /// The pass ended behind a lay whose `after` made the files BUILT.
-    fn cut_behind(&self, built: &[&str]) {
+    fn cut_behind(&self, built: &[&str], minutes: i64) {
         change(&self.host.dir.join("store/lays/whole.camp.json"), |held| {
             held["built"] = json!(built);
-            held["built_at"] = ago(0).into();
-        });
-    }
-
-    /// The next pass tries a lay again that was refused.
-    fn retries(&self) {
-        change(&self.host.dir.join("store/lays/whole.camp.json"), |held| {
-            held["refusal"]["at"] = ago(7200).into();
+            held["built_at"] = ago(minutes).into();
         });
     }
 
@@ -214,7 +207,7 @@ fn a_way_back_keeps_a_program_of_the_campaigns_own() {
 fn a_pass_that_was_cut_behind_the_lay_takes_the_programs_in_first() {
     let whole = builds(Some(30));
     fs::write(whole.at("bin/worker"), "worker of a cut pass\n").unwrap();
-    whole.cut_behind(&["bin/worker"]);
+    whole.cut_behind(&["bin/worker"], 0);
     ship(&whole, "4", &URGENT);
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
@@ -224,6 +217,16 @@ fn a_pass_that_was_cut_behind_the_lay_takes_the_programs_in_first() {
     );
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "4", "{said}");
+}
+
+/// Rejects a store in which a revision that never ends its checks holds each later release for good.
+#[test]
+fn a_revision_holds_a_later_release_for_an_hour_at_most() {
+    let whole = builds(Some(30));
+    whole.cut_behind(&["bin/worker"], 61);
+    ship(&whole, "3", &URGENT);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "3", "{said}");
 }
 
 /// Rejects a store in which a built program that no check passes holds each later release.
@@ -248,7 +251,7 @@ fn a_built_program_that_fails_its_check_holds_no_later_release() {
 fn a_join_that_loses_the_rule_holds_no_later_release() {
     let whole = builds(Some(30));
     whole.renew(&[("revise_after_minutes", Value::Null)]);
-    whole.cut_behind(&["bin/worker"]);
+    whole.cut_behind(&["bin/worker"], 0);
     ship(&whole, "3", &URGENT);
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "3", "{said}");
@@ -295,7 +298,7 @@ fn a_refused_way_back_holds_no_later_release() {
     whole.host.pass();
     fs::write(whole.at("sub/c"), "mine").unwrap();
     whole.check("exit 0");
-    whole.cut_behind(&["bin/worker"]);
+    whole.cut_behind(&["bin/worker"], 0);
     whole.publish(&["stop", "camp", "3", "it does harm"]);
     let said = whole.host.pass();
     assert!(said.contains("both changed sub/c"), "{said}");
@@ -305,46 +308,87 @@ fn a_refused_way_back_holds_no_later_release() {
     assert_eq!(whole.read("sub/c"), "mine");
 }
 
-/// Rejects a store that takes what a failed `after` left for a change of the campaign.
+/// Rejects a store that takes a change of the campaign for the work of `after`, because `after` touched that file too.
 #[test]
-fn an_after_that_failed_once_leaves_no_change_of_the_campaign() {
+fn what_after_adds_to_a_change_of_the_campaign_stays_the_campaigns() {
+    for (minutes, stops) in [(None, false), (None, true), (Some(30), true)] {
+        let whole = builds(minutes);
+        fs::write(whole.at("b"), "mine\n").unwrap();
+        whole.test("after", &format!("{AFTER}\necho more >> b"));
+        // The way back has the programs that ran with release 2, so no check compares them here.
+        whole.check("exit 0");
+        ship(&whole, "3", if stops { &[] } else { &URGENT });
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "3", "{said}");
+        assert_eq!(whole.read("b"), "mine\nmore\n");
+        whole.test("after", "exit 0");
+        let said = if stops {
+            whole.publish(&["stop", "camp", "3", "it does harm"]);
+            whole.host.pass();
+            let said = whole.host.pass();
+            assert_eq!(whole.read("a"), "2", "{said}");
+            assert_eq!(whole.read("bin/worker"), "worker of the publisher\n");
+            said
+        } else {
+            ship_with(&whole, "4", &URGENT, &[("b", "4")]);
+            let said = whole.host.pass();
+            assert!(said.contains("both changed b"), "{said}");
+            said
+        };
+        assert_eq!(
+            whole.read("b"),
+            "mine\nmore\n",
+            "{minutes:?} {stops}: {said}"
+        );
+    }
+}
+
+/// The same where a revision holds the change, and both releases that ran with it are stopped.
+#[test]
+fn a_way_back_keeps_a_revised_change_that_after_touched() {
     let whole = builds(Some(30));
-    let fails = whole.host.path("fails");
-    fs::write(&fails, "").unwrap();
-    // This one stood there ahead of the kit, and release 3 brings the same bytes.
-    fs::write(whole.at("bin/own"), "own\n").unwrap();
-    whole.test(
-        "after",
-        &format!(
-            "{AFTER}\necho own of $n > bin/own; [ ! -e {fails} ] || {{ rm {fails}; exit 1; }}"
-        ),
-    );
-    let more = [("bin/new", "new of the publisher\n"), ("bin/own", "own\n")];
-    ship_with(&whole, "3", &[], &more);
-    let said = whole.host.pass();
-    assert_eq!(
-        whole.programs(),
-        ["2", "prog of 3 from 3\n", "worker of 3\n"],
-        "{said}"
-    );
-    whole.retries();
-    let said = whole.host.pass();
-    assert_eq!(whole.read("a"), "3", "{said}");
-    assert_eq!(whole.read("bin/new"), "new of 3\n");
-    let laid = whole.laid();
-    assert_eq!(laid["generation"], 3002, "{said}");
-    assert_eq!(laid["changed"], json!({}), "{said}");
+    fs::write(whole.at("b"), "mine\n").unwrap();
+    whole.revise();
+    whole.host.pass();
+    whole.test("after", &format!("{AFTER}\necho more >> b"));
     whole.check("exit 0");
-    whole.publish(&["stop", "camp", "3", "it does harm"]);
+    ship(&whole, "3", &[]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("b"), "mine\nmore\n", "{said}");
+    assert_eq!(whole.laid()["generation"], 3002, "{said}");
+    whole.test("after", "exit 0");
+    for (stopped, back) in [("3", "2"), ("2", "1")] {
+        whole.publish(&["stop", "camp", stopped, "it does harm"]);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), back, "{said}");
+        assert!(whole.read("b").starts_with("mine\n"), "{back}: {said}");
+    }
+}
+
+/// The change came with release 3, and one stop behind another reaches this host in the same pass.
+#[test]
+fn a_way_back_over_two_releases_keeps_a_revised_change_that_after_touched() {
+    let whole = builds(Some(30));
+    whole.check("exit 0");
+    ship(&whole, "3", &URGENT);
+    whole.host.pass();
+    whole.publish(&["advance"]);
+    fs::write(whole.at("b"), "mine\n").unwrap();
+    whole.revise();
+    whole.host.pass();
+    whole.test("after", &format!("{AFTER}\necho more >> b"));
+    ship(&whole, "4", &[]);
+    let said = whole.host.pass();
+    assert_eq!(whole.read("b"), "mine\nmore\n", "{said}");
+    whole.test("after", "exit 0");
+    for stopped in ["4", "3"] {
+        whole.publish(&["stop", "camp", stopped, "it does harm"]);
+    }
     whole.host.pass();
     let said = whole.host.pass();
-    assert_eq!(
-        whole.read("bin/worker"),
-        "worker of the publisher\n",
-        "{said}"
-    );
-    assert!(!whole.at("bin/new").exists(), "{said}");
-    assert!(whole.at("bin/own").exists(), "{said}");
+    assert_eq!(whole.read("a"), "2", "{said}");
+    assert_eq!(whole.read("b"), "mine\nmore\n", "{said}");
 }
 
 /// Rejects a store that counts an edit of the campaign from the time ahead of `after` as made by it.
@@ -367,7 +411,7 @@ fn an_edit_ahead_of_after_goes_on_resting() {
 fn a_later_release_names_the_word_that_holds_the_revision() {
     let whole = builds(Some(30));
     fs::write(whole.at("bin/worker"), "worker of a cut pass\n").unwrap();
-    whole.cut_behind(&["bin/worker"]);
+    whole.cut_behind(&["bin/worker"], 0);
     whole.say("KIT-STORE-HOLD.md", "timed work\n", 0);
     whole.host.pass();
     ship(&whole, "3", &[]);
