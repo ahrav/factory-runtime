@@ -411,8 +411,15 @@ fn a_stop_waits_for_no_result() {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut full = reader.stdin.take().unwrap();
-    std::io::Write::write_all(&mut full, &[b'x'; 65_536]).unwrap();
+    let full = reader.stdin.take().unwrap();
+    // How much a pipe takes differs from login to login, so this writes until it is full.
+    let name = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&full));
+    let nonblock = 0o4000;
+    let mut end = fs::OpenOptions::new();
+    let mut end = end.write(true).custom_flags(nonblock).open(name).unwrap();
+    for piece in [4096, 1] {
+        while std::io::Write::write(&mut end, &vec![b'x'; piece]).is_ok() {}
+    }
     let words = ["withdraw", &channel, &key, "tool", "1", "a secret"];
     let mut asks = fleet.as_session("the author", &words);
     let mut asks = asks

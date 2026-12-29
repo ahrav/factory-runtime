@@ -106,6 +106,13 @@ fn enroll_takes_over_the_launcher_of_a_store_that_is_lost() {
         write_program(&tool(5), ">", text.replace(own, other).as_bytes());
         assert!(!join(5).status.success(), "{other}");
     }
+    // Its first line names another store, and the call in it is as one of this store.
+    write_program(
+        &tool(5),
+        ">",
+        text.replacen("store-5", "store-6", 1).as_bytes(),
+    );
+    assert!(!join(5).status.success());
     write_program(&tool(5), ">", text.as_bytes());
     looked::passes(&join(5));
 }

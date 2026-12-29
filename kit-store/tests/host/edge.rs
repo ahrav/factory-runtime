@@ -6,14 +6,14 @@ use super::*;
 
 /// What release NAME of a component sends and hears. Each one reads and writes the same state here.
 #[derive(Clone, Copy)]
-struct One(&'static str, u64, [u64; 2]);
+pub struct One(pub &'static str, pub u64, pub [u64; 2]);
 
 /// The new version of the messages by two releases: the second one hears both versions, and the third one sends the later one.
-const FIRST: One = One("1", 1, [1, 1]);
-const BOTH: One = One("2", 1, [1, 2]);
-const LATER: One = One("3", 2, [1, 2]);
+pub const FIRST: One = One("1", 1, [1, 1]);
+pub const BOTH: One = One("2", 1, [1, 2]);
+pub const LATER: One = One("3", 2, [1, 2]);
 
-fn said(own: One, way: One) -> Value {
+pub fn said(own: One, way: One) -> Value {
     let mut said = direct::said(1);
     (said["speaks"], said["hears"]) = (own.1.into(), json!(own.2));
     said["state"] = json!({"reads": [1, 9], "writes": 1});
@@ -22,23 +22,23 @@ fn said(own: One, way: One) -> Value {
     said
 }
 
-fn words(all: &[String]) -> Vec<&str> {
+pub fn words(all: &[String]) -> Vec<&str> {
     all.iter().map(String::as_str).collect()
 }
 
-fn joined(out: &Output) -> String {
+pub fn joined(out: &Output) -> String {
     text(&[&out.stdout[..], &out.stderr].concat())
 }
 
 impl Fleet {
     /// Ships the release of KIT that SAID describes, behind both roles.
-    fn sends(&self, kit: &str, said: &Value) {
+    pub fn sends(&self, kit: &str, said: &Value) {
         let name = said["build"].as_str().unwrap().replace("build ", "");
         self.checked("channel", &self.component(kit, &name, said).words());
     }
 
     /// The words that activate what waits of KIT, with MORE.
-    fn act(&self, kit: &str, more: &[&str]) -> Vec<String> {
+    pub fn act(&self, kit: &str, more: &[&str]) -> Vec<String> {
         let n = &self.row_of(kit)["direct"]["installs"]["release"]["generation"];
         let mut all = self.activation(kit, &n.to_string());
         all.extend(more.iter().map(|word| (*word).to_owned()));
@@ -47,19 +47,19 @@ impl Fleet {
 
     /// Each host installs the release of KIT that SAID describes and takes it.
     #[track_caller]
-    fn takes(&self, kit: &str, said: &Value) {
+    pub fn takes(&self, kit: &str, said: &Value) {
         self.sends(kit, said);
         self.round();
         self.checked("channel", &words(&self.act(kit, &[])));
         self.round();
     }
 
-    fn stop(&self, kit: &str, n: &str) -> Output {
+    pub fn stop(&self, kit: &str, n: &str) -> Output {
         self.call("stop", &[kit, n, "it loses rows"])
     }
 
     /// Host N reports in the next pass, which it does each ten minutes otherwise.
-    fn reports(&self, n: u32) {
+    pub fn reports(&self, n: u32) {
         let state = self.host.dir.join(format!("store-{n}/state.json"));
         change(&state, |state| state["reported"] = Value::Null);
         self.pass(n);
@@ -180,7 +180,8 @@ fn a_component_meets_each_one_that_names_it() {
     );
 }
 
-/// The campaign on host 2 holds desk at a release that hears version 1 alone. Rejects an activation of tool, which desk hears where it stands and not there.
+/// The campaign on host 2 holds desk at a release that hears version 1 alone. Rejects an activation of tool, which desk hears where it stands and not there, and
+/// an `advance` that says nothing of that desk from then on.
 #[test]
 fn a_release_is_compared_with_what_each_campaign_has_of_the_other_component() {
     let fleet = Fleet::new();
@@ -212,7 +213,19 @@ fn a_release_is_compared_with_what_each_campaign_has_of_the_other_component() {
     fleet.sends("tool", &later);
     fleet.round();
     let out = fleet.author(&words(&fleet.act("tool", &[])));
-    lacks(&out, "h2/c2: it has desk release 1: desk release 1 hears 1 to 1, and tool release 3 speaks version 2");
+    let deaf =
+        "it has desk release 1: desk release 1 hears 1 to 1, and tool release 3 speaks version 2";
+    lacks(&out, &format!("h2/c2: {deaf}"));
+    // From then on `advance` names that desk beside the tool too, since the desk that stands understands it.
+    fleet.checked(
+        "channel",
+        &words(&fleet.act("tool", &["--behind", "h2/c2 its desk waits"])),
+    );
+    fleet.round();
+    let said = fleet.advance();
+    let line = "tool release 3 is active, and no report proves that it and desk at h2/c2 in ";
+    let line = said.lines().find(|all| all.contains(line));
+    assert!(line.is_some_and(|line| line.contains(deaf)), "{said}");
     contract("v1");
 }
 
@@ -1048,7 +1061,7 @@ fn a_component_whose_files_a_hand_changed_is_active_and_names_them() {
     };
     assert_eq!((ask().0, fleet.page("one")), (Some(0), "page 2".into()));
     // No report counts its processes, and both roles read that ahead of the activation.
-    let why = "nothing counts the processes of page, since its manifest names no `running`. So an old one can live at each host unseen";
+    let why = "nothing counts the processes of page release 1, 2, since these leave no receipts. So one of them can live at each host unseen";
     assert!(asked.contains(why), "{asked}");
     let said = fleet.advance();
     assert!(
@@ -1291,12 +1304,24 @@ fn what_the_other_channel_has_stands_in_the_texts_and_in_the_fleet() {
         asked.contains(ended) && asked.contains("it loses rows"),
         "{asked}"
     );
-    let act = fleet.activation("tool", "2");
+    // The second channel gets another release, so this one is compared with what it says of its messages.
+    let mut own = said(One("6", 1, [1, 2]), FIRST);
+    own["targets"]["hosts"] = json!({"h2": ["c2"]});
+    let made = fleet.component("tool", "6", &own);
+    let mut ship = made.words();
+    ship[1] = &far;
+    fleet.checked("other", &ship);
+    both();
+    let mut act = fleet.activation("tool", "2");
+    act[1].clone_from(&files);
     let asked = fleet.asks("channel", &words(&act));
     assert!(asked.contains(ended), "{asked}");
     passes(&fleet.again(&words(&act), &fleet.pass_of(&asked)));
     both();
-    // One release here does not hear what this other channel sends from then on, and each call names its own channel alone.
+    let head = body(&fleet.host.dir.join("other/head.json"));
+    let waits = head["kits"]["tool"]["direct"]["installs"]["release"]["generation"].to_string();
+    passes(&fleet.author(&["stop", &far, &key, "tool", &waits, "it loses rows"]));
+    // One release here does not hear what this other channel sends from then on, and each call comes from a machine that never read the other channel.
     let goes = |channel: &str, own: One, way: One, host: &str, campaign: &str| {
         let mut own = said(own, way);
         own["targets"]["hosts"] = json!({host: [campaign]});
@@ -1306,6 +1331,11 @@ fn what_the_other_channel_has_stands_in_the_texts_and_in_the_fleet() {
         words[1] = &file;
         fleet.checked(channel, &words);
         both();
+        fleet.never_read(if channel == "other" {
+            "channel"
+        } else {
+            "other"
+        });
         let head = body(&fleet.host.dir.join(channel).join("head.json"));
         let waits = &head["kits"]["tool"]["direct"]["installs"]["release"]["generation"];
         let act = [
@@ -1340,6 +1370,7 @@ fn a_trial_that_is_stopped_ends_no_active_release_of_the_other_channel() {
     let made = fleet.component("tool", "2", &own);
     fleet.checked("channel", &made.words());
     both();
+    fleet.never_read("other");
     fleet.checked("channel", &words(&fleet.act("tool", &[])));
     both();
     let tree = made.words()[5].to_owned();
@@ -1523,6 +1554,11 @@ fn advance_finishes_no_stop_that_leads_nowhere_in_the_second_channel() {
         let n = row["direct"]["installs"]["release"]["generation"].to_string();
         let mut act = fleet.activation("tool", &n);
         act[1] = file.clone();
+        fleet.never_read(if channel == "other" {
+            "channel"
+        } else {
+            "other"
+        });
         fleet.checked(channel, &words(&act));
         both();
         n

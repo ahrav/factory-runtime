@@ -48,6 +48,14 @@ fn lacks(out: &Output, why: &str) {
     assert!(status == Some(1) && said.contains(why), "{why}: {out:?}");
 }
 
+/// OUT is of a call that finds each `stop` of release N done, and its first sentence says so.
+fn already(out: &Output, n: u32) {
+    let said = text(&out.stdout);
+    let first = said.lines().next().unwrap_or_default();
+    let line = format!("tool release {n} is stopped already, so nothing is left to end. Release {n} was stopped at ");
+    assert!(out.status.success() && first.contains(&line), "{out:?}");
+}
+
 impl Two {
     /// H1 reports in one channel and H2 in the other one, whose releases count LATER further.
     fn new(later: u32) -> Two {
@@ -135,8 +143,7 @@ fn the_number_of_a_stopped_trial_ends_nothing_that_stands() {
         let out = fleet.call("stop", &["tool", "3", "the revision is wrong"]);
         assert_eq!(state(&fleet.row("channel", "tool")), (2, vec![]));
         assert!(fs::read(fleet.host.dir.join("channel/head.json")).unwrap() == head);
-        lacks(&out, "no release 3 of tool is on trial");
-        lacks(&out, "nothing is ended. Release 3 was stopped at ");
+        already(&out, 3);
         fleet.round();
         fleet.round();
         assert_eq!(fleet.runs(), [2; 5]);
@@ -175,7 +182,7 @@ fn a_number_is_that_of_a_trial_first_in_every_channel() {
         assert!(out.status.success(), "{out:?}");
         let out = two.stop("4");
         assert_eq!(two.states(), [(3, vec![]), (m, vec![])], "{out:?}");
-        lacks(&out, "nothing is ended");
+        already(&out, 4);
     }
 }
 
@@ -213,10 +220,7 @@ fn a_stop_of_a_release_that_stands_leads_each_host_to_the_one_ahead_of_it() {
     fleet.pass(6);
     assert_eq!(fleet.work(6, 1), "release 2 x");
     let head = fs::read(fleet.host.dir.join("channel/head.json")).unwrap();
-    lacks(
-        &fleet.call("stop", &["tool", "3", "it loses rows"]),
-        "nothing is ended. Release 3 was stopped at ",
-    );
+    already(&fleet.call("stop", &["tool", "3", "it loses rows"]), 3);
     assert!(fs::read(fleet.host.dir.join("channel/head.json")).unwrap() == head);
     // One more step back, and the next release goes its way.
     fleet.publish("stop", &["tool", "2", "this one too"]);
@@ -259,7 +263,13 @@ fn a_stop_of_what_stands_takes_the_same_tree_in_each_channel() {
     let out = two.stop("3");
     assert_eq!(two.states(), [(2, vec![]), (3, vec![])], "{out:?}");
     assert!(out.status.success(), "{out:?}");
-    lacks(&two.stop("3"), "nothing is ended");
+    // Release 3 of the second channel is another one, which stands again, and the caller can mean that.
+    let out = two.stop("3");
+    lacks(
+        &out,
+        "each channel has another release under this number, so nothing is ended",
+    );
+    lacks(&out, "/channel: Release 3 was stopped at ");
     (1..=2).for_each(|n| drop(two.fleet.pass(n)));
     assert_eq!(
         [1, 2].map(|n| two.fleet.work(n, 1)),
@@ -274,7 +284,7 @@ fn a_stop_of_what_stands_takes_the_same_tree_in_each_channel() {
     assert!(now[1].0 > 4, "{now:?}");
     let out = two.stop("3");
     assert_eq!(two.states(), now, "{out:?}");
-    lacks(&out, "nothing is ended");
+    already(&out, 3);
     two.ship(
         &two.files,
         &tree,
@@ -284,7 +294,40 @@ fn a_stop_of_what_stands_takes_the_same_tree_in_each_channel() {
     assert_eq!((now[0].1.len(), now[1].1.len()), (1, 1));
     let out = two.stop("3");
     assert_eq!(two.states(), now, "{out:?}");
-    lacks(&out, "nothing is ended");
+    already(&out, 3);
+}
+
+/// The trial of release 3 was stopped in the first channel, where a later release stands by now. The second channel has a release under that number which does
+/// harm: another one, or the same tree. Rejects a `stop` over both that ends nothing since the first channel once had a trial of that number.
+#[test]
+fn a_trial_that_a_head_has_forgotten_holds_up_no_stop() {
+    for same in [false, true] {
+        let two = Two::new(u32::from(!same));
+        let [first, second] = ["channel.json", "other.json"].map(|name| two.fleet.host.path(name));
+        let tree = two.fleet.tree("tried", "echo release tried");
+        if same {
+            two.ship(&second, &tree, &["--urgent", "made"]);
+            two.settle(&second, &[2]);
+        }
+        two.ship(&first, &tree, &["--stages", "h1 / *"]);
+        assert_eq!(two.states(), [(2, vec![3]), (3, vec![])], "{same}");
+        let key = two.fleet.host.path("key");
+        let stop = ["stop", &first, &key, "tool", "3", "a wrong revision"];
+        let out = two.fleet.author(&stop);
+        assert!(out.status.success(), "{out:?}");
+        let tree = two.fleet.tree("new", "echo release new");
+        two.ship(&first, &tree, &["--urgent", "made"]);
+        two.settle(&first, &[1]);
+        let [(now, _), _] = two.states();
+        assert!(now > 3, "{now}");
+        let out = two.stop("3");
+        assert!(out.status.success(), "{same}: {out:?}");
+        assert_eq!(
+            two.states(),
+            [(now, vec![]), (2, vec![])],
+            "{same}: {out:?}"
+        );
+    }
 }
 
 /// The names of the campaigns of `five`, each at a host of its own.

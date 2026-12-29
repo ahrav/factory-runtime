@@ -18,13 +18,18 @@ fn stat(who: &str) -> Option<(char, u64)> {
     Some((rest.chars().next()?, ticks))
 }
 
-pub fn live(pid: u32) -> Option<Live> {
-    let (state, ticks) = stat(&pid.to_string())?;
+/// The begin of this boot by the clock of now.
+pub fn began() -> Option<SystemTime> {
     let all = fs::read_to_string("/proc/stat").ok()?;
     let boot = all.lines().find_map(|line| line.strip_prefix("btime "))?;
+    Some(UNIX_EPOCH + Duration::from_secs(boot.trim().parse().ok()?))
+}
+
+pub fn live(pid: u32) -> Option<Live> {
+    let (state, ticks) = stat(&pid.to_string())?;
     let second = rustix::param::clock_ticks_per_second().max(1);
     let since = Duration::from_millis(ticks.saturating_mul(1000) / second);
-    let began = UNIX_EPOCH + Duration::from_secs(boot.trim().parse().ok()?) + since;
+    let began = began()? + since;
     // One that has ended and waits for its parent runs nothing.
     (!matches!(state, 'Z' | 'X')).then_some(Live { ticks, began })
 }

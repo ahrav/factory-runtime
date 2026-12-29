@@ -1896,7 +1896,7 @@ pub fn pass(top: &Top) -> Res<()> {
         }
         why => state.note("harms", why.map(|_| ())),
     }
-    facts::sweep(&state);
+    facts::sweep(&mut state);
     facts::remember(top, &config, &joins, &mut state);
     // A join that does not read can still wait for a word in one of these files.
     if unread.is_empty() {

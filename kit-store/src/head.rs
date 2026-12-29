@@ -2356,6 +2356,7 @@ pub fn advance(
         );
     }
     said.extend(direct::pairs(&heads(channels, &all), scratch));
+    said.extend(direct::met(channels, &all, Some(key), scratch));
     Ok((said, faults))
 }
 
@@ -2379,6 +2380,14 @@ fn step(
 ) -> Res<()> {
     let (head, over) = current(channel, key, scratch)?;
     let mut head = head.ok_or("it has no head yet, and `sign` makes it")?;
+    let own = saved(channel, key)?;
+    if own.is_none_or(|own| own.serial < head.serial) {
+        faults.extend(
+            direct::learn(channel, key, &head, scratch)
+                .err()
+                .map(|why| format!("{}: {why}", channel.source)),
+        );
+    }
     let frozen = head.frozen.clone();
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
@@ -2872,6 +2881,28 @@ pub fn stop(
             Err(why) => faults.push(format!("{source}: {kit}: {why}")),
         }
     }
+    // What was shipped again behind the release that the number means goes on, and the caller hears its number.
+    let rows = channels.iter().zip(&heads).filter_map(|(channel, head)| {
+        let row = head.as_ref().ok()?.kits.get(kit)?;
+        Some((channel, row))
+    });
+    let rows: Vec<_> = rows.collect();
+    let again = rows.iter().filter_map(|(channel, row)| {
+        let line = meant.as_ref()?.again(channel, kit, row, scratch)?;
+        Some(format!("{}: {kit} {line}", channel.source))
+    });
+    let again: Vec<_> = again.collect();
+    if let (Some(n), true) = (release, said.is_empty() && faults.is_empty()) {
+        // An earlier call did all of it, or `advance` did.
+        said.extend(rows.iter().filter_map(|(channel, row)| {
+            let stop = back::past(channel, kit, row, scratch).remove(&n)?;
+            let source = &channel.source;
+            Some(format!(
+                "{source}: {kit} release {n} is stopped already, so nothing is left to end. {}",
+                stop.sentence()
+            ))
+        }));
+    }
     if said.is_empty() && faults.is_empty() {
         let Some(n) = release else {
             let heads: Vec<_> = channels.iter().map(word).collect();
@@ -2889,13 +2920,14 @@ pub fn stop(
                 waits.collect::<String>()
             ));
         };
-        let rows = heads.iter().flatten().filter_map(|head| head.kits.get(kit));
-        let stops: BTreeSet<_> = rows.filter_map(|row| row.sentence(n)).collect();
+        let stops = rows.iter().filter_map(|(_, row)| row.sentence(n));
+        let stops: BTreeSet<_> = stops.collect();
         let stops: String = stops.iter().map(|stop| format!(". {stop}")).collect();
         return Err(format!(
             "no release {n} of {kit} is on trial, and none stands under this number, so nothing is ended{stops}"
         ));
     }
+    said.extend(again);
     Ok(Halted {
         said,
         faults,
@@ -2971,7 +3003,7 @@ fn stop_one(
         return left.map_or(Ok(None), Err);
     };
     // A stop that ended the same shipment in another channel keeps its time, so what was shipped behind it stays another shipment everywhere.
-    let at = meant.and_then(Meant::ended);
+    let at = meant.and_then(|meant| meant.first(channel, kit, of, scratch));
     let stood = row.stands.clone().filter(|stands| stands.generation == of);
     let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
     let way = way.transpose()?;
@@ -2985,11 +3017,12 @@ fn stop_one(
             kit,
             row,
             (of, &BTreeSet::new()),
-            (why, None),
+            (why, at),
             scratch,
         )?;
-        word +=
-            " ahead of its `activate`. Each host removes its copy, and nothing that runs changes";
+        word += &format!(
+            " ahead of its `activate`. Each host removes its copy, and nothing that runs changes here{THERE}"
+        );
         if row.direct.is_none() {
             word += ". No direct release of this kit was active yet, so it goes by its stages again until the next `ship --direct`";
         }
@@ -3074,7 +3107,7 @@ fn stop_one(
         stop_stands(channel, key, kit, row, (of, to), (why, at), scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
-             holds it there. `advance` names each host that stays",
+             holds it there. `advance` names each host that stays{THERE}",
             row.stands_at()
         );
         word += &said;
@@ -3109,6 +3142,8 @@ fn stop_one(
     Ok(Some((word, Some((of, stands)))))
 }
 
+/// What a stop of a release that was no trial does in a channel that the call does not name.
+const THERE: &str = ". An `advance` over another channel with this tree ends it there too";
 /// The most stops that a row keeps. An earlier one goes by the range of the last.
 const STOPS: usize = 8;
 
@@ -3341,6 +3376,7 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
     let (open, mut said) = back::half(channels, &all, None, scratch);
     said.extend(direct::pairs(&heads(channels, &all), scratch));
+    said.extend(direct::met(channels, &all, None, scratch));
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
         let head = match seen.as_ref().map(|seen| &seen.head) {

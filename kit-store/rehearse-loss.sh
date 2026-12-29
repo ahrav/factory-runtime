@@ -122,7 +122,8 @@ why "the channel is frozen since" $hosts
 why "camp-1 side: runs release 1" 1; if grep -F "camp-1 side: runs release 2" "$dir/said"; then say "the frozen kit moved on"; exit 1; fi
 if "$program" ship "$channel" "$dir/new/key" side v1 "$dir/tree-one" says > "$dir/said" 2>&1; then say "the frozen kit took a release"; exit 1; fi
 grep -o 'frozen since.*' "$dir/said" | head -n 1 | quote
-if "$program" stop "$channel" "$dir/new/key" made 3 again > "$dir/said" 2>&1; then say "release 3 was on trial again"; exit 1; fi
+"$program" stop "$channel" "$dir/new/key" made 3 again > "$dir/said" 2>&1 || true
+if ! grep -qF "made release 3 is stopped already" "$dir/said"; then say "release 3 was on trial again"; exit 1; fi
 
 ship new/key next --stages 'host-1 / host-2 host-3 / *' --uses 1
 for _ in $(seq 60); do

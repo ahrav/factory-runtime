@@ -28,7 +28,8 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
 - **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
-  status 1. A second call with the same number ends what the first one could not reach, and nothing else. A release of a [communication
+  status 1. A second call with the same number ends what the first one could not reach, and nothing else. Where nothing is left it says so first and
+  ends with 0. A release of a [communication
   component](493-a-direct-release.md) that waits for its `activate`, or waited until a `stop`, is no trial, so the same call ends it in one
   channel and the active one with its tree in the other.
 - **The reason in the head begins with "after it stood: ".** By that a later call tells such a stop from the one of a trial. The head gets no

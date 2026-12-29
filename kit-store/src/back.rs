@@ -402,6 +402,28 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     })
 }
 
+/// The place of RELEASE behind a stop that the head has forgotten, since a later release stands. The word on the way back from that one keeps it. A trial is absent
+/// here, since the number can be that of a release that stands elsewhere by now.
+fn forgotten(
+    channel: &Channel,
+    kit: &str,
+    row: &Row,
+    release: u64,
+    scratch: &Path,
+) -> Option<Place> {
+    let stop = past(channel, kit, row, scratch).remove(&release)?;
+    let direct = || channel.version(&direct::object(kit, release), scratch);
+    let waits = !stop.stood() && direct().is_ok_and(|at| at != When::Absent);
+    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
+    let (parcel, _) = parcel.ok()??;
+    (waits || stop.stood()).then(|| Place {
+        stands: stop.stood(),
+        waits,
+        digest: Some(parcel.release.digest),
+        ended: Some(parse_rfc3339(&stop.at).unwrap_or(SystemTime::UNIX_EPOCH)),
+    })
+}
+
 /// What the number of a `stop` means in all channels of the call. Each channel counts by itself, so the others find the release by its tree.
 /// A number is that of a trial wherever one channel has or had a trial under it, so no such call ends a release that stands.
 pub struct Meant {
@@ -410,6 +432,8 @@ pub struct Meant {
     tree: Option<String>,
     /// When a `stop` ended it, where it goes on in no channel. What was shipped since is another shipment, also of the same tree.
     ended: Option<SystemTime>,
+    /// When the first `stop` ended it in some channel, whether it goes on in another one or not.
+    first: Option<SystemTime>,
 }
 
 /// HEADS has the publisher's word on each of CHANNELS, or why there is none.
@@ -423,7 +447,26 @@ pub fn meant(
         let row = head.as_ref().ok()?.kits.get(kit)?;
         place(channel, kit, row, release, scratch)
     });
-    let rows: Vec<_> = rows.collect();
+    let mut rows: Vec<_> = rows.collect();
+    // A stop that a head has forgotten says when its tree ended, and names that tree where no head has the number any more.
+    let more = channels.iter().zip(heads).filter_map(|(channel, head)| {
+        let row = head.as_ref().ok()?.kits.get(kit)?;
+        let knows = place(channel, kit, row, release, scratch).is_some();
+        (!knows).then(|| forgotten(channel, kit, row, release, scratch))?
+    });
+    let more: Vec<_> = more.collect();
+    let of =
+        |rows: &[Place]| -> BTreeSet<_> { rows.iter().map(|place| place.digest.clone()).collect() };
+    let trees = match rows.is_empty() {
+        true => of(&more),
+        false => of(&rows),
+    };
+    if trees.len() == 1 {
+        rows.extend(
+            more.into_iter()
+                .filter(|place| trees.contains(&place.digest)),
+        );
+    }
     let stands = rows.iter().any(|place| place.stands)
         && rows.iter().all(|place| place.stands || place.waits);
     let silent = channels.iter().zip(heads);
@@ -444,8 +487,15 @@ pub fn meant(
         .filter_map(|place| place.digest.clone())
         .collect();
     if trees.len() > 1 {
+        // One of them can be stopped already, and the caller can mean that one or the other.
+        let heads = channels.iter().zip(heads);
+        let ended = heads.filter_map(|(channel, head)| {
+            let stop = head.as_ref().ok()?.kits.get(kit)?.sentence(release)?;
+            Some(format!(". In {}: {stop}", channel.source))
+        });
         return Err(format!(
-            "{kit}: each channel has another release under this number, so nothing is ended. Stop it in one channel at a time"
+            "{kit}: each channel has another release under this number, so nothing is ended. Stop it in one channel at a time{}",
+            ended.collect::<String>()
         ));
     }
     let live = mine.iter().any(|place| place.ended.is_none());
@@ -453,6 +503,7 @@ pub fn meant(
         release,
         stands,
         tree: trees.into_iter().next(),
+        first: mine.iter().filter_map(|place| place.ended).min(),
         ended: mine
             .iter()
             .filter_map(|place| place.ended)
@@ -462,16 +513,36 @@ pub fn meant(
 }
 
 impl Meant {
-    pub fn ended(&self) -> Option<SystemTime> {
-        self.ended
+    /// The time that the `stop` of release OF in CHANNEL gets, which is that of the first call. None: now, also where OF was shipped behind that call.
+    pub fn first(
+        &self,
+        channel: &Channel,
+        kit: &str,
+        of: u64,
+        scratch: &Path,
+    ) -> Option<SystemTime> {
+        let first = self.first?;
+        let parcel = channel.parcel(kit, &format!("releases/{of}"), scratch);
+        let shipped = parcel.ok()??.0.release.ready_at;
+        (parse_rfc3339(&shipped)? <= first).then_some(first)
     }
 
     fn is(&self, channel: &Channel, kit: &str, named: &Named, scratch: &Path) -> Res<bool> {
-        let Some(ended) = self
-            .ended
-            .filter(|_| Some(&named.digest) == self.tree.as_ref())
-        else {
-            return Ok(Some(&named.digest) == self.tree.as_ref());
+        if Some(&named.digest) != self.tree.as_ref() {
+            return Ok(false);
+        }
+        // Where this channel has a direct release of that tree under the number itself, a later number is another shipment.
+        let n = self.release;
+        if named.generation > n
+            && channel.version(&direct::object(kit, n), scratch)? != When::Absent
+        {
+            let own = channel.parcel(kit, &format!("releases/{n}"), scratch)?;
+            if own.is_some_and(|(parcel, _)| Some(&parcel.release.digest) == self.tree.as_ref()) {
+                return Ok(false);
+            }
+        }
+        let Some(ended) = self.ended else {
+            return Ok(true);
         };
         let parcel = channel.numbered(kit, named, scratch)?;
         let shipped = parse_rfc3339(&parcel.release.ready_at);
@@ -494,6 +565,21 @@ impl Meant {
             }
         }
         Ok(None)
+    }
+
+    /// The release of ROW that has the tree and goes on as another shipment, with the way to end it.
+    pub fn again(&self, channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Option<String> {
+        let trials = row.trials().map(|staged| &staged.release);
+        let waits = row.sealed().map(|sealed| &sealed.release);
+        let mut live = trials.chain(waits).chain(&row.stands);
+        let other = live.find(|named| {
+            let same = Some(&named.digest) == self.tree.as_ref();
+            same && !self.is(channel, kit, named, scratch).unwrap_or(true)
+        })?;
+        Some(format!(
+            "release {} has the tree of release {} and came behind that one, so it is another shipment and goes on. `stop` with its own number ends it",
+            other.generation, self.release
+        ))
     }
 
     /// The release of ROW that the caller can have meant too and that goes on, with the way to end it.
@@ -574,6 +660,7 @@ pub fn half(
                     stands: true,
                     tree: Some(tree.to_owned()),
                     ended,
+                    first: ended,
                 };
                 for (at, channel) in channels.iter().enumerate().filter(|(at, _)| *at != n) {
                     let row = rows(at).find(|(name, _)| *name == kit).map(|(_, row)| row);
@@ -733,7 +820,7 @@ pub fn reason(join: &Join, campaign: &str, kit: &str, stopped: &str) -> String {
 }
 
 /// Each stop that the words on what stands by ROW, and on what was stopped behind that, keep. A word that does not read says nothing.
-fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64, Back> {
+pub fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64, Back> {
     let own = word(channel, kit, row.stands_at(), scratch).ok();
     let own = own.and_then(|(word, _)| word);
     let own = own.into_iter().flat_map(|word| word.stopped);

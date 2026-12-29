@@ -94,7 +94,8 @@ At the publisher:
                  [--behind 'HOST WHY' ...] [--behind 'HOST/CAMPAIGN WHY' ...]
                                                  the installed direct RELEASE stands at every host. It goes to the first
                                                  channel, and has to understand what stands in each other one. Name each
-                                                 channel that has KIT. `stop` with its number leads back. It refuses while
+                                                 channel that has KIT, or it refuses. `stop` with its number leads back. It
+                                                 refuses while a `stop` has not reached one of these channels, and while
                                                  no report proves that a host or a campaign hears it, and --behind leaves
                                                  that one behind.
                                                  This one and `ship --direct` end at 3 where the release is in force and
@@ -119,7 +120,8 @@ At the publisher:
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands. One that stands gives
                                                  way to the release that stood ahead of it. Where none is
-                                                 left, the call freezes KIT and ends with status 1
+                                                 left, the call freezes KIT and ends with status 1. The same call again goes
+                                                 on where a channel did not answer, and ends with 0 where nothing is left
   kit-store way-back CHANNEL.json [KEY WHY KIT=N ...]
                                                  note that release N of KIT stood ahead of the one that stands, where an
                                                  earlier build left no word on that. A `stop` leads there. Without KEY it

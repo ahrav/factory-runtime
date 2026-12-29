@@ -9,8 +9,8 @@ use crate::head::{Force, Head, Named, Row, Sealed};
 use crate::host::{Config, Join, Top};
 use crate::lay;
 use crate::pass::{self, State, QUIET};
-use crate::procs::Table;
-use crate::text::{parse_rfc3339, rfc3339};
+use crate::procs::{self, Table};
+use crate::text::{parse_rfc3339, rfc3339, shown};
 use crate::trial;
 use crate::words;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,9 @@ pub struct Known {
     /// The last job of each unit that was seen to end, by the name of the unit. A job that runs now says nothing on that one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     jobs: BTreeMap<String, Job>,
+    /// Whether any process ever left a receipt that reads, in a place that these manifests name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    receipt: bool,
 }
 
 /// A job of a unit that ended.
@@ -69,6 +72,19 @@ struct Brief {
 }
 
 impl Known {
+    /// The releases here whose processes leave no receipt.
+    fn uncounted(&self) -> Vec<u64> {
+        let all = self
+            .briefs
+            .iter()
+            .filter(|(_, brief)| brief.running.is_none());
+        all.map(|(release, _)| *release).collect()
+    }
+
+    fn build(&self, release: Option<u64>) -> Option<String> {
+        Some(self.briefs.get(&release?)?.build.clone())
+    }
+
     /// Where the processes of the releases that are known here leave their receipts.
     fn places(&self) -> impl Iterator<Item = &direct::Running> {
         self.briefs
@@ -108,6 +124,7 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
         waits: row.sealed().cloned(),
         briefs: last.briefs,
         jobs: last.jobs,
+        receipt: last.receipt,
     };
     let mut briefs = BTreeMap::new();
     for sealed in row.manifests() {
@@ -151,13 +168,16 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
 }
 
 /// How the word begins on receipts that do not read.
-const BLIND: &str = "the receipts";
+pub const BLIND: &str = "the receipts";
+/// The most receipts that do not read which one look names.
+const NAMED: usize = 3;
 
 /// One process of the component, and how this host knows of it.
 #[derive(Serialize)]
 struct Loaded {
-    pid: u32,
-    start_ticks: u64,
+    /// None: something holds this release, and no start and no receipt says which process that is.
+    pid: Option<u32>,
+    start_ticks: Option<u64>,
     at: String,
     /// None: it runs a build of no release that is known here, or the campaign's own program.
     release: Option<u64>,
@@ -166,20 +186,25 @@ struct Loaded {
     own: Option<String>,
 }
 
-/// The processes that the launchers of JOIN started, and those that left a receipt, with what kept receipts from being read.
+/// The processes of a component, why a place of receipts does not read, and which receipts in one that reads do not.
+type Lives = (Vec<Loaded>, Vec<String>, Vec<String>);
+
+/// The processes that the launchers of JOIN started, those that hold a release which such a start took, and those that left a receipt, with what kept
+/// receipts from being read. OWN is the tree that the next start gets.
 fn loaded(
     top: &Top,
     join: &Join,
     known: &Known,
+    own: Option<&str>,
     table: &mut Table,
-) -> Res<(Vec<Loaded>, Vec<String>)> {
-    let (mut all, mut faults) = (Vec::new(), Vec::new());
+) -> Res<Lives> {
+    let (mut all, mut faults, mut torn) = (Vec::new(), Vec::new(), Vec::new());
     let key = pass::key_of(join);
     let store = top.store(&join.campaign, &join.kit);
     let starts =
         deployment::starts(&store, &key).map_err(|why| format!("the starts do not read: {why}"))?;
     let mut met = BTreeSet::new();
-    for start in starts.into_iter().rev() {
+    for start in starts.iter().rev() {
         let Some((pid, ticks)) = start.lives(table) else {
             continue;
         };
@@ -191,34 +216,63 @@ fn loaded(
             .map(|own| pass::base_of(top, &key, own))
             .transpose()?;
         all.push(Loaded {
-            pid,
-            start_ticks: ticks,
-            at: start.at,
+            pid: Some(pid),
+            start_ticks: Some(ticks),
+            at: start.at.clone(),
             release,
-            build: release.and_then(|n| Some(known.briefs.get(&n)?.build.clone())),
-            own: start.fallback,
+            build: known.build(release),
+            own: start.fallback.clone(),
         });
+    }
+    // A start can end and leave a child at work, which holds the release as long as it lives.
+    let held =
+        deployment::leased(&store, own).map_err(|why| format!("the leases do not read: {why}"))?;
+    for digest in held {
+        let mut last = starts.iter().rev().filter(|start| start.fallback.is_none());
+        let start = last.find(|start| start.digest.as_ref() == Some(&digest));
+        let release = start.and_then(|start| pass::base_of(top, &key, start.generation?).ok());
+        if release.is_none() || !all.iter().any(|row| row.release == release) {
+            all.push(Loaded {
+                pid: None,
+                start_ticks: None,
+                at: start.map_or_else(String::new, |start| start.at.clone()),
+                release,
+                build: known.build(release),
+                own: None,
+            });
+        }
     }
     for running in known.places().collect::<BTreeSet<_>>() {
         match receipts(running, table) {
             Err(why) => faults.push(format!("{BLIND} in {} do not read: {why}", running.place)),
-            Ok(rows) => all.extend(rows.into_iter().map(|(pid, own)| {
-                let mut briefs = known.briefs.iter();
-                let release = briefs.find(|(_, brief)| brief.build == own.build);
-                Loaded {
-                    pid,
-                    start_ticks: own.ticks,
-                    at: own.at,
-                    release: release.map(|(release, _)| *release),
-                    build: Some(own.build),
-                    own: None,
-                }
-            })),
+            Ok((rows, blind)) => {
+                all.extend(rows.into_iter().map(|(pid, own)| {
+                    let mut briefs = known.briefs.iter();
+                    let release = briefs.find(|(_, brief)| brief.build == own.build);
+                    Loaded {
+                        pid: Some(pid),
+                        start_ticks: Some(own.ticks),
+                        at: own.at,
+                        release: release.map(|(release, _)| *release),
+                        build: Some(own.build),
+                        own: None,
+                    }
+                }));
+                let named = blind.iter().take(NAMED).cloned().collect::<Vec<_>>();
+                let named = named.join("; ");
+                let place = &running.place;
+                torn.extend((!blind.is_empty()).then(|| {
+                    format!(
+                        "{BLIND} in {place} do not read: {} of them, {named}",
+                        blind.len()
+                    )
+                }));
+            }
         }
     }
     all.sort_by_key(|row| row.pid);
     all.dedup_by_key(|row| (row.pid, row.start_ticks, row.release));
-    Ok((all, faults))
+    Ok((all, faults, torn))
 }
 
 /// What a process left in the place of RUNNING at its start.
@@ -231,15 +285,22 @@ struct Receipt {
 }
 
 impl Receipt {
-    fn read(file: &Path, running: &direct::Running) -> Option<Receipt> {
-        // One that is written now does not read, and counts at the next look.
-        let row: Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-        Some(Receipt {
-            pid: u32::try_from(row["pid"].as_u64()?).ok()?,
-            ticks: row["start_ticks"].as_u64()?,
-            build: row[&*running.build].as_str()?.to_owned(),
+    /// None: the file is gone since the listing.
+    fn read(file: &Path, running: &direct::Running) -> Res<Option<Receipt>> {
+        let text = match fs::read(file) {
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            text => text.map_err(|why| why.to_string())?,
+        };
+        let row: Value = serde_json::from_slice(&text).map_err(|_| "it is no whole JSON")?;
+        let lacks = |name: &str| format!("it has no `{name}`");
+        let pid = row["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+        let (ticks, build) = (row["start_ticks"].as_u64(), row[&*running.build].as_str());
+        Ok(Some(Receipt {
+            pid: pid.ok_or_else(|| lacks("pid"))?,
+            ticks: ticks.ok_or_else(|| lacks("start_ticks"))?,
+            build: build.ok_or_else(|| lacks(&running.build))?.to_owned(),
             at: row["at"].as_str().unwrap_or_default().to_owned(),
-        })
+        }))
     }
 }
 
@@ -262,35 +323,68 @@ fn left(running: &direct::Running) -> Res<Vec<(SystemTime, PathBuf)>> {
     Ok(all)
 }
 
-/// Each receipt in the place of RUNNING whose process lives, with the number that this has here.
-fn receipts(running: &direct::Running, table: &mut Table) -> Res<Vec<(u32, Receipt)>> {
-    let files = left(running)?.into_iter().take(RECEIPTS);
-    let own = files.filter_map(|(_, file)| Receipt::read(&file, running));
-    let own = own.filter_map(|own| Some((table.find(own.pid, own.ticks)?, own)));
-    Ok(own.collect())
+/// Whether a file of the time AT that does not read can be the receipt of a process that lives. One that is written now reads at the next look, and no process
+/// of an earlier boot lives.
+fn can_live(at: SystemTime, boot: Option<SystemTime>) -> bool {
+    let whole = match at.elapsed() {
+        Ok(age) => age >= SLACK,
+        Err(ahead) => ahead.duration() > SLACK,
+    };
+    whole && boot.is_none_or(|boot| at + SLACK >= boot)
 }
 
-/// Takes away the receipts of processes that are gone, for each component of this host. Many campaigns have one place, and this looks at it once. A place
-/// that does not read stands in `unread` of each report.
-pub fn sweep(state: &State) {
+/// The receipts of processes that live, each with the number that this has here, and why each other file there says nothing on its process.
+type Receipts = (Vec<(u32, Receipt)>, Vec<String>);
+
+/// What the place of RUNNING says of the processes that live.
+fn receipts(running: &direct::Running, table: &mut Table) -> Res<Receipts> {
+    let (mut all, mut blind) = (Vec::new(), Vec::new());
+    let boot = procs::began();
+    for (at, file) in left(running)?.into_iter().take(RECEIPTS) {
+        match Receipt::read(&file, running) {
+            Ok(own) => {
+                all.extend(own.and_then(|own| Some((table.find(own.pid, own.ticks)?, own))));
+            }
+            Err(why) if can_live(at, boot) => {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                blind.push(format!("{}: {why}", shown(&name)));
+            }
+            Err(_) => {}
+        }
+    }
+    Ok((all, blind))
+}
+
+/// Takes away the receipts of processes that are gone, for each component of this host, and notes whether a process ever left one. Many campaigns have one
+/// place, and this looks at it once. A place that does not read stands in `unread` of each report.
+pub fn sweep(state: &mut State) {
     let places: BTreeSet<_> = state.known.values().flat_map(Known::places).collect();
-    for running in places {
-        let _ = clear(running);
+    let read = places
+        .into_iter()
+        .filter(|running| clear(running).unwrap_or(false));
+    let read: BTreeSet<_> = read.cloned().collect();
+    for known in state.known.values_mut() {
+        known.receipt = known.receipt || known.places().any(|running| read.contains(running));
     }
 }
 
 /// Takes away each receipt in the place of RUNNING that is a day old and whose process is gone, so the look at the newest ones meets each process
-/// that lives. A file that is no receipt stays.
-fn clear(running: &direct::Running) -> Res<()> {
+/// that lives. A file that is no receipt stays. The answer says whether one of them read.
+fn clear(running: &direct::Running) -> Res<bool> {
     let old = |at: &SystemTime| at.elapsed().is_ok_and(|age| age >= GONE);
     let mut table = Table::default();
-    for (_, file) in left(running)?.into_iter().filter(|(at, _)| old(at)) {
-        let own = Receipt::read(&file, running);
+    let all = left(running)?;
+    let one = |(_, file): &(SystemTime, PathBuf)| {
+        Receipt::read(file, running).is_ok_and(|own| own.is_some())
+    };
+    let read = all.iter().any(one);
+    for (_, file) in all.into_iter().filter(|(at, _)| old(at)) {
+        let own = Receipt::read(&file, running).ok().flatten();
         if own.is_some_and(|own| table.find(own.pid, own.ticks).is_none()) {
             files::remove(&file)?;
         }
     }
-    Ok(())
+    Ok(read)
 }
 
 /// The release that the next start of a join gets.
@@ -473,10 +567,12 @@ fn facts(
         here.push(json!({"release": release, "digest": digest, "ready": true, "at": at}));
     }
     here.extend(state.installed.get(&part).map(|own| json!(own)));
-    let processes = loaded(top, join, &known, table);
-    let (processes, faults) = match processes {
-        Ok((rows, faults)) => (Ok(json!(rows)), faults),
-        Err(why) => (Err(why), Vec::new()),
+    let next_tree = own.as_ref().ok().and_then(Option::as_ref);
+    let next_tree = next_tree.map(|own| &*own.digest);
+    let processes = loaded(top, join, &known, next_tree, table);
+    let (processes, faults, torn) = match processes {
+        Ok((rows, faults, torn)) => (Ok(json!(rows)), faults, torn),
+        Err(why) => (Err(why), Vec::new(), Vec::new()),
     };
     let wanted = known.active.as_ref().map_or(0, |active| active.generation);
     let word = words::holds(top, join, wanted, false);
@@ -501,6 +597,9 @@ fn facts(
         "loaded": read(processes),
         "used": read(work),
         "ended": ended,
+        "receipt": known.receipt,
+        "torn": torn,
+        "uncounted": join.tree.as_ref().map(|_| known.uncounted()),
         "holds": holds,
         "changed": lay::row(top, join).map(|row| row["changed"].clone()),
         "changed_at": state.read_at,
@@ -510,6 +609,17 @@ fn facts(
     });
     unread.extend(faults);
     (row, unread)
+}
+
+fn texts(all: &Value) -> Vec<String> {
+    let all = all.as_array().into_iter().flatten();
+    all.filter_map(|text| Some(text.as_str()?.to_owned()))
+        .collect()
+}
+
+/// Whether one of LINES says that receipts do not read. Nothing says then which processes live, since these can be of any one.
+fn is_blind(lines: &[String]) -> bool {
+    lines.iter().any(|why| why.starts_with(BLIND))
 }
 
 /// Whether the next start of KIT for CAMPAIGN gets the active release, and whether the process PID runs it, with each fact. The status is 0 for a
@@ -578,6 +688,8 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
             )
         }));
     }
+    // Such a file can be of another process, and it says nothing on the next start.
+    beside.extend(texts(&row["torn"]));
     let launchers = row["launchers"].as_array().into_iter().flatten();
     no.extend(launchers.filter_map(|why| Some(why.as_str()?.to_owned())));
     if let Some(pid) = pid {
@@ -586,7 +698,9 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
         // A process can have a start and a receipt, and one that names no release says nothing against the other.
         own.sort_by_key(|row| row["release"].is_null());
         match (own.first(), active) {
-            (None, _) => open.push(format!("this store has no word on process {pid}")),
+            (None, _) => {
+                open.push(format!("this store has no word on process {pid}"));
+            }
             (Some(row), Some(active)) => match (row["release"].as_u64(), row["own"].as_str()) {
                 (Some(own), _) if own == active => {}
                 (Some(own), _) => no.push(format!(
@@ -602,6 +716,10 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
             },
             (Some(_), None) => {}
         }
+    }
+    // Whoever reads this list alone would take a process behind such a file for one that is gone.
+    if is_blind(&open) || is_blind(&beside) {
+        row["loaded"] = "unknown".into();
     }
     let status = match (no.is_empty(), open.is_empty()) {
         (false, _) => 1,
@@ -628,7 +746,7 @@ pub fn rows(
     let joins = joins.filter(|(_, join)| state.known.contains_key(&pass::part_of(join)));
     let mut table = Table::default();
     let row = |(laid, join): (&Laid, &Join)| {
-        let (mut row, unread) = facts((top, config), laid, join, state, &mut table);
+        let (mut row, mut unread) = facts((top, config), laid, join, state, &mut table);
         let mut count = BTreeMap::<String, u64>::new();
         for process in row["loaded"].as_array().into_iter().flatten() {
             let release = process["release"].as_u64();
@@ -636,11 +754,12 @@ pub fn rows(
             *count.entry(name).or_default() += 1;
         }
         // Receipts that do not read can be of any process.
-        row["loaded"] =
-            match row["loaded"].is_array() && !unread.iter().any(|why| why.starts_with(BLIND)) {
-                true => json!(count),
-                false => "unknown".into(),
-            };
+        let torn = row.as_object_mut().and_then(|row| row.remove("torn"));
+        unread.extend(texts(&torn.unwrap_or_default()));
+        row["loaded"] = match row["loaded"].is_array() && !is_blind(&unread) {
+            true => json!(count),
+            false => "unknown".into(),
+        };
         row["changed"] = row["changed"].as_array().map(Vec::len).into();
         row["unread"] = unread.into();
         row

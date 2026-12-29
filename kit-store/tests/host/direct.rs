@@ -4,7 +4,7 @@
 use super::looked::{lacks, passes};
 use super::*;
 
-fn sum(text: &[u8]) -> String {
+pub fn sum(text: &[u8]) -> String {
     use aws_lc_rs::digest::{digest, SHA256};
     let sum = digest(&SHA256, text);
     sum.as_ref().iter().map(|b| format!("{b:02x}")).collect()
@@ -53,6 +53,12 @@ impl Fleet {
             "ship", &channel, &key, kit, "v1", tree, "says", "a cure", "--direct", &draft,
         ];
         Made(words.map(str::to_owned).to_vec())
+    }
+
+    /// The publisher stands at a machine that never read the head of the channel NAME.
+    pub fn never_read(&self, name: &str) {
+        let copy = format!("key.head.{}", sum(self.host.path(name).as_bytes()));
+        let _ = fs::remove_file(self.host.dir.join(copy));
     }
 
     pub fn row_of(&self, kit: &str) -> Value {

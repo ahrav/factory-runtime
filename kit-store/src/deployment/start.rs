@@ -1,6 +1,7 @@
 //! Starts a program of the last release that passed. The campaign's own copy starts in its
 //! place where the store cannot give one, so no fault of the store or of a release stops a job.
 
+use super::clean::is_digest;
 use super::{pin, require, PinnedRelease, Subscription};
 use crate::procs::{self, Table};
 use crate::text::{parse_rfc3339, rfc3339, shown};
@@ -288,6 +289,26 @@ pub fn start(
     let mut command = Command::new(own);
     let error = broken_pipe.exec(command.args(args).env_remove("KIT_PIN"));
     format!("{why}; {}: {error}", own.display())
+}
+
+/// The releases of ROOT that a program which started through the store, or a child of one, still holds. SPARED is what the next start takes, and no look
+/// here comes in its way.
+pub fn leased(root: &Path, spared: Option<&str>) -> io::Result<Vec<String>> {
+    let names = match fs::read_dir(root.join(LEASES)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        names => names?,
+    };
+    let mut all = Vec::new();
+    for name in names {
+        let Ok(digest) = name?.file_name().into_string() else {
+            continue;
+        };
+        let here = is_digest(&digest) && root.join("releases").join(&digest).is_dir();
+        if here && spared != Some(&*digest) && free(root, &digest)?.is_none() {
+            all.push(digest);
+        }
+    }
+    Ok(all)
 }
 
 /// Whether a program that started through the store, or a child of one, still holds DIGEST.

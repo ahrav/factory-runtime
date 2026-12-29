@@ -266,6 +266,25 @@ pub fn still(passed: Option<&Passed>, marks: &[&str], now: Vec<String>) -> Strin
     all.iter().map(|line| format!("{line}\n")).collect()
 }
 
+/// The line that begins with MARK in the text that both roles passed.
+pub fn line<'a>(passed: Option<&'a Passed>, mark: &str) -> Option<&'a str> {
+    let mut all = passed?.0[0].act.lines();
+    all.find(|line| line.starts_with(mark))
+}
+
+/// The last text of the last 30 days in CHANNEL that both roles passed and that begins with WHAT, but for one that begins with BUT.
+pub fn last(channel: &Channel, what: &str, but: &str, scratch: &Path) -> Option<String> {
+    let after = stamp(&rfc3339(SystemTime::now() - RECENT));
+    let names = channel.names(PLACE, &after).ok()?;
+    names.iter().rev().find_map(|name| {
+        let entry = channel.signed::<Entry>(&format!("{PLACE}/{name}"), "it", scratch);
+        let (entry, _) = entry.ok()??;
+        let act = &entry.looks[0].act;
+        let own = entry.source == channel.source && act.starts_with(what) && !act.starts_with(but);
+        own.then(|| act.clone())
+    })
+}
+
 /// The results of the last 30 days in each channel.
 pub fn recent(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let after = stamp(&rfc3339(SystemTime::now() - RECENT));
