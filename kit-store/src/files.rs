@@ -39,6 +39,19 @@ fn beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.new-{}", std::process::id()))
 }
 
+/// `writer` splits a name that `beside` makes into the file's name and the process number.
+fn writer(name: &str) -> Option<(&str, u32)> {
+    let (of, writer) = name.strip_prefix('.')?.rsplit_once(".new-")?;
+    let number: u32 = writer.parse().ok()?;
+    (number > 0 && writer == number.to_string()).then_some((of, number))
+}
+
+pub fn is_unfinished_copy(path: &Path, of: &str) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.and_then(writer).map(|(name, _)| name);
+    name == Some(of) && path.symlink_metadata().is_ok_and(|seen| seen.is_file())
+}
+
 /// Removes from DIR, and DEPTH directories below it, each new file whose writer ended ahead of its rename. A writer that
 /// still runs keeps its own. OF says whether the store writes a file of that name there.
 pub fn clear(dir: &Path, depth: u32, of: &dyn Fn(&str) -> bool) {
@@ -47,11 +60,10 @@ pub fn clear(dir: &Path, depth: u32, of: &dyn Fn(&str) -> bool) {
         if depth > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             clear(&path, depth - 1, of);
         }
-        let name = name.to_str().and_then(|name| name.strip_prefix('.'));
-        let parts = name.and_then(|name| name.rsplit_once(".new-"));
-        let writer = parts.filter(|(name, _)| of(name));
-        let writer = writer.and_then(|(_, writer)| writer.parse::<u32>().ok());
-        if writer.is_some_and(|writer| !stands(Path::new(&format!("/proc/{writer}")))) {
+        let writer = name.to_str().and_then(writer).filter(|(name, _)| of(name));
+        // A container can give an earlier writer's process number to this process.
+        let ended = |n| n == std::process::id() || !stands(Path::new(&format!("/proc/{n}")));
+        if writer.is_some_and(|(_, writer)| ended(writer)) {
             let _ = fs::remove_file(path);
         }
     }
@@ -115,6 +127,16 @@ pub fn swap_as(path: &Path, seen: &str, bytes: &[u8], mode: u32) -> Res<bool> {
     };
     let synced = done.and_then(|()| File::open(directory_of(path))?.sync_all());
     synced.at(path.display()).map(|()| same)
+}
+
+/// `rename` syncs the destination directory to persist the new name.
+pub fn rename(from: &Path, to: &Path) -> Res<()> {
+    fs::rename(from, to).at(from.display())?;
+    match File::open(directory_of(to)) {
+        // Mode 0300 allows the rename and forbids the open.
+        Err(why) if why.kind() == ErrorKind::PermissionDenied => Ok(()),
+        dir => dir.and_then(|dir| dir.sync_all()).at(to.display()),
+    }
 }
 
 /// Points LINK at TO in one step: a reader sees the earlier target or this one.
