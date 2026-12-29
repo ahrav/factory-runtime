@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::{Duration, SystemTime};
 
 /// The greatest manifest form that this build reads. A host reports it as `communication`.
@@ -65,6 +65,16 @@ pub struct Targets {
     pub hosts: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// Where a running process leaves word of itself: a JSON file with `pid`, `start_ticks` and its build in the field `build`.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Running {
+    /// The directory of these files, below the login's home.
+    pub place: String,
+    /// The name of the field that holds the build.
+    pub build: String,
+}
+
 /// What the author says of a component. The rest of its manifest follows from the tree and the channel.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +99,9 @@ pub struct Said {
     pub sites: BTreeMap<String, String>,
     /// What a running process of this release reports as its build.
     pub build: String,
+    /// For a component that no launcher of the store starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running: Option<Running>,
     /// The role that activates it or stops it.
     pub author: String,
 }
@@ -183,6 +196,18 @@ impl Manifest {
         let bare = |text: &String| text.trim().is_empty();
         if bare(&said.author) || bare(&said.build) || !is_sum(&said.targets.inventory) {
             return Err("its manifest names no author, no build or no inventory".into());
+        }
+        let place = said
+            .running
+            .as_ref()
+            .map(|running| Path::new(&running.place));
+        let plain = |place: &Path| {
+            place
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        };
+        if place.is_some_and(|place| place.as_os_str().is_empty() || !plain(place)) {
+            return Err("the place of its receipts is no path below the login's home".into());
         }
         if said.targets.hosts.is_empty() {
             return Err("its manifest names no target".into());

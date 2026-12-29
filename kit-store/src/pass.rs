@@ -10,6 +10,7 @@ use crate::diff::{self, Side};
 use crate::direct;
 use crate::durable::sha256;
 use crate::earlier::Earlier;
+use crate::facts::{self, Known};
 use crate::files::{self, At, Res};
 use crate::go;
 use crate::head::{self, Force, Named, Recall, Row, Stopped};
@@ -124,6 +125,9 @@ pub struct State {
     /// The direct release of each join that waits here for its activation.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub installed: BTreeMap<String, Installed>,
+    /// What the last valid head says of each component here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub known: BTreeMap<String, Known>,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -745,7 +749,7 @@ fn wanted(
 
 /// What the campaign runs: the generation whose files its directory holds, or the last one that passed where the kit lays
 /// none, with its digest. A release that passed can still wait for the campaign.
-fn what_runs(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
+pub fn what_runs(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
     Ok(match join.tree {
         Some(_) => {
             let held = lay::record(top, join)?.filter(|held| held.generation > 0);
@@ -1794,6 +1798,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.asked.retain(|part, _| stands(part));
     state.urgent.retain(|part, _| stands(part));
     state.installed.retain(|part, _| stands(part));
+    state.known.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
         Ok(refused) => (Ok(()), refused),
@@ -1836,6 +1841,7 @@ pub fn pass(top: &Top) -> Res<()> {
             }
         }
         let Some(join) = &laid.join else { continue };
+        facts::note(top, &config, join, &force, &mut state);
         let own = own_rows.remove(&part).map(|row| force.with(&join.kit, row));
         let force = own.as_ref().unwrap_or(&force);
         let took = complete(top, &config, join)
@@ -2208,6 +2214,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "form": head::FORM,
         "communication": direct::FORM,
         "installed": installed,
+        "components": facts::rows(top, &joins, state),
         "lines": lines,
         "campaigns": rows,
         "kits": kits,

@@ -10,6 +10,7 @@ mod diff;
 mod direct;
 mod durable;
 mod earlier;
+mod facts;
 mod files;
 mod gate;
 mod go;
@@ -55,6 +56,10 @@ On a campaign host:
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
+  kit-store effective CAMPAIGN KIT [--json] [--pid PID]
+                                                 whether the next start of a communication component gets the active
+                                                 release, and whether process PID runs it. 1: no, and why. 2: a fact
+                                                 that decides is not known here. --json gives each fact by itself
   kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
   kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
@@ -812,6 +817,29 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let path = rest.iter().find(|word| **word != "--json");
             let top = given(path.map(PathBuf::from).or(top))?;
             return status(&top, &State::of(&top), json);
+        }
+        ["effective", campaign, kit, rest @ ..] => {
+            let mut rest = rest.to_vec();
+            let pid = option(&mut rest, "--pid")?;
+            let pid = pid.map(|pid| pid.parse().at("--pid")).transpose()?;
+            let json = flag(&mut rest, "--json");
+            if !rest.is_empty() {
+                return usage();
+            }
+            let (status, row) = facts::effective(&given(top)?, campaign, kit, pid)?;
+            if json {
+                say(&row.to_string());
+            } else {
+                let why = row["why"].as_array().into_iter().flatten();
+                let why: Vec<_> = why.filter_map(serde_json::Value::as_str).collect();
+                let active = &row["published"]["active"]["release"];
+                say(&shown(&format!(
+                    "{campaign} {kit}: {}, release {active} is active. {}",
+                    row["answer"].as_str().unwrap_or_default(),
+                    why.join(". ")
+                )));
+            }
+            return Ok(ExitCode::from(status));
         }
         ["offers", campaign @ ..] if campaign.len() < 2 => {
             let top = given(top)?;

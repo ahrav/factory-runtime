@@ -11,7 +11,7 @@ fn sum(text: &[u8]) -> String {
 }
 
 /// What the author of a component says. Release N speaks version N, and it and the one ahead of it understand each other.
-fn said(n: u64) -> Value {
+pub fn said(n: u64) -> Value {
     let hosts = (1..=5).map(|n| (format!("h{n}"), json!([format!("c{n}")])));
     let hosts: serde_json::Map<_, _> = hosts.collect();
     json!({"speaks": n, "hears": [1, n], "state": {"reads": [1, n], "writes": n},
@@ -21,10 +21,10 @@ fn said(n: u64) -> Value {
 }
 
 /// A call of `ship --direct`.
-struct Made(Vec<String>);
+pub struct Made(Vec<String>);
 
 impl Made {
-    fn words(&self) -> Vec<&str> {
+    pub fn words(&self) -> Vec<&str> {
         self.0.iter().map(String::as_str).collect()
     }
 
@@ -36,7 +36,7 @@ impl Made {
 
 impl Fleet {
     /// The call for the tree NAME of KIT with what its author SAID.
-    fn component(&self, kit: &str, name: &str, said: &Value) -> Made {
+    pub fn component(&self, kit: &str, name: &str, said: &Value) -> Made {
         let at = NEXT.fetch_add(1, Ordering::Relaxed);
         let tree = self.host.dir.join(format!("direct-{at}"));
         script(
@@ -88,7 +88,7 @@ impl Fleet {
     }
 
     /// Signs the head with the change CHANGE of the row of KIT.
-    fn head_with(&self, kit: &str, change: impl Fn(&mut Value)) {
+    pub fn head_with(&self, kit: &str, change: impl Fn(&mut Value)) {
         let mut head = body(&self.host.dir.join("channel/head.json"));
         change(&mut head["kits"][kit]);
         head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();

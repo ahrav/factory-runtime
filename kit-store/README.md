@@ -603,6 +603,31 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
   its number does so at once. A tree that was stopped needs a new check.
 - The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it.
 
+### What a host knows of a component
+
+A release that is signed, one that lies at a host and one that a process runs are three facts. A program that hands out work asks for each:
+
+```sh
+kit-store effective CAMPAIGN KIT --json --pid PID
+```
+
+| Fact | What it is | By what |
+|---|---|---|
+| `published` | the release that is active, and the one that waits for its activation, with the versions of the messages and the name of the build by its manifest | the last valid head that this host read |
+| `installed` | each release whose tree is here, with `ready` once it has passed its checks, or `why` not | the store's own record |
+| `selected` | the release that the next start gets | the record from which a launcher starts, or the one of the files in the campaign's directory |
+| `loaded` | each process that lives, with its start in ticks, its release and its build | the starts of the store's launchers, and the receipts of processes in the place that `running` of the manifest names |
+| `used` | how many pieces of work ended on the selected release | `used` of the join, or the starts whose process has ended |
+
+- **A fact that nobody saw is `"unknown"`, and none is taken from another one.** Work that nobody has seen end is unknown, and so is a kit of files whose join has no `used`.
+- **Status 0:** the active release is selected, and PID runs it. **1:** one of these is false, and `why` says which. **2:** one of them is not known here: no head for 20
+  minutes, an ended head, a kit that is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
+- `holds` has each reason that keeps the active release from this campaign. Without `--pid` the answer is on the next start alone.
+- `running` is `{"place": ".local/state/factory-comms/v1/running", "build": "guard"}` for a component that leaves a JSON file for each of its processes, with `pid`, `start_ticks`
+  and its build in the field `guard`. A file counts while a process with that start lives. One in a box of its own writes the number that it has there, and the
+  store finds it by that. A build that no manifest here has gives `release` null.
+- The report of a host has the same in `components`, with the number of processes for each release.
+
 ## Change the publisher's key
 
 Whoever holds the key runs code on each host. Change it on a plan, and at once where someone else may have it.
