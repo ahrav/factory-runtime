@@ -16,12 +16,23 @@ kit-store/on-host.sh HOST enroll JOIN-DIRECTORY                   # one more kit
 kit-store/on-host.sh HOST remove                                  # and the way back
 ```
 
-Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
-same call again renews what stands. The tests of a renewed join judge each later release. The release in
-use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
-file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
-under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
-were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
+Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The same call again
+renews what stands. The tests of a renewed join judge each later release. The release in use stays, and where
+it lacks a program that the join now names, the campaign's own copy starts. Where the join's file or one of its
+scripts changed, what failed the checks of the earlier form is tried again without the usual wait, and a trial
+that failed under it begins anew, with no failure counted. A release that came in and did not fit the earlier
+form, by its contract or by a check that it lacks, stays out, and the publisher's next one comes in. A direct
+release that waits for its activation is looked at again. A setup or a join that fails leaves the campaign's
+files as they were. The same call finishes a `setup`, a `join`, an `enroll`, a `leave` or a `remove` that was cut
+off. `leave` and `remove` also end a `join` that did not finish. The next pass ends a `leave` once its record says
+that the programs are back. A renewed join that was cut off or fails among its checks stays with the release in
+use. It takes no new one, no revision and no other directory until a `join` has ended, and each pass says so in
+`status`. A stop still leads it back to what ran there before. Where nothing did, or where that one does not fit
+the join as it stands then, the stopped release stays until a `join` has ended. A `join` whose record was lost
+is refused while a program or a link that it names still leads to the store. Put these back by hand first. Where
+files of its `tree` still lie there, its file has to name a `tree`.
+
+Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
 campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
 `remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
@@ -1349,6 +1360,12 @@ Hosts run different builds of the store for days, so each build meets files that
   reads a lower form takes the store's own next release from that head and no other. It lays no release that waits,
   since a stop or a freeze can stand in what it does not read, and it goes on so without the channel. `status` says so.
   Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
+- **The mark of a call that has not ended.** `unfinished.json` in place of `config.json` marks a store that is being made or deleted. In the
+  record of a join, `unended` in place of `join` marks a first `join` or a `leave`, and `joining` a renewed `join`. A build without these marks,
+  such as 0.3.35, finds no store at the first one: its pass and its `remove` end at the missing file, and its `setup` refuses that directory. Its
+  pass leaves the store of the second one alone, and what that campaign said of a release goes on counting. It takes the third one for a join
+  that stands, new releases included, and drops that mark where `tree_from` leads to another directory. End such a call with the build that
+  began it, or with a later one.
 - **A `ready` that asks `kit-store holds`** gets no answer from a build ahead of 0.3.20 and so holds each lay, a way back too. Set such a join up
   with its former `ready` ahead of a host's way back to one. The same build refuses a join with `search` or `ends`.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.

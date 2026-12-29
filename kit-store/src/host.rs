@@ -9,6 +9,7 @@ use crate::files::{self, At, Res};
 use crate::go::{self, Offer};
 use crate::head;
 use crate::lay;
+use crate::pass;
 use crate::search::Search;
 use crate::text::rfc3339;
 use crate::units;
@@ -252,11 +253,8 @@ impl Asked {
                 return Err(format!("{program:?}: expected a path inside the release"));
             }
         }
-        if let Some(path) = join
-            .programs
-            .keys()
-            .find(|p| join.programs.contains_key(&attach::own(p)))
-        {
+        let named = |path| join.programs.contains_key(&path) || join.links.contains(&path);
+        if let Some(path) = join.programs.keys().find(|p| named(attach::own(p))) {
             return Err(format!(
                 "{}: the join names this path too, where the campaign's own program {} goes",
                 attach::own(path).display(),
@@ -375,6 +373,14 @@ impl Asked {
     }
 }
 
+fn entries(dir: &Path) -> Res<Vec<PathBuf>> {
+    let all = fs::read_dir(dir).at(dir.display())?;
+    let all = all.map(|entry| Ok(entry.at(dir.display())?.path()));
+    let mut all = all.collect::<Res<Vec<_>>>()?;
+    all.sort();
+    Ok(all)
+}
+
 /// The paths of an `open` file. A line that can name no file of a release is an error, since its file would stay closed.
 pub fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
     let text = std::str::from_utf8(text).at("open")?;
@@ -396,10 +402,13 @@ pub fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
 #[derive(Clone, Debug)]
 pub struct Top(PathBuf);
 
+/// While this file stands in place of `config.json`, `Top::config` returns an error.
+const UNFINISHED: &str = "unfinished.json";
+
 /// Everything that a store lays in its directory. The removal takes these names and no other, and
 /// the program and the configuration go last, so an interrupted one can be run again. The lock stands
 /// until everything it guards is gone.
-const OWN: [&str; 12] = [
+const OWN: [&str; 13] = [
     "store",
     "joins",
     "lays",
@@ -407,10 +416,11 @@ const OWN: [&str; 12] = [
     "checks",
     "state.json",
     "previous",
-    "bin",
     "program",
-    "config.json",
+    "bin",
     ".config.json",
+    "config.json",
+    UNFINISHED,
     "pass.lock",
 ];
 
@@ -473,7 +483,7 @@ impl Top {
             let _ = files::remove(&entry.path());
         }
         self.clear();
-        for (place, depth) in [("joins", 0), ("lays", 0), ("checks", 3)] {
+        for (place, depth) in [("bin", 0), ("joins", 0), ("lays", 0), ("checks", 3)] {
             files::clear(&self.at(place), depth, &|_| true);
         }
         files::directory(&self.scratch())
@@ -499,7 +509,19 @@ impl Top {
         self.at("joins").join(format!("{campaign}.{kit}.json"))
     }
     pub fn config(&self) -> Res<Config> {
-        files::read(&self.at("config.json"))
+        match self.settings()? {
+            (config, true) => Ok(config),
+            (_, false) => Err(format!(
+                "{}: a `setup` or a `remove` of this store has not ended. Where none is at work, run it again",
+                self.0.display()
+            )),
+        }
+    }
+    pub fn settings(&self) -> Res<(Config, bool)> {
+        let stands = |name| files::stands(&self.at(name));
+        let finished = stands("config.json") || !stands(UNFINISHED);
+        let name = if finished { "config.json" } else { UNFINISHED };
+        files::read(&self.at(name)).map(|config| (config, finished))
     }
     pub fn unit(&self) -> String {
         self.0.file_name().unwrap().to_string_lossy().into_owned()
@@ -507,14 +529,8 @@ impl Top {
 
     /// Every join of the store, and the reason of each record that does not read.
     pub fn joins(&self) -> Res<(Vec<Laid>, Vec<String>)> {
-        let dir = self.at("joins");
-        let mut paths: Vec<_> = fs::read_dir(&dir)
-            .at(dir.display())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .collect();
-        paths.sort();
+        let mut paths = entries(&self.at("joins"))?;
+        paths.retain(|path| path.extension().is_some_and(|end| end == "json"));
         let (mut good, mut bad) = (Vec::new(), Vec::new());
         for path in paths {
             match files::read::<Laid>(&path) {
@@ -575,15 +591,17 @@ pub fn unit_directory() -> Res<PathBuf> {
 fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     let join = &asked.join;
     let checks = top.checks(&join.campaign, &join.kit);
-    // The tests change as a whole, so one that the join no longer names is gone.
-    let (own, new) = (checks.join("own"), checks.join("own.new"));
-    files::remove(&new)?;
-    files::directory(&new)?;
+    let tests = checks.join("own");
+    files::directory(&tests)?;
     for (name, text) in &asked.tests {
-        files::write(&new.join(name), text, 0o700)?;
+        files::write(&tests.join(name), text, 0o700)?;
     }
-    files::remove(&own)?;
-    fs::rename(&new, &own).at(own.display())?;
+    for test in entries(&tests)? {
+        let name = test.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| asked.tests.contains_key(name)) {
+            files::remove(&test)?;
+        }
+    }
     let own = checks.join("ready-own");
     let ready = match (&join.go, &asked.ready) {
         (Some(_), Some(text)) => {
@@ -644,12 +662,22 @@ pub fn enroll(top: &Top, file: &Path) -> Res<String> {
 }
 
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
-    let config = top.config()?;
+    join_by(top, &top.config()?, file)
+}
+
+fn join_by(top: &Top, config: &Config, file: &Path) -> Res<Join> {
     let scratch = top.scratch();
     files::directory(&scratch)?;
     let mut asked = Asked::read(file, &scratch)?;
-    let record = top.laid(&asked.join.campaign, &asked.join.kit);
-    let before: Option<Laid> = files::optional(&record)?;
+    let (campaign, kit) = (asked.join.campaign.clone(), asked.join.kit.clone());
+    let name = format!("{campaign}/{kit}");
+    let record = top.laid(&campaign, &kit);
+    let mut before: Option<Laid> = files::optional(&record)?;
+    if before.as_ref().is_some_and(|laid| laid.unended.is_some()) {
+        end(top, config, &campaign, &kit)
+            .map_err(|why| format!("{name}: its last call has not ended: {why}"))?;
+        before = None;
+    }
     // The pass goes over to another directory, by its own steps.
     let stands = before
         .as_ref()
@@ -658,8 +686,13 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
         asked.join.tree = Some(dir);
     }
     let form = asked.form()?;
-    let stood = before.as_ref().and_then(|laid| laid.join.as_ref());
-    asked.join.since = match stood.filter(|join| join.form == form) {
+    let stood = before.as_ref().filter(|laid| !laid.joining);
+    let stood = stood.and_then(|laid| laid.join.as_ref());
+    let same = stood.filter(|join| join.form == form);
+    let itself = (&*campaign, &*kit) == (HOST, SELF);
+    let changes = same.is_none() && !itself;
+    let runs = itself && files::stands(&top.at("config.json"));
+    asked.join.since = match same {
         Some(join) => join.since.clone(),
         None => rfc3339(SystemTime::now()),
     };
@@ -684,25 +717,71 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
         }
     }
     apart(top, join)?;
-    laid.join = Some(join.clone());
-    let done = files::save(&record, &laid)
-        .and_then(|()| attach::attach(top, &config, join, &mut laid))
-        .and_then(|()| subscribe(top, &asked))
+    attach::can_attach(join, &laid)
+        .and_then(|()| attach::note_links(top, join, &mut laid))
+        .map_err(|why| format!("{name}: {why}; nothing of this campaign changed"))?;
+    let first = before.is_none();
+    if first {
+        let lays = crate::lay::record(top, join)?.is_some();
+        if lays && join.tree.is_none() {
+            return Err(format!(
+                "{name}: files of this kit lie in a directory of the campaign, and the record of that join is lost. Join \
+                 with its `tree` first; nothing of this campaign changed"
+            ));
+        }
+        pass::left(top, &campaign, &kit)?;
+        let mark = match runs || lays || files::stands(&top.subscription(&campaign, &kit)) {
+            true => Laid {
+                join: Some(join.clone()),
+                joining: true,
+                ..laid.clone()
+            },
+            false => Laid::unended(Some(join)),
+        };
+        files::save(&record, &mark)
+            .map_err(|why| format!("{name}: {why}; nothing of this campaign changed"))?;
+    }
+    let begun = match first {
+        true => subscribe(top, &asked),
+        false => Ok(()),
+    };
+    (laid.join, laid.joining) = (Some(join.clone()), changes);
+    let attached = begun
+        .and_then(|()| files::save(&record, &laid))
+        .and_then(|()| attach::attach(top, config, join, &mut laid))
         .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
             Some(dir) => crate::lay::new_directory(CWD, dir.as_path()).at(dir.display()),
             None => Ok(()),
         });
+    let checks_change = changes && attached.is_ok();
+    let done = attached
+        .and_then(|()| match first {
+            true => Ok(()),
+            false => subscribe(top, &asked),
+        })
+        .and_then(|()| match std::mem::take(&mut laid.joining) {
+            true => files::save(&record, &laid),
+            false => Ok(()),
+        });
     let Err(why) = done else {
         return Ok(asked.join);
     };
-    let undone = match &before {
-        None => leave(top, &join.campaign, &join.kit).map(|_| ()),
-        Some(before) => attach::detach(top, &config, &laid.beyond(before))
-            .and_then(|_| files::save(&record, before)),
+    let undone = match &mut before {
+        None if runs => Ok(()),
+        None => end(top, config, &join.campaign, &join.kit).map(|_| ()),
+        Some(before) => {
+            before.joining |= checks_change;
+            (before.follow(&laid))
+                .and_then(|()| attach::detach(top, config, &laid.beyond(before)))
+                .and_then(|_| files::save(&record, before))
+        }
     };
-    let name = format!("{}/{}", join.campaign, join.kit);
     Err(match (undone, before) {
+        (Ok(()), None) if runs => format!("{name}: {why}. Run `setup` again"),
         (Ok(()), None) => format!("{name}: {why}; nothing of this campaign changed"),
+        (Ok(()), Some(before)) if before.joining => format!(
+            "{name}: {why}; the join that stood goes on and takes no new release until a `join` has ended. Run it again"
+        ),
         (Ok(()), Some(_)) => format!("{name}: {why}; the join that stood goes on"),
         (Err(more), _) => format!("{name}: {why}; and the way back failed: {more}"),
     })
@@ -718,14 +797,14 @@ fn apart(top: &Top, join: &Join) -> Res<()> {
             continue;
         }
         let units = join.units.keys().find(|u| laid.units.contains_key(*u));
-        let taken = |path: &&PathBuf| {
-            let held = |p: &PathBuf| laid.programs.contains_key(p);
-            held(path)
-                || held(&attach::own(path))
-                || laid.programs.keys().any(|p| attach::own(p) == **path)
+        let held = |path: &PathBuf| {
+            laid.programs.contains_key(path)
+                || laid.links.contains_key(path)
+                || laid.programs.keys().any(|p| attach::own(p) == *path)
         };
+        let taken = |path: &&PathBuf| held(path) || held(&attach::own(path));
         let programs = join.programs.keys().find(taken);
-        let links = join.links.iter().find(|l| laid.links.contains_key(*l));
+        let links = join.links.iter().find(|link| held(link));
         let paths = programs.or(links).map(|p| p.display().to_string());
         if let Some(shared) = units.cloned().or(paths) {
             return Err(format!(
@@ -740,22 +819,79 @@ fn apart(top: &Top, join: &Join) -> Res<()> {
 /// Ends one campaign's use of a kit. Its programs start from its own copies again. The caller holds
 /// the store's turn.
 pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
-    let config = top.config()?;
+    end(top, &top.config()?, campaign, kit)
+}
+
+fn end(top: &Top, config: &Config, campaign: &str, kit: &str) -> Res<Vec<String>> {
     let record = top.laid(campaign, kit);
     if !record.exists() {
         return Err(format!("{campaign} has no join with {kit} here"));
     }
     let laid: Laid = files::read(&record)?;
+    let mut said = Vec::new();
+    if laid.unended.is_none() {
+        said = give_back(top, config, (campaign, kit), &laid)?;
+        files::save(&record, &Laid::unended(laid.join.as_ref())).map_err(|why| {
+            format!("{why}. The campaign has its own programs again and its join is still on record, so run `leave` again")
+        })?;
+    }
+    pass::left(top, campaign, kit)?;
+    if let Some(join) = laid.join.as_ref().or(laid.unended.as_ref()) {
+        let closed = crate::lay::forget(top, join)?.into_iter();
+        said.extend(closed.map(|name| format!("{name} stays: its directory is closed")));
+    }
+    files::remove(&top.subscription(campaign, kit))?;
+    files::remove(&top.checks(campaign, kit))?;
+    let _ = fs::remove_dir(top.at("checks").join(campaign));
+    retire(top, campaign, kit, config.keep())?;
+    files::remove(&record)?;
+    Ok(said)
+}
+
+fn give_back(
+    top: &Top,
+    config: &Config,
+    (campaign, kit): (&str, &str),
+    laid: &Laid,
+) -> Res<Vec<String>> {
+    attach::can_give_back(laid)?;
+    let store = top.store(campaign, kit);
+    let led = |(link, earlier): (&PathBuf, &Option<PathBuf>)| {
+        let now = fs::read_link(link).ok().filter(|to| to.starts_with(&store));
+        now.is_some() && now != *earlier
+    };
+    if !laid.links.is_empty() && (store.exists() || laid.links.iter().any(led)) {
+        files::write(&store.join(LINKED), b"", 0o600)?;
+    }
     let kept = config.archive.as_ref().map(|dir| {
         let stamp = rfc3339(SystemTime::now());
         dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
     });
-    let mut said = attach::give_back(top, &config, &laid, kept.as_deref())?;
+    let subscription = top.subscription(campaign, kit);
+    let records = |kept: &Path| -> Res<()> {
+        for name in RECORDS {
+            let from = subscription.join(name);
+            let text = match fs::read(&from) {
+                Err(why) if why.kind() == ErrorKind::NotFound => continue,
+                text => text.at(from.display())?,
+            };
+            keep(top, kept)?;
+            files::write(&kept.join(name), &text, 0o600)?;
+        }
+        Ok(())
+    };
+    kept.as_deref().map_or(Ok(()), records)?;
+    let mut said = Vec::new();
     if let Some(join) = &laid.join {
+        crate::lay::take_back_cut(top, join)?;
         said.extend(crate::lay::stays(top, join));
         said.extend(crate::go::stays(join));
-        if let Some(to) = kept.as_ref().map(|kept| kept.join("former")) {
+        if let Some(kept) = &kept {
+            let to = kept.join("former");
             let (copied, lost) = crate::lay::hand_back(top, join, &to)?;
+            if copied > 0 {
+                keep(top, kept)?;
+            }
             said.extend((!lost.is_empty()).then(|| {
                 format!(
                     "{campaign}: the store keeps no former text of these, which the campaign closed or has off its list: {}",
@@ -769,33 +905,22 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
                 )
             }));
         }
-        let left = crate::lay::forget(top, join)?;
-        said.extend(
-            left.iter()
-                .map(|name| format!("{name} stays: its directory is closed")),
-        );
     }
-    let subscription = top.subscription(campaign, kit);
-    for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {
-        let from = subscription.join(name);
-        if let (Some(kept), true) = (&kept, from.is_file()) {
-            files::directory(kept)?;
-            fs::copy(&from, kept.join(name)).at(from.display())?;
+    said.extend(attach::give_back(top, config, laid, kept.as_deref())?);
+    if let Some(kept) = &kept {
+        // A job can start through a launcher until `attach::give_back` has returned.
+        if let Err(why) = records(kept) {
+            said.push(format!("{campaign}: its last starts are not kept: {why}"));
         }
     }
-    if let Some(kept) = kept.filter(|kept| kept.is_dir()) {
-        let me = top.path().display().to_string();
-        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
-    }
-    if !laid.links.is_empty() {
-        files::write(&top.store(campaign, kit).join(LINKED), b"", 0o600)?;
-    }
-    files::remove(&subscription)?;
-    files::remove(&top.checks(campaign, kit))?;
-    let _ = fs::remove_dir(top.at("checks").join(campaign));
-    files::remove(&record)?;
-    retire(top, campaign, kit, config.keep())?;
     Ok(said)
+}
+
+/// `kept` holds files that `leave` preserves; `OWNER` identifies their store by path.
+pub fn keep(top: &Top, kept: &Path) -> Res<()> {
+    files::directory(kept)?;
+    let me = top.path().display().to_string();
+    files::write(&kept.join(OWNER), me.as_bytes(), 0o600)
 }
 
 /// The mark of a store whose join had links. An interpreter that a job started on a link's path leaves
@@ -827,13 +952,10 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     if !store.exists() {
         return Ok(BTreeMap::new());
     }
-    for entry in fs::read_dir(&store).at(store.display())?.flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("publication-")
-        {
-            files::remove(&entry.path())?;
+    for entry in entries(&store)? {
+        let name = entry.file_name().unwrap_or_default().to_string_lossy();
+        if name.starts_with("publication-") {
+            files::remove(&entry)?;
         }
     }
     files::directory(&store.join("subscriptions"))?;
@@ -863,16 +985,9 @@ const OWNER: &str = "of";
 /// answer names what stays: what is the campaigns', which is the former text of a file of theirs or a program that changed by hand,
 /// and the records of an earlier build, which name no store.
 fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
-    let entries = |dir: &Path| -> Res<Vec<PathBuf>> {
-        let all = match fs::read_dir(dir) {
-            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            all => all.at(dir.display())?,
-        };
-        let all = all.map(|entry| Ok(entry.at(dir.display())?.path()));
-        let mut all = all.collect::<Res<Vec<_>>>()?;
-        all.sort();
-        Ok(all)
-    };
+    if !dir.try_exists().at(dir.display())? {
+        return Ok(Vec::new());
+    }
     let me = top.path().display().to_string();
     let (mut stays, mut unknown) = (Vec::new(), 0);
     for left in entries(dir)?.into_iter().filter(|left| left.is_dir()) {
@@ -917,19 +1032,43 @@ fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
 
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
 /// is the time for a join that had links.
-pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
-    let mut kept = BTreeMap::new();
-    for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+pub fn retired(top: &Top, config: &Config, linked: Keep) -> Res<[BTreeMap<String, String>; 3]> {
+    let [mut kept, mut faults, mut lost] = [(); 3].map(|()| BTreeMap::new());
+    let (joins, _) = top.joins()?;
+    for join in joins.iter().flat_map(|laid| &laid.unended) {
+        let ended = end(top, config, &join.campaign, &join.kit);
+        faults.extend(ended.err().map(|why| (pass::part_of(join), why)));
+    }
+    for entry in entries(&top.at("store"))? {
+        let name = entry.file_name().unwrap_or_default().to_string_lossy();
         let Some((campaign, kit)) = name.split_once('.') else {
             continue;
         };
-        if !files::stands(&top.laid(campaign, kit)) {
-            let left = retire(top, campaign, kit, linked)?.into_iter();
-            kept.extend(left.map(|(tree, why)| (format!("{campaign}/{kit} {tree}"), why)));
+        if files::stands(&top.laid(campaign, kit)) {
+            continue;
+        }
+        let part = format!("{campaign}/{kit}");
+        // `leave` takes the subscription away ahead of the record.
+        if files::stands(&top.subscription(campaign, kit)) {
+            let why = match (campaign, kit) {
+                (HOST, SELF) => "the record of its join is lost. Run `setup` again",
+                _ => {
+                    "the record of its join is lost, and its launchers and links can still lead to its store, which stays. \
+                     Put them back by hand, then run `join` and `leave`"
+                }
+            };
+            lost.insert(part, why.into());
+            continue;
+        }
+        match retire(top, campaign, kit, linked) {
+            Ok(left) => {
+                let left = left.into_iter();
+                kept.extend(left.map(|(tree, why)| (format!("{part} {tree}"), why)));
+            }
+            Err(why) => drop(faults.insert(part, why)),
         }
     }
-    Ok(kept)
+    Ok([kept, faults, lost])
 }
 
 fn numbers(version: &str) -> [u64; 3] {
@@ -958,54 +1097,70 @@ fn blind(top: &Top, config: &Config) -> Res<bool> {
     Ok(fails && read.is_ok_and(|head| head.is_some()))
 }
 
+fn strange(top: &Top) -> Res<Option<String>> {
+    let locked = files::stands(&top.at("pass.lock"));
+    for path in entries(top.path())? {
+        let kind = path.symlink_metadata().at(path.display())?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let new = files::new_of(&name).is_some_and(|(of, _)| of == UNFINISHED);
+        let ours = name == "pass.lock" && kind.len() == 0 || locked && new;
+        if !(ours && kind.is_file()) {
+            return Ok(Some(name.into_owned()));
+        }
+    }
+    Ok(None)
+}
+
 /// Lays the store of this host, or renews one that stands, and enrolls each campaign of JOINS. It
 /// ends with the timer running.
 pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<Vec<String>> {
     config.channel.check()?;
+    let stands = |name: &str| files::stands(&top.at(name));
     // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
     // work makes its lock first, so what it has laid by then is judged behind that lock.
-    let strange = || {
-        let all = fs::read_dir(top.path()).ok()?;
-        all.flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|name| name != "pass.lock")
-    };
-    let foreign = |name: String| {
-        Err(format!(
-            "{}: it is no store and holds {name}; name another place",
-            top.path().display()
-        ))
-    };
-    if let Some(name) = strange() {
-        if !top.at("pass.lock").exists() && !top.at("config.json").exists() {
-            return foreign(name);
+    let foreign = || {
+        if stands("config.json") || stands(UNFINISHED) {
+            return top.settings().map(|_| ());
         }
+        strange(top)?.map_or(Ok(()), |name| {
+            Err(format!(
+                "{}: it is no store and holds {name}; name another place",
+                top.path().display()
+            ))
+        })
+    };
+    if files::stands(top.path()) && !stands("pass.lock") {
+        foreign()?;
     }
     files::directory(top.path())?;
     let _turn = top.turn()?;
+    foreign()?;
     let standing: Option<Config> = files::optional(&top.at("config.json"))?;
-    if let (None, Some(name)) = (&standing, strange()) {
-        return foreign(name);
-    }
-    if standing.is_some_and(|c| c.units != config.units) {
+    if standing.as_ref().is_some_and(|c| c.units != config.units) {
         return Err("the store that stands has the other choice on units; remove it first".into());
     }
-    if let Some(name) = units::strange(top)?.filter(|_| config.units) {
-        return Err(format!(
-            "{name}: a unit of this name stands and is not the store's"
-        ));
+    let _units = config.units.then(units::turn).transpose()?;
+    if config.units {
+        if let Some(name) = units::standing(top)?.1.first() {
+            return Err(format!(
+                "{name}: a unit of this name stands and is not the store's"
+            ));
+        }
     }
-    for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
+    // An agent of a campaign may not change what other jobs start.
+    let close = |path: &Path| {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).at(path.display())
+    };
+    close(top.path())?;
+    if standing.is_none() {
+        files::remove(&top.at("state.json"))?;
+        files::save(&top.at(UNFINISHED), config)?;
+    }
+    for name in ["joins", "store", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
     }
     top.sweep()?;
-    // An agent of a campaign may not change what other jobs start.
-    for name in ["", "store"] {
-        let path = top.at(name);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).at(path.display())?;
-    }
-
-    files::save(&top.at("config.json"), config)?;
+    close(&top.at("store"))?;
     let stands = version(&top.program());
     let later = Some(numbers(VERSION)) > stands;
     if stands.is_none() || (later && blind(top, config)?) {
@@ -1014,7 +1169,13 @@ pub fn setup(top: &Top, config: &Config, joins: &[&str]) -> Res<Vec<String>> {
         files::write(&first, &me, 0o700)?;
         files::link(&first, &top.program())?;
     }
-    enroll_self(top)?;
+    if standing.is_some() {
+        files::save(&top.at("config.json"), config)?;
+    }
+    enroll_self(top, config)?;
+    if standing.is_none() {
+        files::rename(&top.at(UNFINISHED), &top.at("config.json"))?;
+    }
     if config.units {
         units::lay(top, &top.program())?;
         systemctl(&["enable", &format!("{}.timer", top.unit())])?;
@@ -1044,10 +1205,10 @@ fn examination(top: &Top) -> String {
     )
 }
 
-pub fn renew_own(top: &Top, config: &Config) -> Res<()> {
+pub fn renew_own(top: &Top, config: &Config, opened: bool) -> Res<()> {
     let stands = top.checks(HOST, SELF).join("own/self-test");
-    if fs::read_to_string(stands).ok() != Some(examination(top)) {
-        enroll_self(top)?;
+    if opened || fs::read_to_string(stands).ok() != Some(examination(top)) {
+        enroll_self(top, config)?;
     }
     match config.units {
         true => units::renew(top, true),
@@ -1055,7 +1216,7 @@ pub fn renew_own(top: &Top, config: &Config) -> Res<()> {
     }
 }
 
-fn enroll_self(top: &Top) -> Res<()> {
+fn enroll_self(top: &Top, config: &Config) -> Res<()> {
     let staged = top.scratch().join("own");
     files::remove(&staged)?;
     files::directory(&staged)?;
@@ -1064,7 +1225,7 @@ fn enroll_self(top: &Top) -> Res<()> {
     let own = serde_json::json!({"campaign": HOST, "kit": SELF, "contract": "v1",
         "checks": {"self-test": "self-test.sh"}});
     files::save(&staged.join("join.json"), &own)?;
-    join(top, &staged.join("join.json"))?;
+    join_by(top, config, &staged.join("join.json"))?;
     files::remove(&staged)
 }
 
@@ -1078,49 +1239,91 @@ fn part(top: &Top, config: &Config) -> Res<()> {
     config.channel.report(&config.host, &file)
 }
 
+fn stop(top: &Top, config: &Config, kind: &str) -> Res<()> {
+    let name = top.unit() + kind;
+    if !config.units || !units::standing(top)?.0.contains(&name) {
+        return Ok(());
+    }
+    match kind {
+        ".timer" => systemctl(&["disable", "--now", &name])?,
+        _ => systemctl(&["stop", &name])?,
+    };
+    Ok(())
+}
+
 /// Removes the store. Every campaign starts its own programs again ahead of the first deletion.
 /// A release that a job still runs from keeps the directory, and the same call later ends it. The answer is what the call
 /// did and left, and what holds it up.
 pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
-    let config = top.config()?;
-    if config.units {
-        let name = top.unit();
-        let dir = unit_directory()?;
-        if dir.join(format!("{name}.timer")).exists() {
-            systemctl(&["disable", "--now", &format!("{name}.timer")])?;
-        }
-        if dir.join(format!("{name}.service")).exists() {
-            systemctl(&["stop", &format!("{name}.service")])?;
+    let there = |name: &&str| files::stands(&top.at(name));
+    let settings = ["config.json", UNFINISHED];
+    let begun = || -> Res<bool> {
+        let bare = files::stands(top.path()) && !settings.iter().any(there);
+        Ok(bare && strange(top)?.is_none())
+    };
+    if begun()? {
+        let _turn = top.turn()?;
+        if begun()? {
+            return Ok((vec![delete(top)?], None));
         }
     }
+    let (config, _) = top.settings()?;
+    stop(top, &config, ".service")?;
     let _turn = top.turn()?;
-    let mut said = Vec::new();
-    // The trees of the store's own releases go ahead of its directory, so a later call starts from this copy.
-    let first = top.at("bin").join("kit-store-first");
-    if !fs::read_link(top.program()).is_ok_and(|to| to == first) {
-        let me = fs::read("/proc/self/exe").at("the running program")?;
-        files::write(&first, &me, 0o700)?;
-        files::link(&first, &top.program())?;
+    if settings.iter().all(there) {
+        let other = top.at(UNFINISHED);
+        let why = "the removal keeps the settings under this name, so move that file first";
+        return Err(format!("{}: {why}", other.display()));
     }
-    // One campaign that cannot leave holds back no other.
-    let (joins, mut faults) = top.joins()?;
-    for join in joins.iter().flat_map(|laid| &laid.join) {
-        match leave(top, &join.campaign, &join.kit) {
-            Ok(lines) => said.extend(lines),
-            Err(why) => faults.push(format!("{}/{}: {why}", join.campaign, join.kit)),
+    let (config, finished) = top.settings()?;
+    let mut said = Vec::new();
+    if finished {
+        stop(top, &config, ".timer")?;
+        // The trees of the store's own releases go ahead of its directory, so a later call starts from this copy.
+        let first = top.at("bin").join("kit-store-first");
+        if !fs::read_link(top.program()).is_ok_and(|to| to == first) {
+            let me = fs::read("/proc/self/exe").at("the running program")?;
+            files::write(&first, &me, 0o700)?;
+            files::link(&first, &top.program())?;
+        }
+        // One campaign that cannot leave holds back no other.
+        let (joins, mut faults) = top.joins()?;
+        for join in joins.iter().flat_map(|laid| &laid.join) {
+            match end(top, &config, &join.campaign, &join.kit) {
+                Ok(lines) => said.extend(lines),
+                Err(why) => faults.push(format!("{}/{}: {why}", join.campaign, join.kit)),
+            }
+        }
+        if !faults.is_empty() {
+            let faults = faults.join("; ");
+            let why = format!("the store stays, since a campaign could not leave: {faults}");
+            return Ok((said, Some(why)));
         }
     }
-    if !faults.is_empty() {
-        let faults = faults.join("; ");
-        let why = format!("the store stays, since a campaign could not leave: {faults}");
-        return Ok((said, Some(why)));
+    let mut kept = BTreeMap::new();
+    if finished || there(&"store") {
+        let why = match retired(top, &config, NOTHING) {
+            Ok([left, faults, lost]) => {
+                kept = left;
+                let faults = faults.iter().chain(&lost);
+                let faults = faults.map(|(part, why)| format!("{part}: {why}"));
+                faults.collect::<Vec<_>>().join("; ")
+            }
+            Err(why) => why,
+        };
+        if !why.is_empty() {
+            return Ok((said, Some(format!("the store stays: {why}"))));
+        }
     }
     if config.units {
         let dir = unit_directory()?;
-        for name in units::names(top) {
+        for name in units::standing(top)?.0 {
             files::remove(&dir.join(name))?;
         }
         systemctl(&["daemon-reload"])?;
+    }
+    if finished {
+        files::rename(&top.at("config.json"), &top.at(UNFINISHED))?;
     }
     // No pass follows, so the host's last report says that. A channel that does not answer keeps no store.
     if let Err(why) = part(top, &config) {
@@ -1128,7 +1331,6 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
             "its report stays in the channel, where `forget` takes it out: {why}"
         ));
     }
-    let kept = retired(top, NOTHING)?;
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         let why = format!(
@@ -1143,29 +1345,40 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     if let Some(records) = &config.archive {
         said.extend(end_records(top, records)?);
     }
+    said.push(delete(top)?);
+    Ok((said, None))
+}
+
+fn delete(top: &Top) -> Res<String> {
+    for path in entries(top.path())? {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let ours = files::new_of(&name).is_some_and(|(of, _)| OWN.contains(&of));
+        if ours && !path.is_dir() {
+            fs::remove_file(&path).at(path.display())?;
+        }
+    }
     for name in OWN {
+        // The host's link to the campaigns' own words. A directory of that name is no part of the store.
+        let words = top.at("words");
+        if name == UNFINISHED && words.is_symlink() {
+            fs::remove_file(&words).at(words.display())?;
+        }
         files::remove(&top.at(name))?;
     }
-    // The host's link to the campaigns' own words. A directory of that name is no part of the store.
-    if top.at("words").is_symlink() {
-        files::remove(&top.at("words"))?;
-    }
-    top.clear();
     let place = top.path().display();
     let Err(why) = fs::remove_dir(top.path()) else {
-        said.push(format!("{place} is removed"));
-        return Ok((said, None));
+        return Ok(format!("{place} is removed"));
     };
-    let left = fs::read_dir(top.path()).into_iter().flatten().flatten();
-    let left = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
-    let mut left: Vec<_> = left.collect();
-    left.sort();
-    said.push(match left.is_empty() {
+    let left = entries(top.path()).unwrap_or_default();
+    let left = left.iter().filter_map(|path| path.file_name());
+    let left: Vec<_> = left
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    Ok(match left.is_empty() {
         true => format!("the store is removed, and its directory {place} stays: {why}"),
         false => format!(
             "the store is removed, and {place} holds other files, which stay: {}",
             lay::list(&left)
         ),
-    });
-    Ok((said, None))
+    })
 }

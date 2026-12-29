@@ -930,7 +930,7 @@ fn left(places: &Places) -> Res<Vec<String>> {
 
 fn undo(dir: &Path, places: &Places) -> Res<()> {
     let Some(journal) = files::optional::<Journal>(&places.journal)? else {
-        return Ok(());
+        return files::remove(&places.back);
     };
     let held: Record = files::optional(&places.record)?.unwrap_or_default();
     let done = journal.generation.is_none_or(|n| n == held.generation);

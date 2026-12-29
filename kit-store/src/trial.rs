@@ -23,6 +23,9 @@ const PROVEN: Duration = Duration::from_secs(2 * 3600);
 /// The 36-hour window gives a nightly job time to register its next use before the count is considered stalled.
 pub const STILL: Duration = Duration::from_secs(36 * 3600);
 
+pub const UNENDED: &str = "its `join` here has not ended";
+pub const LOST: &str = "the record of its `join` here is lost";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase", from = "String")]
 pub enum Verdict {
@@ -84,6 +87,41 @@ pub struct Trial {
 }
 
 impl Trial {
+    fn new(kit: &str, release: u64) -> Trial {
+        Trial {
+            kit: kit.into(),
+            release,
+            verdict: Verdict::Waits,
+            why: String::new(),
+            kind: None,
+            begun: None,
+            moved: None,
+            until: None,
+            at: String::new(),
+            since: None,
+            ended: BTreeSet::new(),
+            entered: false,
+            passed: None,
+        }
+    }
+
+    pub fn silent(kit: &str, release: u64, why: &str, last: Option<&Trial>) -> Trial {
+        let failed = last.filter(|last| last.verdict == Verdict::Failed && why == LOST);
+        if let Some(last) = failed {
+            return last.clone();
+        }
+        let now = rfc3339(SystemTime::now());
+        let last = last.filter(|last| last.why == why);
+        let begun = last.and_then(|last| last.begun.clone());
+        Trial {
+            why: why.into(),
+            kind: Some(Kind::Hand),
+            begun: Some(begun.unwrap_or_else(|| now.clone())),
+            at: now,
+            ..Trial::new(kit, release)
+        }
+    }
+
     /// `at` is the timestamp of the report containing the trial.
     pub fn kind(&self, at: &str) -> Kind {
         let kind = self.kind.unwrap_or_else(|| waits::of(&self.why));
@@ -167,21 +205,7 @@ impl Look<'_> {
         let earlier =
             earlier.filter(|trial| !(trial.verdict == Verdict::Failed && trial.at < join.since));
         let earlier = earlier.cloned();
-        let mut trial = earlier.unwrap_or_else(|| Trial {
-            kit: join.kit.clone(),
-            release,
-            verdict: Verdict::Waits,
-            why: String::new(),
-            kind: None,
-            begun: None,
-            moved: None,
-            until: None,
-            at: String::new(),
-            since: None,
-            ended: BTreeSet::new(),
-            entered: false,
-            passed: None,
-        });
+        let mut trial = earlier.unwrap_or_else(|| Trial::new(&join.kit, release));
         if trial.verdict != Verdict::Failed {
             let seen = self.in_use(join, release);
             let passed = trial.verdict == Verdict::Passed;

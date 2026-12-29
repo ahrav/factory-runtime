@@ -855,7 +855,8 @@ impl Look<'_> {
             return word(State::Failed, shipped, line);
         }
         let part = format!("{}/{kit}", row.campaign);
-        for name in ["", "channel for ", "stop of "].map(|name| format!("{name}{part}")) {
+        let names = ["", "channel for ", "stop of ", "join of "];
+        for name in names.map(|name| format!("{name}{part}")) {
             let fault = &join.report["faults"][&name];
             if let Some(why) = fault[1].as_str() {
                 return word(State::Failed, fault[0].as_str(), format!("{name}: {why}"));

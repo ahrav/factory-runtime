@@ -39,6 +39,13 @@ fn beside(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.new-{}", std::process::id()))
 }
 
+/// `new_of` decodes `.<name>.new-<pid>` into the destination file name and the writer's process ID.
+pub fn new_of(name: &str) -> Option<(&str, u32)> {
+    let (of, writer) = name.strip_prefix('.')?.rsplit_once(".new-")?;
+    let number: u32 = writer.parse().ok()?;
+    (number.to_string() == writer).then_some((of, number))
+}
+
 /// Removes from DIR, and DEPTH directories below it, each new file whose writer ended ahead of its rename. A writer that
 /// still runs keeps its own. OF says whether the store writes a file of that name there.
 pub fn clear(dir: &Path, depth: u32, of: &dyn Fn(&str) -> bool) {
@@ -47,11 +54,8 @@ pub fn clear(dir: &Path, depth: u32, of: &dyn Fn(&str) -> bool) {
         if depth > 0 && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             clear(&path, depth - 1, of);
         }
-        let name = name.to_str().and_then(|name| name.strip_prefix('.'));
-        let parts = name.and_then(|name| name.rsplit_once(".new-"));
-        let writer = parts.filter(|(name, _)| of(name));
-        let writer = writer.and_then(|(_, writer)| writer.parse::<u32>().ok());
-        if writer.is_some_and(|writer| !stands(Path::new(&format!("/proc/{writer}")))) {
+        let new = name.to_str().and_then(new_of).filter(|(name, _)| of(name));
+        if new.is_some_and(|(_, writer)| !stands(Path::new(&format!("/proc/{writer}")))) {
             let _ = fs::remove_file(path);
         }
     }
@@ -111,6 +115,13 @@ pub fn swap(path: &Path, seen: &str, bytes: &[u8]) -> Res<bool> {
     };
     let synced = done.and_then(|()| File::open(directory_of(path))?.sync_all());
     synced.at(path.display()).map(|()| same)
+}
+
+/// `rename` syncs the destination directory to persist the new name.
+pub fn rename(from: &Path, to: &Path) -> Res<()> {
+    fs::rename(from, to).at(from.display())?;
+    let dir = File::open(directory_of(to));
+    dir.and_then(|dir| dir.sync_all()).at(to.display())
 }
 
 /// Points LINK at TO in one step: a reader sees the earlier target or this one.

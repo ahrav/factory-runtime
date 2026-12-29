@@ -28,6 +28,8 @@ mod enroll;
 mod facts;
 #[path = "host/gate.rs"]
 mod gate;
+#[path = "host/kills.rs"]
+mod kills;
 #[path = "host/lapse.rs"]
 mod lapse;
 #[path = "host/limits.rs"]

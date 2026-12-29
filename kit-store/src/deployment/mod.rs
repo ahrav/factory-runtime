@@ -107,6 +107,12 @@ struct Policy {
     checks: BTreeSet<String>,
 }
 
+impl Policy {
+    fn takes(&self, contract: &str, checks: &BTreeSet<String>) -> bool {
+        self.contract == contract && checks.is_superset(&self.checks)
+    }
+}
+
 /// The contract identifies the interface, configuration and state this release supports.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -166,7 +172,7 @@ impl Release {
                 && policy.checks.iter().all(|s| name(s)),
             "invalid subscription policy or kit",
         )?;
-        Ok(self.contract == policy.contract && self.checks.is_superset(&policy.checks))
+        Ok(policy.takes(&self.contract, &self.checks))
     }
 
     fn misfit(&self, policy: &Policy) -> Option<String> {
@@ -557,6 +563,15 @@ fn publish(
     }
     save(&path, &target)?;
     Ok(compatible)
+}
+
+pub fn fits(
+    root: &Path,
+    key: &Subscription,
+    contract: &str,
+    checks: &BTreeSet<String>,
+) -> io::Result<bool> {
+    Ok(policy(&key.dir(root)?)?.takes(contract, checks))
 }
 
 /// Whether a store takes a release with this description, for a publisher ahead of its publication.

@@ -707,7 +707,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let mut channel = Channel::given(Path::new(channel))?;
             let top = given(top)?;
             // A store that stands keeps its name where the call gives none, since the stages of a release hold it.
-            let standing = top.config().ok().map(|config| config.host);
+            let standing = top.settings().ok().map(|(config, _)| config.host);
             let config = Config {
                 host: name.or(standing).unwrap_or_else(hostname),
                 least: channel.least.take().unwrap_or(0),
@@ -750,10 +750,12 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             for line in host::leave(&top, campaign, kit)? {
                 say(&line);
             }
-            pass::left(&top, campaign, kit)?;
-            say(&match laid.is_some_and(|laid| laid.is_closed()) {
-                true => format!("{campaign} starts nothing of {kit} from now on"),
-                false => format!("{campaign} starts its own programs of {kit} again"),
+            let closed = laid.as_ref().is_some_and(attach::Laid::is_closed);
+            let ended = laid.is_some_and(|laid| laid.unended.is_some());
+            say(&match (closed, ended) {
+                (true, _) => format!("{campaign} starts nothing of {kit} from now on"),
+                (_, true) => format!("{campaign} has left {kit}"),
+                _ => format!("{campaign} starts its own programs of {kit} again"),
             });
         }
         ["changed", campaign, kit, to] => {
@@ -788,7 +790,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 let _turn = top.turn()?;
                 top.sweep()?;
                 let laid: attach::Laid = files::read(&top.laid(campaign, kit))?;
-                let join = laid.join.ok_or("the join did not finish")?;
+                let join = laid.join.filter(|_| !laid.joining);
+                let join = join.ok_or("the join did not finish")?;
                 say(&pass::revise(&top, &join, tree.first().map(Path::new))?);
             }
             pass::pass(&top)?;

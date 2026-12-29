@@ -366,7 +366,8 @@ fn facts(top: &Top, laid: &Laid, join: &Join, state: &State) -> (Value, Vec<Stri
     let refusal =
         lay::row(top, join).and_then(|row| Some(row["refusal"]["why"].as_str()?.to_owned()));
     let fault = |name: &String| state.faults.get(name).map(|(_, why)| why.clone());
-    let faults_of = [part.clone(), format!("channel for {part}")]
+    let faults_of = ["", "channel for ", "join of "].map(|of| format!("{of}{part}"));
+    let faults_of = faults_of
         .iter()
         .filter_map(fault)
         .collect::<Vec<_>>();

@@ -524,6 +524,27 @@ fn a_host_that_cannot_use_a_direct_release_says_why_and_keeps_what_it_has() {
     assert_eq!(fleet.installed(3)["ready"], true);
 }
 
+#[test]
+fn a_host_whose_join_has_not_ended_names_that_in_the_place_of_an_installed_release() {
+    let fleet = Fleet::new();
+    fleet.direct();
+    let record = fleet.host.dir.join("store-1/joins/c1.tool.json");
+    for _ in ["ahead of the install", "behind it"] {
+        change(&record, |laid| laid["joining"] = true.into());
+        fleet.pass(1);
+        let one = fleet.installed(1);
+        let why = one["why"].as_str().unwrap_or_default();
+        let open = "a `join` of this campaign has not ended";
+        assert!(one["ready"] == false && why == open, "{one}");
+        let (_, said) = fleet.effective(1, &[]);
+        let open = "it has not ended, so the campaign takes no new release. Run it again";
+        assert!(said["holds"].to_string().contains(open), "{said}");
+        let out = fleet.on(1, &["join", &fleet.host.path("c1.json")]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(fleet.installed(1)["ready"], true);
+    }
+}
+
 /// Rejects a host that runs checks while its campaign holds, or takes in anything new under a freeze.
 #[test]
 fn a_hold_and_a_freeze_wait_ahead_of_the_install_too() {

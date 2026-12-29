@@ -5,6 +5,7 @@ use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{systemctl, unit_directory, Top};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -103,12 +104,30 @@ pub fn names(top: &Top) -> Vec<String> {
     kinds.map(|kind| top.unit() + kind).to_vec()
 }
 
-pub fn strange(top: &Top) -> Res<Option<String>> {
+/// `standing` groups existing unit names from `names(top)`: the first vector lists files beginning with `mark(top)`, and the second lists the rest.
+pub fn standing(top: &Top) -> Res<(Vec<String>, Vec<String>)> {
+    let (dir, mark) = (unit_directory()?, mark(top));
+    let (mut own, mut strange) = (Vec::new(), Vec::new());
+    for name in names(top) {
+        let file = dir.join(&name);
+        match fs::read(&file) {
+            Err(why) if why.kind() == ErrorKind::NotFound => {
+                strange.extend(file.is_symlink().then_some(name));
+            }
+            Ok(text) if text.starts_with(mark.as_bytes()) => own.push(name),
+            Ok(_) => strange.push(name),
+            Err(why) => return Err(format!("{name}: {why}")),
+        }
+    }
+    Ok((own, strange))
+}
+
+pub fn turn() -> Res<fs::File> {
     let dir = unit_directory()?;
-    Ok(names(top).into_iter().find(|name| {
-        let seen = fs::read_to_string(dir.join(name));
-        seen.is_ok_and(|text| !text.starts_with(&mark(top)))
-    }))
+    files::directory(&dir)?;
+    let turn = fs::File::open(&dir).at(dir.display())?;
+    turn.lock().at(dir.display())?;
+    Ok(turn)
 }
 
 pub fn lay(top: &Top, program: &Path) -> Res<()> {

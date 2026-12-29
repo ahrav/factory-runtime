@@ -229,6 +229,8 @@ fn a_release_that_a_campaign_holds_back_or_refuses_is_named_so() {
     change(&file, |join| join["ready"] = "busy".into());
     let out = fleet.on(2, &["join", file.to_str().unwrap()]);
     assert!(out.status.success(), "{out:?}");
+    let four = fleet.host.dir.join("store-4/joins/four.page.json");
+    change(&four, |laid| laid["joining"] = true.into());
     let second = fleet.draft("second", "second");
     fleet.ship_draft(&second, &["--urgent", "all at once", "--rest", "1"]);
     fleet.round();
@@ -236,8 +238,10 @@ fn a_release_that_a_campaign_holds_back_or_refuses_is_named_so() {
         ["h1", "one", DAY, "page", &second, DAY],
         ["h2", "two", DAY, "page", &second, DAY],
         ["h3", "three", DAY, "page", &second, DAY],
+        ["h4", "four", DAY, "page", &second, DAY],
     ]);
     let rows = fleet.owed(true);
+    is(&rows["four"], "failed", "it has not ended");
     is(&rows["one"], "current", "release 2 is on trial");
     is(&rows["two"], "waiting", "a run is at work");
     is(

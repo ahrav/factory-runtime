@@ -41,7 +41,14 @@ fn place(top: &Top, join: &Join, digest: &str) -> PathBuf {
 }
 
 /// Installs what the head names for JOIN, or lets go what it names no more. READ says that whole trees are read in this pass.
-pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, state: &mut State) {
+pub fn pass(
+    top: &Top,
+    config: &Config,
+    (join, joining): (&Join, bool),
+    force: &Force,
+    read: bool,
+    state: &mut State,
+) {
     let part = pass::part_of(join);
     // Where no head reads, the last word stays.
     let Ok(head) = &force.head else { return };
@@ -68,7 +75,7 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
         true => bundle::digest(&tree).is_ok_and(|digest| digest == release.digest),
         false => tree.is_dir(),
     };
-    if now.ready && here {
+    if now.ready && here && !joining {
         state.installed.insert(part, now);
         return;
     }
@@ -76,6 +83,7 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
     let frozen = head.as_ref().and_then(|head| head.frozen.as_ref());
     let frozen = frozen.filter(|_| force.holds(&join.kit));
     let waits = match frozen {
+        _ if joining => Some("a `join` of this campaign has not ended".into()),
         Some(frozen) => Some(format!("the kit is {}", frozen.sentence())),
         None if force.holds(&join.kit) => Some("the kit is frozen".into()),
         None => words::holds(top, join, release.generation, false),
