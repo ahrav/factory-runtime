@@ -968,10 +968,13 @@ fn a_stop_with_nothing_sound_ahead_keeps_the_release_from_each_new_host() {
     let stop = || {
         let out = fleet.call("stop", &["tool", "2", "a small fault"]);
         lacks(&out, "release 2 goes on at each host that has it, and no new host takes it, since the kit is frozen since ");
-        lacks(&out, " for tool: tool release 2 does harm and has no way back: a small fault. Release 1 is passed over, since it has the tree of release 3. Release 3 was stopped at ");
+        lacks(&out, " for tool: tool release 2 does harm: a small fault. No way back from tool release 2. Release 1 is passed over, since it has the tree of release 3. Release 3 was stopped at ");
         lacks(&out, "Release 1 stood here, and the channel has no word by this key on what stood ahead of it. Its harm ends at one campaign by `go-back`");
         assert_eq!(fleet.row("channel", "tool"), before);
-        assert_eq!(frozen()["kits"], json!(["tool"]));
+        assert_eq!(
+            frozen()["kits"],
+            json!(["tool", "tool release 2 has no way back"])
+        );
     };
     stop();
     fleet.add(6, "channel.json");
@@ -993,67 +996,53 @@ fn a_stop_with_nothing_sound_ahead_keeps_the_release_from_each_new_host() {
 fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() {
     let fleet = Fleet::new();
     let revision = "0".repeat(64);
-    fleet.publish(
-        "ship",
-        &[
-            "other",
-            "v1",
-            &fleet.tree("other", "echo release 1"),
-            "says",
-            "",
-            &revision,
-        ],
-    );
+    let other = fleet.tree("other", "echo release 1");
+    fleet.publish("ship", &["other", "v1", &other, "says", "", &revision]);
     fleet.publish("sign", &["other"]);
-    let frozen = || body(&fleet.host.dir.join("channel/head.json"))["frozen"].take();
-    fleet.publish(
-        "freeze",
-        &["until 2099-01-01T00:00Z: a run of five days", "other"],
-    );
+    let head = fleet.host.dir.join("channel/head.json");
+    let frozen = || body(&head)["frozen"].take();
+    let run = "until 2099-01-01T00:00Z: a run of five days";
+    fleet.publish("freeze", &[run, "other"]);
     let first = frozen();
     let out = fleet.call("stop", &["tool", "1", "it loses rows. All of them"]);
     lacks(&out, "no new host takes it, since the kit is frozen since ");
     let both = frozen();
+    let mark = "tool release 1 has no way back";
     assert_eq!(
         (&both["kits"], &both["at"]),
-        (&json!(["other", "tool"]), &first["at"])
+        (&json!(["other", "tool", mark]), &first["at"])
     );
-    let harm = "tool release 1 does harm and has no way back: it loses rows; All of them";
-    assert_eq!(
-        both["why"],
-        format!("until 2099-01-01T00:00Z: {harm}. a run of five days")
-    );
+    let harm = "tool release 1 does harm: it loses rows; All of them";
+    assert_eq!(both["why"], format!("{run}. {harm}"));
+    let alone = || (frozen()["kits"].take(), frozen()["why"].take());
     // The hour of the other kit has come. Whoever ends that freeze hears what stays, and each later look too.
     for changes in [true, false] {
-        let head = fs::read(fleet.host.dir.join("channel/head.json")).unwrap();
+        let before = fs::read(&head).unwrap();
         let said = fleet.publish("lift", &[]);
         assert_eq!(said.contains("lifted, frozen since"), changes, "{said}");
-        assert!(
-            said.contains(harm)
-                && said.contains("`way-back` and the same `stop` lead each host back"),
-            "{said}"
-        );
-        assert_eq!(
-            (frozen()["kits"].take(), frozen()["why"].take()),
-            (json!(["tool"]), json!(harm))
-        );
-        assert_eq!(
-            fs::read(fleet.host.dir.join("channel/head.json")).unwrap() == head,
-            !changes
-        );
-        assert!(fleet.says().contains(harm));
+        let ends =
+            "No way back from tool release 1. `way-back` and the same `stop` lead each host back";
+        assert!(said.contains(harm) && said.contains(ends), "{said}");
+        assert_eq!(alone(), (json!(["tool", mark]), json!(harm)));
+        assert_eq!(fs::read(&head).unwrap() == before, !changes);
+        assert!(fleet.says().contains("No way back from tool release 1"));
     }
     fleet.add(6, "channel.json");
     fleet.pass(6);
     assert_eq!(fleet.work(6, 1), "own x");
     // A freeze of another kit joins it, and its end by name leaves that one.
     fleet.publish("freeze", &["a move", "other"]);
-    assert_eq!(frozen()["why"], format!("{harm}. a move"));
-    fleet.publish("lift", &["tool"]);
-    assert_eq!(
-        (frozen()["kits"].take(), frozen()["why"].take()),
-        (json!(["other"]), json!("a move"))
+    assert_eq!(frozen()["why"], format!("a move. {harm}"));
+    let out = fleet.call(
+        "ship",
+        &["tool", "v1", &other, "says", "--urgent", "at once"],
     );
+    lacks(
+        &out,
+        "`lift` with the name tool first, and then ship this one",
+    );
+    fleet.publish("lift", &["tool"]);
+    assert_eq!(alone(), (json!(["other"]), json!("a move")));
     lacks(
         &fleet.call("lift", &["tool"]),
         "tool is not frozen by itself",
@@ -1063,9 +1052,49 @@ fn the_end_of_a_freeze_lets_no_release_out_that_does_harm_and_has_no_way_back() 
     // Behind a freeze of every kit a `lift` without a name leaves the harmful one alone.
     fleet.call("stop", &["tool", "1", "it loses rows"]);
     fleet.publish("freeze", &["a bad week"]);
+    let out = fleet.call(
+        "ship",
+        &["other", "v1", &other, "says", "--urgent", "at once"],
+    );
+    lacks(
+        &out,
+        "`lift` that first, `freeze` tool again, and then ship this one",
+    );
     lacks(&fleet.call("lift", &["tool"]), "every kit is frozen since ");
     fleet.publish("lift", &[]);
-    assert_eq!(frozen()["kits"], json!(["tool"]));
+    assert_eq!(frozen()["kits"], json!(["tool", mark]));
+}
+
+/// Four kits do harm at once, each with a long reason, so the reasons together are longer than the head keeps. Rejects a `lift` that frees the kit
+/// whose reason was cut.
+#[test]
+fn a_reason_that_was_cut_frees_no_harmful_release() {
+    let fleet = Fleet { host: Host::bare() };
+    let kits = ["kit-a", "kit-b", "kit-c", "kit-d"];
+    for kit in kits {
+        let tree = fleet.tree(kit, "echo release 1");
+        fleet.publish("ship", &[kit, "v1", &tree, "says"]);
+    }
+    fleet.publish("sign", &kits);
+    for kit in kits {
+        let why = format!("{kit} {}", "loses rows ".repeat(18));
+        lacks(
+            &fleet.call("stop", &[kit, "1", &why]),
+            "no new host takes it",
+        );
+    }
+    let mut left: Vec<_> = kits
+        .iter()
+        .flat_map(|kit| [kit.to_string(), format!("{kit} release 1 has no way back")])
+        .collect();
+    left.sort();
+    for _ in 0..2 {
+        let said = fleet.publish("lift", &[]);
+        assert!(said.contains("No way back from kit-a release 1, kit-b release 1, kit-c release 1, kit-d release 1"), "{said}");
+        let frozen = body(&fleet.host.dir.join("channel/head.json"))["frozen"].take();
+        assert_eq!(frozen["kits"], json!(left));
+        assert!(frozen["why"].as_str().unwrap().len() <= 500);
+    }
 }
 
 /// Once `way-back` wrote the word, the same `stop` goes through. Rejects a freeze that a `lift` cannot end then without the name.

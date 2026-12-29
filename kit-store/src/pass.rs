@@ -1693,12 +1693,11 @@ pub fn pass(top: &Top) -> Res<()> {
     let me = running(top).then(|| digest_of(&top.program())).flatten();
     top.sweep()?;
     let (mut joins, unread) = top.joins()?;
-    state.holds_seen = words::seen(
-        top,
-        joins
-            .iter()
-            .filter_map(|laid| Some(&*laid.join.as_ref()?.campaign)),
-    );
+    // A record that does not read can be the only join of its campaign.
+    let campaigns = joins
+        .iter()
+        .filter_map(|laid| Some(&*laid.join.as_ref()?.campaign));
+    state.holds_seen = words::seen(top, campaigns, unread.is_empty());
     state.note(
         "joins",
         if unread.is_empty() {

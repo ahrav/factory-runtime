@@ -897,11 +897,22 @@ fn sights(top: &Top) -> Option<Sights> {
     }
 }
 
-/// What the last pass noted, with each file of CAMPAIGNS that stands now. The words of a campaign that do not read now stay as they were.
-pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>) -> Sights {
+/// What the last pass noted, with each file of CAMPAIGNS that stands now. The words of a campaign that do not read now stay as they were. Unless
+/// WHOLE, another campaign can be here too, and what is known of one that CAMPAIGNS does not name stays.
+pub fn seen<'a>(top: &Top, campaigns: impl Iterator<Item = &'a str>, whole: bool) -> Sights {
     let last = sights(top).unwrap_or_default();
     let mut all = Sights::new();
-    for campaign in campaigns.collect::<BTreeSet<_>>() {
+    let campaigns: BTreeSet<_> = campaigns.collect();
+    if !whole {
+        let of = |name: &str| {
+            name.split('/')
+                .next()
+                .is_some_and(|own| campaigns.contains(own))
+        };
+        let others = last.iter().filter(|(name, _)| !of(name));
+        all.extend(others.map(|(name, sight)| (name.clone(), sight.clone())));
+    }
+    for campaign in campaigns {
         let key = |name: &str| format!("{campaign}/{name}");
         match words(top, campaign) {
             Ok(words) => all.extend(words.into_iter().flatten().map(|word| {

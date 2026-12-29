@@ -10,8 +10,8 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
   names each with the reason. A tree that was shipped again behind its stop and then stood is a way back, and `stop` names that earlier stop. The
   head keeps nine stops. The record of each way back names the others, so a tenth trial that fails behind one release hides none.
 - **Where nothing is left, `stop` freezes the kit, ends at status 1 and names the next acts.** No new host takes the release then. This holds
-  without the word too, and `way-back` writes that. The reason of the freeze says that the release does harm and has no way back. A `lift` leaves
-  such a kit frozen until the release stands no more or a hand names the kit, and says so each time.
+  without the word too, and `way-back` writes that. The freeze marks the release beside its kit, where no full head cuts it. A `lift` leaves such a kit
+  frozen until the release stands no more or a hand names the kit, and says so each time.
 - **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at

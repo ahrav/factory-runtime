@@ -228,6 +228,15 @@ fn a_hold_that_is_moved_to_its_place_counts_from_then() {
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "1", "{said}");
     assert!(end(&said) < first, "{first}: {said}");
+    // The only join of the campaign does not read for one pass. What is known of its files stays.
+    let join = whole.host.dir.join("store/joins/whole.camp.json");
+    let kept = fs::read(&join).unwrap();
+    fs::write(&join, "{").unwrap();
+    whole.host.top(&["pass"], 0);
+    fs::write(&join, kept).unwrap();
+    fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
+    let said = whole.host.pass();
+    assert!(end(&said) < first, "{first}: {said}");
     back(25);
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");

@@ -128,14 +128,7 @@ impl Head {
 
     /// Freezes KITS beside what is frozen, for WHY, and says so. OTHER is the strange key whose head gives way to this one. That holds every
     /// kit, since all of them come from this head then.
-    /// What says that a kit does harm and has no way back stays in the reason, and so does what the first freeze said where such a word joins it.
-    fn hold(
-        &mut self,
-        kits: BTreeSet<String>,
-        other: Option<&str>,
-        harm: &str,
-        why: &str,
-    ) -> String {
+    fn hold(&mut self, kits: BTreeSet<String>, other: Option<&str>, why: &str) -> String {
         // A second freeze takes nothing out of the first.
         let first = self.frozen.take();
         let over = first.as_ref().filter(|first| first.is_over());
@@ -145,32 +138,48 @@ impl Head {
             Some(other) => format!("{OVER}{}. ", crate::rotate::short(other)),
             None => over.map_or(String::new(), |over| format!("{over}. ")),
         };
-        let (mut hour, mut harms, mut why) = (String::new(), harm.to_owned(), why.to_owned());
-        let mut at = rfc3339(SystemTime::now());
-        if let Some(first) = &first {
-            let (until, own, rest) = first.parts();
-            let gone = |one: &&str| !harm.starts_with(one.split(NO_WAY).next().unwrap_or(one));
-            harms.extend(own.into_iter().filter(gone).map(|own| format!("{own}. ")));
-            if !harm.is_empty() {
-                (hour, why) = (until.to_owned(), rest.to_owned());
-                at.clone_from(&first.at);
-            }
-        } else if !harm.is_empty() {
-            why.clear();
-        }
+        let harms: String = (first.iter())
+            .flat_map(|first| first.harms().map(|harm| first.word_on(harm)))
+            .flatten()
+            .map(|word| format!(". {word}"))
+            .collect();
         let mut all = first.map_or(BTreeSet::new(), |frozen| frozen.kits);
         all.extend(kits);
         if other.is_some() {
-            all = BTreeSet::from([ALL.to_owned()]);
+            all.retain(|kit| kit.ends_with(NO_WAY));
+            all.insert(ALL.to_owned());
         }
         let frozen = Frozen {
             kits: all,
-            at,
-            why: clip(
-                format!("{over}{hour}{harms}{why}").trim_end_matches([' ', '.']),
-                REASON,
-            ),
+            at: rfc3339(SystemTime::now()),
+            why: clip(&format!("{over}{why}{harms}"), REASON),
         };
+        let word = frozen.sentence();
+        self.frozen = Some(frozen);
+        word
+    }
+
+    /// Freezes KIT, whose release N does harm for WHY and has no way back. A freeze that stands keeps its reason, its time and the hour in it.
+    fn hold_harm(&mut self, kit: &str, n: u64, why: &str) -> String {
+        let mut frozen = self.frozen.take().unwrap_or(Frozen {
+            kits: BTreeSet::new(),
+            at: rfc3339(SystemTime::now()),
+            why: String::new(),
+        });
+        let harm = (kit, n);
+        let own = format!("{}{}", start_of(harm), why.replace(". ", "; "));
+        let last = frozen.word_on(harm).map(str::to_owned);
+        let words = frozen
+            .why
+            .split(". ")
+            .filter(|word| Some(*word) != last.as_deref());
+        let words = words.filter(|word| !word.is_empty()).chain([&*own]);
+        frozen.why = clip(
+            words.collect::<Vec<_>>().join(". ").trim_end_matches('.'),
+            REASON,
+        );
+        // The mark is no part of the reason, which a full head cuts.
+        frozen.kits.extend([kit.to_owned(), mark_of(harm)]);
         let word = frozen.sentence();
         self.frozen = Some(frozen);
         word
@@ -196,7 +205,9 @@ impl Head {
             ));
         }
         let others = self.kits.keys().chain(&frozen.kits);
-        let others: BTreeSet<_> = others.filter(|name| *name != kit && *name != ALL).collect();
+        let others: BTreeSet<_> = others
+            .filter(|name| *name != kit && *name != ALL && !name.ends_with(NO_WAY))
+            .collect();
         let again: String = others.iter().map(|name| format!(" {name}")).collect();
         let again = match again.is_empty() {
             true => again,
@@ -222,30 +233,34 @@ const OVER: &str = "over the head by the key ";
 /// What such a `lift` does, in the words that two roles look at.
 const LIFT: &str = "lift a freeze that went over the head by another key, so that the head of this publisher takes its place\n";
 
+/// The entry of a freeze that marks the release N of KIT.
+fn mark_of((kit, n): (&str, u64)) -> String {
+    format!("{kit} release {n}{NO_WAY}")
+}
+
+/// How the reason of a freeze begins on that release.
+fn start_of((kit, n): (&str, u64)) -> String {
+    format!("{kit} release {n} does harm: ")
+}
+
 impl Frozen {
-    /// The hour that its reason begins with, what it says of each kit without a way back, and the rest.
-    fn parts(&self) -> (&str, Vec<&str>, &str) {
-        let mut rest = &*self.why;
-        if self.is_over() {
-            rest = rest.split_once(". ").map_or("", |(_, rest)| rest);
-        }
-        let hour = rest
-            .strip_prefix("until ")
-            .and_then(|text| text.find("Z: "));
-        let (hour, mut rest) = rest.split_at(hour.map_or(0, |at| "until Z: ".len() + at));
-        let mut harms = Vec::new();
-        loop {
-            let (first, more) = rest.split_once(". ").unwrap_or((rest, ""));
-            if !first.contains(NO_WAY) {
-                return (hour, harms, rest);
-            }
-            harms.push(first);
-            rest = more;
-        }
+    /// Each release that a `stop` found without a way back, by its kit and number.
+    fn harms(&self) -> impl Iterator<Item = (&str, u64)> {
+        let marks = self.kits.iter().filter_map(|kit| kit.strip_suffix(NO_WAY));
+        marks.filter_map(|mark| {
+            let (kit, n) = mark.split_once(" release ")?;
+            Some((kit, n.parse().ok()?))
+        })
     }
 
-    /// What a `lift` of KITS leaves of it under HEAD. One that names no kit ends all but the freeze of a kit without a way back: an hour ends no
-    /// harm, so a hand has to name that one.
+    /// The part of its reason on HARM. None: a full head has cut it.
+    fn word_on(&self, harm: (&str, u64)) -> Option<&str> {
+        let start = start_of(harm);
+        self.why.split(". ").find(|word| word.starts_with(&start))
+    }
+
+    /// What a `lift` of KITS leaves of it under HEAD. One that names no kit ends all but the freeze of a kit without a way back, as long as that
+    /// release stands: an hour ends no harm, so a hand has to name that one.
     fn less(&self, head: &Head, kits: &[&str]) -> Res<Option<Frozen>> {
         if self.kits.contains(ALL) && !kits.is_empty() {
             let why = self.sentence();
@@ -256,32 +271,36 @@ impl Frozen {
         if let Some(kit) = kits.iter().find(|kit| !self.kits.contains(**kit)) {
             return Err(format!("{kit} is not frozen by itself"));
         }
-        let harms = self.harms(head).filter(|(kit, _)| !kits.contains(kit));
-        let (named, harms): (BTreeSet<_>, Vec<_>) =
-            harms.map(|(kit, harm)| (kit.to_owned(), harm)).unzip();
-        let (hour, _, rest) = self.parts();
+        let stands = |kit: &str| head.kits.get(kit).map(Row::stands_at);
+        let (stay, gone): (Vec<_>, Vec<_>) =
+            (self.harms()).partition(|(kit, n)| !kits.contains(kit) && stands(kit) == Some(*n));
+        let words = |harms: &[(&str, u64)]| -> Vec<_> {
+            harms
+                .iter()
+                .filter_map(|harm| self.word_on(*harm))
+                .collect()
+        };
+        let marks = stay
+            .iter()
+            .flat_map(|harm| [harm.0.to_owned(), mark_of(*harm)]);
         let (left, why) = match kits {
-            [] => (named, harms.join(". ")),
+            [] => (marks.collect(), words(&stay).join(". ")),
             kits => {
-                let left = self.kits.iter().filter(|kit| !kits.contains(&kit.as_str()));
-                let why = [&harms[..], &[rest]].concat().join(". ");
-                (left.cloned().collect(), format!("{hour}{why}"))
+                let named = |kit: &&String| !kit.ends_with(NO_WAY) && !kits.contains(&kit.as_str());
+                let left = self.kits.iter().filter(named).cloned().chain(marks);
+                let gone = words(&gone);
+                let why = self.why.split(". ").filter(|word| !gone.contains(word));
+                (
+                    left.collect::<BTreeSet<_>>(),
+                    why.collect::<Vec<_>>().join(". "),
+                )
             }
         };
         Ok((!left.is_empty()).then(|| Frozen {
             kits: left,
             at: self.at.clone(),
-            why: why.trim_end_matches(". ").to_owned(),
+            why,
         }))
-    }
-
-    /// What it says of each kit under HEAD whose release does harm, has no way back and still stands.
-    fn harms<'a>(&'a self, head: &'a Head) -> impl Iterator<Item = (&'a str, &'a str)> {
-        self.parts().1.into_iter().filter_map(|harm| {
-            let (kit, n) = harm.split_once(NO_WAY)?.0.split_once(" release ")?;
-            let stands = head.kits.get(kit)?.stands_at();
-            (n.parse() == Ok(stands)).then_some((kit, harm))
-        })
     }
 
     fn is_over(&self) -> bool {
@@ -293,10 +312,18 @@ impl Frozen {
     }
 
     pub fn sentence(&self) -> String {
+        let kits = self.kits.iter().filter(|kit| !kit.ends_with(NO_WAY));
+        let kits: Vec<_> = kits.map(String::as_str).collect();
+        let harms = self.harms().map(|(kit, n)| format!("{kit} release {n}"));
+        let harms = harms.collect::<Vec<_>>().join(", ");
+        let harms = match harms.is_empty() {
+            true => harms,
+            false => format!(". No way back from {harms}"),
+        };
         format!(
-            "frozen since {} for {}: {}",
+            "frozen since {} for {}: {}{harms}",
             self.at,
-            names(&self.kits),
+            kits.join(" "),
             self.why
         )
     }
@@ -1126,7 +1153,14 @@ pub fn room(head: &Head) -> Res<()> {
         trials += stops.len();
         row.stops.extend(stops);
     }
-    let kits = full.kits.keys().cloned().chain([ALL.to_owned()]);
+    let longest_kit = full.kits.keys().max_by_key(|kit| kit.len());
+    let mark = longest_kit.map(|kit| mark_of((kit, u64::MAX)));
+    let kits = full
+        .kits
+        .keys()
+        .cloned()
+        .chain([ALL.to_owned()])
+        .chain(mark);
     full.frozen = Some(Frozen {
         kits: kits.collect(),
         at,
@@ -2122,14 +2156,14 @@ fn freeze_one(
                 }
                 let left = frozen.less(&head, kits)?;
                 let stays = left.as_ref().map_or(String::new(), |left| {
-                    let harm = left.harms(&head).next().is_some();
+                    let harm = left.harms().next().is_some();
                     let ends = match harm {
                         true => {
                             ". `way-back` and the same `stop` lead each host back, and `lift` with the name of the kit frees it for a cure"
                         }
                         false => "",
                     };
-                    format!("{} stays {}{ends}", names(&left.kits), left.sentence())
+                    format!("the kit stays {}{ends}", left.sentence())
                 });
                 if left.as_ref().is_some_and(|left| left.kits == frozen.kits) {
                     return Ok(stays);
@@ -2146,7 +2180,7 @@ fn freeze_one(
                 [] => BTreeSet::from([ALL.to_owned()]),
                 kits => kits.iter().map(|kit| (*kit).to_owned()).collect(),
             };
-            head.hold(named, other.as_deref(), "", why)
+            head.hold(named, other.as_deref(), why)
         }
     };
     let over = match over {
@@ -2323,8 +2357,8 @@ fn stop_one(
         return Ok(None);
     }
     // The stop goes out now, and nothing else of this head does ahead of the check by two roles.
-    let held = strange(channel, key, scratch)
-        .map(|other| head.hold(BTreeSet::new(), Some(&other), "", why));
+    let held =
+        strange(channel, key, scratch).map(|other| head.hold(BTreeSet::new(), Some(&other), why));
     let held = held.map_or(String::new(), |held| format!(". The channel is {held}"));
     let row = head.kits.entry(kit.to_owned()).or_default();
     let of = match meant {
@@ -2351,16 +2385,13 @@ fn stop_one(
         let said: String = said.iter().map(|why| format!(". {why}")).collect();
         let Some(to) = to else {
             // No new host takes it from here on. The release itself can still be right, so a `lift` that names the kit takes this back.
-            let harm = clip(&why.replace(". ", "; "), REASON / 4);
-            let harm = format!("{kit} release {of}{NO_WAY}{}. ", harm.trim_end_matches('.'));
-            head.hold(BTreeSet::from([kit.to_owned()]), None, &harm, why);
-            let frozen = head.frozen.as_ref().map(Frozen::sentence);
+            let frozen = head.hold_harm(kit, of, why);
             sign(channel, key, &mut head, over, scratch)?;
             return Err(format!(
                 "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
                  campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift` with the name of the kit. Whoever \
                  called this finishes it within the day",
-                frozen.unwrap_or_default()
+                frozen
             ));
         };
         stop_stands(channel, key, kit, row, (of, to), (why, at), scratch)?;
@@ -2401,8 +2432,8 @@ fn stop_one(
 
 /// The most stops that a row keeps. An earlier one goes by the range of the last.
 const STOPS: usize = 8;
-/// Between a release that stands and the reason of the `stop` that found no way back from it. The reason of a freeze has it.
-const NO_WAY: &str = " does harm and has no way back: ";
+/// The end of the entry that a freeze has beside a kit whose `stop` found no way back. No kit has a name with a space, so a host passes it over.
+const NO_WAY: &str = " has no way back";
 
 // A host of an earlier build counts by the numbers of the channel alone, so what stood gets a number above each one that
 // was given. The hosts that took none of the stopped release stay where they are.

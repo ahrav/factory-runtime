@@ -257,9 +257,9 @@ Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `shi
 freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
 **Whoever called the `stop` finishes it within the day,** by one of these.
 
-The reason of that freeze begins with "KIT release N does harm and has no way back". A `lift` without a kit leaves such a kit frozen as long as
-release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of other
-kits that stood by then keeps its reason, its time and its hour.
+That freeze has an entry "KIT release N has no way back" beside the kit, in `kits` of the head too. A `lift` without a kit leaves such a kit frozen as
+long as release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of
+other kits that stood by then keeps its reason, its time and its hour.
 
 `advance` notes what stood ahead of a release in `KIT/stood/N.json` of the channel, and a second `stop` leads one release further back. A
 planned `rotate` signs these words anew, each step of them. The word keeps the last 32 stops too. Where the channel has no such word, nothing
