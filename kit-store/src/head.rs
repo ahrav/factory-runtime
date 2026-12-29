@@ -1212,6 +1212,25 @@ fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
     Ok([beside(channel, key, "head")?, shared])
 }
 
+/// Each head that the publisher signed with KEY, by its own copies, and the place of the manifests beside it. One that does not read is absent.
+pub fn copies(key: &Path) -> Vec<(Head, PathBuf)> {
+    let name = key.file_name().unwrap_or_default().to_string_lossy();
+    let files = key
+        .parent()
+        .map(std::fs::read_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flatten();
+    let one = |file: std::fs::DirEntry| {
+        let own = file.file_name();
+        let sum = own.to_str()?.strip_prefix(&format!("{name}.head."))?;
+        let head = parsed(files::optional::<Value>(&file.path()).ok()??).ok()?;
+        Some((head, key.with_file_name(format!("{name}.manifests.{sum}"))))
+    };
+    files.filter_map(one).collect()
+}
+
 /// The last head that the publisher signed for CHANNEL.
 fn saved(channel: &Channel, key: &Path) -> Res<Option<Head>> {
     let [own, shared] = copies_at(channel, key)?;
@@ -1371,8 +1390,20 @@ pub fn sign_there(
     scratch: &Path,
 ) -> Res<Option<String>> {
     let file = sealed(channel, key, head, scratch)?;
-    put(channel, &file, over)?;
-    Ok(copied(channel, key, head))
+    let Err(why) = put(channel, &file, over) else {
+        return Ok(copied(channel, key, head));
+    };
+    // The channel can have taken it and lost its answer.
+    match read(channel, scratch) {
+        Ok(Some((now, _))) if (now.serial, &now.at) == (head.serial, &head.at) => {
+            let short = format!("the channel took the head, and its answer was lost: {why}");
+            Ok(copied(channel, key, head).or(Some(short)))
+        }
+        Ok(_) => Err(why),
+        Err(more) => Err(format!(
+            "{why}. The head does not read behind that: {more}. So nobody knows whether this is in force, and the same call again tells"
+        )),
+    }
 }
 
 /// Writes HEAD, which the channel shows, into the publisher's own copy where that is an earlier one. The answer is why it did not.
@@ -2930,9 +2961,10 @@ fn stop_one(
     };
     let Some(of) = of else {
         // A call that ended ahead of its write left the stop in the publisher's own copy.
-        if row.back.is_some() && !shows(channel, &head, scratch) {
+        let last = row.back.as_ref().map(|back| back.of);
+        if let Some(of) = last.filter(|_| !shows(channel, &head, scratch)) {
             sign(channel, key, &mut head, over, scratch)?;
-            return Ok(Some((format!("is stopped{held}"), None)));
+            return Ok(Some((format!("release {of} is stopped{held}"), None)));
         }
         let row = &head.kits[kit];
         let left = meant.and_then(|meant| meant.left(channel, kit, row, scratch));

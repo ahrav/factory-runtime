@@ -357,7 +357,7 @@ pub fn rekey(
 struct Place {
     /// It stands, or stood until a `stop` with its number. Otherwise it is on trial or was.
     stands: bool,
-    /// It waits for its `activate`, which is no trial.
+    /// It waits for its `activate`, or waited until a `stop`. That is no trial.
     waits: bool,
     digest: Option<String>,
     /// The stop that ended it.
@@ -391,9 +391,12 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
     let parcel = parcel.ok().flatten().filter(|_| stop.is_some());
     let at = stop.map(|stop| &*stop.at).or(row.stopped_at(release));
+    let stood = stop.is_some_and(Back::stood);
+    // A trial has no manifest. So a call that was cut off behind this channel ends the active release of another one the next time.
+    let direct = || channel.version(&direct::object(kit, release), scratch);
     Some(Place {
-        stands: stop.is_some_and(Back::stood),
-        waits: false,
+        stands: stood,
+        waits: !stood && direct().is_ok_and(|at| at != When::Absent),
         digest: parcel.map(|(parcel, _)| parcel.release.digest),
         ended: Some(at.and_then(parse_rfc3339).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
@@ -526,7 +529,7 @@ impl Meant {
     }
 }
 
-/// A release that stands in one channel, although a `stop` ended its tree behind the last stage in another one.
+/// A release that stands or waits for its `activate` in one channel, although a `stop` ended its tree in another one, where it was no trial.
 pub struct Half {
     /// The channel where it stands.
     pub at: usize,
@@ -554,8 +557,13 @@ pub fn half(
     let (mut found, mut faults) = (Vec::<Half>::new(), Vec::new());
     for (n, first) in channels.iter().enumerate() {
         for (kit, row) in rows(n) {
-            for stop in row.halts().filter(|stop| stop.stood()) {
+            let direct =
+                |at: usize| rows(at).any(|(name, row)| name == kit && row.direct.is_some());
+            let direct = (0..channels.len()).any(direct);
+            for stop in row.halts().filter(|stop| direct || stop.stood()) {
                 let place = place(first, kit, row, stop.of, scratch);
+                // A trial that was stopped here says nothing on a release that stands elsewhere.
+                let place = place.filter(|place| place.stands || place.waits);
                 let Some((tree, ended)) =
                     place.and_then(|place| Some((place.digest?, place.ended)))
                 else {
@@ -576,21 +584,28 @@ pub fn half(
                     let known = found.iter().any(|half| (half.at, &half.kit) == (at, kit));
                     let look = || -> Res<Option<Half>> {
                         let meant = meant(&tree);
-                        if known || meant.of(channel, kit, row, scratch)?.is_none() {
+                        let Some(release) =
+                            meant.of(channel, kit, row, scratch)?.filter(|_| !known)
+                        else {
                             return Ok(None);
-                        }
-                        let way = ahead_of(channel, kit, (row, stands), scratch)?;
-                        let bars = match &way.to {
-                            None => Some(way.said.join(". ")),
-                            Some(to) => {
-                                let own = (&mut row.clone(), stands.generation);
-                                direct::ends((channel, key), kit, own, to, scratch).err()
+                        };
+                        // One that waits for its `activate` leads nobody back, so nothing bars its end.
+                        let bars = if release == stands.generation {
+                            let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                            match &way.to {
+                                None => Some(way.said.join(". ")),
+                                Some(to) => {
+                                    let own = (&mut row.clone(), stands.generation);
+                                    direct::ends((channel, key), kit, own, to, scratch).err()
+                                }
                             }
+                        } else {
+                            None
                         };
                         Ok(Some(Half {
                             at,
                             kit: kit.clone(),
-                            release: stands.generation,
+                            release,
                             stopped: format!("{}: {}", first.source, stop.sentence()),
                             why: stop.why.trim_start_matches(STOOD).to_owned(),
                             meant,
@@ -657,15 +672,18 @@ fn kind(join: &Join, kit: &str) -> Kind {
     late::holds(join.report, kit).map_or(own, |fault| fault.max(own))
 }
 
-/// Each campaign of REPORT with KIT, and the release that it has.
-pub fn joins<'a>(report: &'a Value, kit: &str) -> Vec<(String, u64, Join<'a>)> {
+/// Each campaign of REPORT with a join of KIT, whether it has a release or not.
+pub fn campaigns<'a>(report: &'a Value, kit: &str) -> BTreeSet<&'a str> {
     let rows = |name: &str| report[name].as_array().into_iter().flatten();
     let own = rows("campaigns").map(|row| &row["subscription"]);
-    let own = own
-        .chain(rows("directories"))
-        .filter(|row| row["kit"] == kit);
-    let names: BTreeSet<_> = own.filter_map(|row| row["campaign"].as_str()).collect();
-    let all = names.into_iter().filter_map(|campaign| {
+    let own = own.chain(rows("directories")).chain(rows("components"));
+    let own = own.filter(|row| row["kit"] == kit);
+    own.filter_map(|row| row["campaign"].as_str()).collect()
+}
+
+/// Each campaign of REPORT with KIT, and the release that it has.
+pub fn joins<'a>(report: &'a Value, kit: &str) -> Vec<(String, u64, Join<'a>)> {
+    let all = campaigns(report, kit).into_iter().filter_map(|campaign| {
         let join = Join::of(report, campaign, kit);
         let (release, _) = join.holds()?;
         Some((campaign.to_owned(), release, join))

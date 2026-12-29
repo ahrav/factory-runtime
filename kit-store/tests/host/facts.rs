@@ -108,9 +108,10 @@ fn each_fact_on_a_component_is_an_observation_of_its_own() {
     );
     fleet.work(1, 1);
     let (_, said) = fleet.effective(1, &[]);
+    // Nothing says how that start ended.
     assert_eq!(
-        (&said["used"]["release"], &said["used"]["count"]),
-        (&json!(1), &json!(1))
+        (&said["used"], &said["ended"]),
+        (&json!("unknown"), &json!(1))
     );
 
     fleet.active();
@@ -120,6 +121,8 @@ fn each_fact_on_a_component_is_an_observation_of_its_own() {
     let (status, said) = fleet.effective(2, &["--pid", &pid]);
     assert_eq!(status, 0, "{said}");
     assert_eq!(said["selected"]["release"], 2);
+    // This one goes on.
+    assert!(said["ended"].is_null(), "{said}");
     assert_eq!(
         (&said["loaded"][0]["pid"], &said["loaded"][0]["release"]),
         (&json!(job.id()), &json!(2))
@@ -267,5 +270,64 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
         status == 1 && said["why"].to_string().contains("runs the build build 7"),
         "{status} {said}"
     );
+    // A pipe in that place holds up nobody who looks there. Its writer comes behind half a minute, and it is still on its way behind each look.
+    let pipe = place.join("pipe.json");
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let mut later = Command::new("sh");
+    let later = later.args(["-c", "sleep 30; : > \"$0\""]).arg(&pipe);
+    let mut later = later.spawn().unwrap();
+    assert_eq!(with(one).0, 0);
+    assert!(
+        later.try_wait().unwrap().is_none(),
+        "`effective` read the pipe"
+    );
+    fleet.pass(1);
+    assert!(later.try_wait().unwrap().is_none(), "a pass read the pipe");
+    end(later);
+    // A session outlives many releases, and each of them is known by its number for as long.
+    let row = || {
+        change(&fleet.host.dir.join("store-1/state.json"), |state| {
+            state["reported"] = Value::Null
+        });
+        fleet.pass(1);
+        let report = json_at(&fleet.host.dir.join("channel/hosts/h1.json"));
+        report["components"][0]["loaded"].clone()
+    };
+    fs::remove_file(&pipe).unwrap();
+    // The build of the second session is of no release.
+    fs::remove_file(place.join(format!("{two}.json"))).unwrap();
+    for n in 3..=7 {
+        let mut said = direct::said(2);
+        said["running"] = json!({"place": "running/v1", "build": "guard"});
+        said["build"] = format!("build of {n}").into();
+        said["recovery"] = json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2], "running": said["running"],
+            "build": if n == 3 { "build 2".into() } else { format!("build of {}", n - 1) }});
+        fleet.checked(
+            "channel",
+            &fleet.component("tool", &n.to_string(), &said).words(),
+        );
+        fleet.round();
+        fleet.activate(&n.to_string());
+        fleet.round();
+    }
+    // The words of 32 releases stay.
+    let state = fleet.host.dir.join("store-1/state.json");
+    change(&state, |state| {
+        let known = state["known"].as_object_mut().unwrap();
+        let (_, known) = known.iter_mut().next().unwrap();
+        let briefs = known["briefs"].as_object_mut().unwrap();
+        let one = briefs["2"].clone();
+        for n in 100..140 {
+            briefs.insert(n.to_string(), one.clone());
+        }
+    });
+    row();
+    let state = json_at(&state);
+    let known = state["known"].as_object().unwrap().values().next().unwrap();
+    assert_eq!(known["briefs"].as_object().unwrap().len(), 32, "{known}");
     jobs.into_iter().for_each(end);
 }

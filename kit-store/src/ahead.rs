@@ -101,6 +101,8 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
         None => words::holds(top, join, release.generation, false),
     };
     if waits.is_some() {
+        // A campaign that holds tries nothing, so it says nothing on the checks.
+        now.failed &= force.holds(&join.kit);
         now.why = waits;
     } else if now.tries == 0 || pass::older(&now.at, pass::retry_after(now.tries)) {
         now.tries = now.tries.saturating_add(1);

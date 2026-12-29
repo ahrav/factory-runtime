@@ -20,6 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+/// The releases of a component whose words stay here. By these a host tells the build of a process.
+const BRIEFS: usize = 32;
 /// The most receipts that one look reads, the newest first.
 const RECEIPTS: usize = 10_000;
 /// How long the receipt of a process that is gone stays, for whoever asks what ran.
@@ -59,9 +61,6 @@ struct Brief {
     /// None: the release has no manifest of its own, and these are the words of the one whose way back it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manifest: Option<String>,
-    /// The release that its manifest names as the way back.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    back: Option<u64>,
     speaks: u64,
     hears: direct::Range,
     build: String,
@@ -114,14 +113,8 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
     for sealed in row.manifests() {
         let release = sealed.release.generation;
         let same = |brief: &&Brief| brief.manifest.as_ref() == Some(&sealed.manifest);
-        // The words on its way back came with it.
+        // The words on its way back came with it, and each word stays below.
         if let Some(own) = known.briefs.get(&release).filter(same) {
-            if let Some((way, words)) = own
-                .back
-                .and_then(|way| Some((way, known.briefs.get(&way)?)))
-            {
-                briefs.entry(way).or_insert_with(|| words.clone());
-            }
             briefs.insert(release, own.clone());
             continue;
         }
@@ -131,7 +124,6 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
             let way = said.recovery;
             let brief = Brief {
                 manifest: Some(sealed.manifest.clone()),
-                back: Some(way.release),
                 speaks: said.speaks,
                 hears: said.hears,
                 build: said.build,
@@ -140,7 +132,6 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
             briefs.insert(release, brief);
             briefs.entry(way.release).or_insert(Brief {
                 manifest: None,
-                back: None,
                 speaks: way.speaks,
                 hears: way.hears,
                 build: way.build,
@@ -148,9 +139,19 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
             });
         }
     }
+    // A session can live through many releases, and its receipt has the name of its build alone.
+    for (release, brief) in std::mem::take(&mut known.briefs) {
+        briefs.entry(release).or_insert(brief);
+    }
+    while briefs.len() > BRIEFS {
+        briefs.pop_first();
+    }
     known.briefs = briefs;
     known
 }
+
+/// How the word begins on receipts that do not read.
+const BLIND: &str = "the receipts";
 
 /// One process of the component, and how this host knows of it.
 #[derive(Serialize)]
@@ -200,10 +201,7 @@ fn loaded(
     }
     for running in known.places().collect::<BTreeSet<_>>() {
         match receipts(running, table) {
-            Err(why) => faults.push(format!(
-                "the receipts in {} do not read: {why}",
-                running.place
-            )),
+            Err(why) => faults.push(format!("{BLIND} in {} do not read: {why}", running.place)),
             Ok(rows) => all.extend(rows.into_iter().map(|(pid, own)| {
                 let mut briefs = known.briefs.iter();
                 let release = briefs.find(|(_, brief)| brief.build == own.build);
@@ -254,7 +252,11 @@ fn left(running: &direct::Running) -> Res<Vec<(SystemTime, PathBuf)>> {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         names => names.map_err(|why| why.to_string())?,
     };
-    let file = |name: fs::DirEntry| Some((name.metadata().ok()?.modified().ok()?, name.path()));
+    // A pipe there would hold this look for good.
+    let file = |name: fs::DirEntry| {
+        let at = name.metadata().ok().filter(fs::Metadata::is_file)?;
+        Some((at.modified().ok()?, name.path()))
+    };
     let mut all: Vec<_> = names.flatten().filter_map(file).collect();
     all.sort_by(|a, b| b.cmp(a));
     Ok(all)
@@ -317,40 +319,43 @@ fn selected(top: &Top, join: &Join) -> Res<Option<Selected>> {
 }
 
 /// What work has ended on the selected release, and how a job of it failed, by the count of a trial: the login keeps the end of a unit's last start
-/// alone, so of each unit that one counts, and it has to end well. None: nobody has seen any, or nothing counts it.
+/// alone, so of each unit that one counts, and it has to end well. None: nobody has seen any, or nothing counts it. The second value says whether a start of it has
+/// ended by a launcher, which leaves no word on how.
 fn used(
     (top, config): (&Top, &Config),
     join: &Join,
     own: &Selected,
     jobs: &BTreeMap<String, Job>,
     table: &mut Table,
-) -> Res<Option<Value>> {
+) -> Res<(Option<Value>, bool)> {
     let Selected {
         release,
         generation,
         digest,
         at,
     } = own;
-    let Some(since) = at else { return Ok(None) };
+    let Some(since) = at else {
+        return Ok((None, false));
+    };
     let store = top.store(&join.campaign, &join.kit);
     if join.used.is_some() {
         let tree = store.join("releases").join(digest);
         let said = match lay::used(top, join, &tree, *generation, since)? {
             Ok(said) => said,
             Err(why) => {
-                return Ok(Some(
-                    json!({"release": release, "count": 0, "since": since, "failed": why}),
-                ))
+                let used = json!({"release": release, "count": 0, "since": since, "failed": why});
+                return Ok((Some(used), false));
             }
         };
         let last = said.lines().last().unwrap_or_default().trim();
         let count: u64 = last
             .parse()
             .map_err(|_| format!("`used` printed no count: {last}"))?;
-        return Ok((count > 0).then(|| json!({"release": release, "count": count, "since": since})));
+        let used = json!({"release": release, "count": count, "since": since});
+        return Ok(((count > 0).then_some(used), false));
     }
     if join.tree.is_some() {
-        return Ok(None);
+        return Ok((None, false));
     }
     let key = pass::key_of(join);
     let mut starts =
@@ -366,12 +371,12 @@ fn used(
     starts.retain(|start| join.units.values().all(|program| *program != start.program));
     let (well, failed): (Vec<_>, Vec<_>) =
         jobs.iter().partition(|(_, job)| job.result == "success");
-    let last = starts.last().map(|start| &start.at);
-    let last = last.into_iter().chain(well.iter().map(|(_, job)| &job.at));
-    let (last, count) = (last.max(), starts.len() + well.len());
-    if last.is_none() && failed.is_empty() {
-        return Ok(None);
+    let ended = !starts.is_empty();
+    if jobs.is_empty() {
+        return Ok((None, ended));
     }
+    let last = well.iter().map(|(_, job)| &job.at).max();
+    let count = well.len();
     let mut used = json!({"release": release, "count": count, "since": since, "at": last});
     let line = |(unit, job): &(&String, &Job)| {
         let Job { at, result, .. } = job;
@@ -381,7 +386,7 @@ fn used(
     if !failed.is_empty() {
         used["failed"] = failed.join("; ").into();
     }
-    Ok(Some(used))
+    Ok((Some(used), ended))
 }
 
 /// The last job of each unit of JOIN that has ended, by its start among STARTS.
@@ -448,9 +453,12 @@ fn facts(
         Some(own) => json!({"release": own.release, "digest": own.digest, "at": own.at}),
         None => Value::Null,
     });
+    let mut ended = Value::Null;
     let work = match &own {
-        Ok(Some(own)) => used((top, config), join, own, &known.jobs, table)
-            .map(|used| used.unwrap_or_else(|| "unknown".into())),
+        Ok(Some(own)) => used((top, config), join, own, &known.jobs, table).map(|(used, end)| {
+            ended = end.then_some(own.release).into();
+            used.unwrap_or_else(|| "unknown".into())
+        }),
         _ => Ok("unknown".into()),
     };
     // What is selected has passed its checks here. What waits says so itself.
@@ -492,8 +500,11 @@ fn facts(
         "selected": read(next),
         "loaded": read(processes),
         "used": read(work),
+        "ended": ended,
         "holds": holds,
         "changed": lay::row(top, join).map(|row| row["changed"].clone()),
+        "changed_at": state.read_at,
+        "closed": laid.is_closed(),
         "launchers": attach::obstacles(laid),
         "head": {"serial": known.serial, "read": known.read, "ends": known.ends},
     });
@@ -552,12 +563,15 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
             _ => {}
         },
     }
+    // The release is in force beside each of these, so none is a reason to give no work.
     let changed = row["changed"].as_array().into_iter().flatten();
-    no.extend(changed.filter_map(Value::as_str).map(|path| {
-        format!("{path} was changed here, so the campaign has not the active release alone")
-    }));
+    let changed = changed.filter_map(Value::as_str);
+    let at = row["changed_at"].as_str().unwrap_or_default();
+    let mut beside: Vec<_> = changed
+        .map(|path| format!("{path} was changed here by the look of {at}, and each lay keeps that"))
+        .collect();
     if row["used"]["release"].as_u64() == active {
-        no.extend(row["used"]["failed"].as_str().map(|why| {
+        beside.extend(row["used"]["failed"].as_str().map(|why| {
             format!(
                 "the last work on release {} failed here: {why}",
                 active.unwrap_or_default()
@@ -596,6 +610,7 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
     };
     row["answer"] = ["yes", "no", "unknown"][usize::from(status)].into();
     row["why"] = no.into_iter().chain(open).collect();
+    row["beside"] = beside.into();
     Ok((status, row))
 }
 
@@ -620,9 +635,12 @@ pub fn rows(
             let name = release.map_or("other".into(), |release| release.to_string());
             *count.entry(name).or_default() += 1;
         }
-        if row["loaded"].is_array() {
-            row["loaded"] = json!(count);
-        }
+        // Receipts that do not read can be of any process.
+        row["loaded"] =
+            match row["loaded"].is_array() && !unread.iter().any(|why| why.starts_with(BLIND)) {
+                true => json!(count),
+                false => "unknown".into(),
+            };
         row["changed"] = row["changed"].as_array().map(Vec::len).into();
         row["unread"] = unread.into();
         row

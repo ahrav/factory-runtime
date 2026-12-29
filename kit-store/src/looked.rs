@@ -251,6 +251,21 @@ pub fn takes(passed: Option<&Passed>, what: &str, lines: &[String]) -> Res<()> {
     )
 }
 
+/// The lines NOW of an act, each of which begins with one of MARKS and names who goes without it. Where both roles passed each of these and more, the ones that they
+/// passed stand: whoever is no longer without it voids no look. One line that they did not read does.
+pub fn still(passed: Option<&Passed>, marks: &[&str], now: Vec<String>) -> String {
+    let all = passed
+        .into_iter()
+        .flat_map(|passed| passed.0[0].act.lines());
+    let was = all.filter(|line| marks.iter().any(|mark| line.starts_with(mark)));
+    let was: Vec<_> = was.map(str::to_owned).collect();
+    let all = match now.iter().all(|line| was.contains(line)) {
+        true => was,
+        false => now,
+    };
+    all.iter().map(|line| format!("{line}\n")).collect()
+}
+
 /// The results of the last 30 days in each channel.
 pub fn recent(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let after = stamp(&rfc3339(SystemTime::now() - RECENT));

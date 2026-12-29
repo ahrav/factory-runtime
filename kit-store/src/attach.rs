@@ -431,6 +431,27 @@ fn attach_program(
         laid.programs.insert(path.to_owned(), made);
         files::save(record, laid)?;
         return files::write(path, laid.programs[path].text.as_bytes(), 0o755);
+    } else if let Some(mark) = left_over(top, join, path) {
+        // The record of an earlier store at this place is lost, and its launcher and the campaign's own program are not.
+        let bare = !files::stands(&own);
+        if bare && !alone {
+            return Err(format!(
+                "{}: it is a launcher of an earlier store here, and the campaign's own program is not beside it. Put that there first",
+                path.display()
+            ));
+        }
+        let made = Program {
+            text: launcher(top, join, path, &own, program),
+            sum: match bare {
+                true => String::new(),
+                false => sum(&own)?,
+            },
+            own,
+            closed: None,
+        };
+        laid.programs.insert(path.to_owned(), made);
+        files::save(record, laid)?;
+        return files::write(path, laid.programs[path].text.as_bytes(), mark);
     } else {
         let seen = fs::symlink_metadata(path).at(path.display())?;
         if !seen.is_file() || seen.permissions().mode() & 0o111 == 0 {
@@ -459,6 +480,18 @@ fn attach_program(
         fs::hard_link(path, &own).at(own.display())?;
     }
     files::write(path, laid.programs[path].text.as_bytes(), mode)
+}
+
+/// The mode of the file at PATH where it is a launcher that a store at this place made for the campaign and the kit of JOIN.
+fn left_over(top: &Top, join: &Join, path: &Path) -> Option<u32> {
+    let seen = fs::symlink_metadata(path)
+        .ok()
+        .filter(|seen| seen.is_file())?;
+    let text = fs::read_to_string(path).ok()?;
+    let mark = format!("#!/bin/sh\n{MARK} at {}. ", top.path().display());
+    let start = call(top, join).replacen(" run ", " run $pipe ", 1);
+    (text.starts_with(&mark) && text.contains(&format!("exec {start} ")))
+        .then(|| seen.permissions().mode() & 0o777)
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -606,6 +639,9 @@ pub fn given_back(own: &Path) -> Option<PathBuf> {
     (!own.exists() && !launcher).then_some(path)
 }
 
+/// The words on a way in that a hand changed. What starts there is no release of the store.
+pub const NOT_OURS: &str = "so the store no longer starts";
+
 /// What stands in the way of the store's starts now, in sentences for a status.
 pub fn obstacles(laid: &Laid) -> Vec<String> {
     let mut said = Vec::new();
@@ -620,7 +656,7 @@ pub fn obstacles(laid: &Laid) -> Vec<String> {
                 }
             }
             _ => said.push(format!(
-                "{} was changed by hand, so the store no longer starts {unit}",
+                "{} was changed by hand, {NOT_OURS} {unit}",
                 held.file.display()
             )),
         }
@@ -628,7 +664,7 @@ pub fn obstacles(laid: &Laid) -> Vec<String> {
     for (path, held) in &laid.programs {
         if fs::read(path).map_or(true, |seen| seen != held.text.as_bytes()) {
             said.push(format!(
-                "{} was changed by hand, so the store no longer starts it",
+                "{} was changed by hand, {NOT_OURS} it",
                 path.display()
             ));
         } else if !held.own.exists() && held.closed.is_none() {

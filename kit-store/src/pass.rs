@@ -2041,14 +2041,22 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     Ok(())
 }
 
+/// What a campaign without a release that fits starts.
+fn starts(closed: bool) -> &'static str {
+    match closed {
+        true => "starts nothing",
+        false => "starts its own programs",
+    }
+}
+
 /// What one campaign runs of a kit and, where that is not the newest release, why.
-/// Where a kit is laid as files alone, the sentence on its directory says what the campaign runs.
+/// Where a kit is laid as files alone, the sentence on its directory says what the campaign runs. A launcher that is CLOSED starts releases of the store alone.
 fn line(
     top: &Top,
     key: &Subscription,
     seen: &Observation,
     last: Option<&str>,
-    files_alone: bool,
+    (files_alone, closed): (bool, bool),
 ) -> String {
     let named = |generation| named(told(top, key, generation));
     let name = format!("{} {}", key.campaign, key.kit);
@@ -2059,11 +2067,12 @@ fn line(
         Some(generation) if !seen.paused => format!("runs {}", named(generation)),
         Some(generation) => {
             format!(
-                "starts its own programs: {} does not fit its policy",
+                "{}: {} does not fit its policy",
+                starts(closed),
                 named(generation)
             )
         }
-        None => "starts its own programs: no release has passed yet".into(),
+        None => format!("{}: no release has passed yet", starts(closed)),
     };
     if seen.exercised == Some(seen.desired) && !seen.paused {
         let fell = last.map_or(String::new(), |why| {
@@ -2128,6 +2137,12 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
         join.is_some_and(|j| j.tree.is_some())
     };
+    let closed = |key: &Subscription| {
+        let own = |laid: &&Laid| {
+            (laid.join.as_ref()).is_some_and(|j| j.campaign == key.campaign && j.kit == key.kit)
+        };
+        joins.iter().find(own).is_some_and(Laid::is_closed)
+    };
     let mut all = Vec::new();
     let mut kits = BTreeSet::new();
     for join in joins.iter().flat_map(|laid| &laid.join) {
@@ -2150,7 +2165,13 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
-                let said = line(top, &key, &seen, last.as_deref(), files_alone(&key));
+                let said = line(
+                    top,
+                    &key,
+                    &seen,
+                    last.as_deref(),
+                    (files_alone(&key), closed(&key)),
+                );
                 let digest = seen.exercised_digest.as_deref();
                 let own = digest.filter(|digest| key.campaign == HOST && earlier(top, digest));
                 let said = match own {
@@ -2173,8 +2194,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                     .into(),
             ),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => lines.push(format!(
-                "{} {}: starts its own programs: no release has arrived yet{held}",
-                key.campaign, key.kit
+                "{} {}: {}: no release has arrived yet{held}",
+                key.campaign,
+                key.kit,
+                starts(closed(&key))
             )),
             Err(error) => lines.push(format!(
                 "{} {}: does not read: {error}",

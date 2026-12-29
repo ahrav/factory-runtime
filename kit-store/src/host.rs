@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.43";
+pub const VERSION: &str = "0.3.44";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -635,6 +635,16 @@ pub fn enroll(top: &Top, file: &Path) -> Res<String> {
     if !asked.units.is_empty() {
         return Err(format!(
             "{name} has a unit, which needs systemd. `join` enrolls it, with a pass over each campaign of this host"
+        ));
+    }
+    // The head says whether the campaign's own program may start beside a release of the store.
+    if let (false, Err(why)) = (
+        asked.programs.is_empty(),
+        Force::of(top, &top.config()?).head,
+    ) {
+        return Err(format!(
+            "{name}: {why}. So nothing says whether {} is an active component, and nothing of this campaign changed. The same call goes through once a head reads",
+            asked.kit
         ));
     }
     join(top, file)?;

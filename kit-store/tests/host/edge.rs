@@ -87,22 +87,28 @@ fn a_campaign_that_does_not_hear_a_release_holds_it_up_or_stands_by_name_in_its_
     let out = fleet.author(&words(&fleet.act("tool", &[])));
     let why = "tool release 1 hears 1 to 1, and tool release 3 speaks version 2";
     for host in [3, 5] {
-        lacks(&out, &format!("h{host}: c{host} has tool release 1: {why}"));
+        lacks(
+            &out,
+            &format!("h{host}/c{host}: it has tool release 1: {why}"),
+        );
     }
     let three = ["--behind", "h3 a long run"];
     let out = fleet.author(&words(&fleet.act("tool", &three)));
-    lacks(&out, "h5: c5 has tool release 1");
+    lacks(&out, "h5/c5: it has tool release 1");
     assert!(
-        !joined(&out).contains("h3: c3 has tool release 1"),
+        !joined(&out).contains("h3/c3: it has tool release 1"),
         "{out:?}"
     );
     let out = fleet.author(&words(
         &fleet.act("tool", &["--behind", "h1 for no reason"]),
     ));
-    lacks(&out, "--behind h1: no campaign there");
+    lacks(
+        &out,
+        "--behind h1: each report proves that it hears this release",
+    );
     let both = [&three[..], &["--behind", "h5 it is away"]].concat();
     let act = fleet.act("tool", &both);
-    let line = "it leaves h3 behind, where a campaign has a release that does not understand this one, so it loses messages until it takes a later one: a long run";
+    let line = "it leaves behind h3/c3: it has tool release 1: tool release 1 hears 1 to 1, and tool release 3 speaks version 2. Its author says: a long run";
     let asked = fleet.asks("channel", &words(&act));
     assert!(asked.contains(line), "{asked}");
     fleet.checked("channel", &words(&act));
@@ -111,7 +117,7 @@ fn a_campaign_that_does_not_hear_a_release_holds_it_up_or_stands_by_name_in_its_
     assert!(
         said.contains("h3 has release 1 for c3: ")
             && said.contains(&format!(
-                "since release 3 came into force at {}: {why}",
+                "No report proves that it hears the others since {}: it has tool release 1: {why}",
                 fleet.row_of("tool")["direct"]["since"].as_str().unwrap()
             )),
         "{said}"
@@ -141,7 +147,7 @@ fn a_release_of_which_nothing_says_what_it_hears_holds_up_the_first_activation()
     let out = fleet.author(&words(&fleet.act("tool", &[])));
     lacks(
         &out,
-        "h3: c3 has tool release 1: no manifest says which messages it sends and hears",
+        "h3/c3: it has tool release 1: no manifest says which messages it sends and hears",
     );
     fleet.asks(
         "channel",
@@ -206,7 +212,7 @@ fn a_release_is_compared_with_what_each_campaign_has_of_the_other_component() {
     fleet.sends("tool", &later);
     fleet.round();
     let out = fleet.author(&words(&fleet.act("tool", &[])));
-    lacks(&out, "h2: c2 has desk release 1: desk release 1 hears 1 to 1, and tool release 3 speaks version 2");
+    lacks(&out, "h2/c2: it has desk release 1: desk release 1 hears 1 to 1, and tool release 3 speaks version 2");
     contract("v1");
 }
 
@@ -310,7 +316,13 @@ fn a_campaign_that_comes_later_starts_no_program_of_its_own_and_is_named() {
     (1..=6).for_each(|n| drop(fleet.pass(n)));
     assert_eq!(fleet.work(6, 1), "own x");
     fleet.shipped(61);
-    fleet.checked("channel", &words(&fleet.act("tool", &[])));
+    // Both roles read ahead of it that the campaign starts nothing from then on.
+    let out = fleet.author(&words(&fleet.act("tool", &[])));
+    lacks(&out, "h6/c6: it has no release of tool. It starts its own program until its first pass behind an activation, and nothing from then on");
+    fleet.checked(
+        "channel",
+        &words(&fleet.act("tool", &["--behind", "h6/c6 it is of another contract"])),
+    );
     fleet.round();
     fleet.reports(6);
     nothing(6);
@@ -339,12 +351,31 @@ fn a_campaign_that_comes_later_starts_no_program_of_its_own_and_is_named() {
         (8, "no database"),
         (9, "KIT-STORE-HOLD"),
     ] {
-        let start = format!("h{n} has no release of it for c{n}, so that one starts nothing: ");
+        let start = format!("h{n} has no release of it for c{n}: ");
         let line = said.lines().find(|line| line.contains(&start));
-        assert!(line.is_some_and(|line| line.contains(why)), "h{n}: {said}");
+        let state = "it starts nothing, since its launchers are closed";
+        assert!(
+            line.is_some_and(|line| line.contains(why) && line.contains(state)),
+            "h{n}: {said}"
+        );
     }
     assert!(!said.contains("h10 has no release"), "{said}");
+    let said = text(&fleet.on(7, &["status"]).stdout);
+    assert!(
+        said.contains("starts nothing") && !said.contains("starts its own programs"),
+        "{said}"
+    );
     assert_ne!(fleet.effective(9, &[]).0, 0);
+    // Behind the `stop` of the first direct release the launchers stay closed, and none is active.
+    passes(&fleet.stop("tool", "2"));
+    fleet.round();
+    fleet.reports(9);
+    nothing(9);
+    let said = fleet.advance();
+    let line = "tool release 1 stands again, and h9 has no release of it for c9: ";
+    let line = said.lines().find(|all| all.contains(line));
+    let state = "it starts nothing, since its launchers are closed";
+    assert!(line.is_some_and(|line| line.contains(state)), "{said}");
 }
 
 /// Rejects a `leave` whose campaign cannot come back, since it has no program of its own any more, and one that leaves a launcher behind for it.
@@ -398,20 +429,30 @@ fn a_target_without_the_component_is_named_until_it_has_it() {
     );
     fleet.checked("channel", &made.words());
     fleet.round();
-    fleet.checked("channel", &words(&fleet.act("tool", &[])));
+    let out = fleet.author(&words(
+        &fleet.act("tool", &["--behind", "h6 it comes tomorrow"]),
+    ));
+    lacks(&out, "h1/c9: it is a target and has no join of tool");
+    let both = [
+        "--behind",
+        "h6 it comes tomorrow",
+        "--behind",
+        "h1/c9 it comes later",
+    ];
+    fleet.checked("channel", &words(&fleet.act("tool", &both)));
     fleet.round();
     passes(&fleet.on(3, &["leave", "c3", "tool"]));
     fleet.reports(3);
     let said = fleet.advance();
     for (host, campaign) in [(1, 9), (3, 3)] {
-        let line = format!("h{host}, which is a target, has no join of tool for c{campaign}. ");
+        let line = format!("h{host}/c{campaign}: it is a target and has no join of tool");
         assert!(said.contains(&line), "{said}");
     }
-    assert!(!said.contains("h2, which is a target"), "{said}");
+    assert!(!said.contains(", and h2"), "{said}");
     fs::remove_file(fleet.host.dir.join("channel/hosts/h2.json")).unwrap();
     let said = fleet.advance();
     assert!(
-        said.contains("h2, which is a target, says nothing of it: it has no report"),
+        said.contains("h2: it is a target and has no report"),
         "{said}"
     );
 }
@@ -507,7 +548,7 @@ fn a_fence_is_for_a_host_whose_store_does_not_read_the_manifest() {
     fleet.no_reader(&[3]);
     let made = made.with(&["--fence", "h3 it grades the final"]);
     let act = fleet.asks("channel", &made.words());
-    let line = "it goes without h3: it grades the final. A store of an earlier build there installs nothing ahead. It takes the release at its next pass behind the `activate`";
+    let line = "it goes without h3: it grades the final. Nobody waits for that host. A store of the present build there installs the release at its next pass and takes it once it is active. One of an earlier build takes it behind the `activate` alone";
     assert!(act.contains(line), "{act}");
     // The store is renewed while both roles look, and that voids nothing.
     let passed = fleet.pass_of(&act);
@@ -545,7 +586,20 @@ fn two_releases_name_no_common_build() {
     );
     // The same tree is the same build.
     fleet.asks("channel", &two.words());
-    fleet.asks("channel", &named("build 3", "3").words());
+    // The release ahead of the first direct one has its name in a manifest of a later one alone.
+    fleet.takes("tool", &said(BOTH, FIRST));
+    let mut own = said(LATER, BOTH);
+    own["build"] = "build 1".into();
+    lacks(
+        &fleet.author(&fleet.component("tool", "4", &own).words()),
+        "it names the build build 1, and so does release 1",
+    );
+    own["build"] = "build 3".into();
+    own["recovery"]["build"] = "build 1".into();
+    lacks(
+        &fleet.author(&fleet.component("tool", "4", &own).words()),
+        "names the build build 2. `recovery` says otherwise",
+    );
 }
 
 /// The checks fail at host 2, and then at three hosts. Rejects a text for both roles that has no word on such a host, and an activation where the checks
@@ -565,6 +619,13 @@ fn a_host_where_the_checks_failed_stands_by_name_in_the_text_of_both_roles() {
         );
         fleet.reports(n);
     };
+    let check = |n: u32| {
+        fleet
+            .host
+            .dir
+            .join(format!("store-{n}/checks/c{n}/tool/own/says"))
+    };
+    let whole = fs::read(check(2)).unwrap();
     fails(2);
     fleet.sends("tool", &said(BOTH, FIRST));
     fleet.round();
@@ -572,7 +633,7 @@ fn a_host_where_the_checks_failed_stands_by_name_in_the_text_of_both_roles() {
     let act = fleet.act("tool", &[]);
     let asked = fleet.asks("channel", &words(&act));
     assert!(
-        asked.contains("its checks FAILED at h2, and each of these hosts stays with what it has"),
+        asked.contains("its checks FAILED at h2, so it does not take the release"),
         "{asked}"
     );
     let passed = fleet.pass_of(&asked);
@@ -582,6 +643,24 @@ fn a_host_where_the_checks_failed_stands_by_name_in_the_text_of_both_roles() {
         &fleet.again(&words(&act), &passed),
         "the two results are on another act",
     );
+    // One that is repaired since then voids nothing.
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(asked.contains("its checks FAILED at h3, so"), "{asked}");
+    let passed = fleet.pass_of(&asked);
+    write_program(&check(3), ">", &whole);
+    change(&fleet.host.dir.join("store-3/state.json"), |state| {
+        state["installed"] = json!({})
+    });
+    fleet.reports(3);
+    let head = fs::read(fleet.host.dir.join("channel/head.json")).unwrap();
+    passes(&fleet.again(&words(&act), &passed));
+    fs::write(fleet.host.dir.join("channel/head.json"), head).unwrap();
+    for copy in fs::read_dir(&fleet.host.dir).unwrap().flatten() {
+        if copy.file_name().to_string_lossy().starts_with("key.head.") {
+            fs::remove_file(copy.path()).unwrap();
+        }
+    }
+    fails(3);
     fails(4);
     lacks(&fleet.author(&words(&act)), "the checks of release 2 FAILED at 3 of the 5 hosts that tried it, which are half of them or more: h2, h3, h4");
     assert_eq!(fleet.runs(), [1; 5]);
@@ -694,10 +773,14 @@ fn a_manifest_that_is_gone_comes_back_from_the_publisher() {
     );
     fleet.checked("channel", &words(&act));
     assert_eq!(fleet.row_of("tool")["direct"]["left"]["lost"], 3);
-    // Behind the next one a `stop` leads to a release that both roles passed with that word.
+    // A further cure does not hide it: two `stop` later the way leads past the lost release again.
     fleet.round();
     fleet.takes("tool", &said(One("5", 1, [1, 2]), One("4", 1, [1, 2])));
-    assert!(fleet.row_of("tool")["direct"]["left"]["lost"].is_null());
+    assert_eq!(fleet.row_of("tool")["direct"]["left"]["lost"], 3);
+    let stands = || fleet.row_of("tool")["stands"]["generation"].to_string();
+    passes(&fleet.stop("tool", &stands()));
+    fleet.round();
+    lacks(&fleet.stop("tool", &stands()), "The manifest of release 3 did not read as that one was stopped, so nothing says whether release 1 reads what it left");
 }
 
 /// Rejects a `stop` of the first direct release, ahead of its activation, behind which the kit stays a component and an earlier publisher signs nothing.
@@ -885,6 +968,11 @@ fn the_receipts_of_processes_that_are_gone_hide_none_that_lives() {
     }
     old("notes.json", "{\"by\": \"a hand\"}");
     fs::write(place.join("today.json"), &gone).unwrap();
+    let hours = std::time::SystemTime::now() - Duration::from_secs(23 * 3600);
+    fs::File::open(place.join("today.json"))
+        .unwrap()
+        .set_modified(hours)
+        .unwrap();
     let ask = || fleet.effective(1, &["--pid", &job.id().to_string()]).0;
     assert_eq!(ask(), 0);
     let text = fs::read_to_string(&live).unwrap();
@@ -906,9 +994,10 @@ fn the_receipts_of_processes_that_are_gone_hide_none_that_lives() {
     job.wait().unwrap();
 }
 
-/// The kit is laid as files. Rejects a yes where a hand changed one of them.
+/// The kit is laid as files, and a hand changed one of them. The lay carries that along, so the release is in force. Rejects a `no`, which gives that host no work and which
+/// nothing there ends, and an answer that does not name the file.
 #[test]
-fn a_component_whose_files_a_hand_changed_is_not_the_active_release_alone() {
+fn a_component_whose_files_a_hand_changed_is_active_and_names_them() {
     let fleet = pages(&[&["one"], &["two"]]);
     let tree = |n: u32| {
         let tree = fleet.host.dir.join(format!("tree-{n}"));
@@ -949,13 +1038,23 @@ fn a_component_whose_files_a_hand_changed_is_not_the_active_release_alone() {
         ],
     );
     both();
-    fleet.checked("channel", &words(&fleet.act("page", &[])));
+    let act = fleet.act("page", &[]);
+    let asked = fleet.asks("channel", &words(&act));
+    passes(&fleet.again(&words(&act), &fleet.pass_of(&asked)));
     both();
     let ask = || {
         let out = fleet.on(1, &["effective", "one", "page", "--json"]);
         (out.status.code(), text(&out.stdout))
     };
     assert_eq!((ask().0, fleet.page("one")), (Some(0), "page 2".into()));
+    // No report counts its processes, and both roles read that ahead of the activation.
+    let why = "nothing counts the processes of page, since its manifest names no `running`. So an old one can live at each host unseen";
+    assert!(asked.contains(why), "{asked}");
+    let said = fleet.advance();
+    assert!(
+        said.contains(why) && said.contains("Its author gives it one with the next release by "),
+        "{said}"
+    );
     fs::write(
         fleet.host.dir.join("text/one/page/PAGE.md"),
         "a hand wrote this",
@@ -967,13 +1066,13 @@ fn a_component_whose_files_a_hand_changed_is_not_the_active_release_alone() {
     fleet.pass(1);
     let (status, said) = ask();
     assert!(
-        status == Some(1) && said.contains("PAGE.md was changed here"),
+        status == Some(0) && said.contains("PAGE.md was changed here by the look of 20"),
         "{status:?} {said}"
     );
 }
 
-/// A unit starts the component, and each job of release 2 fails while its check passes. Rejects a host that counts such a job as work that ended, a yes of `effective`
-/// there, and an `advance` that says nothing of it. A job that ends well behind that ends the word, and so does the next release.
+/// A unit starts the component, and each job of release 2 fails while its check passes. Rejects a host that counts such a job as work that ended, a `no` of `effective`,
+/// by which that host gets no job that could end well, and an `advance` that says nothing of it. A job that ends well behind that ends the word, and so does the next release.
 #[test]
 fn a_release_whose_jobs_fail_is_named_where_they_do() {
     let fleet = Fleet::new();
@@ -1013,7 +1112,7 @@ fn a_release_whose_jobs_fail_is_named_where_they_do() {
         let (status, said, advance) = ends("exit-code");
         let why = "made.service ended with the result exit-code";
         assert!(
-            said["answer"] == "no" && said["why"].to_string().contains(why),
+            said["answer"] == "yes" && said["beside"].to_string().contains(why),
             "{said}"
         );
         assert_eq!(said["used"]["count"], 0);
@@ -1052,6 +1151,8 @@ fn a_release_whose_jobs_fail_is_named_where_they_do() {
     );
     assert!(!status.contains("FAILED"), "{status}");
     assert!(advance.contains("Work has ended on it at h1"), "{advance}");
+    // Each earlier start of the unit was a job of its own, and nobody says that one of them ended unseen.
+    assert!(said["ended"].is_null(), "{said}");
     // A job that failed on release 2 says nothing on release 3.
     ends("exit-code");
     let mut own = self::said(LATER, BOTH);
@@ -1069,13 +1170,21 @@ fn a_release_whose_jobs_fail_is_named_where_they_do() {
         "{said}"
     );
     assert!(!status.contains("FAILED"), "{status}");
+    // The campaign has given its unit another command since the join.
+    let manager = fleet.host.dir.join("bin/systemctl");
+    let text = fs::read_to_string(&manager).unwrap();
+    write_program(&manager, ">", text.replace(" now'", " later'").as_bytes());
+    pass();
+    let said = fleet.advance();
+    let line = "and at h1 for c1: made.service has another command since the join; join again to take it. Whoever keeps that host mends it by ";
+    assert!(said.contains(line), "{said}");
 }
 
 /// The component is in two channels, as `ks` names both in each call. Release 2 is active in the first one and waits in the second. Rejects a `stop` that takes the
 /// waiting one alone, and one without a number that says nothing of it.
 #[test]
 fn one_stop_ends_a_release_that_is_active_in_one_channel_and_waits_in_the_other() {
-    let (fleet, files) = gate::two_channels();
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
     let key = fleet.host.path("key");
     let both = || (1..=2).for_each(|n| drop(fleet.pass(n)));
     let row = |channel: &str| {
@@ -1147,12 +1256,253 @@ fn one_stop_ends_a_release_that_is_active_in_one_channel_and_waits_in_the_other(
     );
 }
 
+/// A `stop` ended the waiting release 2 in the second channel alone, and its tree is active in the first one or goes out there once more. Rejects a
+/// text for both roles that says nothing of that `stop`. Two channels can also have two releases that do not understand each other, since an `activate`
+/// is compared with the channels of its call alone. Rejects a `fleet` that names no such pair.
+#[test]
+fn what_the_other_channel_has_stands_in_the_texts_and_in_the_fleet() {
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
+    let key = fleet.host.path("key");
+    let both = || (1..=2).for_each(|n| drop(fleet.pass(n)));
+    both();
+    let mut tree = String::new();
+    let mut sends = |channel: &str, own: One, way: One, host: &str, campaign: &str| {
+        let mut own = said(own, way);
+        own["targets"]["hosts"] = json!({host: [campaign]});
+        let made = fleet.component("tool", own["build"].as_str().unwrap(), &own);
+        let file = fleet.host.path(&format!("{channel}.json"));
+        let mut words = made.words();
+        words[1] = &file;
+        if tree.is_empty() {
+            words[5].clone_into(&mut tree);
+        }
+        words[5] = &tree;
+        let asked = fleet.asks(channel, &words);
+        passes(&fleet.again(&words, &fleet.pass_of(&asked)));
+        both();
+        asked
+    };
+    let ended = "a `stop` ended this very tree in ";
+    assert!(!sends("other", BOTH, FIRST, "h2", "c2").contains(ended));
+    let far = fleet.host.path("other.json");
+    passes(&fleet.author(&["stop", &far, &key, "tool", "2", "it loses rows"]));
+    let asked = sends("channel", BOTH, FIRST, "h1", "c1");
+    assert!(
+        asked.contains(ended) && asked.contains("it loses rows"),
+        "{asked}"
+    );
+    let act = fleet.activation("tool", "2");
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(asked.contains(ended), "{asked}");
+    passes(&fleet.again(&words(&act), &fleet.pass_of(&asked)));
+    both();
+    // One release here does not hear what this other channel sends from then on, and each call names its own channel alone.
+    let goes = |channel: &str, own: One, way: One, host: &str, campaign: &str| {
+        let mut own = said(own, way);
+        own["targets"]["hosts"] = json!({host: [campaign]});
+        let made = fleet.component("tool", own["build"].as_str().unwrap(), &own);
+        let file = fleet.host.path(&format!("{channel}.json"));
+        let mut words = made.words();
+        words[1] = &file;
+        fleet.checked(channel, &words);
+        both();
+        let head = body(&fleet.host.dir.join(channel).join("head.json"));
+        let waits = &head["kits"]["tool"]["direct"]["installs"]["release"]["generation"];
+        let act = [
+            "activate",
+            &file,
+            &key,
+            "tool",
+            &waits.to_string(),
+            "a cure",
+        ];
+        fleet.checked(channel, &act);
+        both();
+    };
+    goes("other", One("7", 1, [1, 1]), FIRST, "h2", "c2");
+    goes("channel", LATER, BOTH, "h1", "c1");
+    let said = text(&fleet.author(&["fleet", &files]).stdout);
+    let pair = "hears 1 to 1, and tool release 3 speaks version 2";
+    assert!(said.contains(pair), "{said}");
+}
+
+/// The second channel has the kit by its stages alone, and its trial of the tree that is active in the first one is stopped. Rejects an `advance` that
+/// ends the active release by that: a trial can fail for a reason of its one host.
+#[test]
+fn a_trial_that_is_stopped_ends_no_active_release_of_the_other_channel() {
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
+    let key = fleet.host.path("key");
+    let far = fleet.host.path("other.json");
+    let both = || (1..=2).for_each(|n| drop(fleet.pass(n)));
+    both();
+    let mut own = said(BOTH, FIRST);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    let made = fleet.component("tool", "2", &own);
+    fleet.checked("channel", &made.words());
+    both();
+    fleet.checked("channel", &words(&fleet.act("tool", &[])));
+    both();
+    let tree = made.words()[5].to_owned();
+    let out = fleet.author(&[
+        "ship", &far, &key, "tool", "v1", &tree, "says", "a try", "--stages", "h2",
+    ]);
+    passes(&out);
+    passes(&fleet.author(&["stop", &far, &key, "tool", "2", "a full disk"]));
+    let out = fleet.author(&["advance", &files, &key]);
+    let row = fleet.row_of("tool");
+    assert_eq!(
+        row["direct"]["active"]["release"]["generation"], 2,
+        "{out:?}"
+    );
+}
+
+/// Release 3 sent version 2 and was stopped. The cure behind it does not hear that version, which both roles read. Rejects an `activate` that keeps
+/// the word on it: each later `stop` that leads to this cure would find no way back.
+#[test]
+fn an_activation_that_both_roles_passed_ends_the_word_on_what_it_does_not_hear() {
+    let fleet = Fleet::new();
+    fleet.takes("tool", &said(BOTH, FIRST));
+    fleet.takes("tool", &said(LATER, BOTH));
+    passes(&fleet.stop("tool", "3"));
+    fleet.round();
+    assert_eq!(fleet.row_of("tool")["direct"]["left"]["sent"], json!([2]));
+    let cure = One("4", 1, [1, 1]);
+    fleet.sends("tool", &said(cure, BOTH));
+    fleet.round();
+    let act = fleet.act("tool", &[]);
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(asked.contains("a message of version 2 can lie at a host from a release that was stopped, and this one does not hear it"), "{asked}");
+    passes(&fleet.again(&words(&act), &fleet.pass_of(&asked)));
+    fleet.round();
+    fleet.takes("tool", &said(One("5", 1, [1, 1]), cure));
+    let n = fleet.row_of("tool")["stands"]["generation"].to_string();
+    passes(&fleet.stop("tool", &n));
+}
+
+/// `sites` names files that a host has beside the release, and nothing compares them there yet. Rejects a `ship --direct` that takes the word of
+/// its author for it.
+#[test]
+fn a_manifest_with_sites_goes_out_once_something_compares_them() {
+    let fleet = Fleet::new();
+    let mut own = said(BOTH, FIRST);
+    own["sites"] = json!({"bin/tool": format!("sha256:{}", "0".repeat(64))});
+    lacks(
+        &fleet.author(&fleet.component("tool", "2", &own).words()),
+        "it names `sites`, and nothing compares these with the files at a host yet",
+    );
+}
+
+/// One of two hosts cannot pass the checks. Rejects an activation that its file KIT-STORE-HOLD does not free, and a refusal that names no such road.
+#[test]
+fn a_hold_at_a_host_where_the_checks_fail_lets_the_others_go_on() {
+    let fleet = Fleet::new();
+    for n in 3..=5 {
+        passes(&fleet.on(n, &["leave", &format!("c{n}"), "tool"]));
+        fleet.reports(n);
+    }
+    let check = fleet.host.dir.join("store-2/checks/c2/tool/own/says");
+    write_program(&check, ">", b"#!/bin/sh\necho no database >&2\nexit 5\n");
+    let mut own = said(BOTH, FIRST);
+    own["targets"]["hosts"] = json!({"h1": ["c1"], "h2": ["c2"]});
+    fleet.sends("tool", &own);
+    fleet.round();
+    (1..=2).for_each(|n| fleet.reports(n));
+    fleet.shipped(61);
+    let out = fleet.author(&words(&fleet.act("tool", &[])));
+    lacks(
+        &out,
+        "a file KIT-STORE-HOLD of its campaign keeps what that one has",
+    );
+    fleet.held(2);
+    fleet.reports(2);
+    fleet.checked("channel", &words(&fleet.act("tool", &[])));
+    fleet.round();
+    let said = fleet.advance();
+    assert!(
+        said.contains("h2 has release 1 for c2: ") && said.contains("KIT-STORE-HOLD"),
+        "{said}"
+    );
+    // A day later the next role has it.
+    let day = |row: &mut Value| row["direct"]["since"] = ago(25 * 60).into();
+    fleet.head_with("tool", day);
+    let said = fleet.advance();
+    let line = said.lines().find(|line| line.contains("h2 has release 1"));
+    let next = "The time for that ended at ";
+    let role = "and the keeper of the channel names its hand";
+    assert!(
+        line.is_some_and(|line| line.contains(next) && line.contains(role)),
+        "{said}"
+    );
+}
+
+/// Host 3 holds, and its author leaves it behind. Rejects results that end as that campaign takes the release that it needs, and results that stand
+/// where one more thing is left behind at that host.
+#[test]
+fn a_party_that_goes_voids_no_look_and_one_that_comes_does() {
+    let fleet = Fleet::new();
+    let hold = fleet.held(3);
+    fleet.sends("tool", &said(BOTH, FIRST));
+    fleet.round();
+    fleet.shipped(61);
+    fleet.checked("channel", &words(&fleet.act("tool", &[])));
+    fleet.round();
+    fleet.sends("tool", &said(LATER, BOTH));
+    fleet.round();
+    (1..=5).for_each(|n| fleet.reports(n));
+    fleet.shipped(61);
+    let act = fleet.act("tool", &["--behind", "h3 a long run"]);
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(
+        asked.contains("it leaves behind h3/c3: it has tool release 1: "),
+        "{asked}"
+    );
+    let passed = fleet.pass_of(&asked);
+    let report = fleet.host.dir.join("channel/hosts/h3.json");
+    let kept = fs::read(&report).unwrap();
+    change(&report, |report| report["components"] = Value::Null);
+    lacks(
+        &fleet.again(&words(&act), &passed),
+        "the two results are on another act",
+    );
+    fs::write(&report, kept).unwrap();
+    fs::remove_file(hold).unwrap();
+    fleet.reports(3);
+    fleet.reports(3);
+    assert_eq!(fleet.work(3, 1), "release 2 x");
+    passes(&fleet.again(&words(&act), &passed));
+}
+
+/// Every campaign has left the desk, whose last release does not hear the new version. Rejects an activation of the tool that waits for it.
+#[test]
+fn a_component_that_nobody_has_any_more_holds_up_nothing() {
+    let fleet = Fleet::new();
+    fleet.desks();
+    fleet.takes("tool", &said(BOTH, FIRST));
+    let mut own = said(One("2", 1, [1, 1]), FIRST);
+    own["with"] = json!(["tool"]);
+    fleet.takes("desk", &own);
+    fleet.sends("tool", &said(LATER, BOTH));
+    fleet.round();
+    let act = fleet.act("tool", &[]);
+    lacks(&fleet.author(&words(&act)), "desk release 2 hears 1 to 1");
+    for n in 1..=5 {
+        passes(&fleet.on(n, &["leave", &format!("c{n}"), "desk"]));
+        fleet.reports(n);
+    }
+    let asked = fleet.asks("channel", &words(&act));
+    assert!(
+        asked.contains("no host has desk any more, so nobody is met there"),
+        "{asked}"
+    );
+    passes(&fleet.again(&words(&act), &fleet.pass_of(&asked)));
+}
+
 /// Release 2 is active in two channels, and a later release was active and stopped in the second one alone. A `stop` of release 2 names the first channel alone, and
 /// no `stop` leads back in the second, since the way back does not hear what the later one sent. Rejects an `advance` that finishes that `stop` by a freeze there: it
 /// would take back each `lift`, so no cure could go out.
 #[test]
 fn advance_finishes_no_stop_that_leads_nowhere_in_the_second_channel() {
-    let (fleet, files) = gate::two_channels();
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
     let key = fleet.host.path("key");
     let both = || (1..=2).for_each(|n| drop(fleet.pass(n)));
     let head = || body(&fleet.host.dir.join("other/head.json"));
@@ -1276,4 +1626,68 @@ fn a_component_stays_one_behind_a_lost_head() {
     );
     lacks(&stages(), "goes by `ship --direct`");
     fleet.sends("tool", &said(LATER, BOTH));
+}
+
+/// One channel of a `stop` over two does not answer, and the same call comes again. Rejects a release that waited for its `activate` until that first call and counts
+/// as a trial from then on: the one that is active in the other channel then goes on behind each later call.
+#[test]
+fn a_stop_that_reached_the_waiting_release_alone_ends_the_active_one_the_next_time() {
+    let (fleet, files) = both_channels_have_it();
+    let key = fleet.host.path("key");
+    let stop = ["stop", &files, &key, "tool", "2", "it loses rows"];
+    let [first, away] = ["channel", "away"].map(|name| fleet.host.dir.join(name));
+    fs::rename(&first, &away).unwrap();
+    assert_eq!(fleet.author(&stop).status.code(), Some(1));
+    fs::rename(&away, &first).unwrap();
+    let again = fleet.author(&stop);
+    assert!(again.status.success(), "{again:?}");
+    let row = &body(&first.join("head.json"))["kits"]["tool"];
+    assert_eq!(
+        (&row["stands"]["generation"], &row["direct"]["active"]),
+        (&1.into(), &Value::Null)
+    );
+}
+
+/// A `stop` names the first channel alone. Rejects an `advance` that leaves the stopped tree to wait for its `activate` in the second one, and names the sound
+/// release that stands there as the one to stop.
+#[test]
+fn advance_ends_a_stopped_tree_that_waits_in_the_second_channel() {
+    let (fleet, files) = both_channels_have_it();
+    let [file, key] = ["channel.json", "key"].map(|name| fleet.host.path(name));
+    let stopped = fleet.author(&["stop", &file, &key, "tool", "2", "it loses rows"]);
+    assert!(stopped.status.success(), "{stopped:?}");
+    let said = fleet.author(&["advance", &files, &key]);
+    let said = text(&said.stdout);
+    assert!(said.contains("It ended first in "), "{said}");
+    assert!(!said.contains("release 1 stands here"), "{said}");
+    let row = body(&fleet.host.dir.join("other/head.json"))["kits"]["tool"].take();
+    assert_eq!(row["direct"], Value::Null, "{row}");
+}
+
+/// Release 2 is active in the first of two channels and waits for its `activate` in the second one. The second value names both files.
+fn both_channels_have_it() -> (Fleet, String) {
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
+    (1..=2).for_each(|n| drop(fleet.pass(n)));
+    let mut tree = String::new();
+    for (channel, hosts) in [
+        ("channel", json!({"h1": ["c1"]})),
+        ("other", json!({"h2": ["c2"]})),
+    ] {
+        let mut own = said(BOTH, FIRST);
+        own["targets"]["hosts"] = hosts;
+        let made = fleet.component("tool", "2", &own);
+        let mut words = made.words();
+        let file = fleet.host.path(&format!("{channel}.json"));
+        words[1] = &file;
+        if tree.is_empty() {
+            tree = words[5].to_owned();
+        }
+        words[5] = &tree;
+        fleet.checked(channel, &words);
+        (1..=2).for_each(|n| drop(fleet.pass(n)));
+    }
+    let mut all = fleet.activation("tool", "2");
+    all[1].clone_from(&files);
+    fleet.checked("channel", &words(&all));
+    (fleet, files)
 }

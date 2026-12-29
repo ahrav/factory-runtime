@@ -79,6 +79,8 @@ grep -F 'is not installed at host-4' "$dir/said" | sed 's/^/         /'
 # The campaign on host-4 holds the install too, so the hour of the call is over for that host here.
 change() { "$program" fleet "$channel" --json | jq -r '.channels[0].head.kits.made.direct.active.release.generation // "none"'; }
 act=("$channel" "$key" made 2 "the made cases passed")
+# An earlier store says nothing on the processes there, so no report proves that they hear the release.
+[ -z "$earlier" ] || act+=(--behind "host-5 its store is an earlier build")
 rm "$words/camp-4/KIT-STORE-HOLD"; until_true 150 "the release at host-4" fleet_says "host-3, host-4"
 echo "a run that reads these files" > "$words/camp-4/KIT-STORE-HOLD"
 # The call with both results is the one that writes. It is killed ahead of its end.

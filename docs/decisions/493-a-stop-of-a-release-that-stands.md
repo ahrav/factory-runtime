@@ -28,16 +28,18 @@ signed head. Each host goes back at its next pass. It waits for nothing but the 
 - **That freeze takes nothing from one that stands for other kits:** its reason, its time and the hour in it stay.
 - **A number is that of a trial first, in every channel of the call.** It is one of a release that stands only where no channel has a trial
   under it, or had one that was stopped. Then the same kind is taken in each other channel by the tree. What the call leaves is named, at
-  status 1. A second call with the same number ends what the first one could not reach, and nothing else.
+  status 1. A second call with the same number ends what the first one could not reach, and nothing else. A release of a [communication
+  component](493-a-direct-release.md) that waits for its `activate`, or waited until a `stop`, is no trial, so the same call ends it in one
+  channel and the active one with its tree in the other.
 - **The reason in the head begins with "after it stood: ".** By that a later call tells such a stop from the one of a trial. The head gets no
   new field, so an earlier build of the publisher signs over it and each host reads it. A head that is full cuts the reasons first. A later
   call then ends nothing in the other channel and names what stands there.
 - **`stop` names each campaign that is known to stay, with the reason,** by the last report of its host. `advance` and `fleet` name each one that
   still has the release until none has it, also behind each later release that stands or is stopped.
-- **`advance` finishes a stop that reached one channel alone,** as it does for a trial: it ends the release with the same tree in each other
-  channel of its call, with the same reason and the time of the first stop. So a tree that went out again behind that is another shipment in
-  every channel. `fleet` names it until then. Where nothing is left there, `advance` names it and does not freeze the
-  kit, since it would take each `lift` back at its next run.
+- **`advance` finishes a stop that reached one channel alone,** as it does for a trial: it ends the release with the same tree in each other channel
+  of its call, with the same reason and the time of the first stop. So a tree that went out again behind that is another shipment in every channel. It
+  does so too where the first `stop` ended a release that only waited for its `activate`. `fleet` names it until then. Where nothing is left there,
+  `advance` names it and does not freeze the kit, since it would take each `lift` back at its next run.
 - **`stop` says first that it is in force,** and reads the reports of the hosts behind that.
 - **`stop` names each host that goes back to an earlier release of its own first,** and says so where that one was stopped. A host prefers what
   its campaign ran ahead of the stopped release, and takes the one in force at the pass behind that.

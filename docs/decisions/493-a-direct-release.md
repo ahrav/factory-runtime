@@ -21,7 +21,8 @@ its stages again. The store's own program stays outside, since a broken reader t
 `ship --direct` and `activate` take [the check by two roles](493-the-two-role-check.md) on their exact text, and `stop` waits for nobody. A freeze
 holds the first two and lets a `stop` pass. A call that ends with status 1 is in force neither then nor by a later call of another act: the channel
 gets the head first, and the publisher's own copy follows. Where that copy, or `latest.json` behind it, is not written, the call ends with status 3
-and says that the release is in force. The same call writes what is open.
+and says that the release is in force. The same call writes what is open. Where the answer to the write of the head is lost, the call reads the head
+again. Where that does not read either, status 1 says that nobody knows, and the same call again tells.
 
 **The manifest,** `communication/KIT/N.json`, is signed like each release, and the head names it by its SHA-256. So an old one that somebody lays
 back counts for nothing. The publisher keeps each text beside his copy of the head and lays one again that the channel lost. It binds the tree, the
@@ -33,7 +34,8 @@ contract, the checks and the files, and what the author says:
 | `with` | the other components that it exchanges messages with. One that names this kit there counts too, where this kit does not name it |
 | `state` | the forms of the stored state that it reads, and the one that it writes |
 | `recovery` | the release that stands, which is the way back, with its versions and forms, its `build` and its `running` |
-| `place`, `launchers`, `sites` | where its files lie, what starts it, and each launcher outside the store with its SHA-256 |
+| `place`, `launchers` | where its files lie, and what starts it |
+| `sites` | each launcher outside the store with its SHA-256. Nothing compares these with a host yet, so a release that names one is refused |
 | `targets` | the hosts and campaigns that it is meant for, and the digest of the inventory that named them |
 | `build`, `author` | what a running process of it reports, which no other release of the kit has, and the role that activates or stops it |
 | `running` | for one that no launcher of the store starts: where its processes leave their receipts |
@@ -45,10 +47,12 @@ three. A `stop` in the other channel leads to the way back there, so that one ha
 out in each channel, and then the one that sends the later version. From that follows:
 
 - Hosts can take a release at different moments, and a host that lags by one release still understands the others.
-- **A campaign that lags by two releases may not, so `activate` compares with what each campaign has.** It goes by the last report of each host, a
-  silent one too, for the kit and for each other component that it meets. Where one of the two does not hear the other, or no manifest says it, the
-  call refuses and names the campaign. `--behind "HOST WHY"` leaves one behind. The text of both roles has its name and the reason, and `advance` says
-  that it does not hear the others, since when, and by when somebody lets it go on.
+- **A campaign that lags by two releases may not, so `activate` asks for proof.** A party is each campaign with a join of the kit, whatever it has
+  there, each release that a live process has loaded, and each host whose report is missing, old or does not read. It counts as hearing where a report
+  and a manifest prove that, for the kit and for each other component that it meets. Each other party is one line with what is missing, and the call
+  refuses. `--behind "HOST WHY"` or `"HOST/CAMPAIGN WHY"` leaves one behind, in the text of both roles.
+- **`advance` goes by the same list,** also behind a `stop`: what `activate` would refuse on is what it names, with a time and a role, for as long as it
+  stands. Two rounds of review had found one case after the other that a list of known faults had left out, and this list has none.
 - A `stop` leads to a release that reads what the later one has sent and written, right behind the activation and behind the first new write.
 - Two components need no common switch. `activate` compares each one with what stands of the others that it meets, and with the way back of that. It
   refuses where nothing says what another one hears.
@@ -56,6 +60,10 @@ out in each channel, and then the one that sends the later version. From that fo
   pair that does not understand each other. A harm waits for no other component, so the call names the pair, and `advance` and `fleet` name it until
   one goes on.
 - A component can be in more than one channel. Each call acts on the first channel that it names, and compares with what stands in each other one.
+- **A `stop` is a state to reach:** the call looks at each channel that it names, ends the tree where that stands or waits, and is done when none has
+  it. The same call goes on from any point where an answer was lost, and `advance` finishes one that stands half done. It cannot tell that from a
+  `stop` meant for one channel alone, so it ends the tree in the other one too. A `stop` says that a release does harm, so the wide form is the safe
+  one.
 - A second `stop` behind the first one meets what both releases left. The head keeps the versions that a stopped release sent and the forms that it
   wrote. A `stop` leads to no release that does not understand one of them. It freezes the kit then and ends with status 1, and a cure goes by `ship
   --direct` behind a `lift` with the name of the kit. The next activation drops the forms that its release does not read, and its text names each of
@@ -95,8 +103,12 @@ direct release takes the field out again.
 | A release is installed and not active | 24 hours behind its `ship`. `advance` takes it out of the head, also under a freeze, and nothing that ran has changed | its author, by `activate` or `stop` | the keeper of the channel, by the log of `advance` and by `fleet` |
 | A target has no reader or sends no report | once its report shows the reader. No release waits for it | whoever keeps the host repairs it, within 24 hours of the `ship` or of the `activate` | the keeper of the channel, whom `advance` names behind that time. He calls `forget` for a host that is gone, and names its hand for one that reports |
 | The checks fail at a host | once they pass there at a later try. Where they fail at half of the hosts that tried it, or at more, no `activate` goes through, and the release ends with its 24 hours | whoever keeps the host, or the author by a cure | both roles, by the name in their text, and the author |
-| A campaign does not hear the active release | once it takes a later one. No other campaign waits for it | whoever holds it there, within 24 hours of the `activate` | the keeper of the channel, whom `advance` names behind that time, and he names its hand |
-| Two releases that stand do not understand each other behind a `stop` | once one of them goes on | the author of one, by a cure, or by a `stop` of the other | `advance` and `fleet` name the pair until then |
+| No report proves that a campaign, a process or a host hears the active release: it has an earlier release, none, or files and launchers of its own; it is a target with no join or no report | once a report proves it. No other campaign waits for it | whoever holds it there, within 24 hours of the `activate` or of the `stop` | the keeper of the channel, whom `advance` names behind that time, and he names its hand |
+| A job of the active release failed | once one ends well, or a later release is there. `effective` stays at 0, so the next job goes there | its author looks first within 24 hours, and can `stop` | the same |
+| A start of it has ended, and nobody knows how | the line goes with the first day | the join names a program `used`, or its author looks at one start | the one who watches the activation |
+| A `stop` reached one channel of two | the next `advance` over both ends it in the other one | the same `stop` again | `advance` and `fleet` name it until then |
+| Nothing counts the processes of a component | with the release whose manifest has `running` | its author, with the next release | both roles, by their text, and the keeper of the channel |
+| Two releases that stand do not understand each other behind a `stop` | once one of them goes on | the author of one, by a cure, or by a `stop` of the other, within 24 hours | the keeper of the channel. `advance` and `fleet` name the pair until then |
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |
 | A host does not take the active release | with what holds it: a word of the campaign ends by its own hour, a changed file by its next revision | whoever the kind of the wait in `fleet` names | the one who watches the activation at 15 minutes, one hour and 24 hours, and then the author, who can `stop` |
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
@@ -108,13 +120,14 @@ text that both roles see names the hosts where the checks failed and those that 
 report would change it. Behind it, `advance` and `fleet` say where the next start gets the release, where a live process runs it and where work has
 ended on it, for the first day, and name each host that lacks it until none does: a target without a report or a join, and a campaign that never had a
 release, too. They name each host where the last job of a unit failed. A trial would have ended by that, and here the author looks and can `stop`.
+`effective` names it and stays at 0: a "no" would keep the next job away, and nothing else ends that word.
 
 **From the first active release on, a launcher of the component starts a release of the store or nothing.** What the campaign had ahead of the store
 speaks other messages than its peers. The host closes its launchers in the first pass that reads this, whether the campaign has a release or not. A
 campaign that joins later gets closed ones, so it needs no program of its own. A later `stop` leaves them closed, since the way back is a release too.
 A start that gets none ends with status 127, says why, and stands in `status`. A launcher that somebody changed stays as it is. `effective` ends at 1
-there, and `advance` names it. `leave` puts the campaign's former program into its records and nothing in its place. A `leave` by a build ahead of
-this one brings that program back.
+there, and `advance` names it. `enroll` changes nothing while no head reads, since nothing says then whether the kit is a component. `leave` puts the
+campaign's former program into its records and nothing in its place. A `leave` by a build ahead of this one brings that program back.
 
 **What is built:** all of the above, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. A file of a larger kit cannot
 become a component by itself: no lay hands a path from one kit to another. So such a kit is the component as a whole.
@@ -138,6 +151,7 @@ rule above keeps each pair whole at every moment.
 
 **The price:** a bad release of this class reaches every host within minutes of its activation. The two roles, a rehearsal with the builds of today, the
 checks of each host and an install that changes nothing stand ahead of it. A new version of the messages takes two releases, or three with a second
-channel. What an author says of his versions is his word, and the two roles have to try it. Nothing compares `sites` with the files at a host yet.
+channel. What an author says of his versions is his word, and the two roles have to try it. A host that is off keeps each `activate` waiting for a
+`--behind`, for as long as the channel counts it.
 
 **What would change it:** a component whose fault shows at real work alone, which no check on made hosts can find. That one goes by the stages.

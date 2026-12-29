@@ -1,6 +1,7 @@
 //! A direct release is the final release of one communication component. The channel's head names it by its manifest, and it enters no
 //! trial. Each host installs it, and `activate` lets it stand. `docs/decisions/493-a-direct-release.md` has the rules.
 
+use crate::attach;
 use crate::back;
 use crate::channel::{self, may_ship, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::durable::sha256;
@@ -376,11 +377,38 @@ fn numbered(channel: &Channel, kit: &str, n: u64, scratch: &Path) -> Res<Option<
     Ok(manifest.filter(own))
 }
 
-/// The most manifests that one look for an earlier release reads.
+/// The most manifests that one look for a release reads.
 const STEPS: usize = 32;
 
-/// What the releases WANTED of KIT send and hear: each one by its own manifest, and one without a manifest by the one whose way back it was. ROW names
-/// where that begins. A release that is absent from the answer has no such word.
+/// The manifests of KIT for CHANNEL whose text lies beside KEY, by their numbers.
+fn copies(channel: &Channel, key: &Path, kit: &str) -> BTreeMap<u64, Manifest> {
+    let place = head::beside(channel, key, "manifests");
+    place.map_or_else(
+        |_| BTreeMap::new(),
+        |place| copies_in(&place, &channel.source, kit),
+    )
+}
+
+/// The same for the channel at SOURCE, whose texts lie in PLACE. A number with two texts is absent here, since a call that was cut off can have left one of them.
+fn copies_in(place: &Path, source: &str, kit: &str) -> BTreeMap<u64, Manifest> {
+    let mut all = BTreeMap::<u64, Option<Manifest>>::new();
+    let place = fs::read_dir(place);
+    for file in place.into_iter().flatten().flatten() {
+        let text = fs::read_to_string(file.path()).ok();
+        let text = text.filter(|text| sum(text).is_ok_and(|sum| *sum == *file.file_name()));
+        let own = text.and_then(|text| Manifest::read(&text).ok());
+        let own = own.filter(|own| own.source == source && own.kit == kit);
+        if let Some(own) = own {
+            let two = all.contains_key(&own.release);
+            all.insert(own.release, (!two).then_some(own));
+        }
+    }
+    let own = |(n, own): (u64, Option<Manifest>)| Some((n, own?));
+    all.into_iter().filter_map(own).collect()
+}
+
+/// What the releases WANTED of KIT send and hear: each one by its own manifest, and one without a manifest by the first one behind it, whose way back it was.
+/// ROW names what the head knows. A release that is absent from the answer has no such word.
 fn ways(
     (channel, key): (&Channel, Option<&Path>),
     kit: &str,
@@ -389,32 +417,39 @@ fn ways(
     scratch: &Path,
 ) -> Res<BTreeMap<u64, Way>> {
     let mut all = BTreeMap::new();
-    let mut note = |own: Manifest| {
+    let note = |all: &mut BTreeMap<u64, Way>, own: Manifest| {
         all.insert(own.release, own.way());
         let way = own.said.recovery;
         all.entry(way.release).or_insert(way);
-        all.keys().next().copied()
     };
-    let mut least = None;
     for sealed in row.manifests() {
         let own = match key {
             Some(key) => kept(channel, key, kit, sealed, scratch),
             None => manifest(channel, kit, sealed, scratch),
         };
-        least = own.ok().map_or(least, &mut note);
+        own.into_iter().for_each(|own| note(&mut all, own));
     }
-    for n in wanted {
-        if let Some(own) = numbered(channel, kit, *n, scratch)? {
-            least = note(own);
+    let last = all.keys().next_back().copied().unwrap_or(u64::MAX);
+    let wanted: Vec<_> = wanted
+        .iter()
+        .filter(|n| !all.contains_key(n))
+        .copied()
+        .collect();
+    // The publisher's own copies come first, since a pass of `advance` asks this for each host that is behind.
+    if let Some(key) = key.filter(|_| !wanted.is_empty()) {
+        for own in copies(channel, key, kit).into_values() {
+            note(&mut all, own);
         }
     }
-    for _ in 0..STEPS {
-        let Some(n) = least.filter(|least| wanted.iter().any(|n| n < least)) else {
-            break;
-        };
-        match numbered(channel, kit, n, scratch)? {
-            Some(own) => least = note(own),
-            None => break,
+    for n in wanted {
+        for behind in (n..=last).take(STEPS) {
+            if all.contains_key(&n) {
+                break;
+            }
+            if let Some(own) = numbered(channel, kit, behind, scratch)? {
+                note(&mut all, own);
+                break;
+            }
         }
     }
     Ok(all)
@@ -423,7 +458,7 @@ fn ways(
 /// The hosts that go without a release, each with the reason.
 pub type Fences = BTreeMap<String, String>;
 
-/// Each word GIVEN behind the option NAME as `HOST WHY`.
+/// Each word GIVEN behind the option NAME as `HOST WHY`, or as `HOST/CAMPAIGN WHY` for one campaign there.
 pub fn fences(name: &str, given: &[&str]) -> Res<Fences> {
     let one = |text: &&str| {
         let (host, why) = text.trim().split_once(char::is_whitespace)?;
@@ -495,8 +530,9 @@ fn deaf_at(seen: &Seen, host: &str) -> Option<String> {
 /// What a fence says to both roles. The host takes no word of it, and what its store does follows from its build.
 fn fence(host: &str, why: &str) -> String {
     format!(
-        "it goes without {}: {}. A store of an earlier build there installs nothing ahead. It takes the release at its next pass behind the \
-         `activate`, and until that store is renewed its launchers start the campaign's own program where the store starts none\n",
+        "it goes without {}: {}. Nobody waits for that host. A store of the present build there installs the release at its next pass and takes it once it is \
+         active. One of an earlier build takes it behind the `activate` alone, and until it is renewed its launchers start the campaign's own program where the \
+         store starts none\n",
         shown(host),
         shown(why)
     )
@@ -582,6 +618,9 @@ fn drawn(
             "release {} has the check {lost}, and each later one keeps it",
             stands.generation
         ));
+    }
+    if !asked.said.sites.is_empty() {
+        return Err("it names `sites`, and nothing compares these with the files at a host yet. So a release goes without them".into());
     }
     let mut said = asked.said.clone();
     let given = said.recovery.release;
@@ -675,14 +714,25 @@ fn stands_by(
     Ok(own.map(|way| (way, None)))
 }
 
-/// Refuses the name of a build that an earlier release has. It looks at the last ones, since a process can live for days.
-fn named_alone(channel: &Channel, own: &Manifest, scratch: &Path) -> Res<()> {
+/// Refuses the name of a build that an earlier release has, one without a manifest among them, by the word of the one whose way back it was. It looks at the last
+/// ones, since a process can live for days.
+fn named_alone(at: (&Channel, &Path), own: &Manifest, scratch: &Path) -> Res<()> {
+    let mut beside = copies(at.0, at.1, &own.kit);
     for n in (1..own.release).rev().take(STEPS) {
-        let other = numbered(channel, &own.kit, n, scratch)?;
-        // The same tree shipped again is the same build.
-        let other = other.filter(|other| other.digest != own.digest);
-        if other.is_some_and(|other| other.said.build == own.said.build) {
-            return Err(alike(&own.said.build, n));
+        let other = match beside.remove(&n) {
+            Some(other) => Some(other),
+            None => numbered(at.0, &own.kit, n, scratch)?,
+        };
+        let Some(other) = other else { continue };
+        let way = &other.said.recovery;
+        for (build, digest, release) in [
+            (&other.said.build, &other.digest, n),
+            (&way.build, &way.digest, way.release),
+        ] {
+            // The same tree shipped again is the same build.
+            if *build == own.said.build && *digest != own.digest {
+                return Err(alike(build, release));
+            }
         }
     }
     Ok(())
@@ -708,6 +758,32 @@ fn apart(
         }
     }
     Ok(())
+}
+
+/// Each `stop` that ended the tree DIGEST of KIT, by the publisher's copies of the heads beside KEY. So both roles read it for each channel that this machine signs.
+fn stopped(key: &Path, kit: &str, digest: &str) -> String {
+    let mut said = String::new();
+    for (head, manifests) in head::copies(key) {
+        let Some(row) = head
+            .kits
+            .get(kit)
+            .filter(|row| row.halts().next().is_some())
+        else {
+            continue;
+        };
+        let own = copies_in(&manifests, &head.source, kit);
+        let ended = row
+            .halts()
+            .filter(|stop| own.get(&stop.of).is_some_and(|own| own.digest == digest));
+        said.extend(ended.map(|stop| {
+            format!(
+                "a `stop` ended this very tree in {}: {}\n",
+                head.source,
+                shown(&stop.sentence())
+            )
+        }));
+    }
+    said
 }
 
 /// What both roles look at: the release, what follows from its manifest, the hosts that go without it, and those of KNOWN that no target names.
@@ -792,13 +868,13 @@ pub fn ship(
         }
     }
     let manifest = drawn((channel, key), &head, &asked, (digest, None), scratch).at(kit)?;
-    named_alone(channel, &manifest, scratch).at(kit)?;
+    named_alone((channel, key), &manifest, scratch).at(kit)?;
     let known = hosts(&manifest, &seen);
     let below = known
         .iter()
         .filter_map(|host| Some(((*host).to_owned(), deaf_at(&seen, host)?)));
     covered(&below.collect(), &known, &asked.fenced, passed.is_none()).at(kit)?;
-    let act = act(&manifest, &asked, &known)?;
+    let act = act(&manifest, &asked, &known)? + &stopped(key, kit, digest);
     let state = |head: &Head| head.kits.get(kit).map(|row| row.state(&channel.source));
     looked::takes(passed, &act, &[state(&head).unwrap_or_default()])?;
 
@@ -1033,41 +1109,204 @@ fn callers(
     Ok(all)
 }
 
-/// Why the campaigns of each host and OURS do not understand each other, by the release of KIT that each one has in the reports of SEEN. A campaign with
-/// the release BUT is none of them.
-fn deaf(
-    seen: &Seen,
-    kit: &str,
-    (ours, but): (&Speaker, Option<u64>),
-    ways: &BTreeMap<u64, Way>,
-) -> BTreeMap<String, BTreeSet<String>> {
-    let mut all = BTreeMap::<_, BTreeSet<_>>::new();
-    for report in seen.reports.iter().flatten().chain(seen.before()) {
-        for (campaign, release, _) in back::joins(report, kit) {
-            let why = unheard(kit, release, ours, ways).filter(|_| Some(release) != but);
-            let why = why.map(|why| format!("{campaign} has {kit} release {release}: {why}"));
-            all.entry(head::host_of(report).to_owned())
-                .or_default()
-                .extend(why);
+/// One that OURS can leave without hearing, since no report proves that the two hear each other: a host, or a campaign there, and what is not proved. No text here
+/// has a time or a count that changes by itself, so a party that stays the same reads the same.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Party {
+    host: String,
+    /// None: the host as a whole.
+    campaign: Option<String>,
+    why: String,
+}
+
+impl Party {
+    fn name(&self) -> String {
+        match &self.campaign {
+            Some(campaign) => format!("{}/{campaign}", self.host),
+            None => self.host.clone(),
         }
     }
-    all.retain(|_, why| !why.is_empty());
+
+    fn line(&self) -> String {
+        shown(&format!("{}: {}", self.name(), self.why))
+    }
+
+    /// The reason of the author who leaves it behind, by its name or by that of its host.
+    fn left<'a>(&self, behind: &'a Fences) -> Option<&'a String> {
+        behind.get(&self.name()).or_else(|| behind.get(&self.host))
+    }
+}
+
+/// What REPORT says of the component KIT for CAMPAIGN.
+fn component<'a>(report: &'a Value, campaign: &str, kit: &str) -> &'a Value {
+    let mut rows = report["components"].as_array().into_iter().flatten();
+    let row = rows.find(|row| row["campaign"] == *campaign && row["kit"] == *kit);
+    row.unwrap_or(&Value::Null)
+}
+
+/// Each release that REPORT counts among the live processes of ROW. None: one that no release there has. Err: the report does not say it.
+fn lives(row: &Value) -> Result<Vec<Option<u64>>, ()> {
+    let all = row["loaded"].as_object().ok_or(())?;
+    let all = all.iter().filter(|(_, count)| count.as_u64() != Some(0));
+    Ok(all.map(|(release, _)| release.parse().ok()).collect())
+}
+
+/// What is not proved of CAMPAIGN by REPORT, each fact by itself: that what it starts, and each process of it, hears OURS, and that OURS hears them. OURS has the
+/// number OWN.
+fn unproved(
+    (report, campaign, kit): (&Value, &str, &str),
+    (ours, own): (&Speaker, Option<u64>),
+    ways: &BTreeMap<u64, Way>,
+) -> Vec<String> {
+    let (join, row) = (
+        Join::of(report, campaign, kit),
+        component(report, campaign, kit),
+    );
+    let deaf = |n: u64| {
+        let way = ways.get(&n).filter(|_| Some(n) != own);
+        match way {
+            Some(way) => ours.deaf_to(&Speaker::of(kit, way)),
+            None if Some(n) == own => None,
+            None => Some("no manifest says which messages it sends and hears".into()),
+        }
+    };
+    let mut all = Vec::new();
+    match join.holds() {
+        Some((n, _)) => all.extend(deaf(n).map(|why| format!("it has {kit} release {n}: {why}"))),
+        None if join.directory.is_some() => all.push(format!(
+            "it has no release of {kit}, and it goes on with its own files, of which nothing says what they hear"
+        )),
+        None if row["closed"] == true => all.push(format!(
+            "it has no release of {kit}, and it starts nothing, since its launchers are closed"
+        )),
+        None => all.push(format!(
+            "it has no release of {kit}. It starts its own program until its first pass behind an activation, and nothing from then on"
+        )),
+    }
+    let changed = join.directory.and_then(|row| row["changed"].as_array());
+    let changed = changed.into_iter().flatten().filter_map(Value::as_str);
+    let changed = changed.collect::<Vec<_>>().join(", ");
+    if !changed.is_empty() {
+        all.push(format!(
+            "it has changed {changed}, and nothing says what that hears"
+        ));
+    } else if join.own() {
+        all.push("it has a revision of its own, and nothing says what that hears".into());
+    }
+    let launchers = row["launchers"].as_array().into_iter().flatten();
+    let launchers = launchers.filter_map(Value::as_str);
+    all.extend(
+        launchers
+            .filter(|why| why.contains(attach::NOT_OURS))
+            .map(str::to_owned),
+    );
+    match lives(row) {
+        Ok(lives) => all.extend(lives.into_iter().filter_map(|release| match release {
+            Some(n) => Some(format!("a process of release {n} lives there: {}", deaf(n)?)),
+            None => Some("a process of no release that is known there lives, and nothing says what it hears".into()),
+        })),
+        Err(()) => all.push("its report does not say which processes live there".into()),
+    }
     all
 }
 
-/// Why release N of KIT and OURS do not understand each other, by WAYS.
-fn unheard(kit: &str, n: u64, ours: &Speaker, ways: &BTreeMap<u64, Way>) -> Option<String> {
-    match ways.get(&n) {
-        Some(way) => ours.deaf_to(&Speaker::of(kit, way)),
-        None => Some("no manifest says which messages it sends and hears".into()),
+/// Each party of KIT that OURS can leave behind by the hosts of SEEN, those of TARGETS among them. A host that is silent counts, whatever it had, since nothing
+/// says what it has now.
+fn parties(
+    seen: &Seen,
+    kit: &str,
+    ours: (&Speaker, Option<u64>),
+    ways: &BTreeMap<u64, Way>,
+    targets: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<Party> {
+    let mut all = BTreeSet::new();
+    let mut add = |host: &str, campaign: Option<&str>, why: String| {
+        let (host, campaign) = (host.to_owned(), campaign.map(str::to_owned));
+        all.insert(Party {
+            host,
+            campaign,
+            why,
+        });
+    };
+    let mut known = BTreeSet::new();
+    let reports = seen.reports.iter().flatten().chain(seen.before());
+    for report in reports.filter(|report| !head::is_unknown(report)) {
+        let host = head::host_of(report);
+        known.insert(host);
+        let silent = back::silent(report).filter(|_| !seen.lost.contains_key(host));
+        if let Some(why) = silent {
+            add(
+                host,
+                None,
+                format!("{why}, so nothing says what it has now"),
+            );
+        }
+        let own = back::campaigns(report, kit);
+        // It can be the one of a further campaign, and the last whole report says whether the host has the kit.
+        if report["faults"]["joins"].is_array() && seen.has(report, kit) != Some(false) {
+            add(
+                host,
+                None,
+                "a record of a join there does not read, so nothing says which campaigns it has"
+                    .into(),
+            );
+        }
+        if own.is_empty() && head::has_kit(report, kit) {
+            add(
+                host,
+                None,
+                format!("it has a join of {kit}, and its report says nothing on the campaign"),
+            );
+        }
+        for campaign in &own {
+            for why in unproved((report, campaign, kit), ours, ways) {
+                add(host, Some(campaign), why);
+            }
+        }
+        for campaign in targets.get(host).into_iter().flatten() {
+            if !own.contains(campaign.as_str()) {
+                add(host, Some(campaign), format!("it is a target and has no join of {kit}, so what starts there is no release of the store"));
+            }
+        }
     }
+    for host in seen.lost.keys() {
+        add(
+            host,
+            None,
+            "its report does not read, so nothing says what it has now".into(),
+        );
+    }
+    for host in targets.keys() {
+        if !known.contains(host.as_str()) && !seen.lost.contains_key(host) {
+            add(host, None, "it is a target and has no report".into());
+        }
+    }
+    all
 }
 
-/// The releases of KIT that the hosts of SEEN have.
+/// The releases of KIT that the hosts of SEEN have or run.
 fn held(seen: &Seen, kit: &str) -> BTreeSet<u64> {
-    let reports = seen.reports.iter().flatten().chain(seen.before());
-    let joins = reports.flat_map(|report| back::joins(report, kit));
-    joins.map(|(_, release, _)| release).collect()
+    let mut all = BTreeSet::new();
+    for report in seen.reports.iter().flatten().chain(seen.before()) {
+        for campaign in back::campaigns(report, kit) {
+            all.extend(Join::of(report, campaign, kit).holds().map(|(n, _)| n));
+            let lives = lives(component(report, campaign, kit));
+            all.extend(lives.into_iter().flatten().flatten());
+        }
+    }
+    all
+}
+
+/// The word on a kit of which some host has files that no launcher starts, and whose manifest OWN names no place for receipts.
+fn uncounted(seen: &Seen, own: &Manifest) -> Option<String> {
+    let kit = &*own.kit;
+    let mut reports = seen.reports.iter().flatten().chain(seen.before());
+    let files = |report: &Value| {
+        let mut own = back::campaigns(report, kit).into_iter();
+        own.any(|campaign| Join::of(report, campaign, kit).directory.is_some())
+    };
+    let is = own.said.running.is_none() && reports.any(files);
+    is.then(|| format!("nothing counts the processes of {kit}, since its manifest names no `running`. So an old one can live at each host unseen"))
 }
 
 /// Each pair of releases that stand in HEADS and do not understand each other. A `stop` waits for no other component, so it can leave such a pair, and
@@ -1106,7 +1345,8 @@ pub fn pairs(heads: &[(&Channel, &Head)], scratch: &Path) -> Vec<String> {
                 ),
             };
             said.push(format!(
-                "{why}{place}. Both stand, so messages between the two are lost until the author of one ships a cure, or a `stop` takes the other back too"
+                "{why}{place}. Both stand, so messages between the two are lost until the author of one ships a cure, or a `stop` takes the other back too. {}",
+                clock(&since_of(&heads[*at].1.kits[*kit]).max(since_of(&heads[*there].1.kits[*other])), "The two authors end it")
             ));
         }
     }
@@ -1125,7 +1365,11 @@ pub fn beside(channel: &Channel, kit: &str, row: &Row, to: u64, scratch: &Path) 
     )
     .ok()?;
     let ours = Speaker::of(kit, ways.get(&active)?);
-    let why = unheard(kit, to, &ours, &ways).filter(|_| to != active)?;
+    let why = match ways.get(&to).filter(|_| to != active) {
+        Some(way) => ours.deaf_to(&Speaker::of(kit, way))?,
+        None if to == active => return None,
+        None => "no manifest says which messages it sends and hears".into(),
+    };
     let own = manifest(channel, kit, row.active()?, scratch).ok()?;
     let way = own.said.recovery.release;
     Some(format!(
@@ -1134,6 +1378,10 @@ pub fn beside(channel: &Channel, kit: &str, row: &Row, to: u64, scratch: &Path) 
     ))
 }
 
+/// How each line begins that names who goes without a release.
+const FAILED: &str = "its checks FAILED at ";
+const LEFT: &str = "it leaves behind ";
+
 /// Where an `activate` looks.
 struct Place<'a> {
     channel: &'a Channel,
@@ -1141,26 +1389,27 @@ struct Place<'a> {
     key: &'a Path,
     /// What the hosts of each channel report, `channel` first.
     seen: &'a [Seen],
-    /// The hosts that a release leaves behind, each with the reason.
+    /// The hosts and campaigns that a release leaves behind, each with the reason.
     behind: &'a Fences,
-    /// No role has passed the text yet.
-    asks: bool,
+    /// None: no role has passed the text yet.
+    passed: Option<&'a Passed>,
 }
 
-/// The release N of KIT that waits for its activation under HEAD, with its manifest and what both roles look at, once nothing speaks against it.
+/// The release N of KIT that waits for its activation under HEAD, with its manifest and what both roles look at, once nothing speaks against it. The last value is the
+/// refusal where a party is not proved.
 fn due(
     place: &Place,
     head: &Head,
     (kit, n, why): (&str, u64, &str),
     scratch: &Path,
-) -> Res<(Sealed, Manifest, String)> {
+) -> Res<(Sealed, Manifest, String, Option<String>)> {
     let &Place {
         channel,
         others,
         key,
         seen,
         behind,
-        asks,
+        passed,
     } = place;
     if let Some(why) = head.refusal(kit, "activate") {
         return Err(why);
@@ -1222,6 +1471,7 @@ fn due(
             row.stands_at()
         );
     }
+    act += &stopped(key, kit, &own.digest);
     act += "both roles run this pair on made hosts, with its way back ahead of the activation, right behind it, and behind the first new write\n";
     let left = row
         .direct
@@ -1242,24 +1492,32 @@ fn due(
     {
         act += &format!("a message of version {version} can lie at a host from a release that was stopped, and this one does not hear it\n");
     }
-    if let Some(lost) = left.lost {
+    if let Some(lost) = left.lost.filter(|lost| row.stands_at() < *lost) {
         act += &format!("the manifest of release {lost} did not read as that one was stopped, so nothing says what it sent and wrote and what of that lies at a host\n");
     }
     let direct = row.direct.clone().unwrap_or_default();
     let There { at, failed, .. } = ready(&seen[0], kit, sealed, &direct.fenced, shipped(&direct));
-    let names = failed.iter().map(|host| shown(host)).collect::<Vec<_>>();
-    let names = names.join(", ");
     if failed.len() >= at.len().max(1) {
+        let names: Vec<_> = failed.iter().map(|host| shown(host)).collect();
         return Err(format!(
-            "the checks of release {n} FAILED at {} of the {} hosts that tried it, which are half of them or more: {names}. `stop` it and ship a cure, or \
-             repair these hosts. `fleet` has the reason of each",
+            "the checks of release {n} FAILED at {} of the {} hosts that tried it, which are half of them or more: {}. `stop` it and ship a cure, or \
+             repair these hosts. Where one cannot pass them, a file KIT-STORE-HOLD of its campaign keeps what that one has, and it is none of these from \
+             the next pass on. `fleet` has the reason of each",
             failed.len(),
-            failed.len() + at.len()
+            failed.len() + at.len(),
+            names.join(", ")
         ));
     }
-    if !failed.is_empty() {
-        act += &format!("its checks FAILED at {names}, and each of these hosts stays with what it has. `fleet` has the reasons\n");
-    }
+    // Each of these is one line, and one that is gone voids no look.
+    let mut without: Vec<_> = failed
+        .iter()
+        .map(|host| {
+            format!(
+                "{FAILED}{}, so it does not take the release. `fleet` has the reason",
+                shown(host)
+            )
+        })
+        .collect();
     act += &format!(
         "it goes to {}, and it is compared with what stands there and with what each campaign has\n",
         channel.source
@@ -1269,11 +1527,18 @@ fn due(
         all.extend(own.said.with.iter().cloned());
         Ok(all)
     };
-    let all = with(channel, head)?;
-    let mut meets: Vec<_> = all
-        .into_iter()
-        .map(|other| (channel, &seen[0], head.clone(), other))
-        .collect();
+    // A component that no host has any more has nobody who hears or sends.
+    let meets_none = |seen: &Seen, other: &str| {
+        let mut reports = seen.reports.iter().flatten().chain(seen.before());
+        !reports.any(|report| seen.has(report, other) != Some(false))
+    };
+    let mut meets = Vec::new();
+    for other in with(channel, head)? {
+        match meets_none(&seen[0], &other) {
+            true => act += &format!("no host has {other} any more, so nobody is met there\n"),
+            false => meets.push((channel, &seen[0], head.clone(), other)),
+        }
+    }
     for (other, seen) in others.iter().zip(&seen[1..]) {
         act += &format!(
             "it is compared with what stands in {} too, and with what each campaign has there\n",
@@ -1282,7 +1547,7 @@ fn due(
         let head = head::current(other, key, scratch).at(&other.source)?.0;
         let Some(head) = head else { continue };
         let all = with(other, &head)?.into_iter().chain([kit.to_owned()]);
-        let all = all.filter(|kit| head.kits.contains_key(kit));
+        let all = all.filter(|kit| head.kits.contains_key(kit) && !meets_none(seen, kit));
         meets.extend(all.map(|kit| (other, seen, head.clone(), kit)));
     }
     let mine = Speaker::of(kit, &own.way());
@@ -1291,18 +1556,24 @@ fn due(
         Some(row) => ways(at, kit, row, &held(seen, kit), scratch),
         None => Ok(BTreeMap::new()),
     };
-    let mut open = deaf(
+    let own_ways = ways(at, kit, Some(row), &seen[0])?;
+    let mut open = parties(
         &seen[0],
         kit,
         (&mine, Some(n)),
-        &ways(at, kit, Some(row), &seen[0])?,
+        &own_ways,
+        &own.said.targets.hosts,
     );
     for (channel, seen, head, other) in meets {
         let at = (channel, Some(key));
         let theirs = ways(at, &other, head.kits.get(&other), seen).at(&channel.source)?;
-        for (host, why) in deaf(seen, &other, (&mine, None), &theirs) {
-            open.entry(host).or_default().extend(why);
-        }
+        open.extend(parties(
+            seen,
+            &other,
+            (&mine, None),
+            &theirs,
+            &BTreeMap::new(),
+        ));
         let mut all = Vec::new();
         for theirs in stands_of(at, &head, &other, scratch).at(&channel.source)? {
             for ours in [&mine, &Speaker::of(kit, way)] {
@@ -1330,36 +1601,37 @@ fn due(
         }
         act += &format!("it meets {} in {}\n", all.join(", and "), channel.source);
     }
-    if let Some(host) = behind.keys().find(|host| asks && !open.contains_key(*host)) {
+    let mut idle = behind.keys().filter(|name| {
+        !open
+            .iter()
+            .any(|party| party.name() == **name || party.host == **name)
+    });
+    if let Some(name) = idle.next().filter(|_| passed.is_none()) {
         return Err(format!(
-            "--behind {host}: no campaign there has a release that does not understand this one"
+            "--behind {name}: each report proves that it hears this release"
         ));
     }
-    open.retain(|host, _| !behind.contains_key(host));
-    if !open.is_empty() {
-        let line = |(host, why): (&String, &BTreeSet<String>)| {
-            let why: Vec<_> = why.iter().map(String::as_str).collect();
-            format!("{host}: {}", why.join("; "))
-        };
-        let open: Vec<_> = open.iter().map(line).collect();
-        return Err(format!(
-            "these campaigns would lose messages from release {n} on. Let each take the release that stands first, or name its host with the reason in \
-             --behind \"HOST WHY\": {}",
-            open.join(". ")
-        ));
-    }
-    for (host, why) in behind {
-        act += &format!(
-            "it leaves {} behind, where a campaign has a release that does not understand this one, so it loses messages until it takes a later one: {}\n",
-            shown(host),
-            shown(why)
-        );
-    }
+    let (left, open): (Vec<_>, Vec<_>) =
+        open.iter().partition(|party| party.left(behind).is_some());
+    let open: Vec<_> = open.into_iter().map(Party::line).collect();
+    let open = (!open.is_empty()).then(|| {
+        format!(
+            "{kit}: no report proves that these hear release {n}, so it would leave them behind. Let each take the release that stands first, or name it with the \
+             reason in --behind \"HOST WHY\" or --behind \"HOST/CAMPAIGN WHY\": {}",
+            open.join(" | ")
+        )
+    });
+    without.extend(left.into_iter().map(|party| {
+        let why = party.left(behind).map_or("", String::as_str);
+        format!("{LEFT}{}. Its author says: {}", party.line(), shown(why))
+    }));
+    act += &looked::still(passed, &[FAILED, LEFT], without);
+    act += &uncounted(&seen[0], &own).map_or(String::new(), |line| line + "\n");
     for (host, why) in &direct.fenced {
         act += &fence(host, why);
     }
     act += &format!("for: {}\n", shown(why));
-    Ok((sealed.clone(), own, act))
+    Ok((sealed.clone(), own, act, open))
 }
 
 /// The hosts that go without the release of OWN for now, each with the reason, and in words for each campaign whether a lay goes through now. An
@@ -1487,22 +1759,24 @@ pub fn activate(
         key,
         seen: &seen,
         behind,
-        asks: passed.is_none(),
+        passed,
     };
-    let (sealed, own, act) = due(&place, &head, (kit, n, why), scratch).at(kit)?;
+    let (sealed, own, act, open) = due(&place, &head, (kit, n, why), scratch).at(kit)?;
     let direct = head
         .kits
         .get(kit)
         .and_then(|row| row.direct.clone())
         .unwrap_or_default();
     let hosts = below(&seen[0], (&sealed, &own), &direct).at(kit)?;
+    open.map_or(Ok(()), Err)?;
     let asks = looked::takes(passed, &act, &[state(&head)]);
     asks.map_err(|why| format!("{why}. {}", hosts.join(". ")))?;
 
     let _turn = channel::turn(key)?;
     let (head, over) = head::current(channel, key, scratch)?;
     let mut head = head.ok_or("the channel has no head any more")?;
-    let (sealed, _, act) = due(&place, &head, (kit, n, why), scratch).at(kit)?;
+    let (sealed, _, act, open) = due(&place, &head, (kit, n, why), scratch).at(kit)?;
+    open.map_or(Ok(()), Err)?;
     looked::takes(passed, &act, &[state(&head)])?;
     if let Some(passed) = passed {
         passed.lay(channel, key, scratch)?;
@@ -1525,8 +1799,8 @@ pub fn activate(
         by: None,
         since: rfc3339(now),
         left: Left {
-            // A `stop` of this one leads behind that release, and both roles have read that nothing says what it left.
-            lost: left.lost.filter(|lost| was < *lost),
+            // A later `stop` can still lead past that release.
+            lost: left.lost,
             sent: left
                 .sent
                 .into_iter()
@@ -1672,9 +1946,9 @@ pub fn pass(
         )
     }));
     let active = row.active().map(|active| active.release.generation);
-    let watched = match (active, seen) {
-        (Some(n), Some(seen)) => watched((channel, key), (kit, n), row, seen, scratch),
-        _ => Vec::new(),
+    let watched = match seen.filter(|_| row.is_closed()) {
+        Some(seen) => watched((channel, key), kit, row, seen, scratch),
+        None => Vec::new(),
     };
     let Some(direct) = &mut row.direct else {
         return (false, Vec::new());
@@ -1804,140 +2078,166 @@ fn shipped(direct: &head::Direct) -> Option<SystemTime> {
     parse_rfc3339(&direct.until)?.checked_sub(WAITS)
 }
 
-/// How far the active release N of KIT is by ROW, for whoever watches its activation. Behind its first day this names what is open alone.
+/// Until when WHO ends what has stood since SINCE, and who acts behind that.
+fn clock(since: &str, who: &str) -> String {
+    let end = parse_rfc3339(since).map(|since| since + WAITS);
+    let time = end.map_or_else(|| "a time that is not known".into(), rfc3339);
+    match end.is_some_and(|end| end > SystemTime::now()) {
+        true => format!(
+            "{who} by {time}, and behind that time the keeper of the channel names its hand"
+        ),
+        false => format!(
+            "The time for that ended at {time}, and the keeper of the channel names its hand"
+        ),
+    }
+}
+
+/// When what stands by ROW came into force: by its `activate`, or by the last `stop`.
+fn since_of(row: &Row) -> String {
+    let direct = row.direct.as_ref();
+    direct.map_or_else(String::new, |direct| direct.since.clone())
+}
+
+/// Where the component KIT stands by ROW, for whoever watches an activation or a `stop`: who has the active release, and each party of which no report proves that
+/// it hears what stands. Behind the first day of a release this names what is open alone.
 fn watched(
     at: (&Channel, Option<&Path>),
-    (kit, n): (&str, u64),
+    kit: &str,
     row: &Row,
     seen: &Seen,
     scratch: &Path,
 ) -> Vec<String> {
     let direct = &row.direct.clone().unwrap_or_default();
-    let since = parse_rfc3339(&direct.since);
-    let mut others = held(seen, kit);
-    others.remove(&n);
-    // Most hosts have the active release, and then no manifest is read here but that one.
-    let ways = match others.is_empty() {
-        true => Ok(BTreeMap::new()),
-        false => {
-            others.insert(n);
-            ways(at, kit, row, &others, scratch)
-        }
-    };
-    let end = since.map_or_else(
-        || "a time that is not known".into(),
-        |since| rfc3339(since + WAITS),
-    );
-    let mute = |release: u64| {
-        let all = ways.as_ref().ok()?;
-        let why = unheard(kit, release, &Speaker::of(kit, all.get(&n)?), all)?;
-        Some(format!(
-            ". It does not hear the others, or they do not hear it, since release {n} came into force at {}: {why}. Whoever holds that campaign \
-             lets it take the release by {end}, and behind that time the keeper of the channel names its hand",
-            direct.since
-        ))
-    };
-    let (mut has, mut runs, mut works) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    let (mut soon, mut behind) = (BTreeSet::new(), Vec::new());
-    for report in seen.reports.iter().flatten() {
-        let host = head::host_of(report);
-        let fenced = direct.fenced.contains_key(host);
-        let at = at_of(report);
-        for (campaign, release, join) in back::joins(report, kit) {
-            let mute = mute(release).filter(|_| release != n);
-            let why = match (back::silent(report), release == n) {
-                (None, true) => {
-                    has.insert(host);
-                    continue;
-                }
-                // The line on its fence names it.
-                _ if fenced && mute.is_none() => continue,
-                (None, false) if at <= since => {
-                    soon.insert(host);
-                    continue;
-                }
-                (None, false) => {
-                    let mut why = back::words_of(report, &campaign);
-                    why.push(back::reason(&join, &campaign, kit, ""));
-                    why.join(". ")
-                }
-                (Some(why), true) => format!("it is the last word of this host: {why}"),
-                (Some(why), false) => why,
-            };
-            let mute = mute.unwrap_or_default();
-            behind.push(format!("{kit} release {n} is active, and {host} has release {release} for {campaign}: {why}{mute}"));
-        }
-        let rows = report["components"].as_array().into_iter().flatten();
-        for row in rows.filter(|row| row["kit"] == kit) {
-            if row["loaded"][n.to_string()]
-                .as_u64()
-                .is_some_and(|count| count > 0)
-            {
-                runs.insert(host);
-            }
-            let campaign = row["campaign"].as_str().unwrap_or("a campaign");
-            if row["used"]["release"] == n {
-                if row["used"]["count"].as_u64().is_some_and(|count| count > 0) {
-                    works.insert(host);
-                }
-                behind.extend(row["used"]["failed"].as_str().map(|why| {
-                    format!("{kit} release {n} is active, and its work FAILED at {host} for {campaign}: {why}. Its author looks first, and a `stop` with its number leads back")
-                }));
-            }
-            // One that never had a release is in none of the rows above.
-            if row["selected"].is_null() && !fenced {
-                match at_of(report) <= since {
-                    true => drop(soon.insert(host)),
-                    false => {
-                        let mut why = back::words_of(report, campaign);
-                        why.push(back::reason(
-                            &Join::of(report, campaign, kit),
-                            campaign,
-                            kit,
-                            "",
-                        ));
-                        let why = why.join(". ");
-                        behind.push(format!("{kit} release {n} is active, and {host} has no release of it for {campaign}, so that one starts nothing: {why}"));
-                    }
-                }
-            }
-            let changed = row["launchers"].as_array().into_iter().flatten();
-            behind.extend(changed.filter_map(Value::as_str).map(|why| {
-                format!("{kit} release {n} is active, and at {host} for {campaign}: {why}")
-            }));
-        }
-    }
-    let manifest = row.active().map(|sealed| match at.1 {
+    let (n, active, began) = (row.stands_at(), row.active(), since_of(row));
+    let since = parse_rfc3339(&began);
+    let mut wanted = held(seen, kit);
+    wanted.insert(n);
+    let ways = ways(at, kit, row, &wanted, scratch).unwrap_or_default();
+    let manifest = active.map(|sealed| match at.1 {
         Some(key) => kept(at.0, key, kit, sealed, scratch),
         None => manifest(at.0, kit, sealed, scratch),
     });
     // The line on the manifest says it where that does not read.
-    let targets = manifest.and_then(Res::ok).map(|own| own.said.targets.hosts);
-    for (host, campaigns) in targets.iter().flatten() {
-        if direct.fenced.contains_key(host) {
-            continue;
+    let own = manifest.and_then(Res::ok);
+    let none = BTreeMap::new();
+    let targets = own.as_ref().map_or(&none, |own| &own.said.targets.hosts);
+    let open = ways.get(&n).map(|way| Speaker::of(kit, way));
+    let open = open.map(|ours| parties(seen, kit, (&ours, Some(n)), &ways, targets));
+    let mut open = open.unwrap_or_default();
+    let is = match active {
+        Some(_) => format!("{kit} release {n} is active"),
+        None => format!("{kit} release {n} stands again"),
+    };
+    let (mut has, mut runs, mut works, mut ends) = (
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    let (mut soon, mut behind) = (BTreeSet::new(), Vec::new());
+    for report in seen.reports.iter().flatten() {
+        let host = head::host_of(report);
+        let fenced = direct.fenced.contains_key(host);
+        let quiet = back::silent(report);
+        // Its last word is from ahead of this, and it has the time of one report.
+        let early = quiet.is_none() && at_of(report) <= since;
+        for campaign in back::campaigns(report, kit) {
+            let mut why = Vec::new();
+            open.retain(|party| {
+                let mine = party.host == host && party.campaign.as_deref() == Some(campaign);
+                why.extend(mine.then(|| party.why.clone()));
+                !mine
+            });
+            let join = Join::of(report, campaign, kit);
+            let release = join.holds().map(|(release, _)| release);
+            let row = component(report, campaign, kit);
+            if release == Some(n) && quiet.is_none() {
+                has.insert(host);
+            }
+            if lives(row).is_ok_and(|lives| lives.contains(&Some(n))) {
+                runs.insert(host);
+            }
+            if row["used"]["release"] == n {
+                works.extend((row["used"]["count"].as_u64() > Some(0)).then_some(host));
+                behind.extend(row["used"]["failed"].as_str().map(|why| {
+                    format!("{is}, and its work FAILED at {host} for {campaign}: {why}. {}, and a `stop` with its number leads back", clock(&began, "Its author looks first"))
+                }));
+            }
+            ends.extend((row["ended"] == n).then_some(host));
+            if early && why.is_empty() {
+                soon.insert(host);
+                continue;
+            }
+            // Behind a `stop` the lines on that name whoever has not gone back yet.
+            let late = release.is_some_and(|release| release != n) && active.is_some() && !fenced;
+            if late || !why.is_empty() {
+                let has = match release {
+                    Some(release) if release != n => {
+                        format!("{host} has release {release} for {campaign}")
+                    }
+                    Some(_) => format!("{host} has it for {campaign}"),
+                    None => format!("{host} has no release of it for {campaign}"),
+                };
+                let mut stays = back::words_of(report, campaign);
+                match (&quiet, release == Some(n)) {
+                    (Some(why), _) => stays.push(why.clone()),
+                    (None, true) => {}
+                    (None, false) => stays.push(back::reason(&join, campaign, kit, "")),
+                }
+                let mut line = format!("{is}, and {has}");
+                if !stays.is_empty() {
+                    line += &format!(": {}", stays.join(". "));
+                }
+                if !why.is_empty() {
+                    line += &format!(
+                        ". No report proves that it hears the others since {began}: {}",
+                        why.join(". ")
+                    );
+                }
+                behind.push(format!(
+                    "{line}. {}",
+                    clock(
+                        &began,
+                        "Whoever holds that campaign lets it take the release"
+                    )
+                ));
+            }
+            let launchers = row["launchers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
+            let launchers = launchers.filter(|why| !why.contains(attach::NOT_OURS));
+            behind.extend(launchers.map(|why| {
+                format!(
+                    "{is}, and at {host} for {campaign}: {why}. {}",
+                    clock(&began, "Whoever keeps that host mends it")
+                )
+            }));
         }
-        let mut reports = seen.reports.iter().flatten();
-        let Some(report) = reports.find(|report| head::host_of(report) == host) else {
-            let why = seen.lost.get(host).cloned();
-            let why = why.unwrap_or_else(|| "it has no report".into());
-            behind.push(format!("{kit} release {n} is active, and {host}, which is a target, says nothing of it: {why}"));
-            continue;
-        };
-        let rows = report["components"].as_array().into_iter().flatten();
-        let rows = rows.filter(|row| row["kit"] == kit);
-        let mut known: BTreeSet<_> = rows.filter_map(|row| row["campaign"].as_str()).collect();
-        let joins = back::joins(report, kit);
-        known.extend(joins.iter().map(|(campaign, _, _)| campaign.as_str()));
-        let lost = campaigns.iter().filter(|own| !known.contains(own.as_str()));
-        let lost: Vec<_> = lost.map(String::as_str).collect();
-        if !lost.is_empty() {
-            behind.push(format!(
-                "{kit} release {n} is active, and {host}, which is a target, has no join of {kit} for {}. What starts there is no release of the store. \
-                 Whoever keeps that host enrolls it, or the next release names other targets",
-                lost.join(", ")
-            ));
-        }
+    }
+    // The line on its fence names a host that goes without.
+    behind.extend(
+        open.iter()
+            .filter(|party| !direct.fenced.contains_key(&party.host))
+            .map(|party| {
+                format!(
+                    "{is}, and {}. {}",
+                    party.line(),
+                    clock(&began, "Whoever keeps that host mends it")
+                )
+            }),
+    );
+    if let Some(own) = &own {
+        behind.extend(uncounted(seen, own).map(|why| {
+            format!(
+                "{is}, and {why}. {}",
+                clock(&began, "Its author gives it one with the next release")
+            )
+        }));
+    }
+    if active.is_none() {
+        return behind;
     }
     let young = since.is_some_and(|since| since + WAITS > SystemTime::now());
     if !young && soon.is_empty() && behind.is_empty() {
@@ -1948,16 +2248,24 @@ fn watched(
         false => list(hosts.iter().copied()),
     };
     let mut said = vec![format!(
-        "{kit} release {n} is active since {}. The next start gets it at {}. A live process runs it at {}. Work has ended on it at {}",
+        "{is} since {}. The next start gets it at {}. A live process runs it at {}. Work has ended on it at {}",
         direct.since,
         count(&has),
         count(&runs),
         count(&works)
     )];
+    if young && !ends.is_empty() {
+        let who = clock(&began, "The program `used` of a join counts the work that ended well, and where there is none its author looks at one start");
+        said.push(format!(
+            "{is}, and a start has ended at {}, and nobody knows how. {who}",
+            list(ends)
+        ));
+    }
     if !soon.is_empty() {
         said.push(format!(
-            "{kit} release {n}: no report since its `activate` from {}",
-            list(soon)
+            "{is}: no report since its `activate` from {}. {}",
+            list(soon),
+            clock(&began, "Whoever keeps that host looks there")
         ));
     }
     said.extend(behind);

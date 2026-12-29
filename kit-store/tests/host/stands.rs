@@ -723,6 +723,51 @@ fn a_stop_of_a_build_of_the_store_that_stands_brings_the_build_ahead_of_it() {
     assert_eq!(program(&host), first);
 }
 
+/// The first release of the store's own kit fails its first pass at a host, which goes back and tries it again behind a wait. Meanwhile a `stop` says
+/// that it does harm, and nothing leads back from it. Rejects a host that takes it again once the freeze is lifted for the cure.
+#[test]
+fn no_host_takes_a_build_of_the_store_that_does_harm() {
+    let host = Host::new();
+    let publish = |words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        let mut call = host.command();
+        let call = call.args([&[words[0], &channel, &key][..], &words[1..]].concat());
+        call.output().unwrap()
+    };
+    let own = |name: &str, word: &str| {
+        let mut call = host
+            .command()
+            .arg0_program(&host.dir.join("store").join(name));
+        call.args([word, &host.path("store")]).output().unwrap()
+    };
+    let first = program(&host);
+    ship_self(&host, |p| {
+        let real = p.with_file_name("real");
+        fs::rename(p, &real).unwrap();
+        script(p, &format!("[ \"$1 $2\" != \"pass {}\" ] || exit 5\nexec \"$(dirname \"$(readlink -f \"$0\")\")/real\" \"$@\"", host.path("store")));
+    });
+    passes(&publish(&["sign", "kit-store"]));
+    passes(&own("program", "pass"));
+    assert_ne!(program(&host), first);
+    assert_eq!(own("program", "pass").status.code(), Some(5));
+    passes(&own("previous", "back"));
+    assert_eq!(program(&host), first);
+    lacks(
+        &publish(&["stop", "kit-store", "1", "it stops each second pass"]),
+        "No way back from kit-store release 1",
+    );
+    passes(&publish(&["lift", "kit-store"]));
+    change(&host.dir.join("store/state.json"), |state| {
+        let failed = state["failed"].as_object_mut().unwrap();
+        failed.values_mut().for_each(|row| row[0] = ago(600).into());
+    });
+    (0..2).for_each(|_| passes(&own("program", "pass")));
+    assert_eq!(program(&host), first);
+    ship_self(&host, |p| File::append(p, b"cure"));
+    (0..2).for_each(|_| passes(&own("program", "pass")));
+    assert_ne!(program(&host), first, "the cure comes");
+}
+
 /// Under a freeze each host goes back to what it ran. Rejects a stop that lays what a host never had there.
 #[test]
 fn a_freeze_holds_the_way_back_at_a_host_that_never_ran_the_earlier_release() {

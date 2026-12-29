@@ -188,7 +188,7 @@ fn a_launcher_that_was_cut_off_or_changed_is_closed_or_named() {
     fleet.pass(2);
     let said = fleet.advance();
     assert!(
-        said.contains("tool release 2 is active, and at h2 for c2: ") && said.contains(line),
+        said.contains("tool release 2 is active, and h2 has it for c2. ") && said.contains(line),
         "{said}"
     );
 }

@@ -22,6 +22,19 @@ impl Fleet {
         self.checked("channel", &refs(&words))
     }
 
+    /// The same, which leaves each of BEHIND behind.
+    #[track_caller]
+    pub fn activate_without(&self, n: &str, behind: &[&str]) -> String {
+        let mut words = self.activation("tool", n);
+        words.extend(
+            behind
+                .iter()
+                .flat_map(|own| ["--behind", own])
+                .map(str::to_owned),
+        );
+        self.checked("channel", &refs(&words))
+    }
+
     /// Ships release N of the component, which both roles passed, and each host installs it.
     pub fn installs_all(&self, n: u64) {
         let made = self.component("tool", &n.to_string(), &direct::said(n));
@@ -143,7 +156,13 @@ fn an_activation_lets_a_release_stand_at_every_host_and_a_stop_leads_back() {
         state["reported"] = Value::Null
     });
     fleet.pass(3);
-    assert!(fleet.says().contains("Work has ended on it at h3"));
+    // No launcher leaves a word on how its program ended, so nobody calls that a work done.
+    let said = fleet.says();
+    assert!(
+        said.contains("and a start has ended at h3, and nobody knows how")
+            && said.contains("Work has ended on it at no host"),
+        "{said}"
+    );
     // The same call again changes nothing.
     let head = fs::read(fleet.host.dir.join("channel/head.json")).unwrap();
     passes(&fleet.author(&refs(&words)));
@@ -253,13 +272,15 @@ fn a_host_that_has_not_installed_it_holds_an_activation_for_one_hour() {
     fleet.shipped(61);
     let report = fleet.host.dir.join("channel/hosts/h5.json");
     change(&report, |report| report["at"] = ago(62).into());
+    lacks(&fleet.author(&words), "h5: no report since ");
+    let words = [&words[..], &["--behind", "h5 it is away"]].concat();
     let out = fleet.author(&words);
     lacks(&out, "This call takes the check by two roles");
     lacks(
         &out,
         "tool release 2 goes on without h4: c4: it is made for contract v1",
     );
-    let said = fleet.activate("2");
+    let said = fleet.activate_without("2", &["h5 it is away"]);
     assert!(
         said.contains("goes on without h5: no report since the `ship`"),
         "{said}"
@@ -271,10 +292,7 @@ fn a_host_that_has_not_installed_it_holds_an_activation_for_one_hour() {
         said.contains("tool release 2 is active, and h4 has release 1 for c4: "),
         "{said}"
     );
-    assert!(
-        said.contains("h5 has release 1 for c5: no report since "),
-        "{said}"
-    );
+    assert!(said.contains("h5: no report since "), "{said}");
     // Host 5 comes back behind the first day, and takes the release at once.
     fleet.pass(5);
     assert_eq!(fleet.runs(), [2, 2, 2, 1, 2]);
@@ -542,7 +560,7 @@ fn a_second_stop_leads_to_no_release_that_cannot_read_what_the_first_one_left() 
 /// does not hear, and one that goes on where nothing says what that one hears.
 #[test]
 fn an_activation_is_compared_with_each_channel_that_has_the_component() {
-    let (fleet, files) = gate::two_channels();
+    let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
     let tool = |channel: &str, tree: &str, said: &Value| {
         let mut said = said.clone();
         said["targets"]["hosts"] = match channel {
@@ -588,7 +606,7 @@ fn an_activation_is_compared_with_each_channel_that_has_the_component() {
     let mut late = direct::said(2);
     late["build"] = "build 4".into();
     late["hears"] = json!([2, 2]);
-    late["recovery"] = json!({"speaks": 2, "hears": [2, 2], "reads": [1, 2], "build": "build 2"});
+    late["recovery"] = json!({"speaks": 2, "hears": [2, 2], "reads": [1, 2], "build": "build 1"});
     install("other", "4", &late);
     lacks(
         &fleet.author(&refs(&words)),
@@ -731,7 +749,12 @@ fn a_fence_ends_with_the_store_that_reads_no_manifest() {
         fenced(),
         json!({"h4": "an earlier store", "h5": "an earlier store"})
     );
-    fleet.activate("2");
+    // Such a store says nothing on the processes there, so no report proves that they hear.
+    lacks(
+        &fleet.author(&refs(&fleet.activation("tool", "2"))),
+        "h5/c5: its report does not say which processes live there",
+    );
+    fleet.activate_without("2", &["h4 an earlier store", "h5 an earlier store"]);
     for n in [1, 2, 3, 5] {
         fleet.pass(n);
     }
@@ -794,7 +817,7 @@ fn a_fence_has_a_time_and_then_another_role() {
         ),
         "{said}"
     );
-    fleet.activate("2");
+    fleet.activate_without("2", &["h5 it sends no report"]);
     fleet.head_with("tool", |row| row["direct"]["until"] = ago(1).into());
     let said = fleet.advance();
     assert!(
@@ -815,7 +838,7 @@ fn a_fence_has_a_time_and_then_another_role() {
 }
 
 /// Copies the made bucket and what the publisher keeps beside its key from FROM to TO.
-fn keep(from: &Path, to: &Path) {
+pub fn keep(from: &Path, to: &Path) {
     for entry in fs::read_dir(from).unwrap().flatten() {
         let name = entry.file_name().into_string().unwrap();
         if name != "s3" && !name.starts_with("key") {

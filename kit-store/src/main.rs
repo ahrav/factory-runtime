@@ -55,14 +55,16 @@ On a campaign host:
   kit-store setup CHANNEL.json [JOIN.json ...]   lay the store, enroll the campaigns, take the newest releases
   kit-store join JOIN.json                       enroll one more campaign
   kit-store enroll JOIN.json                     the same, or renew a join, on a host that stands. It runs no pass, takes no
-                                                 release that waits for any campaign, and asks systemd for nothing
+                                                 release that waits for any campaign, and asks systemd for nothing. It
+                                                 changes nothing while no head of the channel reads
   kit-store leave CAMPAIGN KIT                   give a campaign its own programs back
   kit-store remove                               give every campaign its own programs back and remove the store
   kit-store status [TOP] [--json]                what each campaign runs, and why where it is not the newest
   kit-store effective CAMPAIGN KIT [--json] [--pid PID]
                                                  whether the next start of a communication component gets the active
                                                  release, and whether process PID runs it. 1: no, and why. 2: a fact
-                                                 that decides is not known here. --json gives each fact by itself
+                                                 that decides is not known here. A yes also names what changes nothing
+                                                 on it, as a job that failed. --json gives each fact by itself
   kit-store offers [CAMPAIGN]                    each release that waits for a campaign's go, and the line that gives it
   kit-store changed CAMPAIGN KIT DIRECTORY       copy the kit files that the campaign has changed
   kit-store go-back CAMPAIGN KIT [RELEASE] WHY   take this campaign alone back to RELEASE, or to what it ran before
@@ -88,11 +90,13 @@ At the publisher:
                                                  the final release of a communication component. Each host with the kit
                                                  installs it, and nothing runs it. SAID.json is what its author says of it.
                                                  HOST goes without it
-  kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS [--behind 'HOST WHY' ...]
+  kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS
+                 [--behind 'HOST WHY' ...] [--behind 'HOST/CAMPAIGN WHY' ...]
                                                  the installed direct RELEASE stands at every host. It goes to the first
                                                  channel, and has to understand what stands in each other one. Name each
-                                                 channel that has KIT. `stop` with its number leads back. --behind leaves
-                                                 HOST behind, where a campaign has a release that does not understand it.
+                                                 channel that has KIT. `stop` with its number leads back. It refuses while
+                                                 no report proves that a host or a campaign hears it, and --behind leaves
+                                                 that one behind.
                                                  This one and `ship --direct` end at 3 where the release is in force and
                                                  something behind it is not written. The same call writes it
   kit-store looked TEXT proof|break passed|failed OUTPUT
@@ -857,7 +861,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             if json {
                 say(&row.to_string());
             } else {
-                let why = row["why"].as_array().into_iter().flatten();
+                let why = ["why", "beside"].map(|name| row[name].as_array());
+                let why = why.into_iter().flatten().flatten();
                 let why: Vec<_> = why.filter_map(serde_json::Value::as_str).collect();
                 let active = &row["published"]["active"]["release"];
                 say(&shown(&format!(
