@@ -254,12 +254,13 @@ it again: once it stands, it is a way back like any other. Where that tree was s
 
 **Where nothing is left, `stop` freezes the kit and ends at status 1.** The release goes on at the hosts that have it, and no new host takes it.
 Its harm ends at one campaign by `go-back`, and everywhere by a cure, which `ship` takes behind `lift CHANNEL.json KEY KIT`. That `lift` takes the
-freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and says that the freeze lasts.
-Where a later release is on trial as the `stop` comes, the freeze holds that one up too, and `stop` names it. If it is the cure, the same `lift`
-lets it go on.
+freeze back, and nothing else changed. Where `way-back` writes the word then, the same `stop` goes through and ends the freeze too.
+**A later release that has passed its trial ends that freeze by itself.** The next `advance` frees the kit and moves that release on, so no hand
+is needed. A host of the trial that does not have it yet waits for the `lift`, and each line on the trial says so.
 **Whoever called the `stop` finishes it within the day,** by one of these.
 
-That freeze marks the release beside its kit, as `KIT N` in `kits` of the head. A `lift` without a kit leaves such a kit frozen as
+That freeze marks the release beside its kit, as `KIT N` in `kits` of the head, and as `KIT N +` where a hand has frozen the kit as well. A freeze by a
+hand holds each later release until its own end. A `lift` without a kit leaves such a kit frozen as
 long as release N stands, and names it with the two ways on. So an hour that ends a freeze lets no such release out to a new host. A freeze of
 other kits that stood by then keeps its reason, its time and its hour.
 

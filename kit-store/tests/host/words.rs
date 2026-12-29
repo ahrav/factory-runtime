@@ -238,6 +238,20 @@ fn a_hold_that_is_moved_to_its_place_counts_from_then() {
     fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
     let said = whole.host.pass();
     assert!(end(&said) < first, "{first}: {said}");
+    // Neither do its words for one pass.
+    let said = whole.host.dir.join("said/whole");
+    let opens = |mode| fs::set_permissions(&said, Permissions::from_mode(mode)).unwrap();
+    opens(0o000);
+    let shut = whole.host.pass();
+    opens(0o755);
+    assert!(shut.contains("its words do not read"), "{shut}");
+    fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
+    let said = whole.host.pass();
+    assert!(end(&said) < first, "{first}: {said}");
+    // The clock of the host was three days ahead as it saw the file.
+    back(-72);
+    let said = whole.host.pass();
+    assert!(end(&said).as_str() <= &ago(-24 * 60 - 1)[..16], "{said}");
     back(25);
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
