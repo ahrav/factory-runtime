@@ -50,6 +50,8 @@ mod owed;
 mod party;
 #[path = "host/proof.rs"]
 mod proof;
+#[path = "host/rebuilt.rs"]
+mod rebuilt;
 #[path = "host/reports.rs"]
 mod reports;
 #[path = "host/slow.rs"]

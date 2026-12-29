@@ -414,12 +414,12 @@ fn a_stop_waits_for_no_result() {
         .spawn()
         .unwrap();
     let full = reader.stdin.take().unwrap();
-    let pipe = format!("/proc/self/fd/{}", full.as_raw_fd());
+    let inlet = format!("/proc/self/fd/{}", full.as_raw_fd());
     let mut more = fs::File::options();
     let more = more
         .write(true)
         .custom_flags(OFlags::NONBLOCK.bits() as i32);
-    let mut more = more.open(pipe).unwrap();
+    let mut more = more.open(inlet).unwrap();
     let full_at = loop {
         match more.write_all(&[b'x'; 4096]) {
             Ok(()) => {}
