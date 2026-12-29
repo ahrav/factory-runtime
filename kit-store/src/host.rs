@@ -396,9 +396,10 @@ pub fn listed(text: &[u8]) -> Res<BTreeSet<String>> {
 #[derive(Clone, Debug)]
 pub struct Top(PathBuf);
 
-/// Everything that a store lays in its directory. The removal takes these names and no other, and
-/// the program and the configuration go last, so an interrupted one can be run again. The lock stands
-/// until everything it guards is gone.
+/// `UNFINISHED` holds the settings in place of `config.json` while `setup` makes a new store and while `delete` removes one.
+const UNFINISHED: &str = ".config.json";
+
+/// `OWN` lists the store-owned directory entries.
 const OWN: [&str; 12] = [
     "store",
     "joins",
@@ -410,7 +411,7 @@ const OWN: [&str; 12] = [
     "bin",
     "program",
     "config.json",
-    ".config.json",
+    UNFINISHED,
     "pass.lock",
 ];
 
@@ -797,19 +798,20 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         );
     }
     let subscription = top.subscription(campaign, kit);
-    for name in ["uses.jsonl", "uses.1.jsonl", "selection.json"] {
-        let from = subscription.join(name);
-        if let (Some(kept), true) = (&kept, from.is_file()) {
-            files::directory(kept)?;
+    let mut records = RECORDS.map(|name| (name, subscription.join(name))).to_vec();
+    records.retain(|(_, from)| from.is_file());
+    if let Some(kept) = kept.filter(|kept| kept.is_dir() || !records.is_empty()) {
+        files::directory(&kept)?;
+        // The `OWNER` file identifies the store for records that outlive the join.
+        let me = top.path().display().to_string();
+        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
+        for (name, from) in records {
             fs::copy(&from, kept.join(name)).at(from.display())?;
         }
     }
-    if let Some(kept) = kept.filter(|kept| kept.is_dir()) {
-        let me = top.path().display().to_string();
-        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
-    }
-    if !laid.links.is_empty() {
-        files::write(&top.store(campaign, kit).join(LINKED), b"", 0o600)?;
+    let store = top.store(campaign, kit);
+    if !laid.links.is_empty() && files::stands(&store) {
+        files::write(&store.join(LINKED), b"", 0o600)?;
     }
     files::remove(&subscription)?;
     files::remove(&top.checks(campaign, kit))?;
@@ -990,11 +992,15 @@ pub fn setup(
     config.channel.check()?;
     // A directory with other contents is someone's own, and it gets no lock file either. Another setup at
     // work makes its lock first, so what it has laid by then is judged behind that lock.
-    let strange = || {
-        let all = fs::read_dir(top.path()).ok()?;
-        all.flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .find(|name| name != "pass.lock")
+    let others = || {
+        let Ok(all) = fs::read_dir(top.path()) else {
+            return (Vec::new(), false);
+        };
+        let (read, failed): (Vec<_>, Vec<_>) = all.partition(Result::is_ok);
+        let names = read.into_iter().flatten().map(|e| e.file_name());
+        let names = names.map(|name| name.to_string_lossy().into_owned());
+        let names: Vec<_> = names.filter(|name| name != "pass.lock").collect();
+        (names, failed.is_empty())
     };
     let foreign = |name: String| {
         Err(format!(
@@ -1002,7 +1008,7 @@ pub fn setup(
             top.path().display()
         ))
     };
-    if let Some(name) = strange() {
+    if let Some(name) = others().0.into_iter().next() {
         if !top.at("pass.lock").exists() && !top.at("config.json").exists() {
             return foreign(name);
         }
@@ -1015,7 +1021,11 @@ pub fn setup(
         config.host = name;
     }
     let config = &config;
-    if let (None, Some(name)) = (&standing, strange()) {
+    let (cut, (others, listed)) = (unfinished(top), others());
+    let mark = cut || standing.is_none() && listed;
+    let copy = |name: &str| files::is_unfinished_copy(&top.at(name), UNFINISHED);
+    let other = others.into_iter().find(|name| !copy(name));
+    if let (None, false, Some(name)) = (&standing, cut, other) {
         return foreign(name);
     }
     if standing.is_some_and(|c| c.units != config.units) {
@@ -1025,6 +1035,14 @@ pub fn setup(
         return Err(format!(
             "{name}: a unit of this name stands and is not the store's"
         ));
+    }
+    if mark {
+        let owner = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(top.path(), owner).at(top.path().display())?;
+        if cut {
+            empty(top)?;
+        }
+        files::save(&top.at(UNFINISHED), config)?;
     }
     for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
@@ -1036,7 +1054,9 @@ pub fn setup(
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).at(path.display())?;
     }
 
-    files::save(&top.at("config.json"), config)?;
+    if !mark {
+        files::save(&top.at("config.json"), config)?;
+    }
     let stands = version(&top.program());
     let later = Some(numbers(VERSION)) > stands;
     if stands.is_none() || (later && blind(top, config)?) {
@@ -1044,6 +1064,9 @@ pub fn setup(
         let first = top.at("bin").join("kit-store-first");
         files::write(&first, &me, 0o700)?;
         files::link(&first, &top.program())?;
+    }
+    if mark {
+        files::rename(&top.at(UNFINISHED), &top.at("config.json"))?;
     }
     enroll_self(top)?;
     if config.units {
@@ -1113,6 +1136,12 @@ fn part(top: &Top, config: &Config) -> Res<()> {
 /// A release that a job still runs from keeps the directory, and the same call later ends it. The answer is what the call
 /// did and left, and what holds it up.
 pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
+    if unfinished(top) {
+        let _turn = top.turn()?;
+        if unfinished(top) {
+            return Ok((vec![delete(top)?], None));
+        }
+    }
     let config = top.config()?;
     if config.units {
         let name = top.unit();
@@ -1174,29 +1203,58 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     if let Some(records) = &config.archive {
         said.extend(end_records(top, records)?);
     }
+    files::remove(&top.at(UNFINISHED))?;
+    files::rename(&top.at("config.json"), &top.at(UNFINISHED))?;
+    said.push(delete(top)?);
+    Ok((said, None))
+}
+
+/// `unfinished` recognizes a store left midway through `setup` or `delete`. A recorded join disqualifies the store.
+fn unfinished(top: &Top) -> bool {
+    let marked = !files::stands(&top.at("config.json"))
+        && top.at("pass.lock").is_file()
+        && top.at(UNFINISHED).is_file()
+        && files::read::<Config>(&top.at(UNFINISHED)).is_ok();
+    marked
+        && match top.joins() {
+            Ok((joins, unread)) => {
+                unread.is_empty() && joins.iter().all(|laid| laid.join.is_none())
+            }
+            Err(_) => !files::stands(&top.at("joins")),
+        }
+}
+
+fn empty(top: &Top) -> Res<()> {
     for name in OWN {
-        files::remove(&top.at(name))?;
+        if ![UNFINISHED, "pass.lock"].contains(&name) {
+            files::remove(&top.at(name))?;
+        }
     }
-    // The host's link to the campaigns' own words. A directory of that name is no part of the store.
+    Ok(())
+}
+
+fn delete(top: &Top) -> Res<String> {
+    empty(top)?;
     if top.at("words").is_symlink() {
         files::remove(&top.at("words"))?;
     }
     top.clear();
+    for name in [UNFINISHED, "pass.lock"] {
+        files::remove(&top.at(name))?;
+    }
     let place = top.path().display();
     let Err(why) = fs::remove_dir(top.path()) else {
-        said.push(format!("{place} is removed"));
-        return Ok((said, None));
+        return Ok(format!("{place} is removed"));
     };
     let left = fs::read_dir(top.path()).into_iter().flatten().flatten();
     let left = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
     let mut left: Vec<_> = left.collect();
     left.sort();
-    said.push(match left.is_empty() {
+    Ok(match left.is_empty() {
         true => format!("the store is removed, and its directory {place} stays: {why}"),
         false => format!(
             "the store is removed, and {place} holds other files, which stay: {}",
             lay::list(&left)
         ),
-    });
-    Ok((said, None))
+    })
 }

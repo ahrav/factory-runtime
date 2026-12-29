@@ -32,6 +32,12 @@ the timer and says which job it is. The same call behind that job's end takes th
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 
+**A `setup` or a `remove` that was cut off is finished by the same call.** A `setup` on a new host keeps its settings in `.config.json` until
+the store's program stands, and `remove` keeps them there while it deletes the store. A pass or a `join` fails in such a directory, since it has no
+`config.json`. The next `setup` takes away what the store has there and starts anew, and the next `remove` deletes it. A `setup` that
+was cut off ahead of that file, and a `remove` that was cut off behind its deletion, leave at most `pass.lock` and unfinished copies of the
+settings. `setup` takes such a directory, and `remove` says that `config.json` is missing.
+
 **`setup` and `join` run a pass,** which takes each release that waits on the host, for every campaign, and `setup` starts a timer that somebody
 stopped. `enroll JOIN.json` does neither. It adds the join, or renews the one that stands, and the timer's next pass looks for its release. So it
 ends no hold and brings no other campaign a release. It takes no join with a unit, since that needs `daemon-reload`.
