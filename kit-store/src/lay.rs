@@ -1509,6 +1509,13 @@ pub fn lay(
         if first && both.values().flatten().any(Entry::closed) {
             why += ". The store reads no closed file, so it compares one only once it is open to others";
         }
+        let derived = both.keys().all(|path| join.renewed.contains(path));
+        if !first && derived && matches!(own, Own::No) {
+            why += &format!(
+                ", which is written from the other files. `kit-store revise {} {}` ends this wait, by the campaign and once its files are at rest: this                  release then comes with the campaign's own {named}, and its checks read that",
+                join.campaign, join.kit
+            );
+        }
         return Ok(Lay::Both(why));
     }
     // The publisher's word lets a release follow a revision. A file that is again as it was ahead of

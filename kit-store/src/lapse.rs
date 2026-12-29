@@ -7,7 +7,7 @@ use crate::waits;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
 
-const LASTS: Duration = Duration::from_secs(3 * 24 * 3600);
+pub const LASTS: Duration = Duration::from_secs(3 * 24 * 3600);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Owes {

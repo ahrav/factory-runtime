@@ -20,6 +20,10 @@ work it is, or a program that needs neither. The last table names each one.
   makes the results void, and a later call from the history of a session ships nothing. No clock is needed for that.
 - **Two results need two sessions.** The program refuses a result by the session that asked or calls, both results by one session, and one output for both
   roles. The harness names the session, and another spelling of that name in large and small letters is no other one.
+- **A program can give a result where it does the work of the role,** and its name then says that it is one. The first direct release goes that way: one
+  result says that each line of the text agrees with the channel, the reports and the release file, and the other that the pair ran on made hosts with
+  its `stop` at three points. What no program knows, whether the author's words on the messages and the state are true, is a question for the two
+  sessions that read the release itself.
 - **Both results lie in the channel,** signed, at `checks/`. `fleet` prints the checks of the last 30 days, and an urgent release names its own.
   An entry of an earlier build reads `with no check`.
 

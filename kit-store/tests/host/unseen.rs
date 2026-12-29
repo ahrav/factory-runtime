@@ -1387,3 +1387,45 @@ fn a_ship_that_was_cut_off_ahead_of_a_stop_of_its_tree_takes_the_next_number() {
     pair.advance();
     assert_eq!(pair.now(0)[2], 3, "{}", pair.row(0));
 }
+
+/// Release 2 identifies a different tree in each channel. The first channel has already stopped its release 2, and its record of that tree is unreadable or
+/// gone. A `stop` over both channels leaves release 2 active in the second channel.
+#[test]
+fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
+    let later = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    for (shut, cures) in [
+        (Some("releases/2.json"), &later[..0]),
+        (Some("stood/4.json"), &later[..1]),
+        (None, &later[..]),
+    ] {
+        let pair = Pair::new();
+        for (at, name) in [(0, "2"), (1, "sound")] {
+            pair.ship(at, (One(name, 1, [1, 2]), FIRST), None, 9);
+        }
+        (0..2).for_each(|at| pair.activate(at));
+        assert!(pair.stops(&pair.own[0], "2").status.success());
+        pair.round();
+        for name in cures {
+            pair.ship(0, (One(name, 1, [1, 2]), FIRST), None, 9);
+            if shut.is_some() {
+                pair.activate(0);
+            }
+            let [_, active, waits] = pair.now(0);
+            let n = if active.is_null() { waits } else { active };
+            assert!(pair.stops(&pair.own[0], &n.to_string()).status.success());
+            pair.round();
+        }
+        let shut = shut.map(|name| pair.fleet.host.dir.join("channel/tool").join(name));
+        let mode = |mode| {
+            if let Some(file) = &shut {
+                fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        let far = pair.now(1);
+        mode(0o000);
+        let out = pair.stop();
+        mode(0o644);
+        assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
+        lacks(&out, "one channel at a time");
+    }
+}

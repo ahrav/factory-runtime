@@ -9,6 +9,7 @@ use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{Config, Top, SELF};
+use crate::lapse;
 use crate::late;
 use crate::looked::{self, Passed};
 use crate::pass::{older, PATIENCE, STEP};
@@ -2338,9 +2339,11 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     if passed > 0 || stood || lapsed.is_empty() {
         return Stage::Passed(slow.into_iter().chain(why).collect());
     }
-    let quiet = lapsed.iter();
-    let quiet = quiet.map(|(host, why)| Wait::at(host, Kind::Campaign, why).lapsed());
-    let quiet = Stage::Waits(quiet.collect());
+    let quiet = |more: Option<Wait>| {
+        let quiet = lapsed.iter();
+        let quiet = quiet.map(|(host, why)| Wait::at(host, Kind::Campaign, why).lapsed());
+        Stage::Waits(quiet.chain(more).collect())
+    };
     // A lapse is no word on the release, so without one good host it goes to one more and never to all at once. The other channels that have it
     // on trial count too: a host that is good there is one, and where one of theirs still tries it, that one is the next host for all of them.
     let elsewhere = (0..all.len()).filter(|n| *n != at);
@@ -2352,9 +2355,20 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         if said.values().any(|said| *said == Some(Verdict::Passed)) {
             return Stage::Passed(slow.into_iter().chain(why).collect());
         }
-        let tries = |host: &str| {
+        // Once a host's silence reaches `lapse::LASTS`, the channel can advance past that host. Silence runs from the matching report, or from
+        // `trial.since` if no report matches.
+        let silent = |host: &str| {
+            let mut reports = all[*n]
+                .iter()
+                .flat_map(|seen| seen.reports.iter().flatten());
+            match reports.find(|report| host_of(report) == host) {
+                Some(report) => age(report).is_some_and(|age| age >= lapse::LASTS),
+                None => older(&trial.since, lapse::LASTS),
+            }
+        };
+        let tries = |host: &&str| {
             let quiet = said.get(host) == Some(&Some(Verdict::Lapsed));
-            !quiet && !staged.lists(host) && !gone(host)
+            !quiet && !staged.lists(host) && !gone(host) && !silent(host)
         };
         // `*` lists each host of that channel with the kit.
         let seen = all[*n].iter();
@@ -2362,10 +2376,16 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let reports = seen.reports.iter().flatten();
             reports.filter(|report| seen.has(report, kit) != Some(false))
         });
-        let mut hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
+        let hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
         let named = trial.hosts.iter().filter(|host| *host != ALL);
-        if hosts.any(tries) || named.map(String::as_str).any(tries) {
-            return quiet;
+        if let Some(host) = hosts.chain(named.map(String::as_str)).find(tries) {
+            let source = all[*n].as_ref().ok().and_then(|seen| seen.head.as_ref());
+            let source = source.map_or("another channel", |head| &head.source);
+            let more = format!(
+                "it goes on to no other host here until {host} of {source} has said whether release {} there is good, or has been silent for three days",
+                trial.release.generation
+            );
+            return quiet(Some(Wait::of(Kind::Campaign, more).lapsed()));
         }
     }
     // Each channel asks this of the same reports, so they all name the same one: the first channel with a host that can go on.
@@ -2380,7 +2400,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             next,
             why: why.collect(),
         },
-        _ => quiet,
+        _ => quiet(None),
     }
 }
 

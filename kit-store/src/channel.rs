@@ -23,6 +23,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
@@ -57,6 +58,8 @@ pub struct Channel {
     /// The file that names this channel at the publisher. The last whole report of each host lies beside it.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    #[serde(skip)]
+    pub trees: Arc<Mutex<BTreeMap<(String, u64), String>>>,
 }
 
 const FIELDS: [&str; 4] = ["source", "aws", "key", "least"];
@@ -597,6 +600,22 @@ impl Channel {
 
     pub fn parcel(&self, kit: &str, object: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
         Ok(self.told(kit, object, scratch)?)
+    }
+
+    /// Once `trees` holds a digest for `(kit, n)`, later lookups for that pair avoid another release-record read.
+    pub fn tree_of(&self, kit: &str, n: u64, scratch: &Path) -> Result<Option<String>, Miss> {
+        let at = (kit.to_owned(), n);
+        let trees = || self.trees.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = trees().get(&at).cloned();
+        if known.is_some() {
+            return Ok(known);
+        }
+        let Some((parcel, _)) = self.told(kit, &format!("releases/{n}"), scratch)? else {
+            return Ok(None);
+        };
+        let digest = parcel.release.digest;
+        trees().insert(at, digest.clone());
+        Ok(Some(digest))
     }
 
     /// OBJECT of KIT, as `parcel` gives it. The error tells a wrong object from a channel that did not answer.

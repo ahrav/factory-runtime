@@ -34,13 +34,13 @@ struct Ended {
 impl Ended {
     /// STOP as the head has it, which names no tree.
     fn by(channel: &Channel, kit: &str, stop: &Back, scratch: &Path) -> Res<Ended> {
-        let parcel = match channel.told(kit, &format!("releases/{}", stop.of), scratch) {
+        let digest = match channel.tree_of(kit, stop.of, scratch) {
             Err(Miss::Road(why)) => return Err(why),
-            parcel => parcel.ok().flatten(),
+            digest => digest.ok().flatten(),
         };
         Ok(Ended {
             stop: stop.clone(),
-            digest: parcel.map(|(parcel, _)| parcel.release.digest),
+            digest,
         })
     }
 
@@ -402,8 +402,8 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     }
     let stop = row.halts().find(|stop| stop.of == release);
     // The head names a stopped release by its number alone.
-    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
-    let parcel = parcel.ok().flatten().filter(|_| stop.is_some());
+    let digest = channel.tree_of(kit, release, scratch).ok().flatten();
+    let digest = digest.filter(|_| stop.is_some());
     let at = stop.map(|stop| &*stop.at).or(row.stopped_at(release));
     let stood = stop.is_some_and(Back::stood);
     // A trial has no manifest. So a call that was cut off behind this channel ends the active release of another one the next time.
@@ -411,7 +411,7 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     Some(Place {
         stands: stood,
         waits: !stood && direct().is_ok_and(|at| at != When::Absent),
-        digest: parcel.map(|(parcel, _)| parcel.release.digest),
+        digest,
         ended: Some(at.and_then(parse_rfc3339).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
 }
@@ -428,12 +428,11 @@ fn forgotten(
     let stop = past(channel, kit, row, scratch).remove(&release)?;
     let direct = || channel.version(&direct::object(kit, release), scratch);
     let waits = !stop.stood() && direct().is_ok_and(|at| at != When::Absent);
-    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
-    let (parcel, _) = parcel.ok()??;
+    let digest = channel.tree_of(kit, release, scratch).ok()??;
     (waits || stop.stood()).then(|| Place {
         stands: stop.stood(),
         waits,
-        digest: Some(parcel.release.digest),
+        digest: Some(digest),
         ended: Some(parse_rfc3339(&stop.at).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
 }
@@ -465,6 +464,14 @@ pub fn meant(
         (named || forgotten(channel, kit, row, release, scratch).is_none()).then_some(place)
     });
     let mut rows: Vec<_> = rows.collect();
+    // A stopped release whose tree nobody can name can be another one than the release that goes on under this number elsewhere.
+    if rows
+        .iter()
+        .any(|place| place.ended.is_some() && place.digest.is_none())
+        && rows.iter().any(|place| place.ended.is_none())
+    {
+        return Err(format!("{kit}: release {release} was stopped in one channel, which names no tree of it any more, or its record does not read, and release {release} goes on in another one. So nothing is ended. Stop it in one channel at a time"));
+    }
     // A stop that a head has forgotten says when its tree ended, and names that tree where no head has the number any more.
     let more = channels.iter().zip(heads).filter_map(|(channel, head)| {
         let row = head.as_ref().ok()?.kits.get(kit)?;
@@ -629,9 +636,8 @@ impl Meant {
         };
         // An earlier call can have ended the trial of that tree here.
         let ended = row.halts().any(|stop| {
-            let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
-            let parcel = parcel.ok().flatten();
-            parcel.is_some_and(|(parcel, _)| Some(&parcel.release.digest) == self.tree.as_ref())
+            let own = channel.tree_of(kit, stop.of, scratch).ok().flatten();
+            own.is_some() && own == self.tree
         });
         (!ended).then(|| {
             format!("release {m} stands here, {what}, so it goes on. `stop` with the file of this channel alone and the number {m} ends it")
@@ -903,9 +909,8 @@ pub fn stops_on(
     scratch: &Path,
 ) -> Vec<Back> {
     let ended = |stop: &Back| {
-        let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
-        let parcel = parcel.ok().flatten();
-        parcel.is_some_and(|(parcel, _)| parcel.release.digest == digest)
+        let own = channel.tree_of(kit, stop.of, scratch).ok().flatten();
+        own.is_some_and(|own| own == digest)
     };
     let all = past(channel, kit, row, scratch).into_values();
     all.filter(ended).collect()

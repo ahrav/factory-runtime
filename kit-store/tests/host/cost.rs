@@ -569,3 +569,71 @@ fn a_look_that_breaks_off_keeps_what_it_read() {
     ended(&place, "shipped", "");
     assert_eq!(calls, learn(&fleet, &files) + 1);
 }
+
+/// As the tree accumulates stopped releases, each `ship --direct` reads each stopped release record at most twice.
+#[test]
+fn a_direct_release_reads_the_record_of_each_stopped_one_once_for_its_tree() {
+    let (fleet, root) = limits::bucket(1000);
+    fs::remove_dir_all(fleet.host.dir.join("channel")).unwrap();
+    std::os::unix::fs::symlink(root.join("made/channel"), fleet.host.dir.join("channel")).unwrap();
+    let bin = fleet.host.dir.join("bin");
+    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+    hook(&fleet, "");
+    let [channel, key, join] = ["channel.json", "key", "c1.json"].map(|name| fleet.host.path(name));
+    let ok = |words: &[&str]| {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    let store = fleet.host.path("store-1");
+    let on =
+        |words: &[&str]| ok(&[&["--no-units", "--top", &store, "--host", "h1"], words].concat());
+    ok(&[
+        "ship",
+        &channel,
+        &key,
+        "tool",
+        "v1",
+        &fleet.tool("one"),
+        "says",
+    ]);
+    ok(&["sign", &channel, &key, "tool"]);
+    let own = fleet.host.dir.join("work-1/tool");
+    script(&own, "echo own \"$@\"");
+    let body = json!({"campaign": "c1", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+        "programs": {own.to_str().unwrap(): "bin/tool"}});
+    fs::write(&join, body.to_string()).unwrap();
+    on(&["setup", &channel, &join]);
+    let mut said = super::direct::said(2);
+    said["targets"]["hosts"] = json!({"h1": ["c1"]});
+    let calls = fleet.host.dir.join("s3/calls");
+    let mut stopped = Vec::new();
+    for name in ["two", "three", "four", "five"] {
+        on(&["pass"]);
+        said["build"] = format!("build of {name}").into();
+        let made = fleet.component("tool", name, &said);
+        let passed = fleet.pass_of(&text(&fleet.cloud(&made.words()).stdout));
+        fs::write(&calls, "").unwrap();
+        ok(&made.with(&passed.each_ref().map(String::as_str)).words());
+        let all = fs::read_to_string(&calls).unwrap();
+        for n in &stopped {
+            let reads = all.matches(&format!("tool/releases/{n}.json")).count();
+            assert!(reads <= 2, "release {n} is read {reads} times: {all}");
+        }
+        let words = all.matches("tool/stood/1.json").count();
+        assert!(
+            words <= 3,
+            "the word on release 1 is read {words} times: {all}"
+        );
+        let n = &fleet.row_of("tool")["direct"]["installs"]["release"]["generation"];
+        ok(&[
+            "stop",
+            &channel,
+            &key,
+            "tool",
+            &n.to_string(),
+            "it loses rows",
+        ]);
+        stopped.push(n.to_string());
+    }
+}

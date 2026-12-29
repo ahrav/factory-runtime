@@ -14,6 +14,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 struct Instruction {
@@ -142,6 +143,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         key: make_key(&key)?,
         least: None,
         file: None,
+        trees: Arc::default(),
     };
     let top = Top::new(&dir.join("made"))?;
     let config = Config {

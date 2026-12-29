@@ -676,3 +676,52 @@ fn a_lapse_goes_on_where_the_other_channel_has_no_host_left_that_tries() {
     let said = host.ok(&["advance", &both, &key]);
     assert!(said.contains("release 2 goes on to h3 alone"), "{said}");
 }
+
+/// The offer lapses after three days even when the host removes the go-file directory.
+#[test]
+fn an_offer_lapses_where_the_directory_of_the_go_is_gone() {
+    let (fleet, go) = first_asks_for_a_go();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    fs::remove_dir_all(go.parent().unwrap()).unwrap();
+    fleet.pass(1);
+    lapses(&fleet);
+}
+
+/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 is three days
+/// old, and then sends the release to h3.
+#[test]
+fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
+    for silent in [false, true] {
+        let (fleet, both) = gate::two_channels();
+        let host = &fleet.host;
+        fleet.add(3, "channel.json");
+        fleet.pass(3);
+        let [first, other, key] = ["channel.json", "other.json", "key"].map(|name| host.path(name));
+        let tree = fleet.draft_of("two");
+        for (file, stages) in [(&first, "h1 / *"), (&other, "h2 / *")] {
+            let words = ["ship", file, &key, "tool", "v1", &tree, "says"];
+            host.ok(&[&words[..], &["--stages", stages, "--uses", "1"]].concat());
+        }
+        (1..=2).for_each(|n| drop(fleet.pass(n)));
+        change(&host.dir.join("channel/hosts/h1.json"), |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            for trial in trials.iter_mut().filter(|trial| trial["release"] == 2) {
+                (trial["verdict"], trial["why"]) = ("lapsed".into(), "its offer lapsed".into());
+            }
+        });
+        let days = if silent { 3 } else { 2 };
+        change(&host.dir.join("other/hosts/h2.json"), |report| {
+            report["at"] = ago(days * 24 * 60 + 5).trim().into();
+        });
+        let said = host.ok(&["advance", &both, &key]);
+        let on = "release 2 goes on to h3 alone";
+        let waits = format!("until h2 of {} has said", host.path("other"));
+        assert_eq!(
+            (said.contains(on), said.contains(&waits)),
+            (silent, !silent),
+            "{said}"
+        );
+    }
+}

@@ -54,6 +54,8 @@ mod proof;
 mod rebuilt;
 #[path = "host/reports.rs"]
 mod reports;
+#[path = "host/revised.rs"]
+mod revised;
 #[path = "host/slow.rs"]
 mod slow;
 #[path = "host/stands.rs"]

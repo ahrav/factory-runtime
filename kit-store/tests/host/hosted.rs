@@ -54,6 +54,12 @@ fn effective_says_no_where_the_launcher_gets_no_release() {
             own["selected"].is_null() && own["installed"][0]["ready"] == false,
             "{own}"
         );
+        (1..=5).for_each(|n| fleet.reports(n));
+        let said = fleet.says();
+        assert!(
+            said.contains("The next start gets it at h2, h3, h4, h5.") != damaged,
+            "{damaged}: {said}"
+        );
     }
 }
 
