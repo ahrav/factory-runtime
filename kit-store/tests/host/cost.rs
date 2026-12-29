@@ -1,6 +1,7 @@
 //! What a pass costs in starts of `aws`, and that the list of read releases beside the key saves starts and changes no answer.
 
 use super::gate::{ended, outcome};
+use super::looked::lacks;
 use super::*;
 use std::time::Instant;
 
@@ -570,52 +571,82 @@ fn a_look_that_breaks_off_keeps_what_it_read() {
     assert_eq!(calls, learn(&fleet, &files) + 1);
 }
 
+/// A channel in a made bucket with release 1 of `tool`, which stands at h1. `calls` has each start of `aws`.
+struct Bucket {
+    fleet: Fleet,
+    root: PathBuf,
+}
+
+impl Bucket {
+    fn new() -> Bucket {
+        let (fleet, root) = limits::bucket(1000);
+        fs::remove_dir_all(fleet.host.dir.join("channel")).unwrap();
+        std::os::unix::fs::symlink(root.join("made/channel"), fleet.host.dir.join("channel"))
+            .unwrap();
+        let bin = fleet.host.dir.join("bin");
+        fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+        hook(&fleet, "");
+        let [channel, key, join] =
+            ["channel.json", "key", "c1.json"].map(|name| fleet.host.path(name));
+        let own = fleet.host.dir.join("work-1/tool");
+        script(&own, "echo own \"$@\"");
+        let body = json!({"campaign": "c1", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+            "programs": {own.to_str().unwrap(): "bin/tool"}});
+        fs::write(&join, body.to_string()).unwrap();
+        let tree = fleet.tool("one");
+        let bucket = Bucket { fleet, root };
+        bucket.ok(&["ship", &channel, &key, "tool", "v1", &tree, "says"]);
+        bucket.ok(&["sign", &channel, &key, "tool"]);
+        bucket.on(&["setup", &channel, &join]);
+        bucket
+    }
+
+    fn ok(&self, words: &[&str]) -> String {
+        let out = self.fleet.cloud(words);
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    }
+
+    fn on(&self, words: &[&str]) {
+        let store = self.fleet.host.path("store-1");
+        let top = ["--no-units", "--top", &store, "--host", "h1"];
+        self.ok(&[&top[..], words].concat());
+    }
+
+    fn component(&self, name: &str) -> direct::Made {
+        let mut said = direct::said(2);
+        said["targets"]["hosts"] = json!({"h1": ["c1"]});
+        said["build"] = format!("build of {name}").into();
+        self.fleet.component("tool", name, &said)
+    }
+
+    /// The next release is shipped and waits. The answer is its number and the calls of that `ship`.
+    fn ships(&self, name: &str) -> (String, String) {
+        self.on(&["pass"]);
+        let made = self.component(name);
+        let passed = self
+            .fleet
+            .pass_of(&text(&self.fleet.cloud(&made.words()).stdout));
+        let calls = self.fleet.host.dir.join("s3/calls");
+        fs::write(&calls, "").unwrap();
+        self.ok(&made.with(&passed.each_ref().map(String::as_str)).words());
+        let n = &self.fleet.row_of("tool")["direct"]["installs"]["release"]["generation"];
+        (n.to_string(), fs::read_to_string(&calls).unwrap())
+    }
+
+    fn stops(&self, n: &str) {
+        let [channel, key] = ["channel.json", "key"].map(|name| self.fleet.host.path(name));
+        self.ok(&["stop", &channel, &key, "tool", n, "it loses rows"]);
+    }
+}
+
 /// As the tree accumulates stopped releases, each `ship --direct` reads each stopped release record at most twice.
 #[test]
 fn a_direct_release_reads_the_record_of_each_stopped_one_once_for_its_tree() {
-    let (fleet, root) = limits::bucket(1000);
-    fs::remove_dir_all(fleet.host.dir.join("channel")).unwrap();
-    std::os::unix::fs::symlink(root.join("made/channel"), fleet.host.dir.join("channel")).unwrap();
-    let bin = fleet.host.dir.join("bin");
-    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
-    hook(&fleet, "");
-    let [channel, key, join] = ["channel.json", "key", "c1.json"].map(|name| fleet.host.path(name));
-    let ok = |words: &[&str]| {
-        let out = fleet.cloud(words);
-        assert!(out.status.success(), "{words:?}: {out:?}");
-        text(&out.stdout)
-    };
-    let store = fleet.host.path("store-1");
-    let on =
-        |words: &[&str]| ok(&[&["--no-units", "--top", &store, "--host", "h1"], words].concat());
-    ok(&[
-        "ship",
-        &channel,
-        &key,
-        "tool",
-        "v1",
-        &fleet.tool("one"),
-        "says",
-    ]);
-    ok(&["sign", &channel, &key, "tool"]);
-    let own = fleet.host.dir.join("work-1/tool");
-    script(&own, "echo own \"$@\"");
-    let body = json!({"campaign": "c1", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
-        "programs": {own.to_str().unwrap(): "bin/tool"}});
-    fs::write(&join, body.to_string()).unwrap();
-    on(&["setup", &channel, &join]);
-    let mut said = super::direct::said(2);
-    said["targets"]["hosts"] = json!({"h1": ["c1"]});
-    let calls = fleet.host.dir.join("s3/calls");
+    let bucket = Bucket::new();
     let mut stopped = Vec::new();
     for name in ["two", "three", "four", "five"] {
-        on(&["pass"]);
-        said["build"] = format!("build of {name}").into();
-        let made = fleet.component("tool", name, &said);
-        let passed = fleet.pass_of(&text(&fleet.cloud(&made.words()).stdout));
-        fs::write(&calls, "").unwrap();
-        ok(&made.with(&passed.each_ref().map(String::as_str)).words());
-        let all = fs::read_to_string(&calls).unwrap();
+        let (n, all) = bucket.ships(name);
         for n in &stopped {
             let reads = all.matches(&format!("tool/releases/{n}.json")).count();
             assert!(reads <= 2, "release {n} is read {reads} times: {all}");
@@ -625,15 +656,35 @@ fn a_direct_release_reads_the_record_of_each_stopped_one_once_for_its_tree() {
             words <= 3,
             "the word on release 1 is read {words} times: {all}"
         );
-        let n = &fleet.row_of("tool")["direct"]["installs"]["release"]["generation"];
-        ok(&[
-            "stop",
-            &channel,
-            &key,
-            "tool",
-            &n.to_string(),
-            "it loses rows",
-        ]);
-        stopped.push(n.to_string());
+        bucket.stops(&n);
+        stopped.push(n);
     }
+}
+
+/// The clock of the machine that stopped release 2 is ten minutes ahead, and the bucket gives no answer to the first read of its record. Rejects a text for both
+/// roles by a list of the stops that lacks this one.
+#[test]
+fn a_stop_whose_record_the_channel_did_not_give_is_no_missing_stop() {
+    let bucket = Bucket::new();
+    let fleet = &bucket.fleet;
+    let (n, _) = bucket.ships("two");
+    bucket.stops(&n);
+    let mut head = body(&bucket.root.join("made/channel/head.json"));
+    let row = &mut head["kits"]["tool"];
+    let mut stops: Vec<_> = row["stops"].take().as_array().cloned().unwrap_or_default();
+    stops.extend(Some(row["back"].take()).filter(Value::is_object));
+    assert_eq!(stops.len(), 1, "{stops:?}");
+    stops[0]["at"] = ago(-10).trim().into();
+    row["stops"] = json!(stops);
+    row.as_object_mut().unwrap().remove("back");
+    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+    lay(fleet, "channel", "head", &head);
+    let once = fleet.host.path("once");
+    let read = format!("*releases/{n}.json*) [ -e '{once}' ] || {{ : > '{once}'; echo 'made fault' >&2; exit 1; }}");
+    hook(fleet, &format!("case \"$*\" in {read} ;; esac"));
+    let again = bucket.component("two");
+    let out = fleet.cloud(&again.words());
+    assert!(Path::new(&once).exists(), "{out:?}");
+    lacks(&out, "made fault");
+    lacks(&fleet.cloud(&again.words()), "has the time");
 }

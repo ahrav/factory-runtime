@@ -599,8 +599,10 @@ fn number(stops: &Stops, row: &Row, asked: &Asked) -> Res<u64> {
             same && parcel.withdrawn.is_none() && parcel.from == asked.from
         };
         let parcel = parcel.map(|(parcel, _)| parcel).filter(own);
-        if parcel.is_some_and(|parcel| !stops.has_ended(row, &parcel)) {
-            return Ok(*n);
+        if let Some(parcel) = parcel {
+            if !stops.has_ended(row, &parcel)? {
+                return Ok(*n);
+            }
         }
     }
     Ok(past.last().unwrap_or(&last) + 1)
@@ -635,7 +637,7 @@ fn drawn(stops: &Stops, head: &Head, asked: &Asked, release: Option<u64>) -> Res
         None => number(stops, row, asked)?,
     };
     let was = channel.numbered(kit, stands, scratch)?;
-    if let Some(why) = early(stops, row).or(back::bars(channel, kit, row, digest, scratch)?) {
+    if let Some(why) = early(stops, row)?.or(back::bars(channel, kit, row, digest, scratch)?) {
         return Err(why);
     }
     if was.release.contract != asked.contract {
@@ -832,7 +834,7 @@ struct Stops<'a> {
 impl Stops<'_> {
     /// `from` returns the first `stop` whose parsed `at` is at or after `from`. It calls `back::stops_on` on the first lookup and whenever
     /// the standing release or the sequence of stopped releases changes.
-    fn from(&self, row: &Row, from: SystemTime) -> Option<(String, Back)> {
+    fn from(&self, row: &Row, from: SystemTime) -> Res<Option<(String, Back)>> {
         let (channel, kit, digest) = (self.channel, self.kit, self.digest);
         let now: Vec<_> = [row.stands_at()]
             .into_iter()
@@ -840,33 +842,35 @@ impl Stops<'_> {
             .collect();
         let mut own = self.own.borrow_mut();
         if own.as_ref().is_none_or(|(then, _)| *then != now) {
-            let read = back::stops_on(channel, kit, row, digest, self.scratch);
+            let read = back::stops_on(channel, kit, row, digest, self.scratch)?;
             *own = Some((now, read));
         }
         let own = own.iter().flat_map(|(_, stops)| stops);
         let own = own.map(|stop| (channel.source.clone(), stop.clone()));
         let mut all = own.chain(stops_on(self.key, kit, digest));
-        all.find(|(_, stop)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from))
+        Ok(all.find(|(_, stop)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from)))
     }
 
     /// A matching `stop` ends the parcel when its parsed `at` is at or after `parcel.release.ready_at`. If `ready_at` fails to parse, `has_ended`
     /// uses `SystemTime::UNIX_EPOCH` as the cutoff.
-    fn has_ended(&self, row: &Row, parcel: &Parcel) -> bool {
+    fn has_ended(&self, row: &Row, parcel: &Parcel) -> Res<bool> {
         let from = parse_rfc3339(&parcel.release.ready_at).unwrap_or(SystemTime::UNIX_EPOCH);
-        self.from(row, from).is_some()
+        Ok(self.from(row, from)?.is_some())
     }
 }
 
 /// A matching `stop` blocks shipment when its parsed `at` timestamp is at or after the shipping machine's current time.
-fn early(stops: &Stops, row: &Row) -> Option<String> {
+fn early(stops: &Stops, row: &Row) -> Res<Option<String>> {
     let now = SystemTime::now();
-    let (source, stop) = stops.from(row, now)?;
-    Some(format!(
+    let Some((source, stop)) = stops.from(row, now)? else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
         "the `stop` of this very tree in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
          clocks of the machines that sign, and ship it behind that time",
         stop.at,
         rfc3339(now)
-    ))
+    )))
 }
 
 /// The channels of KEY that have KIT and that a call over CHANNELS leaves out, by the publisher's copies of their heads, each with the end of its head.
@@ -1092,7 +1096,7 @@ pub fn ship(
         let same = (there.release).carries(digest, asked.contract, &asked.checks);
         let same = same && there.archive == packed && there.from == asked.from;
         let row = head.kits.get(kit).cloned().unwrap_or_default();
-        if !same || stops.has_ended(&row, &there) || there.withdrawn.is_some() {
+        if !same || stops.has_ended(&row, &there)? || there.withdrawn.is_some() {
             return Err(format!(
                 "another call took the number {} meanwhile. Run this one again",
                 manifest.release

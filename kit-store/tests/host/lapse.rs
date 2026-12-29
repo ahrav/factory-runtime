@@ -689,11 +689,11 @@ fn an_offer_lapses_where_the_directory_of_the_go_is_gone() {
     lapses(&fleet);
 }
 
-/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 is three days
-/// old, and then sends the release to h3.
+/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 that
+/// read is three days old, and then sends the release to h3.
 #[test]
 fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
-    for silent in [false, true] {
+    for (silent, torn) in [(false, false), (true, false), (false, true)] {
         let (fleet, both) = gate::two_channels();
         let host = &fleet.host;
         fleet.add(3, "channel.json");
@@ -715,6 +715,14 @@ fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
         change(&host.dir.join("other/hosts/h2.json"), |report| {
             report["at"] = ago(days * 24 * 60 + 5).trim().into();
         });
+        if torn {
+            let mut head = body(&host.dir.join("other/head.json"));
+            head["kits"]["tool"]["staged"]["since"] = ago(4 * 24 * 60).trim().into();
+            head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+            sign_at(host, "other/head.json", &head);
+            host.ok(&["advance", &both, &key]);
+            fs::write(host.dir.join("other/hosts/h2.json"), "{").unwrap();
+        }
         let said = host.ok(&["advance", &both, &key]);
         let on = "release 2 goes on to h3 alone";
         let waits = format!("until h2 of {} has said", host.path("other"));

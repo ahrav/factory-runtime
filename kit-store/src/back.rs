@@ -907,13 +907,18 @@ pub fn stops_on(
     row: &Row,
     digest: &str,
     scratch: &Path,
-) -> Vec<Back> {
-    let ended = |stop: &Back| {
-        let own = channel.tree_of(kit, stop.of, scratch).ok().flatten();
-        own.is_some_and(|own| own == digest)
-    };
-    let all = past(channel, kit, row, scratch).into_values();
-    all.filter(ended).collect()
+) -> Res<Vec<Back>> {
+    let mut all = Vec::new();
+    for stop in past(channel, kit, row, scratch).into_values() {
+        let own = match channel.tree_of(kit, stop.of, scratch) {
+            Err(Miss::Road(why)) => return Err(why),
+            own => own.ok().flatten(),
+        };
+        if own.as_deref() == Some(digest) {
+            all.push(stop);
+        }
+    }
+    Ok(all)
 }
 
 /// Each campaign that still has a stopped release, as the hosts of SEEN report.

@@ -2358,12 +2358,11 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         // Once a host's silence reaches `lapse::LASTS`, the channel can advance past that host. Silence runs from the matching report, or from
         // `trial.since` if no report matches.
         let silent = |host: &str| {
-            let mut reports = all[*n]
-                .iter()
-                .flat_map(|seen| seen.reports.iter().flatten());
+            let Ok(seen) = &all[*n] else { return false };
+            let mut reports = seen.reports.iter().flatten().chain(seen.before());
             match reports.find(|report| host_of(report) == host) {
                 Some(report) => age(report).is_some_and(|age| age >= lapse::LASTS),
-                None => older(&trial.since, lapse::LASTS),
+                None => !seen.lost.contains_key(host) && older(&trial.since, lapse::LASTS),
             }
         };
         let tries = |host: &&str| {
@@ -2373,7 +2372,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         // `*` lists each host of that channel with the kit.
         let seen = all[*n].iter();
         let with = seen.flat_map(|seen| {
-            let reports = seen.reports.iter().flatten();
+            let reports = seen.reports.iter().flatten().chain(seen.before());
             reports.filter(|report| seen.has(report, kit) != Some(false))
         });
         let hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
