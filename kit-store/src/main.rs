@@ -23,6 +23,7 @@ mod looked;
 mod modes;
 mod owed;
 mod pass;
+mod procs;
 mod rotate;
 mod search;
 mod text;
@@ -87,10 +88,13 @@ At the publisher:
                                                  the final release of a communication component. Each host with the kit
                                                  installs it, and nothing runs it. SAID.json is what its author says of it.
                                                  HOST goes without it
-  kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS
+  kit-store activate CHANNEL.json[,OTHER.json ...] KEY KIT RELEASE WHY RESULTS [--behind 'HOST WHY' ...]
                                                  the installed direct RELEASE stands at every host. It goes to the first
                                                  channel, and has to understand what stands in each other one. Name each
-                                                 channel that has KIT. `stop` with its number leads back
+                                                 channel that has KIT. `stop` with its number leads back. --behind leaves
+                                                 HOST behind, where a campaign has a release that does not understand it.
+                                                 This one and `ship --direct` end at 3 where the release is in force and
+                                                 something behind it is not written. The same call writes it
   kit-store looked TEXT proof|break passed|failed OUTPUT
                                                  print what this session found on an act that takes the check by two
                                                  roles; OUTPUT has what it ran and what that printed. Such a call
@@ -318,7 +322,7 @@ fn options<'a>(words: &mut Vec<&'a str>, name: &str) -> Res<Vec<&'a str>> {
 /// The final release of a communication component, by the DRAFT of its author.
 fn ship_direct(mut words: Vec<&str>, draft: &str) -> Res<ExitCode> {
     let passed = results(&mut words)?;
-    let fenced = direct::fences(&options(&mut words, "--fence")?)?;
+    let fenced = direct::fences("--fence", &options(&mut words, "--fence")?)?;
     let open = flag(&mut words, "--open-closed-files");
     if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
         return Err(format!("{word}: --direct takes no such option"));
@@ -345,10 +349,9 @@ fn ship_direct(mut words: Vec<&str>, draft: &str) -> Res<ExitCode> {
         fenced,
         open,
     };
-    tell(&within(|scratch| {
+    finished(&within(|scratch| {
         direct::ship(channel, Path::new(key), asked, passed.as_ref(), scratch)
-    })?);
-    Ok(ExitCode::SUCCESS)
+    })?)
 }
 
 fn ship(words: &[&str]) -> Res<ExitCode> {
@@ -938,15 +941,20 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         ["activate", rest @ ..] => {
             let mut words = rest.to_vec();
             let passed = results(&mut words)?;
+            let behind = direct::fences("--behind", &options(&mut words, "--behind")?)?;
+            if let Some(word) = words.iter().find(|word| word.starts_with("--")) {
+                return Err(format!("{word}: `activate` has no such option"));
+            }
             let [file, key, kit, release, why] = words[..] else {
                 return usage();
             };
             let channels = channels(file)?;
             let act = (kit, release.parse().at("RELEASE")?, why);
             let done = within(|scratch| {
-                direct::activate(&channels, Path::new(key), act, passed.as_ref(), scratch)
+                let key = Path::new(key);
+                direct::activate(&channels, key, act, &behind, passed.as_ref(), scratch)
             });
-            tell(&done?);
+            return finished(&done?);
         }
         ["stop", rest @ ..] => {
             let mut words = rest.to_vec();
@@ -1069,6 +1077,22 @@ fn start(words: &[OsString]) -> Res<ExitCode> {
     }
     let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
     Ok(ExitCode::from(127))
+}
+
+/// The status of a call that is in force, where it did not write all that lies behind the head.
+const SHORT: u8 = 3;
+
+/// Tells what a direct act did, and its status.
+fn finished(done: &direct::Done) -> Res<ExitCode> {
+    tell(&done.said);
+    let Some(why) = &done.short else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let line = format!(
+        "kit-store: it is in force, and this is open: {why}. The same call again writes it"
+    );
+    let _ = writeln!(io::stderr(), "{}", shown(&line));
+    Ok(ExitCode::from(SHORT))
 }
 
 fn usage() -> Res<ExitCode> {

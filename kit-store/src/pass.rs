@@ -825,8 +825,11 @@ fn recall(
             "release {to} is the one that runs here, so name the release to go back to"
         ));
     }
+    // It goes back all the same, and whoever asked for that hears what it costs.
+    let apart = direct::beside(&config.channel, &join.kit, row, to, &top.scratch());
+    let apart = apart.map_or(String::new(), |why| format!(". {why}"));
     Ok(Recall {
-        why: format!("this campaign alone goes back to release {to}, by {by}"),
+        why: format!("this campaign alone goes back to release {to}, by {by}{apart}"),
         at: rfc3339(SystemTime::now()),
         from: last.map_or(from, |last| last.from),
         of,
@@ -1864,8 +1867,7 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&part, advance(top, &config, join, read, bar));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
-        let active = force.head.as_ref().ok().and_then(Option::as_ref);
-        let active = active.and_then(|head| head.kits.get(&join.kit)?.active());
+        let closed = force.is_closed(&join.kit);
         let runs = what_runs(top, join).ok().flatten();
         let runs = runs.and_then(|(own, _)| base_of(top, &key_of(join), own).ok());
         // The files of a harm come here as those of each other release. They are laid nowhere, and the campaign hears why.
@@ -1876,7 +1878,8 @@ pub fn pass(top: &Top) -> Res<()> {
             let why = format!("Release {harm} does harm and nothing leads back from it, so this host takes a later one");
             state.held.entry(part.clone()).or_insert(why);
         }
-        if active.is_some_and(|active| Some(active.release.generation) == runs) {
+        // Also at a campaign that has no release yet: what it had ahead of the store speaks other messages than its peers.
+        if closed {
             state.note(
                 &format!("launchers of {part}"),
                 attach::close(top, &config, laid),
@@ -1893,6 +1896,8 @@ pub fn pass(top: &Top) -> Res<()> {
         }
         why => state.note("harms", why.map(|_| ())),
     }
+    facts::sweep(&state);
+    facts::remember(top, &config, &joins, &mut state);
     // A join that does not read can still wait for a word in one of these files.
     if unread.is_empty() {
         state.note("go", go::clear(top, &joins));
@@ -2214,6 +2219,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     }
     let (installed, own) = ahead::rows(&joins, state);
     lines.extend(own);
+    let (components, own) = facts::rows(top, &config, &joins, state);
+    lines.extend(own);
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));
@@ -2249,7 +2256,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "form": head::FORM,
         "communication": direct::FORM,
         "installed": installed,
-        "components": facts::rows(top, &joins, state),
+        "components": components,
         "lines": lines,
         "campaigns": rows,
         "kits": kits,

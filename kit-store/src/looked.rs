@@ -108,7 +108,7 @@ pub fn result(act: &Path, role: &str, passed: bool, output: &Path) -> Res<String
                 act.display()
             )
         })?;
-    if asked == session {
+    if asked.eq_ignore_ascii_case(&session) {
         return Err("this session asked for the check. Another one looks".into());
     }
     let look = Look {
@@ -157,7 +157,8 @@ impl Passed {
         if one.role == two.role {
             return Err(format!("both results are of `{}`", one.role.name()));
         }
-        if one.session == two.session {
+        // The harness writes a name in small letters, and another spelling is no other session.
+        if one.session.eq_ignore_ascii_case(&two.session) {
             return Err("one session gave both results".into());
         }
         if one.output == two.output {
@@ -169,8 +170,8 @@ impl Passed {
             )
         })?;
         for look in &looks {
-            let asked = [&one.asked, &two.asked].contains(&&look.session);
-            if asked || own == look.session {
+            let is = |other: &String| look.session.eq_ignore_ascii_case(other);
+            if is(&one.asked) || is(&two.asked) || is(&own) {
                 return Err(format!(
                     "the session {} asked for the check or makes this call, and it gave a result too",
                     shown(&look.session)

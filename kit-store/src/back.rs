@@ -3,6 +3,7 @@
 //! number of a `stop` means over several channels, and names each campaign that keeps a stopped release.
 
 use crate::channel::{turn, Channel, Miss, Parcel, When};
+use crate::direct;
 use crate::files::Res;
 use crate::head::{self, Back, Head, Named, Row, Sealed, Seen, STOOD};
 use crate::late;
@@ -356,6 +357,8 @@ pub fn rekey(
 struct Place {
     /// It stands, or stood until a `stop` with its number. Otherwise it is on trial or was.
     stands: bool,
+    /// It waits for its `activate`, which is no trial.
+    waits: bool,
     digest: Option<String>,
     /// The stop that ended it.
     ended: Option<SystemTime>,
@@ -364,6 +367,7 @@ struct Place {
 fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) -> Option<Place> {
     let live = |stands: bool, named: &Named| Place {
         stands,
+        waits: false,
         digest: Some(named.digest.clone()),
         ended: None,
     };
@@ -371,7 +375,10 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
         return Some(live(false, &staged.release));
     }
     if let Some(sealed) = row.sealed().filter(|s| s.release.generation == release) {
-        return Some(live(false, &sealed.release));
+        return Some(Place {
+            waits: true,
+            ..live(false, &sealed.release)
+        });
     }
     if let Some(stands) = row.stands.as_ref().filter(|s| s.generation == release) {
         return Some(live(true, stands));
@@ -386,6 +393,7 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     let at = stop.map(|stop| &*stop.at).or(row.stopped_at(release));
     Some(Place {
         stands: stop.is_some_and(Back::stood),
+        waits: false,
         digest: parcel.map(|(parcel, _)| parcel.release.digest),
         ended: Some(at.and_then(parse_rfc3339).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
@@ -413,7 +421,8 @@ pub fn meant(
         place(channel, kit, row, release, scratch)
     });
     let rows: Vec<_> = rows.collect();
-    let stands = !rows.is_empty() && rows.iter().all(|place| place.stands);
+    let stands = rows.iter().any(|place| place.stands)
+        && rows.iter().all(|place| place.stands || place.waits);
     let silent = channels.iter().zip(heads);
     let mut silent = silent.filter_map(|(channel, head)| Some((channel, head.as_ref().err()?)));
     if let (true, Some((channel, why))) = (stands, silent.next()) {
@@ -423,7 +432,10 @@ pub fn meant(
             channel.source
         ));
     }
-    let mine: Vec<_> = rows.iter().filter(|place| place.stands == stands).collect();
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|place| place.stands == stands || place.waits)
+        .collect();
     let trees: BTreeSet<_> = mine
         .iter()
         .filter_map(|place| place.digest.clone())
@@ -466,7 +478,9 @@ impl Meant {
     /// The release of ROW that the number means in CHANNEL.
     pub fn of(&self, channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> Res<Option<u64>> {
         let given: Vec<_> = match self.stands {
-            true => row.stands.iter().collect(),
+            true => (row.stands.iter())
+                .chain(row.sealed().map(|sealed| &sealed.release))
+                .collect(),
             false => (row.trials().map(|staged| &staged.release))
                 .chain(row.sealed().map(|sealed| &sealed.release))
                 .collect(),
@@ -527,7 +541,12 @@ pub struct Half {
 }
 
 /// Each release of CHANNELS that a `stop` reached in one of them alone. A tree that was shipped behind that stop is another shipment.
-pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Half>, Vec<String>) {
+pub fn half(
+    channels: &[Channel],
+    all: &[Res<Seen>],
+    key: Option<&Path>,
+    scratch: &Path,
+) -> (Vec<Half>, Vec<String>) {
     let rows = |n: usize| {
         let head = all[n].as_ref().ok().and_then(|seen| seen.head.as_ref());
         head.into_iter().flat_map(|head| &head.kits)
@@ -561,6 +580,13 @@ pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Hal
                             return Ok(None);
                         }
                         let way = ahead_of(channel, kit, (row, stands), scratch)?;
+                        let bars = match &way.to {
+                            None => Some(way.said.join(". ")),
+                            Some(to) => {
+                                let own = (&mut row.clone(), stands.generation);
+                                direct::ends((channel, key), kit, own, to, scratch).err()
+                            }
+                        };
                         Ok(Some(Half {
                             at,
                             kit: kit.clone(),
@@ -568,7 +594,7 @@ pub fn half(channels: &[Channel], all: &[Res<Seen>], scratch: &Path) -> (Vec<Hal
                             stopped: format!("{}: {}", first.source, stop.sentence()),
                             why: stop.why.trim_start_matches(STOOD).to_owned(),
                             meant,
-                            bars: way.to.is_none().then(|| way.said.join(". ")),
+                            bars,
                         }))
                     };
                     match look() {

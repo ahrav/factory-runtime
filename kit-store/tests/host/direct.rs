@@ -15,7 +15,7 @@ pub fn said(n: u64) -> Value {
     let hosts = (1..=5).map(|n| (format!("h{n}"), json!([format!("c{n}")])));
     let hosts: serde_json::Map<_, _> = hosts.collect();
     json!({"speaks": n, "hears": [1, n], "state": {"reads": [1, n], "writes": n},
-        "recovery": {"speaks": 1, "hears": [1, n], "reads": [1, n]},
+        "recovery": {"speaks": 1, "hears": [1, n], "reads": [1, n], "build": "build 1"},
         "targets": {"inventory": sum(b"the made hosts"), "hosts": hosts},
         "build": format!("build {n}"), "author": "order G"})
 }
@@ -390,7 +390,7 @@ fn a_direct_release_that_nobody_activates_ends_by_itself() {
     let row = fleet.row_of("tool");
     assert_eq!(
         (&row["direct"], &row["stands"]["generation"]),
-        (&json!({}), &json!(1))
+        (&Value::Null, &json!(1))
     );
     fleet.publish("lift", &[]);
     fleet.checked("channel", &made.words());
@@ -511,7 +511,10 @@ fn a_host_that_cannot_use_a_direct_release_says_why_and_keeps_what_it_has() {
     let said = fleet.says();
     assert!(
         said.contains("tool release 2 is installed at h1, h2, h5 and not active")
-            && said.contains("tool release 2 is not installed at h3: c3: "),
+            && said.contains(
+                "tool release 2 is not installed at h3, since its checks FAILED there: c3: "
+            )
+            && said.contains("tool release 2 is not installed at h4: c4: "),
         "{said}"
     );
     // The check is right again, and its next try comes.

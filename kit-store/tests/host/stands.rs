@@ -1197,6 +1197,11 @@ fn no_host_begins_with_a_release_that_does_harm() {
         assert_eq!(fleet.page("three"), "harm", "{said}");
     };
     goes("no cure is on trial");
+    let head = fleet.host.dir.join("channel/head.json");
+    let aside = fleet.host.dir.join("aside");
+    fs::rename(&head, &aside).unwrap();
+    goes("the head does not read, and the last one that did names the harm");
+    fs::rename(&aside, &head).unwrap();
     let said = fleet.pass(2);
     let why = "Release 3 does harm and nothing leads back from it, so this host takes a later one";
     assert!(said.contains(why), "{said}");

@@ -31,7 +31,8 @@ This says how the reader comes. A host whose publisher lost the key, or had it s
 4. **Give each publishing machine the program,** the one that stands ready for a takeover too. A rename puts it in place, and a pass at work ends on
    the bytes that it began with. No timer is stopped or started. Until step 6 both programs sign the same head.
 5. **Enroll each new component.** `kit-store enroll JOIN.json`, or `on-host.sh HOST enroll JOIN-DIRECTORY` from the publisher's machine. A launcher of
-   the join starts the campaign's own program until a release has passed. A kit that the host has already needs no new join.
+   the join starts the campaign's own program until a release has passed. A kit that the host has already needs no new join. Where a direct release of
+   the kit is active by then, the launcher starts releases of the store alone, and the campaign needs no program of its own.
 6. **Ship the first direct release.** The program refuses while a report of the last 72 hours comes from a build that refuses a head with an unknown
    field. It names each target that has no reader, and `--fence` lets the release go without that one. This head is the first one with the new field.
 
@@ -47,8 +48,8 @@ that stands, such as one whose `go` ends, and the release that waited comes with
 
 - **Ahead of step 6:** ship the earlier tree of `kit-store` again, and put the earlier program back at the publisher. An enrolled join can stay, since
   an earlier build reads it. A `leave` gives the campaign its own program back.
-- **Between step 6 and the first activation:** `stop` takes the release out of the head. The head keeps the word that the kit is a component, so
-  an earlier publisher signs nothing there.
+- **Between step 6 and the first activation:** `stop` takes the release out of the head with the new field, so an earlier publisher signs that head
+  again. Until that `stop` it signs nothing for any kit of the channel.
 - **Behind the first activation** the publisher goes forward alone. A host can go back to an earlier build. It takes each release that stands, and
   installs none ahead of that.
 

@@ -19,7 +19,7 @@ impl Fleet {
     }
 
     /// A job of the campaign on host N that goes on until it is ended.
-    fn job(&self, n: u32) -> Child {
+    pub fn job(&self, n: u32) -> Child {
         let tool = self.host.dir.join(format!("work-{n}/tool"));
         let mut job = Command::new(tool);
         let job = job.arg("wait").stdout(Stdio::null()).spawn().unwrap();
@@ -39,8 +39,10 @@ impl Fleet {
     /// Release N of the component, whose program waits where its caller says so.
     fn waiting(&self, n: u64) -> direct::Made {
         let mut said = direct::said(2);
+        said["build"] = format!("build {n}").into();
         if n > 2 {
-            said["recovery"] = json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2]});
+            said["recovery"] =
+                json!({"speaks": 2, "hears": [1, 2], "reads": [1, 2], "build": "build 2"});
         }
         let made = self.component("tool", &n.to_string(), &said);
         let tool = Path::new(made.words()[5]).join("bin/tool");
@@ -59,6 +61,20 @@ impl Fleet {
         let n = &self.row_of("tool")["direct"]["installs"]["release"]["generation"];
         self.activate(&n.to_string());
     }
+}
+
+/// The start of the process PID in ticks of this boot.
+pub fn ticks(pid: u32) -> u64 {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let mut rest = text.rsplit(") ").next().unwrap().split(' ');
+    rest.nth(19).unwrap().parse().unwrap()
+}
+
+/// What JOB leaves in FILE at its start, as a build of the name BUILD.
+pub fn receipt(file: &Path, job: &Child, build: &str) {
+    let row =
+        json!({"pid": job.id(), "start_ticks": ticks(job.id()), "guard": build, "at": ago(0)});
+    fs::write(file, row.to_string()).unwrap();
 }
 
 fn end(mut job: Child) {
@@ -223,17 +239,6 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
     let place = fleet.host.dir.join("running/v1");
     directory(&place).unwrap();
     let jobs = [0; 3].map(|_| Command::new("sleep").arg("60").spawn().unwrap());
-    let ticks = |pid: u32| -> u64 {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        text.rsplit(") ")
-            .next()
-            .unwrap()
-            .split(' ')
-            .nth(19)
-            .unwrap()
-            .parse()
-            .unwrap()
-    };
     for (job, (build, less)) in jobs
         .iter()
         .zip([("build 2", 0), ("build 7", 0), ("build 2", 1)])

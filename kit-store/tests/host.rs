@@ -22,6 +22,8 @@ mod closed;
 mod cost;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/edge.rs"]
+mod edge;
 #[path = "host/enroll.rs"]
 mod enroll;
 #[path = "host/facts.rs"]

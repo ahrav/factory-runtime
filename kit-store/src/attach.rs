@@ -44,6 +44,7 @@ pub struct Unit {
 pub struct Program {
     own: PathBuf,
     text: String,
+    /// Empty: the campaign had none there, which a launcher of a component does without.
     sum: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closed: Option<Closed>,
@@ -55,6 +56,13 @@ struct Closed {
     /// The text ahead of that, until the new one has taken its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<String>,
+}
+
+impl Program {
+    /// Whether the launcher needs no program of the campaign.
+    fn is_alone(&self) -> bool {
+        self.closed.is_some() || self.sum.is_empty()
+    }
 }
 
 impl Laid {
@@ -314,8 +322,9 @@ pub fn close(top: &Top, config: &Config, laid: &mut Laid) -> Res<()> {
     files::save(&record, laid)
 }
 
-/// Puts each of a join's programs behind the store, and finishes a join that was interrupted.
-pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<()> {
+/// Puts each of a join's programs behind the store, and finishes a join that was interrupted. ALONE says that the launchers of this kit start releases
+/// of the store alone, and then `close` follows. A campaign needs no program of its own there.
+pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid, alone: bool) -> Res<()> {
     let record = top.laid(&join.campaign, &join.kit);
     let mut reload = Vec::new();
     for (unit, program) in &join.units {
@@ -361,7 +370,7 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid) -> Res<(
         }
     }
     for (path, program) in &join.programs {
-        attach_program(top, join, path, program, laid, &record)?;
+        attach_program(top, join, (path, program), laid, (&record, alone))?;
     }
     for link in &join.links {
         if laid.links.contains_key(link) {
@@ -388,15 +397,16 @@ pub fn own(path: &Path) -> PathBuf {
 fn attach_program(
     top: &Top,
     join: &Join,
-    path: &Path,
-    program: &str,
+    (path, program): (&Path, &str),
     laid: &mut Laid,
-    record: &Path,
+    (record, alone): (&Path, bool),
 ) -> Res<()> {
     plain(&path.to_string_lossy(), "path")?;
     plain(program, "program")?;
     let own = own(path);
-    if let Some(held) = laid.programs.get(path) {
+    let none = !files::stands(path);
+    let bare = |held: &Program| none && held.sum.is_empty();
+    if let Some(held) = laid.programs.get(path).filter(|held| !bare(held)) {
         // Where the program ahead of the store still stands, an earlier join did not finish. Else the
         // launcher stands, or the campaign has put another program there since.
         if !sum(path).is_ok_and(|now| now == held.sum) {
@@ -411,6 +421,16 @@ fn attach_program(
             }
             files::remove(&own)?;
         }
+    } else if none && alone && !files::stands(&own) {
+        let made = Program {
+            text: launcher(top, join, path, &own, program),
+            sum: String::new(),
+            own,
+            closed: None,
+        };
+        laid.programs.insert(path.to_owned(), made);
+        files::save(record, laid)?;
+        return files::write(path, laid.programs[path].text.as_bytes(), 0o755);
     } else {
         let seen = fs::symlink_metadata(path).at(path.display())?;
         if !seen.is_file() || seen.permissions().mode() & 0o111 == 0 {
@@ -460,7 +480,7 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     let launches =
         |path: &Path, held: &Program| fs::read_to_string(path).is_ok_and(|text| text == held.text);
     for (path, held) in &laid.programs {
-        if launches(path, held) && !held.own.exists() && held.closed.is_none() {
+        if launches(path, held) && !held.own.exists() && !held.is_alone() {
             return Err(format!(
                 "{} is lost, so {} would start nothing without the store. Lay the campaign's \
                  program there, by name {}, and leave again",
@@ -502,23 +522,29 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     }
     let mut behind = Vec::new();
     for (path, held) in &laid.programs {
-        if launches(path, held) && held.closed.is_some() {
+        if launches(path, held) && held.is_alone() {
             // The campaign's program stays with its records, or beside the place where it was.
-            let to = kept.map(|dir| {
+            let to = kept.filter(|_| held.own.exists()).map(|dir| {
                 dir.join("programs")
                     .join(path.strip_prefix("/").unwrap_or(path))
             });
-            if let Some(to) = to.as_ref().filter(|_| held.own.exists()) {
+            if let Some(to) = &to {
                 files::directory(files::directory_of(to))?;
                 fs::copy(&held.own, to).at(to.display())?;
                 behind.push(&held.own);
             }
             files::remove(path)?;
-            said.push(format!(
-                "{} is gone, since the campaign's own program speaks other messages than its peers. That one is {}",
-                path.display(),
-                to.as_deref().unwrap_or(&held.own).display()
-            ));
+            said.push(match held.sum.is_empty() {
+                true => format!(
+                    "{} is gone, and the campaign had no program there ahead of the store",
+                    path.display()
+                ),
+                false => format!(
+                    "{} is gone, since the campaign's own program speaks other messages than its peers. That one is {}",
+                    path.display(),
+                    to.as_deref().unwrap_or(&held.own).display()
+                ),
+            });
         } else if launches(path, held) {
             // The program is back ahead of the removal of its other name, which a launcher that
             // has begun still starts.

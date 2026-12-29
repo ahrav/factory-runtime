@@ -481,7 +481,8 @@ impl Channel {
         self.seal_text(key, envelope.body, at)
     }
 
-    fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
+    /// Signs the text BODY as it is.
+    pub fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
         let mut envelope = Envelope {
             signature: signature(&self.pair(key)?, &body),
             body,
@@ -1037,7 +1038,7 @@ impl Channel {
         let holds = &wanted.holds;
         let _turn = turn(key)?;
         let (mut head, over) = head::current(self, key, scratch)?;
-        if let Some(why) = direct::refusal(head.as_ref(), kit) {
+        if let Some(why) = direct::refusal(self, head.as_ref(), kit, scratch)? {
             return Err(why);
         }
         // Where the head names the kit, its newest release is of no concern here.

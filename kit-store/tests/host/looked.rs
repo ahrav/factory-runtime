@@ -45,7 +45,7 @@ impl Fleet {
     }
 
     /// What SESSION found on the act ACT as ROLE, in a file.
-    fn finds(&self, session: &str, act: &str, role: &str, word: &str, ran: &str) -> Output {
+    pub fn finds(&self, session: &str, act: &str, role: &str, word: &str, ran: &str) -> Output {
         let [act, ran] = [("act", act), ("ran", ran)].map(|(name, body)| {
             fs::write(self.host.dir.join(name), body).unwrap();
             self.host.path(name)

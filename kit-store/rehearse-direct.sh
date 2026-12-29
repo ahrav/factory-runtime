@@ -65,7 +65,7 @@ say "each host runs the first release:"; runs
 until_true 100 "a report of each host behind the head" sh -c "! grep -L '\"form\"' '$dir'/channel/hosts/*.json | grep -q ."
 
 targets=$(for n in $hosts; do printf '"host-%s":["camp-%s"],' "$n" "$n"; done)
-printf '{"speaks":2,"hears":[1,2],"state":{"reads":[1,2],"writes":2},"recovery":{"speaks":1,"hears":[1,2],"reads":[1,2]},
+printf '{"speaks":2,"hears":[1,2],"state":{"reads":[1,2],"writes":2},"recovery":{"speaks":1,"hears":[1,2],"reads":[1,2],"build":"first"},
  "targets":{"inventory":"%s","hosts":{%s}},"build":"second","author":"the rehearsal"}' "$(sha256sum < "$channel" | cut -c 1-64)" "${targets%,}" > "$dir/said.json"
 fence=(); [ -z "$earlier" ] || fence=(--fence "host-5 its store is an earlier build")
 publish ship "$channel" "$key" made v1 "$second" says "the made cases" --direct "$dir/said.json" "${fence[@]}" | sed 's/^/         /'

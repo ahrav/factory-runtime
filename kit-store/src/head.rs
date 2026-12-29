@@ -554,7 +554,7 @@ pub struct Sealed {
     pub manifest: String,
 }
 
-/// A kit whose row has this is a communication component, also where it installs nothing now.
+/// A kit whose row has this is a communication component, also where it installs nothing now. It ends with a first release that nobody activated.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Direct {
     /// The release that each host installs and none runs.
@@ -563,6 +563,9 @@ pub struct Direct {
     /// The release that stands, where it came to that by an `activate`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<Sealed>,
+    /// The stopped release whose manifest says in `recovery` what the one that stands sends and reads, where that has no manifest of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Sealed>,
     /// When it did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub since: String,
@@ -661,23 +664,32 @@ pub struct Left {
     pub sent: BTreeSet<u64>,
     #[serde(default)]
     pub wrote: BTreeSet<u64>,
+    /// The last release of those whose manifest did not read at its `stop`, so nothing says what it sent and wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u64>,
 }
 
 impl Left {
-    fn is_empty(&self) -> bool {
-        self.sent.is_empty() && self.wrote.is_empty()
+    pub fn is_empty(&self) -> bool {
+        self.sent.is_empty() && self.wrote.is_empty() && self.lost.is_none()
     }
 }
 
 impl Direct {
-    /// It with nothing that waits for an activation.
-    pub fn settled(self) -> Direct {
-        Direct {
+    /// It with nothing that waits for an activation. Where none was active yet, nothing is left of it, so the kit goes by its stages again and an
+    /// earlier build of the publisher signs the head.
+    pub fn settled(self) -> Option<Direct> {
+        (self.was_active() || !self.more.is_empty()).then(|| Direct {
             installs: None,
             until: String::new(),
             fenced: BTreeMap::new(),
             ..self
-        }
+        })
+    }
+
+    /// Whether a direct release of the kit is active or was. No launcher starts a campaign's own program from then on.
+    pub fn was_active(&self) -> bool {
+        self.active.is_some() || self.by.is_some() || !self.left.is_empty()
     }
 }
 
@@ -739,6 +751,17 @@ impl Row {
     /// The direct release that each host installs and none runs.
     pub fn sealed(&self) -> Option<&Sealed> {
         self.direct.as_ref()?.installs.as_ref()
+    }
+
+    /// Each release whose manifest somebody reads by this row.
+    pub fn manifests(&self) -> impl Iterator<Item = &Sealed> {
+        let direct = self.direct.iter();
+        direct.flat_map(|own| own.installs.iter().chain(&own.active).chain(&own.by))
+    }
+
+    /// Whether the launchers of this kit start releases of the store alone.
+    pub fn is_closed(&self) -> bool {
+        self.direct.as_ref().is_some_and(Direct::was_active)
     }
 
     /// The release that stands with its manifest, where it is a direct one.
@@ -966,7 +989,7 @@ impl Force {
         let head = of(top, config, &mut verified, &mut needs);
         Force {
             head,
-            frozen: verified.or_else(|| frozen(top)),
+            frozen: verified.or_else(|| kept_freeze(top)),
             needs: needs.unwrap_or_else(|| needed(top)),
         }
     }
@@ -989,6 +1012,13 @@ impl Force {
     pub fn harm(&self, kit: &str) -> Option<u64> {
         let mut harms = self.frozen.iter().flat_map(Frozen::harms);
         harms.find(|harm| harm.0 == kit).map(|harm| harm.1)
+    }
+
+    /// Whether the launchers of KIT start releases of the store alone.
+    pub fn is_closed(&self, kit: &str) -> bool {
+        let head = self.head.as_ref().ok().and_then(Option::as_ref);
+        head.and_then(|head| head.kits.get(kit))
+            .is_some_and(Row::is_closed)
     }
 
     /// Whether this host takes and lays nothing new of KIT.
@@ -1070,18 +1100,22 @@ fn frozen_at(top: &Top) -> PathBuf {
     top.at("joins").join("frozen")
 }
 
-pub fn frozen(top: &Top) -> Option<Frozen> {
+/// The freeze of the last valid head, with its marks: a release that does harm is one also while no head reads.
+fn kept_freeze(top: &Top) -> Option<Frozen> {
     let held = files::optional::<Held>(&frozen_at(top));
     let held = held.map(|held| held.map(|held| held.frozen));
-    let held = held.unwrap_or_else(|why| {
+    held.unwrap_or_else(|why| {
         Some(Frozen {
             kits: BTreeSet::from([ALL.to_owned()]),
             at: "an unknown time".into(),
             why,
         })
-    });
-    // A mark alone holds nothing here.
-    held.filter(|frozen| frozen.kits.iter().any(|kit| !is_mark(kit)))
+    })
+}
+
+/// The freeze that holds a kit here, for whoever reads a status. A mark alone holds none.
+pub fn frozen(top: &Top) -> Option<Frozen> {
+    kept_freeze(top).filter(|frozen| frozen.kits.iter().any(|kit| !is_mark(kit)))
 }
 
 /// It stands beside the records of the joins, where an earlier build of the store reads only `.json` and
@@ -1327,17 +1361,32 @@ pub fn sign(channel: &Channel, key: &Path, head: &mut Head, over: When, scratch:
     put(channel, &file, over)
 }
 
-/// The same with the channel first. A call that fails leaves no copy here that a later call of another act would bring into force.
+/// The same with the channel first. A call that fails leaves no copy here that a later call of another act would bring into force. The answer is
+/// why the copy is not written. The head is in force then.
 pub fn sign_there(
     channel: &Channel,
     key: &Path,
     head: &mut Head,
     over: When,
     scratch: &Path,
-) -> Res<()> {
+) -> Res<Option<String>> {
     let file = sealed(channel, key, head, scratch)?;
     put(channel, &file, over)?;
-    files::save(&copies_at(channel, key)?[0], head)
+    Ok(copied(channel, key, head))
+}
+
+/// Writes HEAD, which the channel shows, into the publisher's own copy where that is an earlier one. The answer is why it did not.
+pub fn copied(channel: &Channel, key: &Path, head: &Head) -> Option<String> {
+    let write = || {
+        let own = saved(channel, key).ok().flatten();
+        if own.is_some_and(|own| own.serial >= head.serial) {
+            return Ok(());
+        }
+        files::save(&copies_at(channel, key)?[0], head)
+    };
+    let why: Res<()> = write();
+    why.err()
+        .map(|why| format!("the copy beside the key is not written: {why}"))
 }
 
 fn put(channel: &Channel, file: &Path, over: When) -> Res<()> {
@@ -1504,6 +1553,7 @@ pub fn begin(
             let stands = Named::of(&newest.release);
             channel.numbered(kit, &stands, scratch)?;
             let row = Row {
+                direct: direct::found(channel, kit, &stands, scratch)?,
                 stands: Some(stands),
                 ..Row::default()
             };
@@ -1795,9 +1845,10 @@ pub fn plan(
         uses,
         rest,
     } = *wanted;
-    let mut heads = all.iter().map(|seen| seen.head.as_ref());
-    if let Some(why) = heads.find_map(|head| direct::refusal(head, kit)) {
-        return Err(why);
+    for (channel, seen) in channels.iter().zip(all) {
+        if let Some(why) = direct::refusal(channel, seen.head.as_ref(), kit, scratch)? {
+            return Err(why);
+        }
     }
     let (mut reports, mut with, mut unread) = (Vec::new(), Vec::new(), "");
     let mut without = Vec::new();
@@ -2218,7 +2269,7 @@ pub fn advance(
         faults.extend(keep(channel, seen));
     }
     // A call that ended between two channels, or that one of them did not answer, left the release in force there.
-    let (open, unread) = back::half(channels, &all, scratch);
+    let (open, unread) = back::half(channels, &all, Some(key), scratch);
     faults.extend(unread);
     for half in &open {
         let (channel, kit) = (&channels[half.at], &half.kit);
@@ -2273,7 +2324,16 @@ pub fn advance(
                 .map(|line| format!("{}: {line}", channel.source)),
         );
     }
+    said.extend(direct::pairs(&heads(channels, &all), scratch));
     Ok((said, faults))
+}
+
+/// The head of each of CHANNELS that reads in ALL.
+fn heads<'a>(channels: &'a [Channel], all: &'a [Res<Seen>]) -> Vec<(&'a Channel, &'a Head)> {
+    let read = channels.iter().zip(all);
+    let read =
+        read.filter_map(|(channel, seen)| Some((channel, seen.as_ref().ok()?.head.as_ref()?)));
+    read.collect()
 }
 
 // A kit that cannot go on holds no other kit and no head.
@@ -2295,7 +2355,7 @@ fn step(
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
         let waited = row.sealed().is_some();
-        let (other, lines) = direct::pass(kit, row, seen);
+        let (other, lines) = direct::pass((channel, Some(key)), kit, row, seen, scratch);
         if waited && row.sealed().is_none() {
             ended.insert(kit.clone());
         }
@@ -2783,8 +2843,19 @@ pub fn stop(
     }
     if said.is_empty() && faults.is_empty() {
         let Some(n) = release else {
+            let heads: Vec<_> = channels.iter().map(word).collect();
+            let rows = heads.iter().flatten().filter_map(|head| head.kits.get(kit));
+            let waits: BTreeSet<_> = rows
+                .filter_map(|row| Some(row.sealed()?.release.generation))
+                .collect();
+            let waits = waits.iter().map(|n| {
+                format!(
+                    ". Release {n} waits for its `activate`, and a `stop` with its number ends it"
+                )
+            });
             return Err(format!(
-                "no release of {kit} is on trial. One that stands is stopped by its number"
+                "no release of {kit} is on trial. One that stands is stopped by its number{}",
+                waits.collect::<String>()
             ));
         };
         let rows = heads.iter().flatten().filter_map(|head| head.kits.get(kit));
@@ -2821,6 +2892,13 @@ impl Halted {
                     .map(|line| format!("{}: {line}", channel.source)),
             );
         }
+        let read = |channel| Some((channel, read(channel, scratch).ok()??.0));
+        let heads: Vec<_> = channels.iter().filter_map(read).collect();
+        let heads: Vec<_> = heads
+            .iter()
+            .map(|(channel, head)| (*channel, head))
+            .collect();
+        said.extend(direct::pairs(&heads, scratch));
         said
     }
 }
@@ -2868,7 +2946,7 @@ fn stop_one(
     let installs = (row.sealed()).is_some_and(|sealed| sealed.release.generation == of);
     let mut word = format!("release {of} is stopped");
     if installs {
-        row.direct = row.direct.take().map(Direct::settled);
+        row.direct = row.direct.take().and_then(Direct::settled);
         halt(
             channel,
             key,
@@ -2880,6 +2958,9 @@ fn stop_one(
         )?;
         word +=
             " ahead of its `activate`. Each host removes its copy, and nothing that runs changes";
+        if row.direct.is_none() {
+            word += ". No direct release of this kit was active yet, so it goes by its stages again until the next `ship --direct`";
+        }
     }
     if let Some(Way {
         mut to,
@@ -2889,7 +2970,7 @@ fn stop_one(
     }) = way
     {
         if let Some(ahead) = &to {
-            match direct::ends(channel, kit, (row, of), ahead, scratch) {
+            match direct::ends((channel, Some(key)), kit, (row, of), ahead, scratch) {
                 Ok(why) => said.extend(why),
                 Err(why) => {
                     said.push(why);
@@ -2947,10 +3028,13 @@ fn stop_one(
         };
         // The release behind it goes on as what it was, with its own manifest.
         if let Some(direct) = &mut row.direct {
+            let ended = direct.active.take();
             direct.active = manifest.map(|manifest| Sealed {
                 release: to.clone(),
                 manifest,
             });
+            // The first direct release is the one whose manifest has words on the release ahead of it.
+            direct.by = ended.filter(|_| direct.active.is_none());
             direct.since = rfc3339(SystemTime::now());
             // The fences were for the release that ends here.
             direct.fenced.clear();
@@ -3223,7 +3307,8 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
 /// What is in force in each channel and what each release on trial waits for, in sentences.
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
-    let (open, mut said) = back::half(channels, &all, scratch);
+    let (open, mut said) = back::half(channels, &all, None, scratch);
+    said.extend(direct::pairs(&heads(channels, &all), scratch));
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
         let head = match seen.as_ref().map(|seen| &seen.head) {
@@ -3277,7 +3362,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
         let open = open.iter().filter(|half| half.at == at);
         said.extend(open.map(|half| format!("  {}", half.line())));
         for (kit, row) in &head.kits {
-            let (_, lines) = direct::pass(kit, &mut row.clone(), seen.as_ref().ok());
+            let seen = seen.as_ref().ok();
+            let (_, lines) = direct::pass((channel, None), kit, &mut row.clone(), seen, scratch);
             said.extend(lines.iter().map(|line| format!("  {line}")));
             let stops = row.halts();
             said.extend(stops.map(|stop| {

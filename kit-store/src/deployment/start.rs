@@ -2,7 +2,8 @@
 //! place where the store cannot give one, so no fault of the store or of a release stops a job.
 
 use super::{pin, require, PinnedRelease, Subscription};
-use crate::text::{rfc3339, shown};
+use crate::procs::{self, Table};
+use crate::text::{parse_rfc3339, rfc3339, shown};
 use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -13,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The names a start and the cleanup share, below the store and below a subscription.
 const LEASES: &str = "leases";
@@ -35,6 +36,29 @@ pub struct Start {
     pub digest: Option<String>,
     /// Why the campaign's own copy started. Absent where the release's program started.
     pub fallback: Option<String>,
+    /// The start of the process in ticks of the boot BOOT. With PID these name one process, whatever the clock said. An earlier build wrote neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_ticks: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
+}
+
+/// How far the clock of a start can lie ahead of the begin of its process, for a record of an earlier build.
+const SLACK: Duration = Duration::from_secs(2);
+
+impl Start {
+    /// The number of its process at this host, with the start of that in ticks. None: it lives no more.
+    pub fn lives(&self, table: &mut Table) -> Option<(u32, u64)> {
+        if let (Some(ticks), Some(boot)) = (self.start_ticks, &self.boot) {
+            if !table.is_boot(boot) {
+                return None;
+            }
+            return Some((table.find(self.pid, ticks)?, ticks));
+        }
+        let live = procs::live(self.pid)?;
+        let same = parse_rfc3339(&self.at).is_some_and(|at| live.began <= at + SLACK);
+        same.then_some((self.pid, live.ticks))
+    }
 }
 
 fn open(path: &Path) -> io::Result<File> {
@@ -74,7 +98,19 @@ fn note(root: &Path, key: &Subscription, start: &Start) -> io::Result<()> {
         // Of the starts at one moment one moves the file, and it looks again under the lock.
         let turn = open(&dir.join("uses.lock"))?;
         if flock(&turn, FlockOperation::NonBlockingLockExclusive).is_ok() && long() {
-            fs::rename(&path, dir.join(EARLIER_USES))?;
+            let earlier = dir.join(EARLIER_USES);
+            // The line of a process stays for as long as that lives, so a long job keeps its release here.
+            let mut table = Table::default();
+            let text = fs::read_to_string(&earlier).unwrap_or_default();
+            let kept = text.lines().filter(|line| {
+                let start = serde_json::from_str::<Start>(line);
+                start.is_ok_and(|start| start.lives(&mut table).is_some())
+            });
+            let kept: String = kept.map(|line| format!("{line}\n")).collect();
+            fs::rename(&path, &earlier)?;
+            if !kept.is_empty() {
+                open(&path)?.write_all(kept.as_bytes())?;
+            }
         }
     }
     // One write of one line, so the lines of starts at one moment stay whole.
@@ -99,9 +135,11 @@ pub fn starts(root: &Path, key: &Subscription) -> io::Result<Vec<Start>> {
             text => text?,
         };
         for line in text.lines() {
-            all.push(serde_json::from_str(line)?);
+            all.push(serde_json::from_str::<Start>(line)?);
         }
     }
+    // The line of a long job comes along each time that the file is turned.
+    all.sort_by(|a, b| a.at.cmp(&b.at));
     Ok(all)
 }
 
@@ -201,6 +239,7 @@ pub fn start(
 ) -> String {
     // A full disk or a damaged record must not stop the campaign's job.
     let record = |release: Option<&PinnedRelease>, why: Option<&str>| {
+        let born = procs::own();
         let line = Start {
             at: rfc3339(SystemTime::now()),
             pid: std::process::id(),
@@ -208,6 +247,8 @@ pub fn start(
             generation: release.map(|r| r.generation),
             digest: release.map(|r| r.digest.clone()),
             fallback: why.map(str::to_owned),
+            start_ticks: born.as_ref().map(|born| born.0),
+            boot: born.map(|born| born.1),
         };
         if let Err(error) = note(root, key, &line) {
             say(&format!("kit: start not recorded: {error}"));

@@ -7,7 +7,7 @@ use crate::deployment::{Keep, Subscription};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::go::{self, Offer};
-use crate::head;
+use crate::head::{self, Force};
 use crate::lay;
 use crate::search::Search;
 use crate::text::rfc3339;
@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 /// The store's own program is a kit of the host, under this name of a campaign.
 pub const HOST: &str = "this-host";
 pub const SELF: &str = "kit-store";
-pub const VERSION: &str = "0.3.42";
+pub const VERSION: &str = "0.3.43";
 
 /// What the store runs with. Setup writes it, and a change of the publisher's key moves the key in it. A field
 /// of a later build is no fault of the record.
@@ -625,8 +625,6 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
     )
 }
 
-/// Enrolls one campaign, or renews its join. An error undoes what this call laid. The caller holds
-/// the store's turn.
 /// Gives the store that stands the join of FILE, or renews that one, and says whose it is. A pass or a call to systemd can end a hold of another
 /// campaign or bring it a release, so this does neither.
 pub fn enroll(top: &Top, file: &Path) -> Res<String> {
@@ -643,6 +641,8 @@ pub fn enroll(top: &Top, file: &Path) -> Res<String> {
     Ok(name)
 }
 
+/// Enrolls one campaign, or renews its join. An error undoes what this call laid. The caller holds
+/// the store's turn.
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
     let config = top.config()?;
     let scratch = top.scratch();
@@ -685,8 +685,15 @@ pub fn join(top: &Top, file: &Path) -> Res<Join> {
     }
     apart(top, join)?;
     laid.join = Some(join.clone());
+    // Where the channel does not answer, the first pass that reads its head closes them.
+    let alone = !join.programs.is_empty() || !join.units.is_empty();
+    let alone = alone && Force::of(top, &config).is_closed(&join.kit);
     let done = files::save(&record, &laid)
-        .and_then(|()| attach::attach(top, &config, join, &mut laid))
+        .and_then(|()| attach::attach(top, &config, join, &mut laid, alone))
+        .and_then(|()| match alone {
+            true => attach::close(top, &config, &mut laid),
+            false => Ok(()),
+        })
         .and_then(|()| subscribe(top, &asked))
         .and_then(|()| match join.tree.as_ref().filter(|dir| !dir.exists()) {
             Some(dir) => crate::lay::new_directory(CWD, dir.as_path()).at(dir.display()),

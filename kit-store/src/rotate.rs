@@ -656,9 +656,7 @@ fn again(
             Err(why) => faults.push(why.into()),
         }
     }
-    let direct = row
-        .into_iter()
-        .flat_map(|row| row.sealed().into_iter().chain(row.active()));
+    let direct = row.into_iter().flat_map(head::Row::manifests);
     for sealed in direct {
         let n = sealed.release.generation;
         let what = format!("{kit}: the manifest of release {n}");

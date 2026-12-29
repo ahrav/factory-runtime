@@ -591,9 +591,9 @@ asks for none, so give each one this build first.
 
 ## A release of a communication component
 
-A kit that carries the factory's messages between sessions has two ends, so a trial at one host would let two forms of a message meet.
-`ship --direct` gives it one final release, and [the decision](../docs/decisions/493-a-direct-release.md) has the rules. Each host installs it, and nothing
-runs it until `activate` lets it stand.
+A kit that carries the factory's messages between sessions has two ends, so a trial at one host would let two forms of a message meet. `ship --direct`
+gives it one final release, and [the decision](../docs/decisions/493-a-direct-release.md) has the rules. Each host installs it, and nothing runs it
+until `activate` lets it stand.
 
 ```sh
 kit-store ship --direct SAID.json CHANNEL.json KEY guard v1 TREE reads,starts "commit 1a2b3c" --fence "host-e it sends no report" > TEXT
@@ -607,25 +607,37 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
 ```json
 {"speaks": 2, "hears": [1, 2], "with": ["intake"],
  "state": {"reads": [1, 2], "writes": 1},
- "recovery": {"speaks": 1, "hears": [1, 2], "reads": [1, 1]},
+ "recovery": {"speaks": 1, "hears": [1, 2], "reads": [1, 1], "build": "0.3.9"},
  "place": ".pi/agent/extensions/guard", "launchers": ["ops/session-start.sh"], "sites": {},
  "targets": {"inventory": "SHA-256", "hosts": {"host-a": ["sample"]}},
  "build": "0.4.0", "author": "the holder of the guard"}
 ```
 
-- **`recovery` speaks of the release that stands,** which is the way back. The call refuses a release where the two do not understand each other: each hears
-  what the other one sends, and the earlier one reads the state that the later one writes. A new version of the messages takes two releases.
-- **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. Once its report shows the reader, `advance` ends
-  the fence.
+- **`recovery` speaks of the release that stands,** which is the way back. The call refuses a release where the two do not understand each other: each
+  hears what the other one sends, and the earlier one reads the state that the later one writes. A new version of the messages takes two releases: one
+  that hears both and sends the earlier one, then one that sends the later one. **With a second channel it takes three,** since a `stop` in the other
+  channel leads to the way back there: ship one more like the first of them in between, in each channel.
+- **`recovery` also has the `build` of that release, and its `running` where its processes leave receipts.** A release ahead of the first direct one
+  has no manifest, so this is the one place that says what it is. `published.active` gives it for as long as it stands, also behind a `stop`. Where a
+  manifest has these words already, the call compares them.
+- **Each release names a `build` of its own.** The call refuses the name that one of the last 32 releases has with another tree.
+- **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. The host reads no word of
+  that: a store of an earlier build installs nothing ahead, and it takes the release at its next pass behind the `activate`. Until that store is
+  renewed its launchers start the campaign's own program where it starts none, and `advance` names the host. Once its report shows the reader,
+  `advance` ends the fence.
+- **A fence for any other host is refused,** since it would hold nothing there. A file `KIT-STORE-HOLD` of the campaign keeps what the campaign has.
+- **The text names each host that has the kit and is in no `targets`.** It installs the release too.
 - **Each host with the kit gets the tree and runs the checks at its next pass,** for each campaign by itself. What runs there goes on, and the tree lies
   in the store until the head names it no more. `status` says of each campaign that the release is installed and not active, or why it is not
   installed. A failed install is tried again after 1 to 60 minutes. A hold of the campaign and a freeze wait ahead of it.
 - **`advance` and `fleet` name the hosts where it is installed,** those with no report since the `ship`, and each other one with its reason. In
   `fleet --json` the report of a host has `communication`, the last form of a manifest that it reads, and `installed` with `campaign`, `kit`, `release`,
-  `digest`, `manifest`, `ready`, `tries`, `at` and `why`.
-- **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop` with
-  its number does so at once. A tree that was stopped needs a new check.
-- The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it.
+  `digest`, `manifest`, `ready`, `tries`, `at` and `why`, of which it has 300 letters. `failed` says that the checks ran there and failed.
+- **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop`
+  with its number does so at once. A tree that was stopped needs a new check.
+- The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it. Where the first direct release ends ahead of its `activate`,
+  the kit goes by its stages again, and a publisher of an earlier build signs that channel again. From the first activation on there is no way back
+  for the publisher's program.
 
 **Then `activate` lets it stand at every host at once,** behind the check by two roles on that text:
 
@@ -633,20 +645,44 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
 kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each host" > TEXT
 ```
 
-- **Name each channel that has the kit.** The first one gets the release. The call compares it with what stands of the kit, and of each component in
-  `with`, in all of them. It refuses where one does not hear what another one sends, or would not behind a `stop`.
+- **Name each channel that has the kit.** The first one gets the release. The call compares it with what stands of the kit in all of them, of each
+  component in `with`, and of each one that names this kit in its own `with`. It refuses where one does not hear what another one sends, or would not
+  behind a `stop`.
+- **It compares with what each campaign has, too,** by the last report of its host. A campaign that holds or is silent can be two releases behind.
+  Where one does not hear this release, or this release does not hear it, the call refuses and names it. Let it take the release that stands first.
+  Where that cannot wait, `--behind "HOST WHY"` leaves it behind: the text of both roles has the name with the reason, and `advance` names it with a
+  time until it takes a later release.
+- **A host where the checks failed stands by name in the text.** Where they failed at half of the hosts that tried the release, or at more, the call
+  refuses.
 - **A host that has not installed the release holds the call for an hour behind the `ship`.** From then on the call goes through without it and
   names it. At least one host has to have it. The host gets the release at a later pass, once nothing keeps it.
 - **A campaign that holds keeps what it runs.** The call names it with its reason and does not wait for it.
-- **Look at `fleet` in 15 minutes, in one hour and in 24 hours.** It says at which hosts the next start gets the release, where a live process runs it,
-  and where work has ended on it. "No host" there means that no report says so. Each host that lacks the release is named, with the reason, until
-  none is left. Where hosts have work and none has ended an hour later, its author looks at once.
+- **Look at `fleet` in 15 minutes, in one hour and in 24 hours.** It says at which hosts the next start gets the release, where a live process runs
+  it, and where work has ended on it. "No host" there means that no report says so. Each host that lacks the release is named, with the reason, until
+  none is left: a target without a report or without the join, and a campaign that never had a release, too. A job of a unit that ended with a fault
+  is no work that ended. `advance` and `status` name it, and `effective` ends at 1 there until one ends well. Where hosts have work and none has ended
+  an hour later, its author looks at once.
 - **`stop CHANNEL.json KEY guard 7 WHY` leads each host back** to the release that the manifest names as its way back. It waits for no check. Where an
-  earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1.
-- A call that was cut off is in force whole or not at all, and `fleet` says which. The same call with the same results finishes it.
-- **From then on a launcher of the kit starts a release of the store or nothing.** What the campaign had ahead of the store speaks other messages than
-  its peers. A start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that
-  somebody changed by hand. A `leave` gives no program back then, and says where the former one lies.
+  earlier `stop` left state or messages that this one does not understand, the call freezes the kit, says so and ends with status 1. So it does where
+  nothing says what was left, since a manifest did not read.
+- **A `stop` and a `go-back` wait for no other component.** Where one leads to a release that another component or the other campaigns do not
+  understand, it goes through and names the pair. `advance` and `fleet` name two such releases that stand until one of them goes on.
+- A call that was cut off is in force whole or not at all, and `fleet` says which. The same call with the same results finishes it. **Status 3** of
+  `ship --direct` and `activate` says that the release is in force and something behind it is not written, such as the publisher's copy of the head on
+  a full disk. The same call writes it.
+- **From then on a launcher of the kit starts a release of the store or nothing,** at each campaign with the kit, also at one that joins later or gets
+  no release. What a campaign had ahead of the store speaks other messages than its peers. So a new campaign joins without a program of its own. A
+  start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that somebody changed
+  by hand. A `leave` gives no program back then, and says where the former one lies.
+- **The publisher keeps each manifest beside its copy of the head,** in `KEY.manifests.SUM/`. `advance` lays one again that the channel lost.
+
+**Four limits**
+
+- The results of both roles have no hour. A release that ended by its 24 hours goes out again by the same call with the same results, as long as the
+  channel reads as it did then.
+- A channel that `activate` does not name is compared with nothing. The text names each one that was, so both roles look whether the kit is in another.
+- Behind `rotate --stolen` a `stop` of the active release freezes the kit, since the words on its way back are under the old key. `way-back` writes them anew.
+- Of two stores under one name of a host the last report counts. Give each store a name of its own at its `setup`.
 
 ### What a host knows of a component
 
@@ -662,16 +698,21 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 | `installed` | each release whose tree is here, with `ready` once it has passed its checks, or `why` not | the store's own record |
 | `selected` | the release that the next start gets | the record from which a launcher starts, or the one of the files in the campaign's directory |
 | `loaded` | each process that lives, with its start in ticks, its release and its build | the starts of the store's launchers, and the receipts of processes in the place that `running` of the manifest names |
-| `used` | how many pieces of work ended on the selected release | `used` of the join, or the starts whose process has ended |
+| `used` | how many pieces of work ended on the selected release, and in `failed` how the last one of a unit failed | `used` of the join, or the starts whose process has ended. Of each unit the last start alone counts, by its result |
+| `changed` | the files of the release that somebody changed in the campaign's directory | the store's own record |
 
-- **A fact that nobody saw is `"unknown"`, and none is taken from another one.** Work that nobody has seen end is unknown, and so is a kit of files whose join has no `used`.
-- **Status 0:** the active release is selected, and PID runs it. **1:** one of these is false, and `why` says which. **2:** one of them is not known here: no head for 20
-  minutes, an ended head, a kit that is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
+- **A fact that nobody saw is `"unknown"`, and none is taken from another one.** Work that nobody has seen end is unknown, and so is a kit of files
+  whose join has no `used`.
+- **Status 0:** the active release is selected, no hand changed its files, its last job did not fail, and PID runs it. **1:** one of these is false,
+  and `why` says which. **2:** one of them is not known here: no head for 20 minutes, a head that was read ahead of the clock, an ended head, a kit
+  that is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
 - `holds` has each reason that keeps the active release from this campaign. Without `--pid` the answer is on the next start alone.
-- `running` is `{"place": ".local/state/factory-comms/v1/running", "build": "guard"}` for a component that leaves a JSON file for each of its processes, with `pid`, `start_ticks`
-  and its build in the field `guard`. A file counts while a process with that start lives. One in a box of its own writes the number that it has there, and the
-  store finds it by that. A build that no manifest here has gives `release` null.
-- The report of a host has the same in `components`, with the number of processes for each release.
+- `running` is `{"place": ".local/state/factory-comms/v1/running", "build": "guard"}` for a component that leaves a JSON file for each of its
+  processes, with `pid`, `start_ticks` and its build in the field `guard`. A file counts while a process with that start lives. One in a box of its
+  own writes the number that it has there, and the store finds it by that. A build that no manifest here has gives `release` null. A look reads the
+  10,000 newest files. The store takes a file away a day after it was written, once its process is gone.
+- A start is known by its number, its start in ticks and the boot, so no change of the clock hides it. Its line stays for as long as the process lives.
+- The report of a host has the same in `components`, with the number of processes for each release and of the changed files.
 
 ## Change the publisher's key
 

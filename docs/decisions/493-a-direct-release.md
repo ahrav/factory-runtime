@@ -4,9 +4,10 @@
 under its usual local checks, and nothing runs it. `activate` then lets it stand, and each host takes it as any release that stands. There is no
 first host, no trial, no count of uses and no urgent entry. Every other kit keeps its stages, its urgent road and its gate.
 
-A communication component is a kit that sends, presents, accepts or refuses the factory's messages between sessions, with the launchers that
-start it. A kit becomes one by its first `ship --direct` and stays one: `gate`, and `ship` without that word, refuse it from then on. The store's own
-program stays outside, since a broken reader takes no repair by the road that it broke.
+A communication component is a kit that sends, presents, accepts or refuses the factory's messages between sessions, with the launchers that start it.
+A kit becomes one by its first `ship --direct`: `gate`, and `ship` without that word, refuse it from then on. It stays one from its first activation
+on, also behind a head that was lost. Where that first release ends ahead of its `activate`, nothing of it is left in the head, and the kit goes by
+its stages again. The store's own program stays outside, since a broken reader takes no repair by the road that it broke.
 
 **The four words**
 
@@ -18,42 +19,57 @@ program stays outside, since a broken reader takes no repair by the road that it
 | `stop N`, behind that | the release ahead of it stands again | goes back with the campaign's changes since, as from [any release that stood](493-a-stop-of-a-release-that-stands.md) |
 
 `ship --direct` and `activate` take [the check by two roles](493-the-two-role-check.md) on their exact text, and `stop` waits for nobody. A freeze
-holds the first two and lets a `stop` pass. A call that fails is in force neither then nor by a later call of another act: the channel gets the head
-first, and the publisher's own copy follows.
+holds the first two and lets a `stop` pass. A call that ends with status 1 is in force neither then nor by a later call of another act: the channel
+gets the head first, and the publisher's own copy follows. Where that copy, or `latest.json` behind it, is not written, the call ends with status 3
+and says that the release is in force. The same call writes what is open.
 
 **The manifest,** `communication/KIT/N.json`, is signed like each release, and the head names it by its SHA-256. So an old one that somebody lays
-back counts for nothing. It binds the tree, the contract, the checks and the files, and what the author says:
+back counts for nothing. The publisher keeps each text beside his copy of the head and lays one again that the channel lost. It binds the tree, the
+contract, the checks and the files, and what the author says:
 
 | Field | What it says |
 |---|---|
 | `speaks`, `hears` | the version of the messages that it sends, and the first and last one that it accepts |
-| `with` | the other components that it exchanges messages with |
+| `with` | the other components that it exchanges messages with. One that names this kit there counts too, where this kit does not name it |
 | `state` | the forms of the stored state that it reads, and the one that it writes |
-| `recovery` | the release that stands, which is the way back, with the same three for it |
+| `recovery` | the release that stands, which is the way back, with its versions and forms, its `build` and its `running` |
 | `place`, `launchers`, `sites` | where its files lie, what starts it, and each launcher outside the store with its SHA-256 |
 | `targets` | the hosts and campaigns that it is meant for, and the digest of the inventory that named them |
-| `build`, `author` | what a running process of it reports, and the role that activates or stops it |
+| `build`, `author` | what a running process of it reports, which no other release of the kit has, and the role that activates or stops it |
 | `running` | for one that no launcher of the store starts: where its processes leave their receipts |
 
 **A release and the one ahead of it understand each other, both ways.** The program refuses a release that does not hear what the present one sends,
 one that sends what the present one does not hear, and one that writes state which the present one does not read. So a new version of the
-messages takes two releases: one that hears both and sends the earlier one, then one that sends the later one. From that follows:
+messages takes two releases: one that hears both and sends the earlier one, then one that sends the later one. With more than one channel it takes
+three. A `stop` in the other channel leads to the way back there, so that one has to hear both as well: a second release like the first one of them goes
+out in each channel, and then the one that sends the later version. From that follows:
 
-- Hosts can take a release at different moments, and a host that holds or lags still understands the others. Nobody loses work by the switch.
+- Hosts can take a release at different moments, and a host that lags by one release still understands the others.
+- **A campaign that lags by two releases may not, so `activate` compares with what each campaign has.** It goes by the last report of each host, a
+  silent one too, for the kit and for each other component that it meets. Where one of the two does not hear the other, or no manifest says it, the
+  call refuses and names the campaign. `--behind "HOST WHY"` leaves one behind. The text of both roles has its name and the reason, and `advance` says
+  that it does not hear the others, since when, and by when somebody lets it go on.
 - A `stop` leads to a release that reads what the later one has sent and written, right behind the activation and behind the first new write.
-- Two components need no common switch. `activate` compares each one with what stands of the others in `with`, and with the way back of that. It
+- Two components need no common switch. `activate` compares each one with what stands of the others that it meets, and with the way back of that. It
   refuses where nothing says what another one hears.
+- **A `stop` and a `go-back` go through all the same.** A second `stop` of one component, or a campaign that goes back past the way back, can leave a
+  pair that does not understand each other. A harm waits for no other component, so the call names the pair, and `advance` and `fleet` name it until
+  one goes on.
 - A component can be in more than one channel. Each call acts on the first channel that it names, and compares with what stands in each other one.
 - A second `stop` behind the first one meets what both releases left. The head keeps the versions that a stopped release sent and the forms that it
   wrote. A `stop` leads to no release that does not understand one of them. It freezes the kit then and ends with status 1, and a cure goes by `ship
   --direct` behind a `lift` with the name of the kit. The next activation drops the forms that its release does not read, and its text names each of
-  them to both roles.
+  them to both roles. Where the manifest of a stopped release did not read, nothing says what it left, so the `stop` behind it freezes the kit too.
 
 **An installed release is a tree that no record names.** The host reads the manifest by the SHA-256 of the head, gets the tree into the place where it
 looks for each release ahead of the channel, and runs the checks of the join and of the release there. Then it says so in its report, for each
 campaign with the kit, and does nothing more. So what runs, its count of uses and its way back stay as they are, and an earlier build of the store
 cleans the tree away behind its usual time. The host tries a failed install again behind growing waits of 1 to 60 minutes. A hold of the campaign and
 a freeze wait ahead of the install too, since the checks run programs of the release.
+
+**The release that stands is known as long as it stands.** The one ahead of the first direct release has no manifest. Its build and its versions stand
+in the `recovery` of that first one, and the head names that manifest further behind its `stop`. So `published.active` of `effective` and of `fleet
+--json` has them, and whoever sets the least build of a route goes back to that name.
 
 **The store grants no work and bars none.** Which release a host has is one question, and who may take live work is another. The authority of the
 route answers the second one, at each claim, by the build and the version that the worker reports. `kit-store effective` answers the first one: what is
@@ -63,11 +79,14 @@ for 20 minutes does not know which release is active, since a `stop` can have co
 **One owner for each file.** `ship --direct` refuses a file or a launcher that the installed release of another component has. A host refuses a file of
 another kit of its own, as for each release.
 
-**What an earlier build does.** The row of the kit gets one new field, `direct`, and `stands` and `latest.json` stay as they are until the activation. A
-build with `form` in its report passes over the field. It installs nothing ahead, and it takes the release when it stands. `ship --direct` asks the
-author to name each such host in `--fence "HOST WHY"`, and so for a host without a report, since nobody knows then whether the release fits there. The
-builds up to release 18 refuse a head with any new field, so it refuses while a report of the last 72 hours comes from one. An earlier publisher signs
-nothing over such a head. `rotate --stolen` alone does, and it can drop the field.
+**What an earlier build does.** The row of the kit gets one new field, `direct`, and `stands` and `latest.json` stay as they are until the activation.
+A build with `form` in its report passes over the field. It installs nothing ahead, and it takes the release when it stands. Its launchers start the
+campaign's own program where the store starts none. `ship --direct` asks the author to name each such host in `--fence "HOST WHY"`, and so for a host
+without a report, since nobody knows then whether the release fits there. The host reads no word of a fence, so the call refuses one for a host whose
+store reads the manifest: a hold of the campaign keeps what that has. The fence stays until the store is renewed, also where it has the release by
+then. The builds up to release 18 refuse a head with any new field, so it refuses while a report of the last 72 hours comes from one. An earlier
+publisher signs nothing over such a head, and it changes no key either. Its way back is open until the first activation: the `stop` of the first
+direct release takes the field out again.
 
 **No state waits for ever, and none waits for a person**
 
@@ -75,22 +94,27 @@ nothing over such a head. `rotate --stolen` alone does, and it can drop the fiel
 |---|---|---|---|
 | A release is installed and not active | 24 hours behind its `ship`. `advance` takes it out of the head, also under a freeze, and nothing that ran has changed | its author, by `activate` or `stop` | the keeper of the channel, by the log of `advance` and by `fleet` |
 | A target has no reader or sends no report | once its report shows the reader. No release waits for it | whoever keeps the host repairs it, within 24 hours of the `ship` or of the `activate` | the keeper of the channel, whom `advance` names behind that time. He calls `forget` for a host that is gone, and names its hand for one that reports |
+| The checks fail at a host | once they pass there at a later try. Where they fail at half of the hosts that tried it, or at more, no `activate` goes through, and the release ends with its 24 hours | whoever keeps the host, or the author by a cure | both roles, by the name in their text, and the author |
+| A campaign does not hear the active release | once it takes a later one. No other campaign waits for it | whoever holds it there, within 24 hours of the `activate` | the keeper of the channel, whom `advance` names behind that time, and he names its hand |
+| Two releases that stand do not understand each other behind a `stop` | once one of them goes on | the author of one, by a cure, or by a `stop` of the other | `advance` and `fleet` name the pair until then |
 | A target reports and has not installed the release | an hour behind the `ship`. `activate` goes through without it from then on and names it | whoever keeps the host, by the reason in its report | the author, who ships a cure |
 | A host does not take the active release | with what holds it: a word of the campaign ends by its own hour, a changed file by its next revision | whoever the kind of the wait in `fleet` names | the one who watches the activation at 15 minutes, one hour and 24 hours, and then the author, who can `stop` |
 | A campaign keeps a stopped release | with what holds it | whoever the reason names, or `go-back` at the host | `advance` names it until none is left |
 | A call was cut off | it is in force whole or not at all, by the last write to the head. `fleet` says which | the same call again | the caller |
 
-**`activate` asks for four things:** nothing froze the kit, the way back in the manifest is what stands and a `stop` would lead there, both
-archives are in the channel, and each host with the kit has installed the release. It names each campaign that something holds and does not wait for
-one. The hosts are no part of the text that both roles see, since each report would change it. Behind it, `advance` and `fleet` say where the next
-start gets the release, where a live process runs it and where work has ended on it, for the first day, and name each host that lacks it until
-none does.
+**`activate` asks for four things:** nothing froze the kit, the way back in the manifest is what stands and a `stop` would lead there, both archives
+are in the channel, and each host with the kit has installed the release. It names each campaign that something holds and does not wait for one. The
+text that both roles see names the hosts where the checks failed and those that the release leaves behind. The others are no part of it, since each
+report would change it. Behind it, `advance` and `fleet` say where the next start gets the release, where a live process runs it and where work has
+ended on it, for the first day, and name each host that lacks it until none does: a target without a report or a join, and a campaign that never had a
+release, too. They name each host where the last job of a unit failed. A trial would have ended by that, and here the author looks and can `stop`.
 
 **From the first active release on, a launcher of the component starts a release of the store or nothing.** What the campaign had ahead of the store
-speaks other messages than its peers. The host closes its launchers in the pass that takes the release, and a later `stop` leaves them closed, since
-the way back is a release too. A start that gets none ends with status 127, says why, and stands in `status`. A launcher that somebody changed stays as
-it is. `effective` ends at 1 there, and `advance` names it. `leave` puts the campaign's former program into its records and nothing in its place. A
-`leave` by a build ahead of this one brings that program back.
+speaks other messages than its peers. The host closes its launchers in the first pass that reads this, whether the campaign has a release or not. A
+campaign that joins later gets closed ones, so it needs no program of its own. A later `stop` leaves them closed, since the way back is a release too.
+A start that gets none ends with status 127, says why, and stands in `status`. A launcher that somebody changed stays as it is. `effective` ends at 1
+there, and `advance` names it. `leave` puts the campaign's former program into its records and nothing in its place. A `leave` by a build ahead of
+this one brings that program back.
 
 **What is built:** all of the above, and [`enroll`](493-the-way-to-the-new-reader.md) for a new kit on a host that stands. A file of a larger kit cannot
 become a component by itself: no lay hands a path from one kit to another. So such a kit is the component as a whole.
@@ -113,7 +137,7 @@ holds would lose its work. A switch of several components in one head was not ta
 rule above keeps each pair whole at every moment.
 
 **The price:** a bad release of this class reaches every host within minutes of its activation. The two roles, a rehearsal with the builds of today, the
-checks of each host and an install that changes nothing stand ahead of it. A new version of the messages takes two releases. What an author says of
-his versions is his word, and the two roles have to try it.
+checks of each host and an install that changes nothing stand ahead of it. A new version of the messages takes two releases, or three with a second
+channel. What an author says of his versions is his word, and the two roles have to try it. Nothing compares `sites` with the files at a host yet.
 
 **What would change it:** a component whose fault shows at real work alone, which no check on made hosts can find. That one goes by the stages.
