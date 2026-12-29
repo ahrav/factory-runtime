@@ -235,10 +235,10 @@ impl Manifest {
             return Err("the place of its receipts is no path below the login's home".into());
         }
         // Two spellings of one path would hide that two components have one file.
-        let paths = said.launchers.iter().chain([&said.place]);
-        let mut paths = paths.map(|path| path.trim_end_matches('/'));
+        let place = said.place.trim_end_matches('/');
+        let mut paths = said.launchers.iter().map(String::as_str).chain([place]);
         let one = |path: &str| {
-            let mut parts = path.trim_start_matches('/').split('/');
+            let mut parts = path.strip_prefix('/').unwrap_or(path).split('/');
             path.is_empty() || parts.all(|part| !["", ".", ".."].contains(&part))
         };
         if let Some(path) = paths.find(|path| !one(path)) {
@@ -582,7 +582,13 @@ pub struct Asked<'a> {
 }
 
 /// The number for the tree DIGEST of ASKED: the next free one, or the one that a call of the same tree took which was cut off.
-fn number(channel: &Channel, row: &Row, asked: &Asked, digest: &str, scratch: &Path) -> Res<u64> {
+fn number(
+    (channel, key): (&Channel, &Path),
+    row: &Row,
+    asked: &Asked,
+    digest: &str,
+    scratch: &Path,
+) -> Res<u64> {
     let last = row.last().0.unwrap_or(0);
     let past = channel.beyond(asked.kit, last, scratch)?;
     for n in &past {
@@ -591,7 +597,9 @@ fn number(channel: &Channel, row: &Row, asked: &Asked, digest: &str, scratch: &P
             let same = (parcel.release).carries(digest, asked.contract, &asked.checks);
             same && parcel.withdrawn.is_none() && parcel.from == asked.from
         };
-        if parcel.is_some_and(|(parcel, _)| own(&parcel)) {
+        let parcel = parcel.map(|(parcel, _)| parcel).filter(own);
+        let all = ((channel, key), (asked.kit, row));
+        if parcel.is_some_and(|parcel| !is_ended(all, &parcel, scratch)) {
             return Ok(*n);
         }
     }
@@ -623,7 +631,7 @@ fn drawn(
     }
     let release = match release {
         Some(release) => release,
-        None => number(channel, row, asked, digest, scratch)?,
+        None => number((channel, key), row, asked, digest, scratch)?,
     };
     let was = channel.numbered(kit, stands, scratch)?;
     let early = early((channel, key), (kit, row), digest, scratch);
@@ -811,6 +819,25 @@ fn stops_on(key: &Path, kit: &str, digest: &str) -> Vec<(String, Back)> {
     all
 }
 
+/// Finds a `stop` of the tree `digest` with a time of at least `from`, in this channel or in the publisher's copies of the others.
+fn stop_from(
+    ((channel, key), (kit, row)): ((&Channel, &Path), (&str, &Row)),
+    digest: &str,
+    from: SystemTime,
+    scratch: &Path,
+) -> Option<(String, Back)> {
+    let own = back::stops_on(channel, kit, row, digest, scratch);
+    let own = own.into_iter().map(|stop| (channel.source.clone(), stop));
+    let mut all = own.chain(stops_on(key, kit, digest));
+    all.find(|(_, stop)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from))
+}
+
+/// Whether a `stop` of its tree came behind the `ready_at` of `parcel`. `Meant::is` ends such a parcel.
+fn is_ended(at: ((&Channel, &Path), (&str, &Row)), parcel: &Parcel, scratch: &Path) -> bool {
+    let from = parse_rfc3339(&parcel.release.ready_at).unwrap_or(SystemTime::UNIX_EPOCH);
+    stop_from(at, &parcel.release.digest, from, scratch).is_some()
+}
+
 /// A matching `stop` blocks shipment when its parsed `at` timestamp is at or after the shipping machine's current time.
 fn early(
     (channel, key): (&Channel, &Path),
@@ -819,11 +846,7 @@ fn early(
     scratch: &Path,
 ) -> Option<String> {
     let now = SystemTime::now();
-    let own = back::stops_on(channel, kit, row, digest, scratch);
-    let own = own.into_iter().map(|stop| (channel.source.clone(), stop));
-    let mut all = own.chain(stops_on(key, kit, digest));
-    let ahead = |stop: &Back| parse_rfc3339(&stop.at).is_some_and(|at| at >= now);
-    let (source, stop) = all.find(|(_, stop)| ahead(stop))?;
+    let (source, stop) = stop_from(((channel, key), (kit, row)), digest, now, scratch)?;
     Some(format!(
         "the `stop` of this very tree in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
          clocks of the machines that sign, and ship it behind that time",
@@ -1046,7 +1069,9 @@ pub fn ship(
         let there = channel.numbered(kit, &sealed.release, scratch)?;
         let same = (there.release).carries(digest, asked.contract, &asked.checks);
         let same = same && there.archive == packed && there.from == asked.from;
-        if !same || there.withdrawn.is_some() {
+        let row = head.kits.get(kit).cloned().unwrap_or_default();
+        let ended = is_ended(((channel, key), (kit, &row)), &there, scratch);
+        if !same || ended || there.withdrawn.is_some() {
             return Err(format!(
                 "another call took the number {} meanwhile. Run this one again",
                 manifest.release

@@ -1330,3 +1330,22 @@ fn a_tree_that_another_channel_stopped_by_a_later_clock_waits_for_that_time() {
         "{asked}"
     );
 }
+
+/// A ship was cut off behind its record, and the other channel stopped this very tree since. Rejects a next try that goes on under that record, since the next
+/// `advance` ends it by the time in there.
+#[test]
+fn a_ship_that_was_cut_off_ahead_of_a_stop_of_its_tree_takes_the_next_number() {
+    let pair = Pair::new();
+    let head = pair.fleet.host.dir.join("channel/head.json");
+    let before = fs::read(&head).unwrap();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    fs::write(&head, before).unwrap();
+    pair.fleet.never_read("channel");
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    std::thread::sleep(Duration::from_millis(20));
+    passes(&pair.stops(&pair.own[1], "2"));
+    std::thread::sleep(Duration::from_millis(20));
+    pair.ship(0, (BOTH, FIRST), Some(&tree), 9);
+    pair.advance();
+    assert_eq!(pair.now(0)[2], 3, "{}", pair.row(0));
+}

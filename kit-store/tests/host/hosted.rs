@@ -361,6 +361,7 @@ fn a_manifest_names_each_path_in_its_plain_form() {
         "client/./bin",
         "client//bin",
         "client/../client",
+        "//client",
     ] {
         let mut own = said(BOTH, FIRST);
         own["place"] = place.into();
@@ -377,6 +378,10 @@ fn a_manifest_names_each_path_in_its_plain_form() {
             &format!("it names the path {place}. Write it without empty parts"),
         );
     }
+    let mut own = said(BOTH, FIRST);
+    own["launchers"] = json!(["bin/start/"]);
+    let out = fleet.author(&fleet.component("tool", "2", &own).words());
+    lacks(&out, "it names the path bin/start/. Write it");
     let mut own = said(BOTH, FIRST);
     own["place"] = "client/bin/".into();
     fleet.asks("channel", &fleet.component("tool", "2", &own).words());
