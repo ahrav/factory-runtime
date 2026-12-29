@@ -365,7 +365,12 @@ impl<'a> Join<'a> {
 
     /// Whether it had another release ahead of the present one.
     pub fn ran_before(&self) -> bool {
-        self.campaign.is_some_and(|row| row["previous"].is_u64())
+        self.before().is_some()
+    }
+
+    /// The release that it had ahead of the present one, by the number that its host counts from.
+    pub fn before(&self) -> Option<u64> {
+        Some(self.campaign?["previous"].as_u64()? / STEP)
     }
 
     /// Whether what it has is the campaign's own revision of the release.

@@ -551,14 +551,16 @@ impl Word {
     }
 
     /// Whether the end of the hold has come. The campaign can have written the file again since the look at its time, and that
-    /// write renews the hold, so an ended one is looked at once more.
+    /// write renews the hold, so an ended one is looked at once more. A directory that others may list no more by now holds by itself.
     fn past(&self) -> bool {
         // The time of an entry moves by the tick of the kernel, so two writes inside one tick differ in the other parts alone.
         let of = |meta: &Metadata| {
             let changed = (meta.ctime(), meta.ctime_nsec());
             (meta.ino(), changed, meta.modified().ok(), meta.len())
         };
+        let dir = self.path.parent().filter(|_| self.listed);
         self.until().is_some_and(|end| end <= SystemTime::now())
+            && dir.is_none_or(|dir| !matches!(look(&self.from, dir), Stands::Shut(_)))
             && match self.path.symlink_metadata() {
                 Ok(now) => of(&now) == of(&self.meta),
                 Err(why) => why.kind() == ErrorKind::NotFound,
@@ -1409,7 +1411,11 @@ mod tests {
         fs::create_dir(&base).unwrap();
         let base = base.canonicalize().unwrap();
         fs::set_permissions(&base, fs::Permissions::from_mode(0o755)).unwrap();
-        let (file, other) = (base.join("KIT-STORE-HOLD"), base.join("new"));
+        // The look at the modes asks nothing of the directory that it begins at, so the file lies one below it.
+        let dir = base.join("said");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let (file, other) = (dir.join("KIT-STORE-HOLD"), dir.join("new"));
         let write = |path: &Path, body: &str, days: u64| {
             fs::write(path, body).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -1431,6 +1437,12 @@ mod tests {
             write(&other, "a doubt\n", 2);
             fs::rename(&other, &file).unwrap();
             assert_eq!(early.now(), Some(Kind::Hold));
+        }
+        for (listed, kind) in [(true, Kind::Hold), (false, Kind::Past)] {
+            let early = Word { listed, ..word() };
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o711)).unwrap();
+            assert_eq!(early.now(), Some(kind));
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let gone = word();
         fs::remove_file(&file).unwrap();

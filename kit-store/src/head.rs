@@ -3,7 +3,7 @@
 //! nothing without a valid one. The publisher moves a release on once every host of its stage has used
 //! it in ordinary work, and takes it back where one of them has not.
 
-use crate::back::{self, Meant};
+use crate::back::{self, Meant, Way};
 use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
 use crate::direct;
 use crate::durable::sha256;
@@ -320,7 +320,7 @@ pub struct Back {
 
 /// The first words of the reason of a stop that ended a release which stood. The head has no other mark of it, so an earlier build reads it
 /// and signs over it.
-const STOOD: &str = "after it stood: ";
+pub const STOOD: &str = "after it stood: ";
 
 impl Back {
     /// Whether the stop ended a release that stood, and no trial.
@@ -1834,6 +1834,33 @@ pub fn advance(
         said.extend(seen.unread());
         faults.extend(keep(channel, seen));
     }
+    // A call that ended between two channels, or that one of them did not answer, left the release in force there.
+    let (open, unread) = back::half(channels, &all, scratch);
+    faults.extend(unread);
+    for half in &open {
+        let (channel, kit) = (&channels[half.at], &half.kit);
+        let source = &channel.source;
+        if half.bars.is_some() {
+            said.push(format!("{source}: {}", half.line()));
+            continue;
+        }
+        let ended = stop_one(
+            channel,
+            (key, None),
+            kit,
+            Some(&half.meant),
+            &half.why,
+            scratch,
+        );
+        match ended {
+            Ok(None) => {}
+            Ok(Some((word, _))) => said.push(format!(
+                "{source}: {kit} {word}. It ended first in {}",
+                half.stopped
+            )),
+            Err(why) => faults.push(format!("{source}: {kit}: {why}")),
+        }
+    }
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
         let seen = all[at].as_ref().ok();
@@ -1965,7 +1992,7 @@ fn go_on(
     if !channel.put(&file, &latest, over)? {
         return Err("another call changed the newest release meanwhile. Run this one again".into());
     }
-    let ended = row.halts().filter(|stop| stop.of < release && stop.stood());
+    let ended = row.halts().filter(|stop| stop.of < release);
     let ended: Vec<_> = ended.cloned().collect();
     // What is later than this one goes its own way, on trial or stopped.
     row.earlier
@@ -1979,23 +2006,22 @@ fn go_on(
         back.generation = again(channel, key, kit, &staged.release, of, at, scratch)?;
     }
     if let Some(last) = &row.stands {
-        back::note(channel, key, kit, (release, last), ended, scratch)?;
+        back::note(channel, key, kit, (release, last), &ended, scratch)?;
     }
     row.stands = Some(staged.release);
     Ok("stands".into())
 }
 
-// The release that stood ahead of OF, which stands, takes its place. `latest.json` follows for a build that reads no head.
+// AHEAD, which stood ahead of OF, takes its place. `latest.json` follows for a build that reads no head.
 fn stop_stands(
     channel: &Channel,
     key: &Path,
     kit: &str,
     row: &mut Row,
-    of: &Named,
+    (of, ahead): (u64, Named),
     why: &str,
     scratch: &Path,
 ) -> Res<()> {
-    let (ahead, _) = back::ahead_of(channel, kit, of, scratch)?;
     let file = scratch.join(format!("{kit}.releases.{}.json", ahead.generation));
     let latest = format!("{kit}/latest.json");
     let over = channel.version(&latest, scratch)?;
@@ -2004,7 +2030,7 @@ fn stop_stands(
     }
     row.stands = Some(ahead);
     let (all, why) = (BTreeSet::from([ALL.to_owned()]), format!("{STOOD}{why}"));
-    halt(channel, key, kit, row, (of.generation, &all), &why, scratch)
+    halt(channel, key, kit, row, (of, &all), &why, scratch)
 }
 
 /// Freezes KITS in each channel, or every kit where none is named, or lifts the freeze where WHY is None. One channel
@@ -2176,15 +2202,15 @@ pub fn withdraw(
 
 /// Takes RELEASE of KIT back, which is on trial or stands, by the publisher's own word. He may leave its number out where it is the only one on
 /// trial. Each channel counts by itself, and `Meant` says which release of each one the number is. The hosts then go back at their next
-/// passes, and the call names those of which it is known that they can stay.
+/// passes, and `Halted::stay` names those of which it is known that they can stay.
 pub fn stop(
     channels: &[Channel],
     (key, past): (&Path, Option<&str>),
     (kit, release): (&str, Option<u64>),
     why: &str,
     scratch: &Path,
-) -> Res<(Vec<String>, Vec<String>)> {
-    let turn = turn(key)?;
+) -> Res<Halted> {
+    let _turn = turn(key)?;
     // The publisher's own copy speaks for a channel that does not answer.
     let word = |channel| match current_past(channel, key, past, scratch) {
         Ok((head, _)) => Ok(head.unwrap_or_default()),
@@ -2197,25 +2223,16 @@ pub fn stop(
     let meant = release.map(|n| back::meant(channels, &heads, (kit, n), scratch));
     let meant = meant.transpose()?;
     let (mut said, mut faults, mut ended) = (Vec::new(), Vec::new(), Vec::new());
-    for channel in channels {
+    for (at, channel) in channels.iter().enumerate() {
         let source = &channel.source;
         match stop_one(channel, (key, past), kit, meant.as_ref(), why, scratch) {
             Ok(None) => {}
             Ok(Some((word, of))) => {
                 said.push(format!("{source}: {kit} {word}"));
-                ended.extend(of.map(|(of, back)| (channel, of, back)));
+                ended.extend(of.map(|(of, back)| (at, of, back)));
             }
             Err(why) => faults.push(format!("{source}: {kit}: {why}")),
         }
-    }
-    // The stop is in force, and no other call waits for the reports.
-    drop(turn);
-    for (channel, of, back) in ended {
-        let stay = back::will_stay(channel, (kit, of), back.as_ref(), scratch);
-        said.extend(
-            stay.iter()
-                .map(|line| format!("{}: {line}", channel.source)),
-        );
     }
     if said.is_empty() && faults.is_empty() {
         let Some(n) = release else {
@@ -2230,7 +2247,35 @@ pub fn stop(
             "no release {n} of {kit} is on trial, and none stands under this number, so nothing is ended{stops}"
         ));
     }
-    Ok((said, faults))
+    Ok(Halted {
+        said,
+        faults,
+        ended,
+    })
+}
+
+/// What a `stop` did. It is in force by then, and no other call waits for what comes behind it.
+pub struct Halted {
+    pub said: Vec<String>,
+    pub faults: Vec<String>,
+    /// The channel, the release that it ended there, and the one that the hosts are led to.
+    ended: Vec<(usize, u64, Option<Named>)>,
+}
+
+impl Halted {
+    /// The campaigns of KIT of which it is known that they can stay. This reads the report of each host.
+    pub fn stay(&self, channels: &[Channel], kit: &str, scratch: &Path) -> Vec<String> {
+        let mut said = Vec::new();
+        for (at, of, back) in &self.ended {
+            let channel = &channels[*at];
+            let stay = back::will_stay(channel, (kit, *of), back.as_ref(), scratch);
+            said.extend(
+                stay.iter()
+                    .map(|line| format!("{}: {line}", channel.source)),
+            );
+        }
+        said
+    }
 }
 
 /// What a stop ended in one channel, in words, and its number with the release that the hosts are led to.
@@ -2269,27 +2314,44 @@ fn stop_one(
         return left.map_or(Ok(None), Err);
     };
     let stood = row.stands.clone().filter(|stands| stands.generation == of);
+    let way = stood.map(|stands| back::ahead_of(channel, kit, (row, &stands), scratch));
+    let way = way.transpose()?;
     let installs = (row.sealed()).is_some_and(|sealed| sealed.release.generation == of);
-    match &stood {
-        Some(stands) => stop_stands(channel, key, kit, row, stands, why, scratch)?,
-        None if installs => {
-            row.direct = Some(Direct::default());
-            let none = BTreeSet::new();
-            halt(channel, key, kit, row, (of, &none), why, scratch)?;
-        }
-        None => stop_row(channel, key, kit, row, of, why, scratch)?,
-    }
     let mut word = format!("release {of} is stopped");
     if installs {
+        row.direct = Some(Direct::default());
+        halt(channel, key, kit, row, (of, &BTreeSet::new()), why, scratch)?;
         word +=
             " ahead of its `activate`. Each host removes its copy, and nothing that runs changes";
     }
-    if stood.is_some() {
+    if let Some(Way { to, said }) = way {
+        let said: String = said.iter().map(|why| format!(". {why}")).collect();
+        let Some(to) = to else {
+            // No new host takes it from here on. The release itself can still be right, so a `lift` takes this back.
+            if !head
+                .frozen
+                .as_ref()
+                .is_some_and(|frozen| frozen.covers(kit))
+            {
+                head.hold(BTreeSet::from([kit.to_owned()]), None, why);
+            }
+            let frozen = head.frozen.as_ref().map(Frozen::sentence);
+            sign(channel, key, &mut head, over, scratch)?;
+            return Err(format!(
+                "release {of} goes on at each host that has it, and no new host takes it, since the kit is {}{said}. Its harm ends at one \
+                 campaign by `go-back` at that host, and everywhere by a cure, which `ship` takes behind a `lift`",
+                frozen.unwrap_or_default()
+            ));
+        };
+        stop_stands(channel, key, kit, row, (of, to), why, scratch)?;
         word += &format!(
             ", which stood. Release {}, which stood ahead of it, is in force again, and each host goes back at its next pass unless something \
              holds it there. `advance` names each host that stays",
             row.stands_at()
         );
+        word += &said;
+    } else if !installs {
+        stop_row(channel, key, kit, row, of, why, scratch)?;
     }
     let left: Vec<_> = (row.trials())
         .map(|staged| staged.release.generation.to_string())
@@ -2304,8 +2366,15 @@ fn stop_one(
         word += ". No release of this kit has stood yet, so a host goes back to the one that it ran ahead of this one. \
                  Where it ran none, it keeps these files until the next release";
     }
-    word += &held;
     let stands = row.stands.clone();
+    let frozen = head.freeze_of(kit).filter(|_| held.is_empty());
+    let frozen = frozen.map(|frozen| {
+        format!(
+            ". The kit is {}, so a later release waits for a `lift`",
+            frozen.sentence()
+        )
+    });
+    word += &frozen.unwrap_or(held);
     sign(channel, key, &mut head, over, scratch)?;
     Ok(Some((word, Some((of, stands)))))
 }
@@ -2524,7 +2593,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
 /// What is in force in each channel and what each release on trial waits for, in sentences.
 pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
     let all = look_at_all(channels, scratch);
-    let mut said = Vec::new();
+    let (open, mut said) = back::half(channels, &all, scratch);
     for (at, (channel, seen)) in channels.iter().zip(&all).enumerate() {
         let source = &channel.source;
         let head = match seen.as_ref().map(|seen| &seen.head) {
@@ -2571,6 +2640,8 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             .flat_map(|seen| back::stays(channel, seen, scratch));
         let stays = back::sentences(&stays.collect::<Vec<_>>());
         said.extend(stays.iter().map(|line| format!("  {line}")));
+        let open = open.iter().filter(|half| half.at == at);
+        said.extend(open.map(|half| format!("  {}", half.line())));
         for (kit, row) in &head.kits {
             let (_, lines) = direct::pass(kit, &mut row.clone(), seen.as_ref().ok());
             said.extend(lines.iter().map(|line| format!("  {line}")));

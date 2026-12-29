@@ -97,7 +97,8 @@ At the publisher:
                                                  PROGRAM, and any other end waits. SECONDS is 120 unless given
   kit-store advance CHANNEL.json KEY             move each release on, or take it back; a timer calls this
   kit-store stop CHANNEL.json KEY KIT [N] WHY    take release N back, which is on trial or stands. One that stands gives
-                                                 way to the release that stood ahead of it
+                                                 way to the release that stood ahead of it. Where none is
+                                                 left, the call freezes KIT and ends with status 1
   kit-store way-back CHANNEL.json [KEY WHY KIT=N ...]
                                                  note that release N of KIT stood ahead of the one that stands, where an
                                                  earlier build left no word on that. A `stop` leads there. Without KEY it
@@ -787,6 +788,8 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 paths.any(|path| words::means(name, path)) || !lay::stands_here(name)
             };
             let changes: words::Changes = &changes;
+            // A store at another place than the usual one names itself to the program that it asks.
+            let top = top.or_else(|| std::env::var_os("KIT_STORE_TOP").map(PathBuf::from));
             let since = given(top).map_or(SystemTime::UNIX_EPOCH, |top| words::since(&top));
             let held = words::holding(&places, all.as_ref().map(|_| changes), since)?;
             if let Some(why) = &held {
@@ -866,9 +869,14 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             let (channels, key) = (channels(files)?, (Path::new(key), past));
             let release = release.map(|n| n.parse().at("RELEASE"));
             let of = (kit, release.transpose()?);
-            each(within(|scratch| {
-                head::stop(&channels, key, of, why, scratch)
-            })?)?;
+            let done = within(|scratch| head::stop(&channels, key, of, why, scratch))?;
+            // The reports of the hosts can take long, and the caller has the word on the stop by then.
+            tell(&done.said);
+            for fault in &done.faults {
+                let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {fault}")));
+            }
+            tell(&within(|scratch| Ok(done.stay(&channels, kit, scratch)))?);
+            return Ok(ExitCode::from(u8::from(!done.faults.is_empty())));
         }
         ["way-back", files] => {
             let channels = channels(files)?;

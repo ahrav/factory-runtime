@@ -312,6 +312,38 @@ fn a_hold_from_an_earlier_build_gets_a_day_from_the_first_pass_of_this_one() {
     assert_eq!(whole.read("a"), "2", "{said}");
 }
 
+/// Rejects a `ready` whose question `"$KIT_STORE" holds` is answered from the records of the usual place and not of the store that asks it.
+#[test]
+fn a_hold_that_ready_asks_for_gets_its_day_from_the_store_that_asks() {
+    let whole = spoken();
+    let run = whole.host.dir.join("run");
+    directory(&run).unwrap();
+    fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
+    let hold = whole.say("hold-lay", "hold-lay: until I say so\n", 34 * HOUR);
+    let place = run.join("hold-lay");
+    fs::rename(hold, &place).unwrap();
+    let asks = format!(
+        "said=$(\"$KIT_STORE\" holds {}) || {{ echo \"$said\"; exit 1; }}",
+        place.display()
+    );
+    whole.test("ready", &asks);
+    let state = whole.host.dir.join("store/state.json");
+    change(&state, |state| {
+        let state = state.as_object_mut().unwrap();
+        state.remove("holds_since").unwrap();
+    });
+    whole.next("2");
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert_eq!(whole.read("a"), "1", "{said}");
+    }
+    change(&state, |state| {
+        state["holds_since"] = ago(24 * 60 + 1).trim().into();
+    });
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
+}
+
 #[test]
 fn a_hold_in_a_place_of_a_run_ends_as_one_of_the_campaign_does() {
     let whole = spoken();
@@ -2299,10 +2331,9 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     std::os::unix::fs::symlink("../far/away", run.join("link")).unwrap();
     let hold = whole.host.dir.join("far/hold-lay");
-    fs::write(&hold, "").unwrap();
-    // In the first hour of a day `23:59` names the minute that has just passed, so the hour is one that comes.
-    let hour = minute_after(&hold, 3 * HOUR)[11..16].to_owned();
-    fs::write(&hold, format!("hold-lay: a set until {hour}\n")).unwrap();
+    // A fixed hour is one of the day before, for a file of the first hour of a day.
+    let set = format!("hold-lay: a set until {}\n", &ago(-120)[11..16]);
+    fs::write(&hold, &set).unwrap();
     fs::set_permissions(&hold, Permissions::from_mode(0o644)).unwrap();
     let holds = |place: &str| {
         let mut call = whole.host.command();
@@ -2364,7 +2395,7 @@ fn a_word_whose_text_nobody_gets_neither_frees_nor_ends() {
     }
     // No name leads nowhere, whatever stands in the directory of the call.
     let own = run.join("kit/hold-lay");
-    fs::write(&own, format!("hold-lay: a set until {hour}\n")).unwrap();
+    fs::write(&own, &set).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o644)).unwrap();
     assert_eq!(holds("hold-lay").0, Some(1));
     assert_eq!(holds("").0, Some(0));
