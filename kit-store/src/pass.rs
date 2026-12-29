@@ -2,10 +2,12 @@
 //! store's own program, remove what nothing needs, and report. A fault in one part leaves the
 //! others to run, and each fault stays in the state with the time it began.
 
+use crate::ahead::{self, Installed};
 use crate::attach::{obstacles, Laid};
 use crate::channel::{Miss, Parcel, Release, MAX_REPORT};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
+use crate::direct;
 use crate::durable::sha256;
 use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
@@ -119,6 +121,9 @@ pub struct State {
     /// Each file of a harm whose way back is done, as `campaign/file`: the time of the file, and that of the pass which found the campaign back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub harms: BTreeMap<String, (String, String)>,
+    /// The direct release of each join that waits here for its activation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installed: BTreeMap<String, Installed>,
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
@@ -178,7 +183,7 @@ impl State {
 const PROGRAM_RETRY: Duration = Duration::from_secs(1800);
 
 /// The wait behind the n-th failed attempt at one release.
-fn retry_after(attempts: u32) -> Duration {
+pub fn retry_after(attempts: u32) -> Duration {
     (FIRST_RETRY * 2u32.pow(attempts.saturating_sub(1).min(6))).min(LAST_RETRY)
 }
 
@@ -1195,7 +1200,7 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
 
 /// The tree of PARCEL below the scratch place. A copy of it that this host has comes ahead of the channel, which can have
 /// that release no more.
-fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Result<PathBuf, Miss> {
+pub fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Result<PathBuf, Miss> {
     let store = top.store(&join.campaign, &join.kit);
     let Some(tree) = kept(&store, &join.kit, &parcel.release.digest) else {
         return config.channel.unpack(parcel, &top.scratch());
@@ -1654,6 +1659,10 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             add(Some(began.clone()), &why);
         }
         add(
+            (state.installed.get(&part)).map(|own| own.digest.clone()),
+            "it is installed and waits for its activation",
+        );
+        add(
             state.before.get(&part).cloned(),
             "it is what ran here ahead of the last trials",
         );
@@ -1784,6 +1793,7 @@ pub fn pass(top: &Top) -> Res<()> {
     state.recalls.retain(|part, _| stands(part));
     state.asked.retain(|part, _| stands(part));
     state.urgent.retain(|part, _| stands(part));
+    state.installed.retain(|part, _| stands(part));
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
         Ok(refused) => (Ok(()), refused),
@@ -1833,6 +1843,8 @@ pub fn pass(top: &Top) -> Res<()> {
         state.note(&format!("channel for {part}"), took);
         let held = force.holds(&join.kit) || unkept.contains(&part);
         state.note(&part, advance(top, &config, join, read, held));
+        // Behind the lay of what stands, which can be the release that waited here until now.
+        ahead::pass(top, &config, join, force, read, &mut state);
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
@@ -2159,6 +2171,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(line);
         }
     }
+    let (installed, own) = ahead::rows(&joins, state);
+    lines.extend(own);
     let frozen = head::frozen(top);
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));
@@ -2192,6 +2206,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "key": config.channel.key,
         "version": VERSION,
         "form": head::FORM,
+        "communication": direct::FORM,
+        "installed": installed,
         "lines": lines,
         "campaigns": rows,
         "kits": kits,

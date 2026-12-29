@@ -600,8 +600,7 @@ pub fn distribute(
     let subscriptions = root.join("subscriptions");
     trusted(&subscriptions, false)?;
     let registry = root.join("registry").join(&release.kit);
-    discard_damaged(root, &registry, &release.digest)?;
-    bundle::prepare(tree, &registry, &release.digest)?;
+    keep(root, &registry, tree, &release.digest)?;
     let _writer = publication_lock(root, &release.kit)?;
     let published = record(root, &release)?;
     let mut outcomes = Vec::new();
@@ -897,6 +896,33 @@ fn exercise(
             && proof.passed == release.checks,
         "kit exercise did not cover this selection",
     )
+}
+
+/// Keeps a verified copy of TREE in CACHE under the name DIGEST. A damaged one there gives way.
+pub fn keep(root: &Path, cache: &Path, tree: &Path, digest: &str) -> io::Result<()> {
+    discard_damaged(root, cache, digest)?;
+    bundle::prepare(tree, cache, digest).map(|_| ())
+}
+
+/// Runs the checks of the release in FILE in TREE for a subscription that goes on with what it has. No record of it changes.
+pub fn try_out(
+    root: &Path,
+    verify: &Path,
+    key: &Subscription,
+    file: &Path,
+    tree: &Path,
+    limit: Duration,
+) -> io::Result<()> {
+    validate_worker(root, verify)?;
+    let release: Release = read(file)?;
+    release.enters()?;
+    let dir = key.dir(root)?;
+    let _writer = lock(&dir.join("installation.lock"))?;
+    if let Some(why) = release.misfit(&policy(&dir)?) {
+        return Err(Error::other(why));
+    }
+    release.validate(key, &policy(&dir)?)?;
+    exercise(&dir, tree, verify, key, &release, limit)
 }
 
 /// One serialized pass. Publications use a different lock, so the current activation can finish

@@ -569,7 +569,7 @@ asks for none, so give each one this build first.
 
 A kit that carries the factory's messages between sessions has two ends, so a trial at one host would let two forms of a message meet.
 `ship --direct` gives it one final release, and [the decision](../docs/decisions/493-a-direct-release.md) has the rules. Each host installs it, and nothing
-runs it. **Only the first half is built: there is no `activate` yet, and a host passes over the release.**
+runs it. **There is no `activate` yet, so no such release comes to stand.**
 
 ```sh
 kit-store ship --direct SAID.json CHANNEL.json KEY guard v1 TREE reads,starts "commit 1a2b3c" --fence "host-e it sends no report" > TEXT
@@ -593,6 +593,12 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
   what the other one sends, and the earlier one reads the state that the later one writes. A new version of the messages takes two releases.
 - **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. Once its report shows the reader, `advance` ends
   the fence.
+- **Each host with the kit gets the tree and runs the checks at its next pass,** for each campaign by itself. What runs there goes on, and the tree lies
+  in the store until the head names it no more. `status` says of each campaign that the release is installed and not active, or why it is not
+  installed. A failed install is tried again after 1 to 60 minutes. A hold of the campaign and a freeze wait ahead of it.
+- **`advance` and `fleet` name the hosts where it is installed,** those with no report since the `ship`, and each other one with its reason. In
+  `fleet --json` the report of a host has `communication`, the last form of a manifest that it reads, and `installed` with `campaign`, `kit`, `release`,
+  `digest`, `manifest`, `ready`, `tries`, `at` and `why`.
 - **The release ends by itself 24 hours later** where nobody has called `activate`. `advance` and `fleet` say when, and who can end it sooner. `stop` with
   its number does so at once. A tree that was stopped needs a new check.
 - The kit is a component from then on, so `gate` and `ship` without `--direct` refuse it.
