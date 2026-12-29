@@ -31,6 +31,8 @@ const REPORT_EVERY: Duration = Duration::from_secs(600);
 const READ_EVERY: Duration = Duration::from_secs(600);
 /// A lay that has waited this long for the campaign's moment is a fault that `fleet` names.
 pub const PATIENCE: Duration = Duration::from_secs(24 * 3600);
+/// So long a later release comes behind the revision with what `after` built. Its checks end in one pass as a rule.
+const BUILT: Duration = Duration::from_secs(3600);
 /// How long two passes may lie apart before the status calls the store silent.
 const SILENT: Duration = Duration::from_secs(600);
 /// A host with nothing new reports every ten minutes, so its last report can be that old.
@@ -973,9 +975,8 @@ fn take(
     let part = part_of(join);
     let release = parcel.release.generation;
     // A later release is joined with what the campaign has, so it comes behind the revision that holds what `after` built.
-    let built = !lay::record(top, join)?.unwrap_or_default().built.is_empty();
-    if stopped.is_none() && join.revise_after_minutes.is_some() && built {
-        let why = format!("Release {release} comes behind this campaign's own revision with what its `after` built");
+    if let (None, Some(waits)) = (stopped, behind_built(top, join)?) {
+        let why = format!("Release {release} comes behind this campaign's own revision with what its `after` built{waits}");
         state.held.insert(part, why);
         return Ok(());
     }
@@ -1555,11 +1556,21 @@ pub fn older(at: &str, than: Duration) -> bool {
     since.is_none_or(|since| since >= than)
 }
 
-// Brings one campaign to its target, and its links to the release that passed.
+// Brings one campaign to its target. What `after` built behind the lay has its checks in the same pass, so no later release is
+// joined with the programs of before. They run once: a revision that does not end here waits for the next pass.
 fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> Res<()> {
+    if bring(top, config, join, read, held)? {
+        bring(top, config, join, false, held)?;
+    }
+    Ok(())
+}
+
+// One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
+// its checks.
+fn bring(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> Res<bool> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
-        return Ok(());
+        return Ok(false);
     };
     let store = top.store(&key.campaign, &key.kit);
     let fell = deployment::last_start(&store, key)
@@ -1600,7 +1611,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
         return Err(why);
     }
     let Some(seen) = observed(top, key)? else {
-        return Ok(());
+        return Ok(false);
     };
     // What passed ahead of the word and is not laid yet, such as the way back, goes on by its own rules.
     let laid = lay::record(top, join)?.map_or(0, |held| held.generation);
@@ -1613,7 +1624,7 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
         }
     }
     let Some(digest) = &seen.exercised_digest else {
-        return Ok(());
+        return Ok(false);
     };
     let tree = store.join("releases").join(digest);
     if word.is_none() {
@@ -1621,12 +1632,9 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
     }
     // A refused lay waits for the publisher, and a revision made then would hold half of it.
     let whole = lay::record(top, join)?.is_some_and(|held| held.refusal.is_none());
-    if whole && take_in(top, join)? {
-        // Its checks run in this pass, so no later release is joined with the programs of before.
-        advance(top, config, join, false, held)?;
-        return take_in(top, join).map(|_| ());
-    }
-    if let (true, true, Some(minutes)) = (read, whole, join.revise_after_minutes) {
+    let waits = whole && take_in(top, join)?;
+    let rests = read && whole && !waits;
+    if let Some(minutes) = join.revise_after_minutes.filter(|_| rests) {
         if lay::rested(top, join, Duration::from_secs(minutes * 60))? {
             revise(top, join, None)?;
         }
@@ -1640,29 +1648,55 @@ fn advance(top: &Top, config: &Config, join: &Join, read: bool, held: bool) -> R
             _ => files::link(&tree, link)?,
         }
     }
-    Ok(())
+    Ok(waits)
+}
+
+/// Why a later release comes behind the revision with what `after` built. A stop of the release that lies here, a failed lay and the
+/// time `BUILT` each end that, so no fault of a revision holds a release for good.
+fn behind_built(top: &Top, join: &Join) -> Res<Option<String>> {
+    let key = key_of(join);
+    let held = lay::record(top, join)?.unwrap_or_default();
+    if lay::built(join, &held).is_none() || is_stopped(top, &key, held.generation) {
+        return Ok(None);
+    }
+    let Some(refusal) = &held.refusal else {
+        return Ok((!older(&held.built_at, BUILT)).then(String::new));
+    };
+    let same = base_of(top, &key, refusal.generation)? == base_of(top, &key, held.generation)?;
+    Ok((refusal.waits && same).then(|| format!(", and that one waits: {}", refusal.why)))
 }
 
 /// Makes what `after` built behind the last lay a revision, and says whether one waits for its checks. The files are read as they
 /// stand, and any other change of the campaign goes on resting.
 fn take_in(top: &Top, join: &Join) -> Res<bool> {
     let key = key_of(join);
-    let built = lay::record(top, join)?.unwrap_or_default().built;
-    if built.is_empty() || join.revise_after_minutes.is_none() {
-        return Ok(false);
-    }
-    lay::look(top, join)?;
     let held = lay::record(top, join)?.unwrap_or_default();
-    let differs = built.iter().any(|path| held.changed.contains_key(path));
-    if differs {
-        revise_with(top, join, None, Some(&built))?;
-    }
-    let desired = observed(top, &key)?.map_or(0, |seen| seen.desired);
-    if !differs || ended(top, &key, desired)? {
-        lay::taken_in(top, join)?;
+    let Some(built) = lay::built(join, &held) else {
         return Ok(false);
+    };
+    lay::look(top, join)?;
+    let changed = lay::record(top, join)?.unwrap_or_default().changed;
+    let differs = built.iter().any(|path| changed.contains_key(path));
+    // Nothing is entered over the way back from a stopped release.
+    let goes = differs && !is_stopped(top, &key, held.generation);
+    if goes {
+        revise_with(top, join, None, Some(built))?;
     }
-    Ok(true)
+    let seen = observed(top, &key)?.filter(|_| goes);
+    let waits = seen.is_some_and(|seen| {
+        let failed = seen
+            .failure
+            .filter(|failure| failure.generation == seen.desired);
+        // A revision that ended so many passes gives way to a later release, like one that failed.
+        let failed = failed.is_some_and(|failure| {
+            !failure.interrupted || failure.attempts >= deployment::INTERRUPTED_TRIES
+        });
+        seen.exercised != Some(seen.desired) && !failed
+    });
+    if !waits {
+        lay::taken_in(top, join)?;
+    }
+    Ok(waits)
 }
 
 // One store whose record does not read keeps its own trees and stops no other store's cleanup.

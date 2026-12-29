@@ -211,8 +211,12 @@ pub struct Record {
     failed: Option<(u64, String, String)>,
     /// The files that `after` made anew behind the last lay and that no revision has yet, such as programs that it builds.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub built: BTreeSet<String>,
-    /// Each file that `after` made from the release that lies here, as it made it. No way back takes it along.
+    built: BTreeSet<String>,
+    /// When `built` was noted.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub built_at: String,
+    /// Each file that `after` made, as it made it, also behind a lay that went back. It is no change of the campaign, so no way
+    /// back takes it along.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     derived: BTreeMap<String, Option<Entry>>,
 }
@@ -321,6 +325,7 @@ pub fn go_over(top: &Top, join: &Join, to: &Path) -> Res<()> {
     }
     let record = Record {
         own: held.own,
+        derived: held.derived,
         generation: held.generation,
         digest: held.digest,
         kit: held.kit,
@@ -420,6 +425,9 @@ struct Journal {
     /// The copies are being made beside their places, and no place has changed yet. An earlier build never says so.
     #[serde(default)]
     staging: bool,
+    /// The files as they stood just ahead of `after`. A lay that goes back tells by them what `after` left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ahead: Option<BTreeMap<String, Option<Entry>>>,
     steps: Vec<Step>,
 }
 
@@ -935,13 +943,31 @@ fn left(places: &Places) -> Res<Vec<String>> {
 }
 
 fn undo(dir: &Path, places: &Places) -> Res<()> {
-    let Some(journal) = files::optional::<Journal>(&places.journal)? else {
+    let Some(mut journal) = files::optional::<Journal>(&places.journal)? else {
         return Ok(());
     };
-    let held: Record = files::optional(&places.record)?.unwrap_or_default();
+    let mut held: Record = files::optional(&places.record)?.unwrap_or_default();
     let done = journal.generation.is_none_or(|n| n == held.generation);
     if done && held.digest == journal.digest {
         return finish(dir, places, &journal);
+    }
+    // The steps below change these files, so this look comes ahead of them, and a way back that was cut takes no second one.
+    if let Some(ahead) = journal.ahead.take() {
+        let left = ahead.into_iter().filter_map(|(path, was)| {
+            let now = theirs(CWD, &dir.join(&path), held.closed.contains(&path));
+            let made = now != was && !now.as_ref().is_some_and(Entry::closed);
+            made.then_some((path, now))
+        });
+        let left: BTreeMap<_, _> = left.collect();
+        if !left.is_empty() {
+            // One that this lay brought to an empty place is still the kit's.
+            let brought = journal.steps.iter().filter(|step| step.from.is_none());
+            let brought = brought.filter(|step| left.contains_key(&step.path));
+            held.made.extend(brought.map(|step| step.path.clone()));
+            held.derived.extend(left);
+            files::save(&places.record, &held)?;
+        }
+        files::save(&places.journal, &journal)?;
     }
     let (mut stuck, mut left) = (Vec::new(), Left::new());
     for step in journal.steps.iter().rev() {
@@ -1437,14 +1463,20 @@ pub fn lay(
             let now = now.filter(|now| (first || last.is_some()) && !now.closed());
             now.is_some_and(|now| earlier.holds(path, now))
         };
+        // What `after` made gives way to the file of a way back, and to one that this release brings.
+        let made = (now.is_some() || !stands) && held.derived.get(path) == Some(&now);
+        let made = made
+            && match own {
+                Own::Back => true,
+                Own::No => to != old && last.is_none(),
+                Own::Made | Own::Copied => false,
+            };
         if as_stands {
             kept.insert(path.clone(), now);
-        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
-            // A list that `renew` made of the others goes back with them.
-            let follows = matches!(own, Own::Back) && join.renewed.contains(path);
-            // So does a file that `after` made of the release that is left.
-            let made = held.derived.get(path).is_some_and(|made| *made == now);
-            let follows = follows || matches!(own, Own::Back) && made;
+        } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || made || kits() {
+            // A list that `renew` made of the others goes back with them, and so does what `after` made of the release that is
+            // left.
+            let follows = matches!(own, Own::Back) && (made || join.renewed.contains(path));
             let mut before = held.own.get(path).filter(|_| !follows).into_iter();
             if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
@@ -1642,6 +1674,7 @@ pub fn lay(
         digest: digest.to_owned(),
         generation: Some(generation),
         staging: true,
+        ahead: None,
         steps: steps.clone(),
     };
     files::save(&places.journal, &journal)?;
@@ -1695,6 +1728,13 @@ pub fn lay(
         // The record may say that the release stands only once its names are on disk.
         settle(dir, &steps)?;
         if join.after.is_some() && !steps.is_empty() {
+            // The store may read what it has just laid, and else the files of the join's list alone.
+            let wrote: BTreeSet<_> = steps.iter().map(|step| &step.path).collect();
+            let paths = new.keys().chain(kept.keys());
+            let paths = paths.filter(|path| wrote.contains(path) || open.holds(path));
+            let look = |path: &String| theirs(CWD, &dir.join(path), taken.contains(path));
+            journal.ahead = Some(paths.map(|path| (path.clone(), look(path))).collect());
+            files::save(&places.journal, &journal)?;
             let after = checks.join("after");
             if let Err(why) = ask(&after, dir, (tree, number, ""), diff, &top.scratch(), AFTER)? {
                 return Err(format!(
@@ -1815,26 +1855,33 @@ pub fn lay(
         went: used,
         failed: None,
         built: BTreeSet::new(),
+        built_at: String::new(),
         derived: held.derived,
     };
-    if join.after.is_some() && join.revise_after_minutes.is_some() && !steps.is_empty() {
+    if let Some(ahead) = &journal.ahead {
         let now = self::changes(dir, &record, &Open::of(join, &record));
+        // An `after` that failed once can leave what it made, and the next one has nothing to do there.
         let made = now.iter().filter(|(path, now)| {
-            record.changed.get(*path) != Some(*now) && !now.as_ref().is_some_and(Entry::closed)
+            let made = ahead.get(*path) != Some(*now) || record.derived.get(*path) == Some(*now);
+            made && !now.as_ref().is_some_and(Entry::closed)
         });
         let made: BTreeMap<_, _> = made
             .map(|(path, now)| (path.clone(), now.clone()))
             .collect();
         if !made.is_empty() {
-            record.built = made.keys().cloned().collect();
-            record.derived.extend(made);
             record.changed_at = rfc3339(SystemTime::now());
+            if join.revise_after_minutes.is_some() {
+                record.built = made.keys().cloned().collect();
+                record.built_at.clone_from(&record.changed_at);
+            }
+            record.derived.extend(made);
             record.changed = now;
         }
     }
-    let (own, changed) = (&record.own, &record.changed);
-    let stays = |path: &String| own.contains_key(path) || changed.contains_key(path);
-    record.derived.retain(|path, _| stays(path));
+    let (files, own, changed) = (&record.files, &record.own, &record.changed);
+    record.derived.retain(|path, _| {
+        !files.contains_key(path) || own.contains_key(path) || changed.contains_key(path)
+    });
     files::save(&places.record, &record)?;
     for (path, last) in gone {
         files::remove(&places.was_of(&path, &last.0)?)?;
@@ -2373,7 +2420,16 @@ pub fn taken_in(top: &Top, join: &Join) -> Res<()> {
         return Ok(());
     };
     held.built.clear();
+    held.built_at.clear();
     files::save(&places.record, &held)
+}
+
+/// What `after` made behind the last lay, by HELD, and no revision has yet. None where the join makes no revision by itself, or
+/// where its directory is gone.
+pub fn built<'a>(join: &Join, held: &'a Record) -> Option<&'a BTreeSet<String>> {
+    let there = join.tree.as_ref().is_some_and(|dir| files::stands(dir));
+    let waits = there && join.revise_after_minutes.is_some() && !held.built.is_empty();
+    waits.then_some(&held.built)
 }
 
 /// The files of the release that the campaign has removed.
