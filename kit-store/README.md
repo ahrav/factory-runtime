@@ -69,8 +69,8 @@ days from the last need of it, however many there are, also behind a `leave`. En
 | `checks` | What a release must pass here. A path names the campaign's own test. A release brings tests as `.kit/checks/NAME`. Where both stand, both must pass. |
 | `units` | A unit starts the named program of the release in place of its own. Its other words stay. |
 | `programs` | A launcher takes the program's place, and the campaign's own program moves to `PATH.own`. |
-| `links` | A link that leads to the whole tree in use. It moves in one step. |
-| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. |
+| `links` | A link that leads to the whole tree in use. It moves in one step. A new link of a changed join leads there too, also while that tree does not fit the join and the launchers start the campaign's own programs. |
+| `tree` | A directory that holds the release's files as its own, between the campaign's state. Such a join names no unit, program or link. The join makes it where the directory above it stands. Each directory that the store makes is open to every login to read (0755), and a standing one keeps its mode. A release that has passed its checks is laid also where the join's contract has changed since. |
 | `used` | The campaign's program that says whether ordinary jobs ran well on a release on trial. Its last line is the count of the jobs that ended well since the time in `SINCE`. Where a job failed by the release, it ends with another status than 0, and its last words are the reason. It starts as `ready` does. |
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
 | `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |

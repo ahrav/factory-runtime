@@ -420,16 +420,14 @@ fn a_gate_that_is_killed_at_any_call_ships_each_candidate_once() {
     let (fleet, root) = limits::bucket(1000);
     let dir = fleet.host.dir.clone();
     let [channel, key] = ["channel.json", "key"].map(|name| fleet.host.path(name));
-    fs::write(
-        dir.join("bin/killer"),
-        "#!/bin/sh\nn=$(($(cat \"$COUNT\" 2>/dev/null || echo 0) + 1)); echo $n > \"$COUNT\"\n\
+    script(
+        &dir.join("bin/killer"),
+        "n=$(($(cat \"$COUNT\" 2>/dev/null || echo 0) + 1)); echo $n > \"$COUNT\"\n\
          [ $n = \"$KILL\" ] && [ $SIDE = ahead ] && kill -9 $PPID\n\"${0%/*}/real\" \"$@\"; end=$?\n\
-         [ $n = \"$KILL\" ] && [ $SIDE = behind ] && kill -9 $PPID\nexit $end\n",
-    )
-    .unwrap();
+         [ $n = \"$KILL\" ] && [ $SIDE = behind ] && kill -9 $PPID\nexit $end",
+    );
     fs::rename(dir.join("bin/aws"), dir.join("bin/real")).unwrap();
     fs::rename(dir.join("bin/killer"), dir.join("bin/aws")).unwrap();
-    fs::set_permissions(dir.join("bin/aws"), Permissions::from_mode(0o755)).unwrap();
     let report = json!({"host": "h1", "at": ago(1), "lines": [], "key": "none", "frozen": null,
         "campaigns": [{"subscription": {"campaign": "one", "kit": "tool"}}]});
     fs::write(root.join("made/channel/hosts/h1.json"), report.to_string()).unwrap();
