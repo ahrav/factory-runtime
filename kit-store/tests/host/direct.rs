@@ -124,6 +124,17 @@ fn a_direct_release_is_final_beside_what_stands_and_names_each_host_that_goes_wi
     let fleet = Fleet::new();
     fleet.no_reader(&[1, 2, 3, 4, 5]);
     let made = fleet.component("tool", "2", &said(2));
+    // A store up to release 18 refuses the whole head for one field that it does not know, so no fence is enough there.
+    let report = fleet.host.dir.join("channel/hosts/h4.json");
+    let form = json_at(&report)["form"].take();
+    change(&report, |report| {
+        drop(report.as_object_mut().unwrap().remove("form"))
+    });
+    lacks(
+        &fleet.author(&made.with(&["--fence", "h4 it is old"]).words()),
+        "the store of h4 would refuse the whole head",
+    );
+    change(&report, |report| report["form"] = form.clone());
     let out = fleet.author(&made.with(&["--fence", "h1 it has no reader yet"]).words());
     lacks(&out, "h2: its store is the build");
     assert!(!text(&out.stderr).contains("h1:"), "{out:?}");
@@ -597,6 +608,16 @@ fn a_host_lets_a_direct_release_go_once_the_head_names_it_no_more() {
     fleet.direct();
     fleet.round();
     assert_eq!(fleet.installed(5)["ready"], true);
+    // Its tree stays in the store meanwhile, and `status` says why. No later pass gets it once more.
+    fleet.round();
+    fleet.round();
+    let five = fleet.installed(5);
+    assert!(five["ready"] == true && five["tries"] == 1, "{five}");
+    let trees = text(&fleet.on(5, &["status", "--json"]).stdout);
+    assert!(
+        trees.contains("it is installed and waits for its activation"),
+        "{trees}"
+    );
     fleet.publish("stop", &["tool", "2", "it loses rows"]);
     fleet.round();
     assert_eq!(fleet.runs(), [1; 5]);

@@ -42,11 +42,11 @@ messages takes two releases: one that hears both and sends the earlier one, then
 - A `stop` leads to a release that reads what the later one has sent and written, right behind the activation and behind the first new write.
 - Two components need no common switch. `activate` compares each one with what stands of the others in `with`, and with the way back of that.
 
-**An installed release is a tree that no record names.** The host reads the manifest by the SHA-256 of the head, gets the tree into the place where
-it looks for each release ahead of the channel, and runs the checks of the join and of the release there. Then it says so in its report, for each
+**An installed release is a tree that no record names.** The host reads the manifest by the SHA-256 of the head, gets the tree into the place where it
+looks for each release ahead of the channel, and runs the checks of the join and of the release there. Then it says so in its report, for each
 campaign with the kit, and does nothing more. So what runs, its count of uses and its way back stay as they are, and an earlier build of the store
-cleans the tree away. The host tries a failed install again behind growing waits of 1 to 60 minutes. A hold of the campaign and a freeze wait ahead of
-the install too, since the checks run programs of the release.
+cleans the tree away behind its usual time. The host tries a failed install again behind growing waits of 1 to 60 minutes. A hold of the campaign and
+a freeze wait ahead of the install too, since the checks run programs of the release.
 
 **The store grants no work and bars none.** Which release a host has is one question, and who may take live work is another. The authority of the
 route answers the second one, at each claim, by the build and the version that the worker reports.

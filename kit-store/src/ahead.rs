@@ -1,5 +1,5 @@
 //! A host installs a direct release ahead of its activation. The tree goes where the store keeps each release that it has got, and its checks
-//! run there. No record names it as one to take, so what runs stays, and an earlier build of the store cleans it away.
+//! run there. No record names it as one to take, so what runs stays. An earlier build of the store cleans it away as each tree that nothing needs.
 
 use crate::attach::Laid;
 use crate::channel::Release;
