@@ -1760,9 +1760,22 @@ fn harms(top: &Top, joins: &[Laid], state: &State) -> Res<BTreeMap<String, (Stri
 }
 
 pub fn pass(top: &Top) -> Res<()> {
+    one(top, false)
+}
+
+/// `pass_anew` resends the host report and campaign revisions even when they are unchanged.
+pub fn pass_anew(top: &Top) -> Res<()> {
+    one(top, true)
+}
+
+fn one(top: &Top, anew: bool) -> Res<()> {
     let _turn = top.turn()?;
     let mut config = top.config()?;
     let mut state = State::of(top);
+    if anew {
+        state.reported = None;
+        state.sent.clear();
+    }
     state.holds_since = rfc3339(words::since(top));
     if !state.at.is_empty() {
         state.faults.remove("last state");

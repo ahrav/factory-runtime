@@ -1,6 +1,7 @@
 //! A host's report that does not read holds up the kits of that host alone. The last whole report of each host says which ones it has.
 
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 /// `page` has a campaign at h1 and one at h2, and `tool` one at h1 and one at h3. Release 1 of both stands.
 fn two_kits() -> Fleet {
@@ -424,4 +425,62 @@ fn the_kept_report_is_renewed_each_hour_and_with_each_new_kit() {
     fs::write(&kept, "{").unwrap();
     fleet.advance();
     assert_eq!(json_at(&kept)["host"], "h2");
+}
+
+#[test]
+fn a_setup_with_another_channel_or_name_reports_there_at_once() {
+    let host = Host::new();
+    let [first, second, key, made] =
+        ["channel.json", "second.json", "key", "made.json"].map(|name| host.path(name));
+    let mut channel = json_at(Path::new(&first));
+    channel["source"] = host.path("second").into();
+    fs::write(&second, channel.to_string()).unwrap();
+    directory(host.dir.join("second")).unwrap();
+    let tree = host.made("next", "echo release one \"$@\"");
+    host.mark(Path::new(&tree));
+    for channel in [&first, &second] {
+        host.ok(&["ship", channel, &key, "tool", "v1", &tree, "says"]);
+    }
+    host.pass();
+    let own = host.made("own", "echo release one repaired \"$@\"");
+    host.top(&["revise", "made", "tool", &own], 0);
+    assert_eq!(host.start(), "release one repaired x");
+    let revision = host.uses().last().unwrap()["digest"].clone();
+    let revision = revision.as_str().unwrap();
+    let report = |name: &str| {
+        let here = host.dir.join("second");
+        let sent = format!("revisions/{name}.made.tool/{revision}.tar.zst");
+        let report = here.join(format!("hosts/{name}.json"));
+        assert_eq!(json_at(&report)["host"], name);
+        // Each write replaces the file.
+        [here.join(sent), report].map(|file| fs::metadata(file).unwrap().ino())
+    };
+    host.top(&["setup", &second, &made], 0);
+    let first = report("made-host");
+    host.top(&["pass"], 0);
+    assert_eq!(report("made-host"), first);
+    host.top(&["setup", &second, &made], 0);
+    let again = report("made-host");
+    assert!(first[0] != again[0] && first[1] != again[1]);
+    host.top(&["--host", "new-name", "setup", &second], 0);
+    report("new-name");
+}
+
+#[test]
+fn a_setup_that_waited_for_its_turn_keeps_the_name_that_stands_by_then() {
+    let host = Host::new();
+    let [lock, settings] =
+        ["pass.lock", "config.json"].map(|name| host.dir.join("store").join(name));
+    let turn = fs::File::open(&lock).unwrap();
+    turn.lock().unwrap();
+    let mut call = host.command();
+    call.args(["--no-units", "--top", &host.path("store")])
+        .args(["setup", &host.path("channel.json")])
+        .stdout(Stdio::null());
+    let mut setup = call.spawn().unwrap();
+    assert!(opens(&setup, &lock));
+    change(&settings, |config| config["host"] = "new-name".into());
+    drop(turn);
+    assert!(setup.wait().unwrap().success());
+    assert_eq!(json_at(&settings)["host"], "new-name");
 }

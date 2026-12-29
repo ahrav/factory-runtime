@@ -88,6 +88,21 @@ fn open_all(tree: &Path) {
     assert!(done.unwrap().success());
 }
 
+/// `opens` allows CHILD one minute to open PATH.
+fn opens(child: &std::process::Child, path: &Path) -> bool {
+    let open = format!("/proc/{}/fd", child.id());
+    let opened = || {
+        let open = fs::read_dir(&open).into_iter().flatten().flatten();
+        let mut open = open.filter_map(|fd| fs::read_link(fd.path()).ok());
+        open.any(|at| at == path)
+    };
+    let begun = std::time::Instant::now();
+    while !opened() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    opened()
+}
+
 /// Makes the directory PATH and each one above it that lacks, for every login to list and enter, at any umask. A closed one is closed on purpose.
 fn directory(path: impl AsRef<Path>) -> std::io::Result<()> {
     let path = path.as_ref();
