@@ -81,6 +81,15 @@ impl Known {
         all.map(|(release, _)| *release).collect()
     }
 
+    /// `release_of` returns the active release if its brief names `build`, and otherwise the highest generation that does.
+    fn release_of(&self, build: &str) -> Option<u64> {
+        let all = self.briefs.iter();
+        let mut all = all.filter(|(_, brief)| brief.build == build);
+        let active = self.active.as_ref().map(|active| active.generation);
+        let own = all.clone().find(|(release, _)| Some(**release) == active);
+        own.or_else(|| all.next_back()).map(|(release, _)| *release)
+    }
+
     fn build(&self, release: Option<u64>) -> Option<String> {
         Some(self.briefs.get(&release?)?.build.clone())
     }
@@ -160,8 +169,14 @@ fn seen(top: &Top, config: &Config, kit: &str, (head, row): (&Head, &Row), last:
     for (release, brief) in std::mem::take(&mut known.briefs) {
         briefs.entry(release).or_insert(brief);
     }
-    while briefs.len() > BRIEFS {
-        briefs.pop_first();
+    // Briefs for `row.stands_at()` and every generation in `row.manifests()` survive pruning even when `briefs.len()` exceeds `BRIEFS`.
+    let mut keeps: BTreeSet<_> = row.manifests().map(|own| own.release.generation).collect();
+    keeps.insert(row.stands_at());
+    let past = briefs.keys().filter(|release| !keeps.contains(release));
+    let past: Vec<_> = past.copied().collect();
+    let more = briefs.len().saturating_sub(BRIEFS);
+    for release in past.iter().take(more) {
+        briefs.remove(release);
     }
     known.briefs = briefs;
     known
@@ -247,18 +262,17 @@ fn loaded(
     for running in known.places().collect::<BTreeSet<_>>() {
         match receipts(running, table) {
             Err(why) => faults.push(format!("{BLIND} in {} do not read: {why}", running.place)),
-            Ok((rows, blind)) => {
-                all.extend(rows.into_iter().map(|(pid, own)| {
-                    let mut briefs = known.briefs.iter();
-                    let release = briefs.find(|(_, brief)| brief.build == own.build);
-                    Loaded {
-                        pid: Some(pid),
-                        start_ticks: Some(own.ticks),
-                        at: own.at,
-                        release: release.map(|(release, _)| *release),
-                        build: Some(own.build),
-                        own: None,
-                    }
+            Ok((rows, blind, older)) => {
+                torn.extend((older > 0).then(|| {
+                    format!("{BLIND} in {} do not read: {older} files are older than the {RECEIPTS} newest ones, which one look reads", running.place)
+                }));
+                all.extend(rows.into_iter().map(|(pid, own)| Loaded {
+                    pid: Some(pid),
+                    start_ticks: Some(own.ticks),
+                    at: own.at,
+                    release: known.release_of(&own.build),
+                    build: Some(own.build),
+                    own: None,
                 }));
                 let named = blind.iter().take(NAMED).cloned().collect::<Vec<_>>();
                 let named = named.join("; ");
@@ -337,14 +351,16 @@ fn can_live(at: SystemTime, boot: Option<SystemTime>) -> bool {
     whole && boot.is_none_or(|boot| at + SLACK >= boot)
 }
 
-/// The receipts of processes that live, each with the number that this has here, and why each other file there says nothing on its process.
-type Receipts = (Vec<(u32, Receipt)>, Vec<String>);
+/// `Receipts` groups live processes' `(pid, receipt)` pairs, diagnostics for unusable receipt files, and the count of files older than the newest `RECEIPTS`.
+type Receipts = (Vec<(u32, Receipt)>, Vec<String>, usize);
 
 /// What the place of RUNNING says of the processes that live.
 fn receipts(running: &direct::Running, table: &mut Table) -> Res<Receipts> {
     let (mut all, mut blind) = (Vec::new(), Vec::new());
     let boot = procs::began();
-    for (at, file) in left(running)?.into_iter().take(RECEIPTS) {
+    let files = left(running)?;
+    let older = files.len().saturating_sub(RECEIPTS);
+    for (at, file) in files.into_iter().take(RECEIPTS) {
         match Receipt::read(&file, running) {
             Ok(own) => {
                 all.extend(own.and_then(|own| Some((table.find(own.pid, own.ticks)?, own))));
@@ -356,7 +372,7 @@ fn receipts(running: &direct::Running, table: &mut Table) -> Res<Receipts> {
             Err(_) => {}
         }
     }
-    Ok((all, blind))
+    Ok((all, blind, older))
 }
 
 /// Takes away the receipts of processes that are gone, for each component of this host, and notes whether a process ever left one. Many campaigns have one
@@ -458,6 +474,7 @@ fn used(
     let key = pass::key_of(join);
     let mut starts =
         deployment::starts(&store, &key).map_err(|why| format!("the starts do not read: {why}"))?;
+    began(&mut starts);
     starts.retain(|start| {
         let own =
             start.fallback.is_none() && start.at >= *since && start.digest.as_ref() == Some(digest);
@@ -487,6 +504,16 @@ fn used(
     Ok((Some(used), ended))
 }
 
+/// `began` removes each release start whose `pid`, `start_ticks` and `boot` match those of a start with a `fallback`.
+fn began(starts: &mut Vec<Start>) {
+    let process = |start: &Start| Some((start.pid, start.start_ticks?, start.boot.clone()?));
+    let fell = starts.iter().filter(|start| start.fallback.is_some());
+    let fell: BTreeSet<_> = fell.filter_map(process).collect();
+    starts.retain(|start| {
+        start.fallback.is_some() || process(start).is_none_or(|own| !fell.contains(&own))
+    });
+}
+
 /// The last job of each unit of JOIN that has ended, by its start among STARTS.
 fn ended(config: &Config, join: &Join, starts: &[Start]) -> Res<BTreeMap<String, Job>> {
     let last = trial::last_runs(config, join)?;
@@ -514,6 +541,7 @@ pub fn remember(top: &Top, config: &Config, joins: &[Laid], state: &mut State) {
         let Ok(mut starts) = deployment::starts(&store, &pass::key_of(join)) else {
             continue;
         };
+        began(&mut starts);
         starts.retain(|start| start.lives(&mut table).is_none());
         let ended = ended(config, join, &starts).unwrap_or_default();
         known.jobs.extend(ended);
@@ -528,7 +556,7 @@ fn facts(
     join: &Join,
     state: &State,
     table: &mut Table,
-) -> (Value, Vec<String>) {
+) -> (Value, Vec<String>, Vec<String>) {
     let part = pass::part_of(join);
     let known = state.known.get(&part).cloned().unwrap_or_default();
     // A fact that did not read is unknown, and no other fact takes its place.
@@ -547,9 +575,15 @@ fn facts(
             "hears": brief.map(|brief| brief.hears), "build": brief.map(|brief| &brief.build)})
     };
     let own = selected(top, join);
+    let store = top.store(&join.campaign, &join.kit);
+    let pinned = || deployment::pin(&store, &pass::key_of(join)).err();
+    let starts = join.tree.is_none() && matches!(own, Ok(Some(_)));
+    let refused = starts.then(pinned).flatten().map(|why| why.to_string());
     let next = own.clone().map(|own| match own {
-        Some(own) => json!({"release": own.release, "digest": own.digest, "at": own.at}),
-        None => Value::Null,
+        Some(own) if refused.is_none() => {
+            json!({"release": own.release, "digest": own.digest, "at": own.at})
+        }
+        _ => Value::Null,
     });
     let mut ended = Value::Null;
     let work = match &own {
@@ -568,7 +602,12 @@ fn facts(
         ..
     })) = &own
     {
-        here.push(json!({"release": release, "digest": digest, "ready": true, "at": at}));
+        let mut own =
+            json!({"release": release, "digest": digest, "ready": refused.is_none(), "at": at});
+        if let Some(why) = &refused {
+            own["why"] = why.as_str().into();
+        }
+        here.push(own);
     }
     here.extend(state.installed.get(&part).map(|own| json!(own)));
     let next_tree = own.as_ref().ok().and_then(Option::as_ref);
@@ -592,6 +631,11 @@ fn facts(
         .chain(state.held.get(&part).cloned())
         .chain(faults_of)
         .collect();
+    let mut aside = Vec::new();
+    let used = work.unwrap_or_else(|why| {
+        aside.push(why);
+        "unknown".into()
+    });
     let row = json!({
         "campaign": join.campaign,
         "kit": join.kit,
@@ -599,7 +643,8 @@ fn facts(
         "installed": here,
         "selected": read(next),
         "loaded": read(processes),
-        "used": read(work),
+        "used": used,
+        "refused": refused,
         "ended": ended,
         "receipt": known.receipt,
         "torn": torn,
@@ -611,8 +656,7 @@ fn facts(
         "launchers": attach::obstacles(laid),
         "head": {"serial": known.serial, "read": known.read, "ends": known.ends},
     });
-    unread.extend(faults);
-    (row, unread)
+    (row, unread, aside.into_iter().chain(faults).collect())
 }
 
 fn texts(all: &Value) -> Vec<String> {
@@ -632,7 +676,7 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
     let laid: Laid = files::read(&top.laid(campaign, kit))?;
     let join = laid.join.as_ref().ok_or("the join did not finish")?;
     let state = State::of(top);
-    let (mut row, unread) = facts(
+    let (mut row, unread, aside) = facts(
         (top, &top.config()?),
         &laid,
         join,
@@ -640,6 +684,9 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
         &mut Table::default(),
     );
     let (mut no, mut open) = (Vec::new(), unread);
+    let decides = |why: &String| pid.is_some() && why.starts_with(BLIND);
+    let (blind, mut aside): (Vec<_>, Vec<_>) = aside.into_iter().partition(decides);
+    open.extend(blind);
     let active = row["published"]["active"]["release"].as_u64();
     let selected = &row["selected"];
     let past = |at: &Value, time: Duration| {
@@ -671,9 +718,12 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
             Some(own) if own != active => no.push(format!(
                 "release {own} is selected, and release {active} is active"
             )),
-            None if selected.is_null() => no.push(format!(
-                "no release is selected, and release {active} is active"
-            )),
+            None if selected.is_null() => no.push(match row["refused"].as_str() {
+                Some(why) => {
+                    format!("no launcher starts a release, and release {active} is active: {why}")
+                }
+                None => format!("no release is selected, and release {active} is active"),
+            }),
             _ => {}
         },
     }
@@ -694,6 +744,7 @@ pub fn effective(top: &Top, campaign: &str, kit: &str, pid: Option<u32>) -> Res<
     }
     // Such a file can be of another process, and it says nothing on the next start.
     beside.extend(texts(&row["torn"]));
+    beside.append(&mut aside);
     let launchers = row["launchers"].as_array().into_iter().flatten();
     no.extend(launchers.filter_map(|why| Some(why.as_str()?.to_owned())));
     if let Some(pid) = pid {
@@ -750,7 +801,8 @@ pub fn rows(
     let joins = joins.filter(|(_, join)| state.known.contains_key(&pass::part_of(join)));
     let mut table = Table::default();
     let row = |(laid, join): (&Laid, &Join)| {
-        let (mut row, mut unread) = facts((top, config), laid, join, state, &mut table);
+        let (mut row, mut unread, aside) = facts((top, config), laid, join, state, &mut table);
+        unread.extend(aside);
         let mut count = BTreeMap::<String, u64>::new();
         for process in row["loaded"].as_array().into_iter().flatten() {
             let release = process["release"].as_u64();

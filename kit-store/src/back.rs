@@ -205,6 +205,8 @@ pub fn ahead_of(
     ended.extend(kept(channel, kit, stops.iter(), scratch)?);
     let mut said = Vec::new();
     let mut last = of;
+    // The first release with `word.why.is_some()` takes precedence over the final `last` when reporting `gap`.
+    let mut by_hand = None;
     loop {
         let Some(word) = word(channel, kit, last, scratch)?.0 else {
             said.push(format!(
@@ -217,10 +219,11 @@ pub fn ahead_of(
                 to: None,
                 manifest: None,
                 said,
-                gap: Some(last),
+                gap: by_hand.or(Some(last)),
             });
         };
         let gap = word.why.is_some().then_some(last);
+        by_hand = by_hand.or(gap);
         ended.extend(word.stopped);
         let (ahead, manifest) = (word.ahead, word.manifest);
         last = ahead.generation;
@@ -865,6 +868,33 @@ pub fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap
     all.map(|stop| (stop.of, stop)).collect()
 }
 
+/// `counted` supplements current reports with prior reports when a host's report or a join record is unreadable. A `Some` in the second tuple field identifies the
+/// read failure that prompted the fallback.
+fn counted(seen: &Seen) -> Vec<(&Value, Option<String>)> {
+    let reports = || seen.reports.iter().flatten();
+    let mut all: Vec<_> = reports().map(|report| (report, None)).collect();
+    let lacks = reports().filter(|report| report["faults"]["joins"].is_array());
+    let lacks = lacks.filter_map(|report| seen.last.get(head::host_of(report)));
+    let lacks = lacks.filter(|last| !last["removed"].is_string());
+    let why = "a record of a join there does not read";
+    all.extend(lacks.map(|last| (last, Some(why.to_owned()))));
+    all.extend(seen.before().map(|last| {
+        let why = seen.lost.get(head::host_of(last));
+        (
+            last,
+            why.map(|why| format!("its report does not read: {why}")),
+        )
+    }));
+    all
+}
+
+fn has_now(seen: &Seen, last: &Value, campaign: &str, kit: &str) -> bool {
+    let host = head::host_of(last);
+    let mut present = seen.reports.iter().flatten();
+    let present = present.find(|report| head::host_of(report) == host);
+    present.is_some_and(|report| campaigns(report, kit).contains(campaign))
+}
+
 pub fn stops_on(
     channel: &Channel,
     kit: &str,
@@ -885,22 +915,19 @@ pub fn stops_on(
 pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
     let mut all = Vec::new();
     let Some(head) = &seen.head else { return all };
-    let reports = || {
-        let read = seen.reports.iter().flatten().map(|report| (report, None));
-        read.chain(
-            seen.before()
-                .map(|last| (last, seen.lost.get(head::host_of(last)))),
-        )
-    };
+    let reports = counted(seen);
     for (kit, row) in &head.kits {
         let stands = row.stands_at();
         let halted =
             |release: u64| release > stands && row.stops_at(release) && !row.leads_by(release);
         let has = || {
-            reports().flat_map(|(report, lost)| {
-                joins(report, kit)
-                    .into_iter()
-                    .map(move |join| (report, lost, join))
+            reports.iter().flat_map(|(report, lost)| {
+                let all = joins(report, kit).into_iter();
+                let all = all.filter(|(campaign, _, _)| {
+                    lost.is_none() || !has_now(seen, report, campaign, kit)
+                });
+                all.map(move |join| (*report, lost, join))
+                    .collect::<Vec<_>>()
             })
         };
         // The head forgets a stop once a later release stands. The word on that one keeps it, also where that one was stopped since.
@@ -918,10 +945,7 @@ pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
             let Some((at, stopped)) = stop else { continue };
             let since =
                 parse_rfc3339(report["at"].as_str().unwrap_or_default()) > parse_rfc3339(at);
-            let why = match lost {
-                Some(why) => Some(format!("its report does not read: {why}")),
-                None => silent(report),
-            };
+            let why = lost.clone().or_else(|| silent(report));
             let (why, kind) = match why {
                 None if since => {
                     let why = reason(&join, &campaign, kit, &stopped);
@@ -1015,20 +1039,11 @@ pub fn will_stay(
     };
     let contracts = back.and_then(|back| contract(of).zip(contract(back.generation)));
     let mut said = Vec::new();
-    let read = seen.reports.iter().flatten().map(|report| (report, None));
-    let all = read.chain(
-        seen.before()
-            .map(|last| (last, seen.lost.get(head::host_of(last)))),
-    );
-    for (report, lost) in all {
-        for (campaign, _, join) in joins(report, kit)
-            .into_iter()
-            .filter(|(_, has, _)| *has == of)
-        {
-            let mut why: Vec<String> = lost
-                .map(|why| format!("its report does not read: {why}"))
-                .into_iter()
-                .collect();
+    for (report, lost) in counted(&seen) {
+        for (campaign, _, join) in joins(report, kit).into_iter().filter(|(campaign, has, _)| {
+            *has == of && (lost.is_none() || !has_now(&seen, report, campaign, kit))
+        }) {
+            let mut why: Vec<String> = lost.clone().into_iter().collect();
             why.extend(silent(report).filter(|_| lost.is_none()));
             if report.get("head").is_none() {
                 why.push("its store reads no head".into());

@@ -234,6 +234,18 @@ impl Manifest {
         if places.any(|place| place.as_os_str().is_empty() || !plain(place)) {
             return Err("the place of its receipts is no path below the login's home".into());
         }
+        // Two spellings of one path would hide that two components have one file.
+        let paths = said.launchers.iter().chain([&said.place]);
+        let mut paths = paths.map(|path| path.trim_end_matches('/'));
+        let one = |path: &str| {
+            let mut parts = path.trim_start_matches('/').split('/');
+            path.is_empty() || parts.all(|part| !["", ".", ".."].contains(&part))
+        };
+        if let Some(path) = paths.find(|path| !one(path)) {
+            return Err(format!(
+                "it names the path {path}. Write it without empty parts, `.` and `..`"
+            ));
+        }
         if said.targets.hosts.is_empty() {
             return Err("its manifest names no target".into());
         }
@@ -902,6 +914,7 @@ pub fn ship(
             "{SELF}: the store's own program goes through its stages, so that a broken reader finds its repair"
         ));
     }
+    let begun = rfc3339(SystemTime::now());
     let tree = &fs::canonicalize(asked.tree).at(asked.tree.display())?;
     let asked = Asked { tree, ..asked };
     let digest = &*may_ship(tree, key, asked.open)?;
@@ -949,6 +962,17 @@ pub fn ship(
     channel.put(&archive, &place, When::Always)?;
     files::remove(&archive)?;
     let done = (|| {
+        // A host can report another build while the archive uploads. Reading every report takes longer than the turn may last.
+        let seen = head::look_with(channel, key, scratch)?;
+        if let Some(host) = refuses(&seen) {
+            return Err(format!("the store of {host} would refuse the whole head with a direct release in it. Ship {SELF} there first"));
+        }
+        let known = hosts(&manifest, &seen);
+        let below = known.iter();
+        let below = below.filter_map(|host| Some(((*host).to_owned(), deaf_at(&seen, host)?)));
+        let fenced = asked.fenced.keys().map(String::as_str);
+        let known = known.iter().copied().chain(fenced).collect();
+        covered(&below.collect(), &known, &asked.fenced, false)?;
         let _turn = channel::turn(key)?;
         let (head, over) = head::current(channel, key, scratch)?;
         let mut head = head.ok_or("the channel has no head any more")?;
@@ -961,6 +985,11 @@ pub fn ship(
         }
         if channel.version(&place, scratch)? == When::Absent {
             return Err("its archive went from the channel meanwhile. Run this again".into());
+        }
+        // The upload can restore an archive that a `withdraw` deleted since `begun`.
+        let last = manifest.release - 1;
+        if let Some(word) = channel.known(key, kit, (digest, &begun), last, scratch)?.1 {
+            return Err(word);
         }
         let text = manifest.text()?;
         let sealed = Sealed {
@@ -1000,7 +1029,15 @@ pub fn ship(
         let name = format!("{kit}/releases/{}.json", manifest.release);
         channel.put(&file, &name, When::Absent)?;
         // Another call can have taken the number in between, and a cut off one of the same tree has left the same record.
-        channel.numbered(kit, &sealed.release, scratch)?;
+        let there = channel.numbered(kit, &sealed.release, scratch)?;
+        let same = (there.release).carries(digest, asked.contract, &asked.checks);
+        let same = same && there.archive == packed && there.from == asked.from;
+        if !same || there.withdrawn.is_some() {
+            return Err(format!(
+                "another call took the number {} meanwhile. Run this one again",
+                manifest.release
+            ));
+        }
         if let Some(passed) = passed {
             passed.lay(channel, key, scratch)?;
         }
@@ -1861,7 +1898,18 @@ fn due(
             other.source
         );
         let head = head::current(other, key, scratch).at(&other.source)?.0;
-        let Some(head) = head else { continue };
+        let Some(head) = head else {
+            // When a headless channel contains a checked kit, the caller cannot determine which messages its hosts hear.
+            for kit in with.iter().map(String::as_str).chain([kit]) {
+                if other.newest(kit, scratch).at(&other.source)?.is_some() {
+                    return Err(format!(
+                        "{} has {kit} and no head, so nothing says which messages it hears there. `sign` makes the head",
+                        other.source
+                    ));
+                }
+            }
+            continue;
+        };
         let all = peers((other, Some(key)), &head, (kit, with), scratch)?;
         let all = all.into_iter().chain([kit.to_owned()]);
         let all = all.filter(|kit| head.kits.contains_key(kit) && !nobody(seen, kit));
@@ -2083,8 +2131,12 @@ pub fn activate(
     let head = head::current(channel, key, scratch)?.0;
     let head = head.ok_or("the channel has no head yet, and `sign` makes it")?;
     // The same call again finds its work done, but for the last writes of one that was cut off.
-    if let Some((named, line)) = done(&head) {
+    if done(&head).is_some() {
         let _turn = channel::turn(key)?;
+        let head = head::current(channel, key, scratch)?.0.unwrap_or_default();
+        let (named, line) = done(&head).ok_or_else(|| {
+            format!("{kit}: another call ended release {n} meanwhile. `fleet` says what stands")
+        })?;
         let short = head::copied(channel, key, &head);
         return Ok(Done {
             said: vec![line],
@@ -2258,12 +2310,16 @@ fn ready<'a>(
             there.failed.insert(host);
         }
         let late = own.iter().filter(|row| row["ready"] != true);
-        let late: Vec<_> = late
+        let mut late: Vec<_> = late
             .map(|row| {
                 let part = |name: &str| row[name].as_str().unwrap_or("no reason given");
                 format!("{}: {}", part("campaign"), part("why").replace('\n', " | "))
             })
             .collect();
+        let has = |campaign: &str| own.iter().any(|row| row["campaign"] == *campaign);
+        let lacks = back::campaigns(report, kit).into_iter();
+        let lacks = lacks.filter(|campaign| !has(campaign));
+        late.extend(lacks.map(|campaign| format!("{campaign}: its report says nothing of it")));
         match (own.is_empty(), late.is_empty()) {
             (true, _) => {
                 let when = report["at"].as_str().unwrap_or("no known time");

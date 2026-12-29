@@ -638,6 +638,9 @@ The call takes [the check by two roles](#the-check-by-two-roles). `SAID.json` is
 - **Each release names a `build` of its own.** The call refuses the name that one of the last 32 releases has with another tree, also where only the
   `recovery` of a later one names it.
 - **A manifest with `sites` is refused,** since nothing compares these with the files at a host yet.
+- **`place` and each launcher have one spelling,** without `.`, `..` and empty parts, since the call compares them with those of the other components.
+- **What changes while the archive goes up counts.** The call reads the reports again behind that, and each `withdraw` of this tree since it began. Where a
+  store reports by then that refuses the whole head, or a host that needs a `--fence`, nothing is signed.
 - **The text names each `stop` that ended this very tree,** in each channel of this key, and so does the one of `activate`.
 - **A host without the reader, or without a report of the last 72 hours, is named in `--fence`.** No release waits for it. The host reads no word of
   that: a store of an earlier build installs nothing ahead, and it takes the release at its next pass behind the `activate`. Until that store is
@@ -667,7 +670,8 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
 
 - **Name each channel that has the kit.** The first one gets the release. The call compares it with what stands of the kit in all of them, of each
   component in `with`, and of each one that names this kit in its own `with`. It refuses where one does not hear what another one sends, or would not
-  behind a `stop`. **It refuses and names each channel that it leaves out** and that has the kit by the publisher's copies of the heads. A channel whose
+  behind a `stop`. **It refuses and names each channel that it leaves out** and that has the kit by the publisher's copies of the heads. One with the kit
+  and without a head is refused too, since its hosts take the newest release and nothing says what that hears. A channel whose
   head has ended gives nobody a release, so the text names that one and the call goes on.
 - **It refuses while a `stop` of this kit has not reached one of them,** the first one too. The way back of the cure would be the stopped release
   there. The same `stop` with each file ends it, and so does the next `advance`. **Where nothing leads back in one channel, neither does,** and the
@@ -751,7 +755,7 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 |---|---|---|
 | `published` | the release that is active, and the one that waits for its activation, with the versions of the messages and the name of the build by its manifest | the last valid head that this host read |
 | `installed` | each release whose tree is here, with `ready` once it has passed its checks, or `why` not | the store's own record |
-| `selected` | the release that the next start gets | the record from which a launcher starts, or the one of the files in the campaign's directory |
+| `selected` | the release that the next start gets. It is `null` where a launcher would start nothing, and `refused` says why | the check that a launcher makes at each start: the release fits the join and its tree has not changed. For a kit of files the record of the campaign's directory |
 | `loaded` | each process that lives, with its start in ticks, its release and its build. One without a `pid` is a child that a start left at work | the starts of the store's launchers, the lease that such a start and its children hold on their release, and the receipts of processes in the place that `running` of the manifest names |
 | `receipt` | whether a receipt in that place was ever read here | the looks of this host |
 | `uncounted` | for a kit of files: the releases here whose processes leave no receipt, so `loaded` says nothing of these | the manifests of the last 32 releases |
@@ -767,8 +771,8 @@ kit-store effective CAMPAIGN KIT --json --pid PID
   is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
 - **It answers where the store is read-only,** as in a sandbox, once one pass was there. Looks at one moment go one behind the other, and one that has
   waited five seconds says that the leases do not read, at status 2 with `loaded` `"unknown"`.
-- **`beside` has what is named and changes no answer:** a file that somebody changed, which each lay carries along, a job that failed, and a receipt that
-  does not read, where no PID was asked for or another one says what PID is. The release is in force beside each, and a host that gets no work for them
+- **`beside` has what is named and changes no answer:** a file that somebody changed, which each lay carries along, a job that failed, a `used` that prints
+  no number, and a receipt or a whole place of receipts that does not read, where no PID was asked for or another one says what PID is. The release is in force beside each, and a host that gets no work for them
   has no job that could end well.
 - **So a yes can stand beside other bytes than those of the release.** A file that a hand changed is named in `beside` and does not turn the answer, also
   one that the release itself laid. `activate` counts that campaign as not proved, since nothing says what the changed file hears.
@@ -776,7 +780,8 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 - `running` is `{"place": ".local/state/factory-comms/v1/running", "build": "guard"}` for a component that leaves a JSON file for each of its
   processes, with `pid`, `start_ticks` and its build in the field `guard`. A file counts while a process with that start lives. One in a box of its
   own writes the number that it has there, and the store finds it by that. The host knows the builds of the last 32 releases that it met, and any
-  other one gives `release` null. A look reads the 10,000 newest files, and regular ones alone. **The place is for receipts alone:** the store takes a
+  other one gives `release` null. Where one tree has two numbers behind a `stop`, its processes count for the active one. A look reads the 10,000 newest
+  files, and regular ones alone. Where more lie there, `loaded` is unknown. **The place is for receipts alone:** the store takes a
   file of that form away a day after it was written, once its process is gone. `place` is a path below the home of the login, and `~` is no part of
   it. **A writer uses a name that begins with a dot until the file is whole, and then renames it.** The store reads no such name, so a process that is
   killed in its write leaves nothing that counts.

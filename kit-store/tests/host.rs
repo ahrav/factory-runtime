@@ -32,6 +32,10 @@ mod enroll;
 mod facts;
 #[path = "host/gate.rs"]
 mod gate;
+#[path = "host/hosted.rs"]
+mod hosted;
+#[path = "host/installs.rs"]
+mod installs;
 #[path = "host/lapse.rs"]
 mod lapse;
 #[path = "host/limits.rs"]

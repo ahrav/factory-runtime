@@ -630,7 +630,8 @@ fn subscribe(top: &Top, asked: &Asked) -> Res<()> {
 pub fn enroll(top: &Top, file: &Path) -> Res<String> {
     let scratch = top.scratch();
     files::directory(&scratch)?;
-    let asked = Asked::read(file, &scratch)?.join;
+    let whole = Asked::read(file, &scratch)?;
+    let asked = &whole.join;
     let name = format!("{}/{}", asked.campaign, asked.kit);
     if !asked.units.is_empty() {
         return Err(format!(
@@ -647,17 +648,20 @@ pub fn enroll(top: &Top, file: &Path) -> Res<String> {
             asked.kit
         ));
     }
-    join(top, file)?;
+    enter(top, whole)?;
     Ok(name)
 }
 
 /// Enrolls one campaign, or renews its join. An error undoes what this call laid. The caller holds
 /// the store's turn.
 pub fn join(top: &Top, file: &Path) -> Res<Join> {
-    let config = top.config()?;
     let scratch = top.scratch();
     files::directory(&scratch)?;
-    let mut asked = Asked::read(file, &scratch)?;
+    enter(top, Asked::read(file, &scratch)?)
+}
+
+fn enter(top: &Top, mut asked: Asked) -> Res<Join> {
+    let config = top.config()?;
     let record = top.laid(&asked.join.campaign, &asked.join.kit);
     let before: Option<Laid> = files::optional(&record)?;
     // The pass goes over to another directory, by its own steps.

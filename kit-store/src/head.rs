@@ -146,6 +146,16 @@ impl Head {
             .flatten()
             .map(|word| format!(". {word}"))
             .collect();
+        let earlier = first.as_ref().and_then(|first| {
+            let mine = first.kits.iter();
+            let mine = mine.filter(|kit| !is_mark(kit) && !kits.contains(*kit));
+            let mine = mine.filter(|kit| !first.by_harm(kit));
+            let mine: Vec<_> = mine.map(String::as_str).collect();
+            let why = first.without(&first.harms().collect::<Vec<_>>());
+            let text = format!(". {} since {}: {why}", mine.join(" "), first.at);
+            (!mine.is_empty() && !first.is_over()).then_some(text)
+        });
+        let earlier = earlier.unwrap_or_default();
         let mut all = first.map_or(BTreeSet::new(), |frozen| frozen.kits);
         for kit in &kits {
             let harm = all
@@ -168,7 +178,7 @@ impl Head {
         let frozen = Frozen {
             kits: all,
             at: rfc3339(SystemTime::now()),
-            why: clip(&format!("{over}{why}{harms}"), REASON),
+            why: clip(&format!("{over}{why}{harms}{earlier}"), REASON),
         };
         let word = frozen.sentence();
         self.frozen = Some(frozen);
@@ -1215,13 +1225,10 @@ fn copies_at(channel: &Channel, key: &Path) -> Res<[PathBuf; 2]> {
 /// Each head that the publisher signed with KEY, by its own copies, and the place of the manifests beside it. One that does not read is absent.
 pub fn copies(key: &Path) -> Vec<(Head, PathBuf)> {
     let name = key.file_name().unwrap_or_default().to_string_lossy();
-    let files = key
-        .parent()
-        .map(std::fs::read_dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .flatten();
+    // A bare name has the empty path as its parent.
+    let place = key.parent().unwrap_or(Path::new(""));
+    let place = Path::new(".").join(place);
+    let files = std::fs::read_dir(place).into_iter().flatten().flatten();
     let one = |file: std::fs::DirEntry| {
         let own = file.file_name();
         let sum = own.to_str()?.strip_prefix(&format!("{name}.head."))?;
@@ -1395,7 +1402,7 @@ pub fn sign_there(
     };
     // The channel can have taken it and lost its answer.
     match read(channel, scratch) {
-        Ok(Some((now, _))) if (now.serial, &now.at) == (head.serial, &head.at) => {
+        Ok(Some((now, _))) if serde_json::to_value(&now).ok() == serde_json::to_value(&*head).ok() => {
             let short = format!("the channel took the head, and its answer was lost: {why}");
             Ok(copied(channel, key, head).or(Some(short)))
         }

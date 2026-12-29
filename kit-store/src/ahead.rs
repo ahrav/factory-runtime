@@ -85,7 +85,7 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
     });
     let tree = place(top, join, &release.digest);
     let here = match read {
-        true => bundle::digest(&tree).is_ok_and(|digest| digest == release.digest),
+        true => bundle::verify(&tree, &release.digest).is_ok(),
         false => tree.is_dir(),
     };
     if now.ready && here {
@@ -106,7 +106,13 @@ pub fn pass(top: &Top, config: &Config, join: &Join, force: &Force, read: bool, 
         now.why = waits;
     } else if now.tries == 0 || pass::older(&now.at, pass::retry_after(now.tries)) {
         now.tries = now.tries.saturating_add(1);
-        let (failed, why) = match install(top, config, join, sealed) {
+        // Saving `tries` before `install` preserves the attempt count even if `install` terminates the caller.
+        now.failed = false;
+        now.why = Some("its install has begun and has not ended".into());
+        now.at = rfc3339(SystemTime::now());
+        state.installed.insert(part.clone(), now.clone());
+        let begun = files::save(&top.at("state.json"), state).map_err(Miss::Road);
+        let (failed, why) = match begun.and_then(|()| install(top, config, join, sealed)) {
             Ok(()) => (false, None),
             Err(Miss::Checks(why)) => (true, Some(why)),
             Err(Miss::Road(why)) => (false, Some(why)),
@@ -137,7 +143,7 @@ fn install(top: &Top, config: &Config, join: &Join, sealed: &Sealed) -> Result<(
     }
     let store = top.store(&join.campaign, kit);
     let tree = place(top, join, &release.digest);
-    if !bundle::digest(&tree).is_ok_and(|digest| digest == release.digest) {
+    if bundle::verify(&tree, &release.digest).is_err() {
         let sent = pass::arrived(top, config, join, &parcel).map_err(String::from)?;
         let registry = store.join("registry").join(kit);
         deployment::keep(&store, &registry, &sent, &release.digest).at("its tree")?;

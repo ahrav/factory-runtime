@@ -1703,7 +1703,7 @@ fn advance_ends_a_stopped_tree_that_waits_in_the_second_channel() {
 }
 
 /// Release 2 is active in the first of two channels and waits for its `activate` in the second one. The second value names both files.
-fn both_channels_have_it() -> (Fleet, String) {
+pub fn both_channels_have_it() -> (Fleet, String) {
     let (fleet, files) = gate::two_channels_with("echo release 1 \"$@\"");
     (1..=2).for_each(|n| drop(fleet.pass(n)));
     let mut tree = String::new();

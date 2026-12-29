@@ -639,7 +639,7 @@ fn a_host_lets_a_direct_release_go_once_the_head_names_it_no_more() {
 
 impl Fleet {
     /// Another session makes CALLS while the next call of the publisher packs its tree, ahead of the turn of the key.
-    fn in_between(&self, calls: &[Vec<String>]) -> PathBuf {
+    pub fn in_between(&self, calls: &[Vec<String>]) -> PathBuf {
         let quoted = |word: &String| format!("'{}'", word.replace('\'', "'\\''"));
         let line = |call: &Vec<String>| {
             let words: Vec<_> = call.iter().map(quoted).collect();

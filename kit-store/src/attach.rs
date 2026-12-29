@@ -294,24 +294,14 @@ pub fn close(top: &Top, config: &Config, laid: &mut Laid) -> Res<()> {
     }
     // An interrupted call finds both texts here, and goes on.
     files::save(&record, laid)?;
-    let stands = |path: &Path, closed: &Option<Closed>| {
-        let before = closed.as_ref().and_then(|closed| closed.before.as_ref());
-        before.is_some_and(|before| fs::read_to_string(path).is_ok_and(|text| text == *before))
-    };
-    for (path, held) in laid
-        .programs
-        .iter()
-        .filter(|(path, held)| stands(path, &held.closed))
-    {
-        let mode = path.metadata().at(path.display())?.permissions().mode() & 0o777;
-        files::write(path, held.text.as_bytes(), mode)?;
-    }
-    for held in laid
-        .units
-        .values()
-        .filter(|held| stands(&held.file, &held.closed))
-    {
-        files::write(&held.file, held.text.as_bytes(), 0o644)?;
+    let programs = laid.programs.iter();
+    let programs = programs.map(|(path, held)| (path, &held.closed, &held.text));
+    let drop_ins = laid.units.values();
+    let drop_ins = drop_ins.map(|held| (&held.file, &held.closed, &held.text));
+    for (path, closed, text) in programs.chain(drop_ins) {
+        if let Some(before) = closed.as_ref().and_then(|closed| closed.before.as_ref()) {
+            renew(path, before, text)?;
+        }
     }
     if !units && config.units {
         systemctl(&["daemon-reload"])?;
@@ -320,6 +310,20 @@ pub fn close(top: &Top, config: &Config, laid: &mut Laid) -> Res<()> {
     let all = units.chain(laid.programs.values_mut().map(|held| &mut held.closed));
     all.flatten().for_each(|closed| closed.before = None);
     files::save(&record, laid)
+}
+
+/// `renew` replaces a regular file at `path` with `text` only if its contents match `before` and its version still matches the metadata observed before the
+/// read.
+fn renew(path: &Path, before: &str, text: &str) -> Res<()> {
+    let seen = match path.symlink_metadata() {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        seen => seen.at(path.display())?,
+    };
+    if !seen.is_file() || fs::read(path).at(path.display())? != before.as_bytes() {
+        return Ok(());
+    }
+    let mode = seen.permissions().mode() & 0o777;
+    files::swap_as(path, &files::version(&seen), text.as_bytes(), mode).map(|_| ())
 }
 
 /// Puts each of a join's programs behind the store, and finishes a join that was interrupted. ALONE says that the launchers of this kit start releases
