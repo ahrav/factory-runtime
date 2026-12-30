@@ -790,20 +790,6 @@ fn a_tree_that_failed_in_one_channel_goes_on_in_no_other_one() {
     }
 }
 
-/// The first channel stops the tree in a call of its own, and behind that the other one sends it on in a call of its own. The next call over both ends it there.
-#[test]
-fn a_stop_counts_in_a_channel_whose_trial_went_on_behind_it() {
-    let (fleet, both) = one_tree_that_failed_at("h1");
-    let (host, key) = (&fleet.host, fleet.host.path("key"));
-    host.ok(&["advance", &host.path("channel.json"), &key]);
-    std::thread::sleep(Duration::from_millis(20));
-    let said = host.ok(&["advance", &host.path("other.json"), &key]);
-    assert!(said.contains("release 2 goes on to *"), "{said}");
-    fs::remove_file(host.dir.join("channel/hosts/h1.json")).unwrap();
-    let said = host.ok(&["advance", &both, &key]);
-    assert!(ended_in(&fleet, "other"), "{said}");
-}
-
 /// The offer lapses at h1 while h2 has the same shipment on trial in the other channel. `advance` names h2 and its channel, or sends the release to h3. The first column
 /// changes the report of h2, and the ages are minutes.
 #[test]
@@ -966,6 +952,7 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
     let fields = [
         ("/host", [word(), list(json!(["", "h9"]))].concat()),
         ("/at", time()),
+        ("/kits", list(json!([null, true, {}, 3, "", ["tool", 7]]))),
         ("/trials", list(json!([null, true, {}, 3, ""]))),
         ("/trials/0", [word(), list(json!([""]))].concat()),
         ("/trials/0/kit", word()),
@@ -992,6 +979,7 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
     ];
     // Without them the report still reads: an early build has no list, no trial here is no use, and one that counts no uses has no last one.
     let optional = [
+        "/kits",
         "/trials",
         "/trials/0",
         "/trials/0/begun",
@@ -1111,14 +1099,48 @@ fn a_lapse_takes_no_word_of_a_store_that_was_removed_or_reads_no_head() {
     }
 }
 
-/// The trial of the other channel is at each host with the kit, and h5 there reports that it has another kit alone. One of its trials does not read. It holds the lapse only where
-/// its report does not say which kits it has.
+/// The trial of the other channel is at each host with the kit, and h5 there reports that it has another kit alone. One of its trials does not read. It holds the lapse unless its
+/// list of kits reads whole and no part of its report names this kit. Rejects a release that goes to h3 while h5 can use it.
 #[test]
 fn a_lapse_goes_past_a_host_without_the_kit_whose_report_has_a_damaged_part() {
-    for (kits, goes_on) in [
-        (json!(["page"]), true),
-        (json!(["page", "tool"]), false),
-        (Value::Null, false),
+    let page = json!({"kit": "page", "release": 7, "verdict": "waits", "why": "", "begun": "a minute ago"});
+    let tool = json!({"kit": "tool", "release": 2, "verdict": "waits", "why": "0 of 1 uses", "begun": ago(5).trim()});
+    let none = json!({});
+    let one = |kits: Value| (kits, json!([page]), none.clone());
+    for ((kits, trials, faults), goes_on) in [
+        (one(json!(["page"])), true),
+        (one(json!([])), true),
+        (one(json!(["page", "tool"])), false),
+        (one(Value::Null), false),
+        (one(json!("page")), false),
+        (one(json!(["page", 7])), false),
+        (one(json!(["page", null])), false),
+        ((json!(["page"]), json!([page, tool]), none.clone()), false),
+        (
+            (json!(["page", {"x": 1}]), json!([tool]), none.clone()),
+            false,
+        ),
+        ((json!(["page"]), json!("a half line"), none.clone()), true),
+        (
+            (
+                json!(["page"]),
+                json!([page]),
+                json!({"joins": "a half line"}),
+            ),
+            false,
+        ),
+        (
+            (json!(["page"]), json!([page]), json!("a half line")),
+            false,
+        ),
+        (
+            (
+                json!(["page"]),
+                json!([page]),
+                json!({"tool": [ago(5).trim(), "a fault"]}),
+            ),
+            false,
+        ),
     ] {
         let (fleet, both) = lapsed_beside_another_channel();
         let host = &fleet.host;
@@ -1138,21 +1160,22 @@ fn a_lapse_goes_past_a_host_without_the_kit_whose_report_has_a_damaged_part() {
             ("kits", kits.clone()),
             ("campaigns", json!([])),
             ("directories", json!([])),
+            ("trials", trials.clone()),
+            ("faults", faults.clone()),
         ] {
             report[name] = value;
         }
-        report["trials"] = json!([{"kit": "page", "release": 7, "verdict": "waits", "why": "", "begun": "a minute ago"}]);
         fs::write(host.dir.join("other/hosts/h5.json"), report.to_string()).unwrap();
         let said = host.ok(&["advance", &both, &host.path("key")]);
         assert_eq!(
             said.contains("release 2 goes on to h3 alone"),
             goes_on,
-            "{kits}: {said}"
+            "{kits} {trials} {faults}: {said}"
         );
         assert_eq!(
             said.contains("until the report of h5 of "),
             !goes_on,
-            "{kits}: {said}"
+            "{kits} {trials} {faults}: {said}"
         );
     }
 }
@@ -1231,6 +1254,323 @@ fn a_lapse_waits_for_the_record_of_a_trial_of_the_other_channel() {
     );
     assert!(
         said.contains(&line) && !said.contains("goes on to"),
+        "{said}"
+    );
+}
+
+/// One tree is on trial in two channels, and the first one meets each state of its own reports. Rejects a call that ends the tree in one of them and lets it go on in the
+/// other one, or ends it there by a word that the first channel itself does not take. The order of the two in the call says nothing.
+#[test]
+fn a_channel_ends_a_shipment_exactly_where_the_other_one_does_by_its_own_judgement() {
+    let word = |report: &mut Value, verdict: &str, days: i64| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+        let own = own.unwrap();
+        (own["verdict"], own["why"]) = (verdict.into(), "a made word".into());
+        report["at"] = ago(days * 24 * 60).trim().into();
+    };
+    // The state, what lies in the first channel, and whether that one ends the tree.
+    type State = (
+        &'static str,
+        fn(&Fleet, &dyn Fn(&mut Value, &str, i64)),
+        bool,
+    );
+    let hosts = |fleet: &Fleet| fleet.host.dir.join("channel/hosts");
+    let states: [State; 9] = [
+        ("all are good", |_, _| {}, false),
+        (
+            "h1 failed",
+            |f, word| {
+                change(&f.host.dir.join("channel/hosts/h1.json"), |r| {
+                    word(r, "failed", 0)
+                })
+            },
+            true,
+        ),
+        (
+            "h1 failed four days ago and is silent since",
+            |f, word| {
+                change(&f.host.dir.join("channel/hosts/h1.json"), |r| {
+                    word(r, "failed", 4)
+                })
+            },
+            true,
+        ),
+        (
+            "a former report of h1 that failed lies behind its good one",
+            |f, word| {
+                let dir = f.host.dir.join("channel/hosts");
+                fs::copy(dir.join("h1.json"), dir.join("z-previous.json")).unwrap();
+                change(&dir.join("z-previous.json"), |r| word(r, "failed", 0));
+            },
+            false,
+        ),
+        (
+            "h3 failed, which is in no stage yet",
+            |f, word| {
+                change(&f.host.dir.join("channel/hosts/h3.json"), |r| {
+                    word(r, "failed", 0)
+                })
+            },
+            false,
+        ),
+        (
+            "at `*`, h3 failed",
+            |f, word| {
+                everywhere(f);
+                change(&f.host.dir.join("channel/hosts/h3.json"), |r| {
+                    word(r, "failed", 0)
+                });
+            },
+            true,
+        ),
+        (
+            "at `*`, h3 failed four days ago and is silent since",
+            |f, word| {
+                everywhere(f);
+                change(&f.host.dir.join("channel/hosts/h3.json"), |r| {
+                    word(r, "failed", 4)
+                });
+            },
+            false,
+        ),
+        (
+            "at `*`, h3 failed and its store was removed",
+            |f, word| {
+                everywhere(f);
+                change(&f.host.dir.join("channel/hosts/h3.json"), |r| {
+                    word(r, "failed", 0);
+                    r["removed"] = r["at"].clone();
+                });
+            },
+            false,
+        ),
+        (
+            "h1 failed in a report of which another part does not read",
+            |f, word| {
+                change(&f.host.dir.join("channel/hosts/h1.json"), |r| {
+                    word(r, "failed", 0);
+                    r["faults"] = json!({"joins": "a half line"});
+                });
+            },
+            true,
+        ),
+    ];
+    for turned in [false, true] {
+        for (state, lay, ends) in &states {
+            let (fleet, both) = one_tree_that_failed_at("no host");
+            fleet.add(3, "channel.json");
+            fleet.pass(3);
+            change(&hosts(&fleet).join("h3.json"), |report| {
+                let mut trial = json_at(&hosts(&fleet).join("h1.json"))["trials"][0].clone();
+                (trial["kit"], trial["release"]) = ("tool".into(), 2.into());
+                (trial["verdict"], trial["why"]) = ("passed".into(), "a made word".into());
+                report["trials"] = json!([trial]);
+            });
+            lay(&fleet, &word);
+            let (one, two) = both.split_once(',').unwrap();
+            let call = if turned {
+                format!("{two},{one}")
+            } else {
+                both.clone()
+            };
+            let said = fleet.host.ok(&["advance", &call, &fleet.host.path("key")]);
+            let got = ["channel", "other"].map(|channel| ended_in(&fleet, channel));
+            assert_eq!(got, [*ends; 2], "{state}, turned {turned}: {said}");
+        }
+    }
+}
+
+/// The trial in the first channel stands at `*`.
+fn everywhere(fleet: &Fleet) {
+    fleet.head_with("tool", |row| {
+        (row["staged"]["hosts"], row["staged"]["then"]) = (json!(["*"]), json!([]));
+    });
+}
+
+/// Lays the word VERDICT of host NAME on RELEASE in CHANNEL.
+fn word_of(fleet: &Fleet, channel: &str, name: &str, release: u64, verdict: &str) {
+    let file = fleet.host.dir.join(format!("{channel}/hosts/{name}.json"));
+    change(&file, |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        let own = trials.iter_mut().find(|trial| trial["release"] == release);
+        let own = own.unwrap();
+        (own["verdict"], own["why"]) = (verdict.into(), "a made word".into());
+    });
+}
+
+/// The tree of a stopped release goes out again in one channel, behind that stop. It is another shipment than the first one, of which a part still lives in the other
+/// channel. Rejects a call that ends the new one by a failure or by a stop of the first.
+#[test]
+fn a_tree_that_goes_out_again_behind_a_stop_is_ended_by_nothing_of_its_first_shipment() {
+    let trials = |fleet: &Fleet, channel: &str| {
+        let row = &body(&fleet.host.dir.join(channel).join("head.json"))["kits"]["tool"];
+        let all = row["earlier"].as_array().into_iter().flatten();
+        let all = all.chain([&row["staged"]]).filter(|one| !one.is_null());
+        let all = all.map(|one| one["release"]["generation"].as_u64().unwrap());
+        all.collect::<Vec<_>>()
+    };
+    for turned in [false, true] {
+        for stopped_again in [false, true] {
+            let (fleet, both) = one_tree_that_failed_at("no host");
+            let host = &fleet.host;
+            let [first, other, key] =
+                ["channel.json", "other.json", "key"].map(|name| host.path(name));
+            let tree = body(&host.dir.join("channel/tool/releases/2.json"))["release"]["digest"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            // The tree is stopped in ONE and goes out there again, while the first shipment lives in the other channel.
+            let (one, at, name, rest) = match stopped_again {
+                false => (&other, "other", "h2", &first),
+                true => (&first, "channel", "h1", &other),
+            };
+            let nap = || std::thread::sleep(Duration::from_millis(20));
+            host.ok(&["stop", one, &key, "tool", "2", "a slip"]);
+            nap();
+            let again = fleet.draft_of("two");
+            let words = ["ship", one, &key, "tool", "v1", &again, "says"];
+            let stages = format!("{name} / *");
+            host.ok(&[&words[..], &["--stages", &stages, "--uses", "1"]].concat());
+            let new = trials(&fleet, at)[0];
+            assert_eq!(
+                body(&host.dir.join(format!("{at}/tool/releases/{new}.json")))["release"]["digest"],
+                tree
+            );
+            fleet.pass(if name == "h1" { 1 } else { 2 });
+            word_of(&fleet, at, name, new, "passed");
+            nap();
+            if stopped_again {
+                // The first shipment is stopped in the other channel too, and the new one goes on to its next stage behind that.
+                host.ok(&["stop", rest, &key, "tool", "2", "a slip"]);
+                nap();
+                host.ok(&["advance", one, &key]);
+            } else {
+                word_of(&fleet, "channel", "h1", 2, "failed");
+            }
+            let call = if turned {
+                format!("{other},{first}")
+            } else {
+                both.clone()
+            };
+            let said = host.ok(&["advance", &call, &key]);
+            assert_eq!(
+                trials(&fleet, at),
+                [new],
+                "{turned} {stopped_again}: {said}"
+            );
+        }
+    }
+}
+
+/// Release 2 of the one channel is another tree than release 2 of the other one. Rejects a failure that ends the trial of a tree which it says nothing of.
+#[test]
+fn a_failure_ends_no_trial_of_another_tree_under_the_same_number() {
+    for turned in [false, true] {
+        let (fleet, both) = gate::two_channels();
+        let host = &fleet.host;
+        let [first, other, key] = ["channel.json", "other.json", "key"].map(|name| host.path(name));
+        for (file, stages, text) in [(&first, "h1 / *", "two"), (&other, "h2 / *", "another two")] {
+            let words = [
+                "ship",
+                file,
+                &key,
+                "tool",
+                "v1",
+                &fleet.draft_of(text),
+                "says",
+            ];
+            host.ok(&[&words[..], &["--stages", stages, "--uses", "1"]].concat());
+        }
+        (1..=2).for_each(|n| drop(fleet.pass(n)));
+        word_of(&fleet, "channel", "h1", 2, "failed");
+        word_of(&fleet, "other", "h2", 2, "passed");
+        let call = if turned {
+            format!("{other},{first}")
+        } else {
+            both
+        };
+        let said = host.ok(&["advance", &call, &key]);
+        let got = ["channel", "other"].map(|channel| ended_in(&fleet, channel));
+        assert_eq!(got, [true, false], "{turned}: {said}");
+    }
+}
+
+/// The tree was stopped in both channels, and goes out again in each by a call of its own. Rejects a former stop that parts these two, so that a failure in one of them
+/// lets the tree go on in the other one.
+#[test]
+fn a_stop_ahead_of_two_shipments_parts_them_not() {
+    let (fleet, both) = one_tree_that_failed_at("no host");
+    let host = &fleet.host;
+    let key = host.path("key");
+    let files = [("channel", "channel.json", 1), ("other", "other.json", 2)];
+    for (_, file, _) in files {
+        host.ok(&["stop", &host.path(file), &key, "tool", "2", "a slip"]);
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let tree = fleet.draft_of("two");
+    for (at, file, n) in files {
+        let (file, stages) = (host.path(file), format!("h{n} / *"));
+        let words = ["ship", &file, &key, "tool", "v1", &tree, "says"];
+        host.ok(&[&words[..], &["--stages", &stages, "--uses", "1"]].concat());
+        fleet.pass(n);
+        let row = &body(&host.dir.join(at).join("head.json"))["kits"]["tool"];
+        let new = row["staged"]["release"]["generation"].as_u64().unwrap();
+        let word = if n == 1 { "failed" } else { "passed" };
+        word_of(&fleet, at, &format!("h{n}"), new, word);
+    }
+    let said = host.ok(&["advance", &both, &key]);
+    for (at, ..) in files {
+        let row = &body(&host.dir.join(at).join("head.json"))["kits"]["tool"];
+        assert!(row["staged"].is_null(), "{at}: {said}");
+    }
+}
+
+/// The record of the stopped release that parts two shipments is gone. Rejects a call that takes them for one then, and ends the good one.
+#[test]
+fn a_stop_whose_record_is_gone_parts_two_shipments_too() {
+    let (fleet, both) = one_tree_that_failed_at("h1");
+    let host = &fleet.host;
+    let (other, key) = (host.path("other.json"), host.path("key"));
+    host.ok(&["stop", &other, &key, "tool", "2", "a slip"]);
+    std::thread::sleep(Duration::from_millis(20));
+    let tree = fleet.draft_of("two");
+    let words = ["ship", &other, &key, "tool", "v1", &tree, "says"];
+    host.ok(&[&words[..], &["--stages", "h2 / *", "--uses", "1"]].concat());
+    fleet.pass(2);
+    let row = || body(&host.dir.join("other/head.json"))["kits"]["tool"].take();
+    let new = row()["staged"]["release"]["generation"].as_u64().unwrap();
+    word_of(&fleet, "other", "h2", new, "passed");
+    fs::remove_file(host.dir.join("other/tool/releases/2.json")).unwrap();
+    let said = host.ok(&["advance", &both, &key]);
+    assert_eq!(row()["staged"]["release"]["generation"], new, "{said}");
+}
+
+/// Another tree of the kit was stopped between the two calls that shipped this one. Rejects a `stop` of another tree that parts the two.
+#[test]
+fn a_stop_of_another_tree_parts_no_shipment() {
+    let (fleet, both) = gate::two_channels();
+    let host = &fleet.host;
+    let [first, other, key] = ["channel.json", "other.json", "key"].map(|name| host.path(name));
+    let tree = fleet.draft_of("two");
+    let ship = |file: &String, tree: &String, stages: &str| {
+        let words = ["ship", file, &key, "tool", "v1", tree, "says"];
+        host.ok(&[&words[..], &["--stages", stages, "--uses", "1"]].concat());
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    ship(&first, &tree, "h1 / *");
+    ship(&other, &fleet.draft_of("another two"), "h2 / *");
+    host.ok(&["stop", &other, &key, "tool", "2", "a slip"]);
+    std::thread::sleep(Duration::from_millis(20));
+    ship(&other, &tree, "h2 / *");
+    (1..=2).for_each(|n| drop(fleet.pass(n)));
+    let row = |at: &str| body(&host.dir.join(at).join("head.json"))["kits"]["tool"].take();
+    let new = row("other")["staged"]["release"]["generation"].as_u64();
+    word_of(&fleet, "channel", "h1", 2, "failed");
+    word_of(&fleet, "other", "h2", new.unwrap(), "passed");
+    let said = host.ok(&["advance", &both, &key]);
+    assert!(
+        row("channel")["staged"].is_null() && row("other")["staged"].is_null(),
         "{said}"
     );
 }

@@ -1966,7 +1966,7 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
 }
 
 /// Whether REPORT is a whole word of HOST on its releases on trial. `words_on` and `holds` end a wait by it, so each part that they go by has to read: the name, the time, each
-/// trial with a verdict that this build knows and with its times, and the fault in `joins`.
+/// trial with a verdict that this build knows and with its times, the names of its kits, and the fault in `joins`.
 fn is_word(report: &Value, host: &str) -> bool {
     let timed = |at: Option<&str>| at.is_none_or(|at| parse_rfc3339(at).is_some());
     let whole = |own: &Value| {
@@ -1976,7 +1976,11 @@ fn is_word(report: &Value, host: &str) -> bool {
         let known = serde_json::to_value(trial.verdict).is_ok_and(|word| word == own["verdict"]);
         known && timed(trial.begun()) && timed(trial.moved())
     };
-    // A report of an early build has no list of trials.
+    // A report of an early build has no list of trials, and none of kits.
+    let kits = report.get("kits").is_none_or(|all| {
+        let all = all.as_array();
+        all.is_some_and(|all| all.iter().all(Value::is_string))
+    });
     let trials = report.get("trials").is_none_or(|all| {
         let all = all.as_array();
         all.is_some_and(|all| all.iter().all(whole))
@@ -1986,7 +1990,7 @@ fn is_word(report: &Value, host: &str) -> bool {
         fault.is_none_or(|fault| fault[0].is_string() && fault[1].is_string())
     });
     let at = report["at"].as_str().and_then(parse_rfc3339);
-    host_of(report) == host && at.is_some() && trials && joins
+    host_of(report) == host && at.is_some() && kits && trials && joins
 }
 
 pub fn host_of(report: &Value) -> &str {
@@ -2011,6 +2015,22 @@ pub fn joins_of(report: &Value) -> Option<BTreeMap<&str, BTreeSet<&str>>> {
 /// `had` returns `Some(false)` when the `joins` object omits `kit`, and `None` when `joins` is missing or has a different type.
 pub fn had(mark: &Value, kit: &str) -> Option<bool> {
     Some(mark["joins"].as_object()?.contains_key(kit))
+}
+
+/// Whether REPORT says that its host has not KIT: its list of kits reads whole, no join is without its record, and no part of the report names the kit.
+fn lacks_kit(report: &Value, kit: &str) -> bool {
+    fn names(part: &Value, kit: &str) -> bool {
+        match part {
+            Value::String(text) => text == kit,
+            Value::Array(all) => all.iter().any(|one| names(one, kit)),
+            Value::Object(all) => all.iter().any(|(name, one)| name == kit || names(one, kit)),
+            _ => false,
+        }
+    }
+    let kits = report["kits"].as_array();
+    let whole = kits.is_some_and(|kits| kits.iter().all(Value::is_string));
+    let joins = report["faults"].is_object() && report["faults"]["joins"].is_null();
+    whole && joins && !names(report, kit)
 }
 
 pub fn has_kit(report: &Value, kit: &str) -> bool {
@@ -2202,6 +2222,21 @@ pub fn age(report: &Value) -> Option<Duration> {
 /// store reads a head and that has reported within the life of one.
 /// `at` indexes the channel in `all` that supplied `staged`.
 fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
+    let own = staged.release.generation;
+    for n in (0..all.len()).filter(|n| *n != at) {
+        // The other channel ends the shipment by its own judgement of this same look, and so does this one in the same call, whichever of them is first.
+        let other = trial_of(all, (at, own), n, kit);
+        let other =
+            other.filter(|other| !parted(all, kit, (at, own), (n, other.release.generation)));
+        if let Some(Stage::Failed(why)) = other.map(|other| judge_alone(all, n, kit, other)) {
+            return Stage::Failed(why);
+        }
+    }
+    judge_alone(all, at, kit, staged)
+}
+
+/// What the hosts say of STAGED by the stage that it has in channel AT.
+fn judge_alone(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     let everyone = staged.hosts.contains(ALL);
     let mut absent: BTreeSet<&str> = staged.hosts.iter().map(String::as_str).collect();
     absent.remove(ALL);
@@ -2244,27 +2279,10 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         }
         let mut trials = row.iter().flat_map(|row| row.trials());
         let here = trials.find(|here| same(here.release.generation));
-        // A host of the other channel's own stage that says the shipment failed ends it here in the same call, and not behind the stop there.
-        if let Some(here) = here.filter(|_| n != at) {
-            let of = (kit, here.release.generation);
-            for report in seen.reports.iter().flatten() {
-                let host = host_of(report);
-                let trials = trials_in(report, of);
-                let mut fails = trials.iter().filter(|_| here.lists(host));
-                let failed = fails
-                    .find(|trial| trial.verdict == Verdict::Failed && !too_slow(report, trial));
-                if let Some(trial) = failed {
-                    return Stage::Failed(format!("{host}: {}", trial.why));
-                }
-            }
-        }
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
-            // A stop behind the shipment counts, also where the trial here has gone on to a later stage since. One without its milliseconds sorts behind each time of its
-            // own second.
-            let shipped = parcel(at, own).map(|own| &*own.release.ready_at);
-            let shipped = shipped.unwrap_or(&staged.since).min(&staged.since);
-            let mut stopped = row.halts().filter(|back| &*back.at >= shipped);
+            // A stop without its milliseconds sorts behind each time of its own second.
+            let mut stopped = row.halts().filter(|back| back.at >= staged.since);
             if let Some(back) = stopped.clone().find(|back| same(back.of)) {
                 return Stage::Failed(back.why.clone());
             }
@@ -2451,15 +2469,10 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let reports = seen.reports.iter().flatten().chain(seen.before());
             reports.filter(|report| seen.has(report, kit) != Some(false))
         });
-        // A report of the host itself that names its kits says which trials it can hold, also where another part of it does not read.
+        // A report whose list of kits reads whole says which trials its host can hold, also where another part of it does not read.
         let strange = all[*n].iter().flat_map(|seen| {
-            let lacks = |host: &str| {
-                let mut own = seen.reports.iter().flatten();
-                own.any(|own| {
-                    let named = host_of(own) == host && own["kits"].is_array();
-                    named && seen.has(own, kit) == Some(false)
-                })
-            };
+            let own = |host: &String| seen.whole.get(host);
+            let lacks = move |host: &String| own(host).is_some_and(|own| lacks_kit(own, kit));
             seen.strange.keys().filter(move |host| !lacks(host))
         });
         let hosts = with.map(host_of).chain(strange.map(String::as_str));
@@ -2517,6 +2530,30 @@ fn trial_of<'a>(
     trials.find(|trial| {
         let other = parcel(n, trial.release.generation);
         other.is_some_and(|other| mine.release.same_shipment(&other.release))
+    })
+}
+
+/// Whether release OWN of channel AT and release OTHER of channel N are two shipments of one tree, since a `stop` of the tree lies between them in some channel. What goes out
+/// behind the first `stop` is another shipment. Where a record of the two or of such a stop does not read, nothing says that they are one.
+fn parted(all: &[Res<Seen>], kit: &str, (at, own): (usize, u64), (n, other): (usize, u64)) -> bool {
+    let parcel = |n: usize, release: u64| {
+        let seen = all[n].as_ref().ok()?;
+        seen.parcels.get(&(kit.to_owned(), release))?.as_ref().ok()
+    };
+    let (Some(mine), Some(theirs)) = (parcel(at, own), parcel(n, other)) else {
+        return true;
+    };
+    let mut times = [&*mine.release.ready_at, &*theirs.release.ready_at];
+    times.sort_unstable();
+    let between = |back: &Back| times[0] <= back.at.as_str() && back.at.as_str() < times[1];
+    (0..all.len()).any(|channel| {
+        let Ok(seen) = &all[channel] else { return true };
+        let row = seen.head.as_ref().and_then(|head| head.kits.get(kit));
+        let mut halts = row.into_iter().flat_map(Row::halts);
+        halts.any(|back| {
+            let of = parcel(channel, back.of);
+            between(back) && of.is_none_or(|of| of.release.same_shipment(&mine.release))
+        })
     })
 }
 

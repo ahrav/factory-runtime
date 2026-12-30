@@ -263,11 +263,13 @@ CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none 
 
 **`stop` says first that it is in force, and then names the hosts,** since their reports can take long to read.
 
-**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its call,
-for the same reason. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and `fleet` name it
-with the `stop` that freezes it. For a component this goes on once a later release stands in the first channel, since the word on the way back there
-keeps each stop. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one channel alone needs another tree in the
-other one.
+**A stop that reached one channel alone goes on by itself.** The next `advance` ends the release with the same tree in each other channel of its
+call, for the same reason. So a trial that fails in one channel ends in each other one, in the same call. It
+takes the other channel's own judgement of its stage. A tree that went out again behind the first `stop` is another shipment, and it is judged
+by itself. `fleet` names it until then. Where nothing sound stood ahead of it there, `advance` leaves it, and `advance` and `fleet` name it with
+the `stop` that freezes it. For a component this goes on once a later release stands in the first channel, since the word on the way back there
+keeps each stop. A tree that was shipped behind the stop is another shipment. So a stop that is meant for one channel alone needs another tree
+in the other one.
 
 **A host first goes back to what its campaign ran ahead of the stopped release, and then takes the one in force.** A campaign that held for some
 time can have run an earlier one there, also one that was stopped meanwhile. It then runs that one again for a pass, and under a freeze until the
