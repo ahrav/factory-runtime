@@ -890,8 +890,9 @@ fn a_hold_stops_the_checks_and_the_way_back_of_a_stop() {
     );
     for release in ["3", "2"] {
         whole.publish(&["stop", "camp", release, "it does harm"]);
-        whole.host.pass();
+        let said = whole.host.pass();
         assert_eq!(whole.read("a"), "2");
+        assert!(!said.contains("This way back"), "{said}");
     }
     fs::remove_file(hold).unwrap();
     whole.host.pass();
@@ -2097,7 +2098,7 @@ fn waits_for_its_moment(stands: bool) {
 }
 
 /// The newest release N has passed its trial everywhere.
-fn last_stands(whole: &Whole, n: u64) {
+pub fn last_stands(whole: &Whole, n: u64) {
     let mut head = body(&whole.host.dir.join("channel/head.json"));
     let last = head["kits"]["camp"]["staged"]["release"].take();
     assert_eq!(last["generation"], n);

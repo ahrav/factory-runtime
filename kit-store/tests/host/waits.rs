@@ -1144,6 +1144,13 @@ fn each_reason_of_a_lay_names_who_ends_it() {
         ("time", "echo later 2099-12-26T08:00Z a set; exit 1"),
         ("time", "exit 1"),
         ("campaign", "echo a line; echo keeps the evening; exit 1"),
+        ("publisher", "echo a line; echo never with this; exit 1"),
+        ("time", "echo never; exit 1"),
+        ("time", "echo nevermore with this; exit 1"),
+        (
+            "time",
+            "echo never with this; echo a run is at work; exit 1",
+        ),
         ("hand", &asks),
         (
             "unknown",

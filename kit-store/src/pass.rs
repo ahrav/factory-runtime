@@ -247,6 +247,10 @@ fn back_file(top: &Top, key: &Subscription) -> PathBuf {
     top.checks(&key.campaign, &key.kit).join("back")
 }
 
+pub fn leads_back(top: &Top, key: &Subscription, generation: u64) -> bool {
+    files::optional(&back_file(top, key)) == Ok(Some(generation))
+}
+
 fn stop_file(top: &Top, key: &Subscription) -> PathBuf {
     top.checks(&key.campaign, &key.kit).join("stopped")
 }
@@ -332,23 +336,40 @@ fn note_base(top: &Top, key: &Subscription, generation: u64, release: u64) -> Re
 /// Returns the last nonblank line of the output in `exit status: STATUS: OUTPUT`, or of `why` where it starts with `keeps `. Any other
 /// form yields `None`.
 pub fn last_line(why: &str) -> Option<&str> {
-    let said = why.strip_prefix("exit status: ");
-    let said = said.and_then(|end| Some(end.split_once(": ")?.1));
     // The store says this of a word of the campaign that stands.
-    let said = said.or(Some(why).filter(|why| why.starts_with("keeps ")));
-    said?.lines().rfind(|line| !line.trim().is_empty())
+    let said = of_ready(why).or(Some(why).filter(|why| why.starts_with("keeps ")));
+    said.and_then(last_of)
 }
 
-/// Returns true when a lay that waits since `since` is a fault. `why` is how `ready` ended. The last line that `ready` printed
-/// can start `PATIENCE` at a later date (`later DATE REASON`) or rule the fault out (`keeps REASON`).
+fn last_of(said: &str) -> Option<&str> {
+    said.lines().rfind(|line| !line.trim().is_empty())
+}
+
+pub fn of_ready(why: &str) -> Option<&str> {
+    let end = why.strip_prefix("exit status: ")?;
+    Some(end.split_once(": ")?.1)
+}
+
+/// `overdue` reports whether a lay waiting since `since` is at fault. It interprets the last line of `why` as a status from `ready`:
+/// `later DATE REASON` starts `PATIENCE` at `DATE`; `keeps REASON` and `never REASON` rule out the fault.
 fn overdue(since: &str, why: &str) -> bool {
     let mut words = last_line(why).unwrap_or_default().split_whitespace();
     let from = match [words.next(), words.next(), words.next()] {
         [Some("keeps"), Some(_), _] => return false,
+        _ if never(why) => return false,
         [Some("later"), Some(date), Some(_)] => moment(date),
         _ => None,
     };
     older(since, PATIENCE) && from.is_none_or(|from| from + PATIENCE <= SystemTime::now())
+}
+
+/// `never` recognizes a `never` status on the last nonblank line of `ready` output when at least one reason word follows. A record of
+/// `lay::REASON` characters can end ahead of that line, so `why` has to be shorter.
+pub fn never(why: &str) -> bool {
+    let said = of_ready(why).filter(|_| why.chars().count() < lay::REASON);
+    let last = said.and_then(last_of).unwrap_or_default();
+    let mut words = last.split_whitespace();
+    words.next() == Some("never") && words.next().is_some()
 }
 
 /// Reads a date in UTC that ends with its minutes, seconds or milliseconds.
@@ -570,8 +591,8 @@ struct Wanted {
     stopped: Option<u64>,
 }
 
-/// `in_use` returns the last generation that passed, with its digest. Where a stop covers it and the directory holds
-/// another release, `in_use` returns the one in the directory.
+/// `in_use` returns the last passing generation and its digest. If `held.generation > 0` and the directory holds another release, `in_use` returns
+/// the directory's release when a stop covers `generation` or `held.generation`, or the `back` file names `generation`.
 fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
     let key = key_of(join);
     let seen = observed(top, &key)?;
@@ -584,7 +605,9 @@ fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
         let held = lay::record(top, join)?.unwrap_or_default();
         let other = base_of(top, &key, held.generation)? != base_of(top, &key, generation)?;
         let stopped = |generation| is_stopped(top, &key, generation);
-        if held.generation > 0 && other && (stopped(generation) || stopped(held.generation)) {
+        let back = leads_back(top, &key, generation);
+        let gone = back || stopped(generation) || stopped(held.generation);
+        if held.generation > 0 && other && gone {
             return Ok(Some((held.generation, held.digest)));
         }
     }
@@ -956,7 +979,7 @@ fn leaves(
         return Ok(Leaves::One(base));
     }
     // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
-    let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));
+    let back = leads_back(top, &key_of(join), target);
     if back
         && !ended(observed(top, &key_of(join))?.as_ref(), target)
         && words::holds(top, join, base, false).is_some()
@@ -971,7 +994,7 @@ fn leaves(
     let seen = observed(top, &key_of(join))?;
     let passed = seen.is_some_and(|seen| seen.exercised == Some(target));
     let refusal = lay::record(top, join)?.and_then(|held| held.refusal);
-    let open = passed && refusal.is_none_or(|refusal| refusal.waits);
+    let open = passed && refusal.is_none_or(|refusal| refusal.waits && !never(&refusal.why));
     Ok(match runs < base {
         // The way back comes once. Where it failed, the later release is what remains.
         true if left != Some(runs) => Leaves::One(runs),
@@ -1695,7 +1718,7 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
     let due = !current && (seen.misfit.is_none() || cut.is_some());
     // The word of the campaign comes ahead of the checks too, which can take their time and its host's.
     let base = base_of(top, key, seen.desired)?;
-    let back = files::optional(&back_file(top, key)) == Ok(Some(seen.desired));
+    let back = leads_back(top, key, seen.desired);
     let word = words::holds(top, join, base, back).filter(|_| due);
     if due && word.is_none() {
         let verifier = top.verifier(&key.campaign, &key.kit);
