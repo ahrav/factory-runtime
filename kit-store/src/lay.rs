@@ -102,6 +102,9 @@ pub struct Refusal {
     /// Where nothing but the campaign's own word is lacking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owes: Option<Owes>,
+    /// A true `disk` flag attributes the failed lay to the host's disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk: bool,
 }
 
 impl Refusal {
@@ -1115,7 +1118,8 @@ fn ask(
     limit: Duration,
 ) -> Res<Result<String, String>> {
     let most = (scratch, limit, LINES);
-    ask_with(script, dir, (tree, generation, since), diff, most, &[])
+    let said = ask_with(script, dir, (tree, generation, since), diff, most, &[])?;
+    Ok(said.map_err(files::of_program))
 }
 
 /// The same with more words in the environment of the test. KIT_STORE is the program of this store, for a test that asks it something.
@@ -1731,7 +1735,8 @@ pub fn lay(
     if !matches!(laid, Ok(None)) {
         // A go is for one lay. One that the campaign's own change stopped has not been laid. The way back can fail, so this
         // word stands ahead of it.
-        if let (Err(why), Some(went)) = (&laid, went) {
+        let failed = laid.as_ref().err().filter(|why| !files::of_disk(why));
+        if let (Some(why), Some(went)) = (failed, went) {
             held.went.extend([went]);
             held.failed = Some((generation, rfc3339(SystemTime::now()), why.clone()));
             files::save(&places.record, &held)?;
@@ -2264,6 +2269,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         asks,
         ends,
         owes,
+        disk: !waits && !both && files::of_disk(why),
     });
     files::save(&places.record, &held)
 }

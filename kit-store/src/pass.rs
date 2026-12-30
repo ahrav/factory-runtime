@@ -204,7 +204,7 @@ fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
         .is_some_and(|failure| {
             // A pass that was killed says nothing on the release, so the next one tries at once. A release
             // that ends its pass every time waits like any other that fails.
-            let again = failure.interrupted && failure.attempts < deployment::INTERRUPTED_TRIES;
+            let again = failure.interrupted && failure.cuts() < deployment::INTERRUPTED_TRIES;
             // The first time that the checks run out of time is no word on the release either.
             let again = again || failure.slow == 1;
             failure.generation == tried
@@ -1701,13 +1701,14 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
         let verifier = top.verifier(&key.campaign, &key.kit);
         let from = in_use(top, join)?.map(|(generation, _)| generation);
         let may = |to| goes(top, key, bar, from, to) && !waits(join, &seen, to);
-        // The record holds the reason of a failed attempt. Any other error is the pass's to say.
+        // Only a changed, non-interrupted failure record supersedes the `reconcile` error.
         let limit = join
             .check_seconds
             .map_or(deployment::PROBE, Duration::from_secs);
         let word = (&*join.since, limit);
         if let Err(error) = deployment::reconcile(&store, &verifier, key, word, may) {
-            if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
+            let now = observed(top, key)?.and_then(|now| now.failure);
+            if now == seen.failure || now.is_none_or(|failure| failure.interrupted) {
                 return Err(error.to_string());
             }
         }
@@ -1794,7 +1795,7 @@ fn take_in(top: &Top, join: &Join) -> Res<bool> {
             .filter(|failure| failure.generation == seen.desired);
         // A revision that ended so many passes gives way to a later release, like one that failed.
         let failed = failed.is_some_and(|failure| {
-            !failure.interrupted || failure.attempts >= deployment::INTERRUPTED_TRIES
+            !failure.interrupted || failure.cuts() >= deployment::INTERRUPTED_TRIES
         });
         seen.exercised != Some(seen.desired) && !failed
     });

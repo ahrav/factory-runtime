@@ -1,6 +1,7 @@
 //! Files of the store's directory: replaced whole, and synced ahead of the rename.
 
 use rustix::fs::{renameat_with, RenameFlags, CWD};
+use rustix::io::Errno;
 use std::fs::{self, DirBuilder, File, Metadata};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -175,6 +176,26 @@ pub fn optional<T: serde::de::DeserializeOwned>(path: &Path) -> Res<Option<T>> {
 pub fn save(path: &Path, value: &impl serde::Serialize) -> Res<()> {
     let text = serde_json::to_vec_pretty(value).at(path.display())?;
     write(path, &text, 0o600)
+}
+
+pub const OF_DISK: [Errno; 4] = [Errno::NOSPC, Errno::DQUOT, Errno::ROFS, Errno::IO];
+
+pub fn disk_error(why: &str) -> Option<Errno> {
+    let mut errors = OF_DISK.into_iter();
+    errors.find(|error| why.ends_with(&error.to_string()))
+}
+
+pub fn of_disk(why: &str) -> bool {
+    disk_error(why).is_some()
+}
+
+/// A program can print the error of another machine, and that text reads like an error of this disk. `of_program` appends
+/// `, in the words of the program` to such a `why`, so `of_disk` is true for errors of the store alone.
+pub fn of_program(why: String) -> String {
+    match of_disk(&why) {
+        true => format!("{why}, in the words of the program"),
+        false => why,
+    }
 }
 
 /// Removes a tree that holds sealed directories. An absent one is no error.

@@ -26,6 +26,8 @@ mod cost;
 mod cut;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/disk.rs"]
+mod disk;
 #[path = "host/edge.rs"]
 mod edge;
 #[path = "host/enroll.rs"]
@@ -4274,11 +4276,16 @@ impl Fleet {
         self.on(n, &words);
     }
 
-    fn on(&self, n: u32, words: &[&str]) -> Output {
+    fn at(&self, n: u32, words: &[&str]) -> Command {
         let (store, name) = (self.host.path(&format!("store-{n}")), format!("h{n}"));
         let mut command = self.host.command();
         command.args(["--no-units", "--top", &store, "--host", &name]);
-        command.args(words).output().unwrap()
+        command.args(words);
+        command
+    }
+
+    fn on(&self, n: u32, words: &[&str]) -> Output {
+        self.at(n, words).output().unwrap()
     }
 
     /// One pass of host N, and its status.

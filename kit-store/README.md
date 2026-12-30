@@ -191,7 +191,7 @@ One failure at one host stops the release: a refused check or contract, files th
 ended badly, a start that fell back to the campaign's own program, a `used` that says so, or a program of the
 store that failed its first pass. An archive with the signed sum that does not unpack, or that holds another tree than the release
 names, fails too, at the first host and at once. No other host would get better bytes. What is no fault of the release stops nothing: the channel does not answer or refuses the
-host, the archive is absent or has another sum, the host's disk is full or it has no `zstd`. An archive that `tar` lists and cannot write counts for
+host, the archive is absent or has another sum, the host's disk does not take the release or it has no `zstd`. An archive that `tar` lists and cannot write counts for
 the host's fault too, since a full disk looks the same and `ship` makes no other kind. `status` then says that the release did not arrive and why, and each pass
 tries again. The head then names the way back, and `fleet` the host and its reason. The hosts
 that took the release go back to the tree that they ran ahead of it, with what the campaign changed since, and `status`
@@ -208,6 +208,17 @@ either, and `status` says since when it is stopped and why. A stop leads to what
 host lays no other release of the kit, and `status` names the file until a head reads. The same holds where
 the host cannot write a new stop, for the store's own program too, until it can. A lay that a kill cut is taken
 back. A revision that the campaign makes then is one of the release that its directory holds.
+
+**A full disk holds a release at its host alone where the store itself met it.** The store's copy of a release, its record of a check, or its lay can
+end for an error of the disk: no space, no quota, a read-only file system, or a failed read or write. That is no word on the release, so the release waits
+at this host, with the kind `host`. An archive that did not arrive gives `channel`, and a record of the pass itself that the disk does not take can give
+`hand` or `time`. A failed copy or check is tried again at growing intervals. A failed lay is tried again at each pass where the store had asked for the
+campaign's go, and at growing intervals otherwise. The archive of a release on a stage is tried at each pass, and that of a direct release at growing
+intervals. The go stays in force behind a lay that the disk ended ahead of its last record.
+
+**A program that fails for want of room fails the release.** The store cannot tell a full disk from any other cause that ends a check, an `after` or a
+`used`, and `fleet` names the last words of that program. Make room at the host. The next `advance` stops the release, and the same tree then ships again
+under its next number.
 
 A page of text is used by nobody that a program can count. `--rest` is the rule for such a kit: the checks and
 `after` passed, the files stand, and no fault came for the time that the publisher names, or for 60 minutes. It says
@@ -1283,7 +1294,7 @@ says who ends the wait:
 | `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
 | `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
 | `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
-| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
+| `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read, or its disk did not take a copy, a check or a lay | yes, where it lasts |
 | `unknown` | no rule fits the reason, or it has more than one end. Whoever keeps the channel reads the sentence and gives it to the one whom that names | yes, for a look |
 | `hand` | the agent that holds the campaign: it joins two changes of one file, or repairs a fault. A word of the campaign that nobody can read holds until the campaign opens its own file | yes |
 
@@ -1363,7 +1374,7 @@ prints the digest of a tree.
 |---|---|
 | `current` | the campaign runs the approved tree. The reason names a later release that was stopped |
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
-| `waiting` | the campaign holds the lay for now, a freeze holds the kit, or files were left out as the campaign went to a new directory |
+| `waiting` | the campaign holds the lay for now, a freeze holds the kit, files were left out as the campaign went to a new directory, or an error of the disk at its host holds the release |
 | `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
 | `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already. The first tree of a kit needs a `hand-in` by its helper |
 | `not enrolled` | the store of the host has no join of it, or that store was removed |

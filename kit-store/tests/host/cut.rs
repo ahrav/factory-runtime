@@ -38,6 +38,7 @@ fn limited(limits: &str, call: &Command) -> Output {
 }
 
 const FAULTS: &str = r##"
+use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
@@ -49,18 +50,21 @@ extern "C" {
     fn telldir(dir: *mut c_void) -> c_long;
     fn __errno_location() -> *mut c_int;
 }
+thread_local!(static SAYS: Cell<bool> = const { Cell::new(false) });
 fn error(selects: &[(&str, PathBuf)]) -> c_int {
     static SEEN: AtomicUsize = AtomicUsize::new(0);
     let named = |(by, at): &(&str, PathBuf)| env::var_os(by).is_some_and(|name| name == at.as_os_str());
-    if !selects.iter().any(named) {
+    if SAYS.get() || !selects.iter().any(named) {
         return 0;
     }
     let seen = SEEN.fetch_add(1, Relaxed);
     let error = env::var("ERRORS").map_or(5, |all| {
         all.split(',').nth(seen).map_or(0, |error| error.parse().unwrap())
     });
-    if error != 0 {
+    if error != 0 && env::var_os("QUIET").is_none() {
+        SAYS.set(true);
         eprintln!("a made fault");
+        SAYS.set(false);
     }
     error
 }
@@ -111,13 +115,55 @@ pub unsafe extern "C" fn statx(
     let next = dlsym(-1isize as *mut c_void, c"statx".as_ptr());
     std::mem::transmute::<_, Look>(next)(dir, path, flags, mask, to)
 }
+unsafe fn makes(path: *const c_char) -> bool {
+    let at = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
+    let made = error(&[("MAKE", at.parent().unwrap_or(&at).to_owned())]);
+    if made != 0 {
+        *__errno_location() = made;
+    }
+    made != 0
+}
+#[no_mangle]
+pub unsafe extern "C" fn mkdir(path: *const c_char, mode: c_uint) -> c_int {
+    if makes(path) {
+        return -1;
+    }
+    let next = dlsym(-1isize as *mut c_void, c"mkdir".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(*const c_char, c_uint) -> c_int>(next)(path, mode)
+}
+#[no_mangle]
+pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: c_uint) -> c_int {
+    if flags & 0o100 != 0 && makes(path) {
+        return -1;
+    }
+    let next = dlsym(-1isize as *mut c_void, c"open64".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(*const c_char, c_int, c_uint) -> c_int>(next)(path, flags, mode)
+}
+#[no_mangle]
+pub unsafe extern "C" fn write(fd: c_int, from: *const c_void, size: usize) -> isize {
+    let at = fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_default();
+    let below = env::var_os("BELOW").map(PathBuf::from).filter(|dir| at.starts_with(dir));
+    let made = error(&[("WRITE", at), ("BELOW", below.unwrap_or_default())]);
+    if made != 0 {
+        *__errno_location() = made;
+        return -1;
+    }
+    let next = dlsym(-1isize as *mut c_void, c"write".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(c_int, *const c_void, usize) -> isize>(next)(fd, from, size)
+}
 "##;
 
 /// `LISTING=DIR` in `faults` selects `readdir64` calls whose directory descriptor resolves to `DIR` and whose starting `telldir` is zero. `ENTRY=PATH`
 /// selects the full entry path built from that directory and the returned name. `OPEN=PATH` and `LOOK=PATH` match the pathname argument to `opendir`
 /// and to `statx` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
-/// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted.
+/// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted. `MAKE=DIR`
+/// selects `mkdir` and `O_CREAT` calls whose target has parent `DIR`. `WRITE=PATH` selects writes to `PATH`. `BELOW=DIR` selects writes to the
+/// files below `DIR`. When `QUIET` is unset, each failed call prints `a made fault` to stderr.
 pub fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
+    behind(faults, host, &call(host, words))
+}
+
+pub fn behind(faults: &[String], host: &Host, call: &Command) -> Output {
     let [source, library] = ["faults.rs", "faults.so"].map(|name| host.path(name));
     fs::write(&source, FAULTS).unwrap();
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
@@ -128,7 +174,7 @@ pub fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
     let library = format!("LD_PRELOAD={library}");
     let faults = faults.iter().map(String::as_str);
     let ahead: Vec<_> = ["env", &library].into_iter().chain(faults).collect();
-    under(&ahead, &call(host, words))
+    under(&ahead, call)
 }
 
 /// `nth(error, turn)` selects `error` at the one-based `turn` in each loaded instance of the fault library.

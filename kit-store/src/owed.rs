@@ -3,7 +3,7 @@
 
 use crate::channel::{Channel, Parcel};
 use crate::deployment::bundle;
-use crate::files::{At, Res};
+use crate::files::{self, At, Res};
 use crate::head::{self, Frozen, Head, Named, Row, Seen};
 use crate::host::{HOST, SELF};
 use crate::late;
@@ -316,6 +316,19 @@ type Word = (State, Option<String>, String);
 fn word(state: State, since: Option<&str>, why: impl Into<String>) -> Word {
     let since = since.filter(|since| !since.is_empty());
     (state, since.map(str::to_owned), why.into())
+}
+
+/// `record` describes a failed check or lay.
+fn of_failure(record: &Value) -> State {
+    ended(record["disk"] == true)
+}
+
+/// A host disk failure leaves the release outcome undetermined, so `ended` returns `State::Waiting`.
+fn ended(disk: bool) -> State {
+    match disk {
+        true => State::Waiting,
+        false => State::Failed,
+    }
 }
 
 fn rows<'a>(report: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
@@ -762,7 +775,8 @@ impl Look<'_> {
                 let why = format!(
                     "release {n} is in use, and the campaign's own revision of it failed: {why}"
                 );
-                return word(State::Failed, row["failure"]["since"].as_str(), why);
+                let failure = &row["failure"];
+                return word(of_failure(failure), failure["since"].as_str(), why);
             }
             // A build can pass its checks and fail its first pass. The program before it runs then.
             let runs = &join.report["program"];
@@ -824,10 +838,10 @@ impl Look<'_> {
         }
         let line = join.line.unwrap_or_default();
         if join.fails(n) {
-            let since = join
-                .campaign
-                .and_then(|row| row["failure"]["since"].as_str());
-            return word(State::Failed, since.or(shipped), line);
+            let failure = join.campaign.map(|row| &row["failure"]);
+            let since = failure.and_then(|failure| failure["since"].as_str());
+            let state = failure.map_or(State::Failed, of_failure);
+            return word(state, since.or(shipped), line);
         }
         if join.says(&format!("release {n} does not fit")) {
             return word(State::Failed, shipped, line);
@@ -857,7 +871,7 @@ impl Look<'_> {
                 (true, _) => word(State::Waiting, since, why),
                 (_, true) => word(State::Failed, since, format!("conflict: {why}")),
                 _ => word(
-                    State::Failed,
+                    of_failure(refusal),
                     since,
                     format!("its files were not laid: {why}"),
                 ),
@@ -873,7 +887,8 @@ impl Look<'_> {
         for name in ["", "channel for ", "stop of "].map(|name| format!("{name}{part}")) {
             let fault = &join.report["faults"][&name];
             if let Some(why) = fault[1].as_str() {
-                return word(State::Failed, fault[0].as_str(), format!("{name}: {why}"));
+                let state = ended(files::of_disk(why));
+                return word(state, fault[0].as_str(), format!("{name}: {why}"));
             }
         }
         if let Some(frozen) = frozen.filter(|frozen| frozen.covers(kit)) {

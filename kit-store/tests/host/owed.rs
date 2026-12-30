@@ -184,6 +184,10 @@ fn each_expected_campaign_has_one_state_with_its_reason_and_its_time() {
     });
     let why = "release 2 is in use, and the campaign's own revision of it failed: it holds a path";
     is(&fleet.owed(true)["one"], "failed", why);
+    change(&hosts.join("h1.json"), |report| {
+        report["campaigns"][0]["failure"]["disk"] = true.into()
+    });
+    is(&fleet.owed(true)["one"], "waiting", why);
     fleet.publish("freeze", &["a bad week"]);
     is(&fleet.owed(true)["two"], "waiting", "it is frozen since");
 }

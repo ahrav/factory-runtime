@@ -2358,7 +2358,9 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 let each = open().map(|trial| trial.why.as_str());
                 let each: Vec<_> = each.filter(|why| told.insert(*why)).collect();
                 wait.said = format!("{host}: {}", each.join("; "));
-                wait.timed = open().all(|trial| late::timed(&trial.why));
+                // A failed check names its output, which can speak of a timed hold while the wait is for the disk.
+                wait.timed =
+                    open().all(|trial| trial.kind(at) != Kind::Host && late::timed(&trial.why));
                 if wait.kind == Kind::Release {
                     wait.later = later;
                 }
