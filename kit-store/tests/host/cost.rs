@@ -675,12 +675,17 @@ fn a_stop_whose_record_the_channel_did_not_give_is_no_missing_stop() {
     stops.extend(Some(row["back"].take()).filter(Value::is_object));
     assert_eq!(stops.len(), 1, "{stops:?}");
     stops[0]["at"] = ago(-10).trim().into();
+    // The word on a release that stood until a `stop` keeps stops too.
+    let mut stood = stops[0].clone();
+    stood["of"] = 9.into();
+    stood["why"] = "after it stood: it loses rows".into();
+    stops.push(stood);
     row["stops"] = json!(stops);
     row.as_object_mut().unwrap().remove("back");
     head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
     lay(fleet, "channel", "head", &head);
     let again = bucket.component("two");
-    for record in [format!("releases/{n}"), "stood/1".into()] {
+    for record in [format!("releases/{n}"), "stood/1".into(), "stood/9".into()] {
         let once = fleet.host.path(&record.replace('/', "-"));
         let read = format!("*{record}.json*) [ -e '{once}' ] || {{ : > '{once}'; echo 'made fault' >&2; exit 1; }}");
         hook(fleet, &format!("case \"$*\" in {read} ;; esac"));

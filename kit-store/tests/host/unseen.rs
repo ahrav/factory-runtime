@@ -1393,10 +1393,11 @@ fn a_ship_that_was_cut_off_ahead_of_a_stop_of_its_tree_takes_the_next_number() {
 #[test]
 fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
     let later = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
-    for (shut, cures) in [
-        (Some("releases/2.json"), &later[..0]),
-        (Some("stood/4.json"), &later[..1]),
-        (None, &later[..]),
+    for (shut, gone, cures) in [
+        (Some("releases/2.json"), false, &later[..0]),
+        (Some("releases/2.json"), true, &later[..0]),
+        (Some("stood/4.json"), false, &later[..1]),
+        (None, false, &later[..]),
     ] {
         let pair = Pair::new();
         for (at, name) in [(0, "2"), (1, "sound")] {
@@ -1416,10 +1417,10 @@ fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
             pair.round();
         }
         let shut = shut.map(|name| pair.fleet.host.dir.join("channel/tool").join(name));
-        let mode = |mode| {
-            if let Some(file) = &shut {
-                fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
-            }
+        let mode = |mode| match &shut {
+            Some(file) if gone && mode == 0 => fs::remove_file(file).unwrap(),
+            Some(file) if !gone => fs::set_permissions(file, Permissions::from_mode(mode)).unwrap(),
+            _ => {}
         };
         let far = pair.now(1);
         mode(0o000);
