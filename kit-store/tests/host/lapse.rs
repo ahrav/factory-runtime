@@ -689,8 +689,8 @@ fn an_offer_lapses_where_the_directory_of_the_go_is_gone() {
     lapses(&fleet);
 }
 
-/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 that
-/// read is three days old, or until the last new use at h2 is, and then sends the release to h3.
+/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 is
+/// three days old, or until the last new use at h2 is, and then sends the release to h3. A report of h2 that does not read holds h3 back at any age.
 #[test]
 fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
     for (silent, torn, idle, works) in [
@@ -730,13 +730,30 @@ fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
                 report["at"] = ago(days * 24 * 60 + 5).trim().into();
             }
         });
-        if torn {
+        for age in [2, 4].into_iter().filter(|_| torn) {
             let mut head = body(&host.dir.join("other/head.json"));
             head["kits"]["tool"]["staged"]["since"] = ago(4 * 24 * 60).trim().into();
             head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
             sign_at(host, "other/head.json", &head);
-            host.ok(&["advance", &both, &key]);
-            fs::write(host.dir.join("other/hosts/h2.json"), "{").unwrap();
+            let report = host.dir.join("other/hosts/h2.json");
+            if age == 2 {
+                host.ok(&["advance", &both, &key]);
+                fs::write(report, "{").unwrap();
+            }
+            change(&host.dir.join("other.json.reports/h2.json"), |last| {
+                last["at"] = ago(age * 24 * 60 + 5).trim().into();
+            });
+            let said = host.ok(&["advance", &both, &key]);
+            let line = format!(
+                "until the report of h2 of {} reads again: ",
+                host.path("other")
+            );
+            let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
+            assert!(said.contains(&line) && said.contains(ends), "{age}: {said}");
+            assert!(!said.contains("goes on to h3"), "{age}: {said}");
+        }
+        if torn {
+            continue;
         }
         let said = host.ok(&["advance", &both, &key]);
         let on = "release 2 goes on to h3 alone";

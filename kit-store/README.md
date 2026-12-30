@@ -1222,7 +1222,9 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
   none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
   trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
-  something, has been silent for three days, or has gone three days with no new use of the release. Where no other host is left, the trial stays open and is nobody's fault.
+  something, has been silent for three days, or has gone three days with no new use of the release. A report that lies there and
+  does not read is no silence, however old the last whole one is: the wait ends with a report that reads, by `forget` or by `stop`, and the
+  line says so to the keeper of the channel. Where no other host is left, the trial stays open and is nobody's fault.
 
 `refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
 it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It

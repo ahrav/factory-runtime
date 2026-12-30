@@ -2355,15 +2355,18 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         if said.values().any(|said| *said == Some(Verdict::Passed)) {
             return Stage::Passed(slow.into_iter().chain(why).collect());
         }
+        let lost = |host: &str| all[*n].as_ref().ok()?.lost.get(host);
         // Once a host's silence reaches `lapse::LASTS`, the channel can advance past that host. Silence runs from the matching report, or from
-        // `trial.since` if no report matches.
+        // `trial.since` if no report matches. A report that lies there and does not read can say that the release failed.
         let silent = |host: &str| {
             let Ok(seen) = &all[*n] else { return false };
-            let mut reports = seen.reports.iter().flatten().chain(seen.before());
-            match reports.find(|report| host_of(report) == host) {
+            let mut reports = seen.reports.iter().flatten();
+            let report = reports.find(|report| host_of(report) == host);
+            let quiet = match report {
                 Some(report) => age(report).is_some_and(|age| age >= lapse::LASTS),
-                None => !seen.lost.contains_key(host) && older(&trial.since, lapse::LASTS),
-            }
+                None => older(&trial.since, lapse::LASTS),
+            };
+            quiet && lost(host).is_none()
         };
         let number = trial.release.generation;
         let moved = |host: &str| moved(all[*n].as_ref().ok()?, host, (kit, number), &trial.since);
@@ -2380,9 +2383,21 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         });
         let hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
         let named = trial.hosts.iter().filter(|host| *host != ALL);
-        if let Some(host) = hosts.chain(named.map(String::as_str)).find(tries) {
+        let holds: Vec<_> = hosts
+            .chain(named.map(String::as_str))
+            .filter(tries)
+            .collect();
+        let torn = holds.iter().find(|host| lost(host).is_some());
+        if let Some(host) = torn.or(holds.first()) {
             let source = all[*n].as_ref().ok().and_then(|seen| seen.head.as_ref());
             let source = source.map_or("another channel", |head| &head.source);
+            if let Some(why) = lost(host) {
+                let more = format!(
+                    "it goes on to no other host here until the report of {host} of {source} reads again: {why}. The keeper of the channel repairs what writes it there, \
+                     or ends the wait by `forget` or by `stop`"
+                );
+                return quiet(Some(Wait::of(Kind::Host, more)));
+            }
             let more = format!(
                 "it goes on to no other host here until {host} of {source} has said whether release {number} there is good, has been silent for three days, or has \
                  gone three days with no new use of it"
