@@ -1028,8 +1028,18 @@ pub fn setup(
     if let (None, false, Some(name)) = (&standing, cut, other) {
         return foreign(name);
     }
-    if standing.is_some_and(|c| c.units != config.units) {
-        return Err("the store that stands has the other choice on units; remove it first".into());
+    if let Some(stands) = standing {
+        let (now, next) = (stands.channel.source, &config.channel.source);
+        if now != *next {
+            return Err(format!(
+                "the store that stands takes its releases from {now}, and {next} has numbers of its own; remove it first"
+            ));
+        }
+        if stands.units != config.units {
+            return Err(
+                "the store that stands has the other choice on units; remove it first".into(),
+            );
+        }
     }
     if let Some(name) = units::strange(top)?.filter(|_| config.units) {
         return Err(format!(
