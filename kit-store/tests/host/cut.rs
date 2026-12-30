@@ -391,6 +391,25 @@ fn a_removal_ends_a_join_that_got_no_store() {
 }
 
 #[test]
+fn a_leave_and_a_removal_that_could_not_give_a_program_back_can_be_called_again() {
+    for words in [&["leave", "made", "tool"][..], &["remove"]] {
+        let host = whole();
+        let work = host.dir.join("work");
+        let mode = |mode| fs::set_permissions(&work, Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let said = host.top(words, 1);
+        mode(0o700);
+        assert!(said.contains("Permission denied"), "{said}");
+        assert_eq!(host.start(), "release one x");
+        host.top(words, 0);
+        assert_eq!(host.start(), "own x");
+        assert!(!work.join("tool.own").exists());
+        let link = fs::read_link(work.join("kit")).unwrap();
+        assert_eq!(link, Path::new("mine"));
+    }
+}
+
+#[test]
 fn a_removal_takes_the_records_that_a_cut_off_leave_had_begun_to_copy() {
     let host = whole();
     let uses = "store/store/made.tool/subscriptions/made/tool/uses.jsonl";
