@@ -1337,7 +1337,8 @@ fn revise_with(
     }
     let held = lay::record(top, join)?.unwrap_or_default();
     // A tree in use whose files are not laid has files that the directory lacks.
-    let copied = tree.is_none() && held.digest == base.digest;
+    let given = tree.is_some();
+    let copied = !given && held.digest == base.digest;
     let made = top.scratch().join("revision");
     files::remove(&made)?;
     let tree = match tree {
@@ -1366,6 +1367,11 @@ fn revise_with(
             named(told(top, &key, base.generation))
         ));
     }
+    // A tree that was given by hand is its giver's own choice.
+    let over = match given {
+        true => Vec::new(),
+        false => lay::outvoted(top, join, &base, tree)?,
+    };
     let last = deployment::delivered(&store, &join.kit).at("store")?;
     let last = last.unwrap_or_default();
     if last.digest == digest {
@@ -1403,10 +1409,6 @@ fn revise_with(
         more: BTreeMap::new(),
     };
     lay::revised(top, join, &base, tree, &description.digest)?;
-    let over = match copied {
-        true => Vec::new(),
-        false => lay::outvoted(top, join, &base.tree, tree)?,
-    };
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
     let mut said = format!(
@@ -1417,7 +1419,7 @@ fn revise_with(
         said += &format!(
             ". It has the campaign's own {} and not what release {release} changed there. The publisher joins the two in the next \
              release, which names this revision: {digest}",
-            lay::list(&over)
+            over.join(", ")
         );
     }
     Ok(said)

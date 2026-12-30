@@ -1985,20 +1985,33 @@ fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
     tree
 }
 
-/// The files in which MADE, the campaign's revision of the tree BASE, has no change that BASE brought. BASE can be a release
-/// whose files wait for the campaign, and what lies in the directory says what it changed.
-pub fn outvoted(top: &Top, join: &Join, base: &Path, made: &Path) -> Res<Vec<String>> {
+/// The files in which MADE, a revision of the release BASE that waits for the campaign, lacks what the publisher changed since
+/// the release that is laid: its bytes, its permission to run, or that it is gone. A change that the campaign made in one of the
+/// two trees is none of the publisher's. Where an earlier build lost the note of BASE, nobody knows whose each change is, so none is named.
+pub fn outvoted(top: &Top, join: &Join, base: &PinnedRelease, made: &Path) -> Res<Vec<String>> {
     let held = record(top, join)?.unwrap_or_default();
-    if held.files.is_empty() {
+    if held.files.is_empty() || held.digest == base.digest {
         return Ok(Vec::new());
     }
-    let (brought, made) = (whole(base)?, whole(made)?);
+    let of_base = |note: &(String, _)| note.0 == base.digest;
+    let own = match held.next.filter(of_base).or(held.used.filter(of_base)) {
+        Some((_, own)) => own,
+        None if base.generation.is_multiple_of(STEP) => BTreeMap::new(),
+        None => return Ok(Vec::new()),
+    };
     let was = origin(held.files, held.own);
-    let paths = brought.iter().filter(|(path, entry)| {
-        let laid = !path.starts_with(META) && !join.renewed.contains(*path);
-        laid && was.get(*path) != Some(*entry) && made.get(*path) != Some(*entry)
-    });
-    Ok(paths.map(|(path, _)| path.clone()).collect())
+    let (is, made) = (origin(whole(&base.tree)?, own), whole(made)?);
+    let lost = |path: &String| {
+        let [was, is, made] = [&was, &is, &made].map(|tree| tree.get(path));
+        let bytes = [was, is, made].map(|entry| entry.map(|entry| &entry.0));
+        let runs = [was, is, made].map(|entry| entry.map(|entry| entry.1));
+        (bytes[0] != bytes[1] && bytes[2] != bytes[1]) || (runs[0] != runs[1] && runs[2] != runs[1])
+    };
+    let paths: BTreeSet<_> = was.keys().chain(is.keys()).collect();
+    let named = paths
+        .into_iter()
+        .filter(|path| !path.starts_with(META) && !join.renewed.contains(*path) && lost(path));
+    Ok(named.cloned().collect())
 }
 
 /// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
