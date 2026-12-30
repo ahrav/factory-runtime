@@ -870,12 +870,15 @@ fn a_lapse_waits_for_a_report_that_does_not_read_at_any_age() {
 }
 
 /// The report of h2 is its own and fresh, and its last use of release 2 was four days ago. The whole of it lets the release go on to h3. Each field that this decision uses is
-/// gone, has another kind or has an entry that is no word: the release goes on to no host, and the line names the file.
+/// gone, has another kind or has an entry that is no word: the release goes on to no host, and the line names the file. The same where the report says that the release is good at
+/// h2, or that its offer lapsed there.
 #[test]
 fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
     let four = ago(4 * 24 * 60).trim().to_owned();
-    let entry = json!({"kit": "tool", "release": 2, "verdict": "waits", "why": format!("3 of 5 uses since {four}"), "kind": "time",
-        "begun": four, "moved": [3, four], "at": ago(1).trim(), "since": four, "ended": [], "entered": false});
+    let entry = |verdict: &str| {
+        json!({"kit": "tool", "release": 2, "verdict": verdict, "why": format!("3 of 5 uses since {four}"), "kind": "time",
+        "begun": four, "moved": [3, four], "at": ago(1).trim(), "since": four, "ended": [], "entered": false})
+    };
     let list = |all: Value| all.as_array().unwrap().clone();
     let word = || list(json!([null, true, {}, [], 3]));
     let time = || {
@@ -907,7 +910,7 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
             [word(), list(json!(["", "harmful"]))].concat(),
         ),
         ("/trials/0/why", word()),
-        ("/trials/0/begun", time()),
+        ("/trials/0/begun", time().split_off(1)),
         ("/trials/0/moved", list(json!([true, {}, [], 3, "", [3]]))),
         ("/trials/0/moved/0", list(json!([null, true, {}, [], "3"]))),
         ("/trials/0/moved/1", time()),
@@ -923,11 +926,18 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
     let optional = [
         "/trials",
         "/trials/0",
+        "/trials/0/begun",
         "/trials/0/moved",
         "/trials/1",
         "/faults/joins",
     ];
-    for hosts in ["h2", "*"] {
+    let verdicts = [
+        ("waits", ["h1", "h3"]),
+        ("lapsed", ["h1", "h3"]),
+        ("passed", ["*", "h1"]),
+    ];
+    let each = ["h2", "*"].into_iter();
+    for (hosts, (verdict, next)) in each.flat_map(|hosts| verdicts.map(|own| (hosts, own))) {
         let (fleet, both) = lapsed_beside_another_channel();
         let host = &fleet.host;
         for (name, hosts) in [("channel/head.json", "h1"), ("other/head.json", hosts)] {
@@ -939,20 +949,28 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
         }
         let place = host.dir.join("other/hosts/h2.json");
         let mut whole = json_at(&place);
-        (whole["trials"], whole["faults"]) = (json!([entry]), json!({}));
+        (whole["trials"], whole["faults"]) = (json!([entry(verdict)]), json!({}));
+        // The second channel goes by the words of its own h2, so each call finds its head as it was.
+        let far = body(&host.dir.join("other/head.json"));
         let said = |report: &Value| {
+            let serial = body(&host.dir.join("other/head.json"))["serial"].as_u64();
+            let mut far = far.clone();
+            far["serial"] = (serial.unwrap() + 1).into();
+            sign_at(host, "other/head.json", &far);
             fs::write(&place, report.to_string()).unwrap();
-            host.ok(&["advance", &both, &host.path("key")])
+            let said = host.ok(&["advance", &both, &host.path("key")]);
+            let head = body(&host.dir.join("channel/head.json"));
+            (said, head["kits"]["tool"]["staged"]["hosts"].clone())
         };
         let line = format!(
             "until the report of h2 of {} reads again: hosts/h2.json is no whole report of h2. The keeper of the channel ",
             host.path("other")
         );
-        let holds = |case: &str, report: &Value| {
-            let said = said(report);
+        let holds = |case: &str, line: &str, report: &Value| {
+            let (said, at) = said(report);
             assert!(
-                said.contains(&line) && !said.contains("goes on to h3"),
-                "{hosts}, {case}: {said}"
+                said.contains(line) && at == json!(["h1"]),
+                "{hosts}, {verdict}, {case}: {said}"
             );
         };
         for (field, others) in &fields {
@@ -974,24 +992,30 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
                 report
             };
             for other in others {
-                holds(&format!("{field} is {other}"), &changed(Some(other)));
+                holds(&format!("{field} is {other}"), &line, &changed(Some(other)));
             }
             if !optional.contains(field) {
-                holds(&format!("{field} is gone"), &changed(None));
+                holds(&format!("{field} is gone"), &line, &changed(None));
             }
         }
-        // A store whose report is at its limit leaves these out of each trial.
+        // A store whose report is at its limit leaves these out of each trial. Its last word on the release counts, and a wait there holds until it says more.
         let mut bare = whole.clone();
         let own = bare["trials"][0].as_object_mut().unwrap();
         for name in ["kind", "begun", "moved", "until"] {
             own.remove(name);
         }
-        holds("a report at its limit", &bare);
-        let said = said(&whole);
-        assert!(
-            said.contains("goes on to h3"),
-            "{hosts}, the whole report: {said}"
-        );
+        if verdict == "waits" {
+            let line = format!(
+                "until h2 of {} has said since when it tries release 2, or until ",
+                host.path("other")
+            );
+            holds("a report at its limit", &line, &bare);
+            bare["trials"][0]["begun"] = Value::Null;
+            holds("a start that is null", &line, &bare);
+            bare = whole.clone();
+        }
+        let (said, at) = said(&bare);
+        assert_eq!(at, json!(next), "{hosts}, {verdict}: {said}");
     }
 }
 

@@ -97,6 +97,11 @@ impl Trial {
         self.begun.as_deref().or_else(|| waits::begun(&self.why))
     }
 
+    /// Whether the report has the start of this wait. A store whose report is at its limit leaves it out.
+    pub fn starts(&self) -> bool {
+        self.begun.is_some()
+    }
+
     pub fn moved(&self) -> Option<&str> {
         self.moved.as_ref().map(|(_, at)| at.as_str())
     }
