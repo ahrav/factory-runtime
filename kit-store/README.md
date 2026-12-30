@@ -254,8 +254,13 @@ under any number. Where the number is one tree that was stopped in one channel a
 for one channel at a time. It asks for that too where the channel with the stop names no tree of that number: its record does not read, or later stops
 have taken its place. The text names the channel where the release goes on, with its file. **Then make that second call at once, since nothing is ended yet.**
 
-**Name one channel at a time for each kit that is in both.** The number of a trial that was stopped in one channel says nothing any more once a later release stands
-there. The same call with both files then ends the release that has that number in the other channel, whatever its tree is.
+**Send a kit that is in both channels by one `ship` that names both files, with one first host.** With a call for each channel, each of them has a first host of
+its own. A tree that fails at one is stopped in that channel alone. Where it is good at the other one, `advance` sends it to every host there, and
+only a `stop` with the file of that channel ends it.
+
+**In a `stop`, name one channel at a time for each kit that is in both.** Where the harm is in both, make the two calls at once. The number of a trial that
+was stopped in one channel says nothing any more once a later release stands there. The same call with both files then ends the release that has that
+number in the other channel, whatever its tree is.
 
 **So a tree that a `stop` ended goes out again behind the time of that `stop`.** Where the machine that stopped it has a clock ahead of the one that
 ships, `ship --direct` refuses that tree until its own clock is past that time, and says both times. A cure with another tree goes out at once.
