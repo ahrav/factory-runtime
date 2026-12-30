@@ -903,13 +903,15 @@ pub struct Stays {
     since: String,
 }
 
-/// Who ends what keeps the campaign of JOIN on its stopped release.
-fn kind(join: &Join, kit: &str) -> Kind {
+/// `kind` identifies who can resolve the condition keeping `join`'s campaign on its stopped release. `stands` names the rollback target's release
+/// generation.
+fn kind(join: &Join, kit: &str, stands: u64) -> Kind {
     let refusal = join.directory.map(|row| &row["refusal"]);
     let refusal = refusal.filter(|refusal| refusal["why"].is_string());
     let own = match refusal {
         Some(refusal) if refusal["both"] == true || refusal["waits"] != true => Kind::Hand,
         Some(refusal) => waits::of_lay(refusal["why"].as_str().unwrap_or_default()),
+        None if join.earliest().is_some_and(|least| stands < least) => Kind::Publisher,
         None => match waits::of_lay(join.line.unwrap_or_default()) {
             Kind::Unknown => waits::of(join.line.unwrap_or_default()),
             kind => kind,
@@ -1098,7 +1100,7 @@ pub fn stays(channel: &Channel, seen: &Seen, scratch: &Path) -> Vec<Stays> {
             let (why, kind) = match why {
                 None if since => {
                     let why = reason(&join, &campaign, kit, &stopped);
-                    (Some(why), kind(&join, kit))
+                    (Some(why), kind(&join, kit, stands))
                 }
                 None => (None, Kind::Time),
                 why => (why, Kind::Host),
@@ -1212,6 +1214,16 @@ pub fn will_stay(
                     back.generation
                 ));
             }
+            let least = join.earliest();
+            let bars = back
+                .zip(least)
+                .filter(|(back, least)| back.generation < *least);
+            if let Some((back, least)) = bars {
+                why.push(format!(
+                    "the way back leads to release {}, and it goes back to none ahead of release {least}, by `earliest` in its join",
+                    back.generation
+                ));
+            }
             why.extend(words_of(report, &campaign));
             let own = join
                 .own()
@@ -1222,6 +1234,7 @@ pub fn will_stay(
             }
             // The host prefers what this campaign ran ahead of the stopped release, and takes what is in force behind that.
             let before = join.before().filter(|before| *before < of);
+            let before = before.filter(|before| least.is_none_or(|least| least <= *before));
             let own = back.zip(before).filter(|(back, before)| {
                 *before < back.generation
                     && digest(*before).is_some_and(|digest| digest != back.digest)

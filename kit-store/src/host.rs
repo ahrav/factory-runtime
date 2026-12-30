@@ -146,6 +146,9 @@ pub struct Join {
     pub go_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer: Option<Offer>,
+    /// The first release that the campaign goes back to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earliest: Option<u64>,
     /// The digest of this file with its scripts, and the time since which it reads so. What an earlier form refused is
     /// no word on a release any more.
     #[serde(default)]
@@ -157,7 +160,8 @@ pub struct Join {
 /// The bounds of `check_seconds`. The unit of a pass ends after twenty minutes.
 const CHECKS: std::ops::RangeInclusive<u64> = 1..=600;
 
-const FIELDS: [&str; 24] = [
+const FIELDS: [&str; 25] = [
+    "earliest",
     "ends",
     "search",
     "pins",
@@ -183,6 +187,12 @@ const FIELDS: [&str; 24] = [
     "tree",
     "after",
 ];
+
+impl Join {
+    pub fn goes_back_to(&self, release: u64) -> bool {
+        self.earliest.is_none_or(|least| least <= release)
+    }
+}
 
 /// The `ready` of a join with a go. It refuses each lay of a build that does not look at the go file.
 const GO_ALONE: &str = "#!/bin/sh
@@ -269,6 +279,9 @@ impl Asked {
                 CHECKS.start(),
                 CHECKS.end()
             ));
+        }
+        if join.earliest == Some(0) {
+            return Err("`earliest`: expected the number of a release".into());
         }
         let base = file.parent().unwrap_or(Path::new("."));
         let read = |path: &PathBuf| fs::read(base.join(path)).at(base.join(path).display());

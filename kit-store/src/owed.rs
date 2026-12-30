@@ -372,6 +372,11 @@ impl<'a> Join<'a> {
         Some(self.campaign?["previous"].as_u64()? / STEP)
     }
 
+    /// The first release that the campaign goes back to.
+    pub fn earliest(&self) -> Option<u64> {
+        self.campaign?["earliest"].as_u64()
+    }
+
     /// Whether what it has is the campaign's own revision of the release.
     pub fn own(&self) -> bool {
         let number = |row: Option<&Value>, name: &str| row?[name].as_u64();

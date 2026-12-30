@@ -26,6 +26,8 @@ mod cost;
 mod cut;
 #[path = "host/direct.rs"]
 mod direct;
+#[path = "host/earliest.rs"]
+mod earliest;
 #[path = "host/edge.rs"]
 mod edge;
 #[path = "host/enroll.rs"]

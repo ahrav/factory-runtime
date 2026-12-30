@@ -218,6 +218,7 @@ pub fn of(why: &str) -> Kind {
     let lacks = " of its files are left out of the directory ";
     let both = " waits: it does not state that it holds ";
     let behind = " comes behind this campaign's own revision with what its `after` built";
+    let refused = " comes behind the way back to release ";
     let numbered = [
         (back, ", by ", Kind::Publisher),
         ("Release ", " was withdrawn at ", Kind::Publisher),
@@ -225,6 +226,7 @@ pub fn of(why: &str) -> Kind {
         ("release ", " did not arrive: ", Kind::Channel),
         ("Release ", both, Kind::Hand),
         ("Release ", behind, Kind::Time),
+        ("Release ", refused, Kind::Campaign),
     ];
     let starts = starts.iter().filter(|(start, _)| why.starts_with(start));
     let starts = starts.map(|(_, kind)| *kind);

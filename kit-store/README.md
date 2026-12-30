@@ -101,6 +101,7 @@ store and set the host up anew. The new store knows nothing of the former one:
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
 | `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
+| `earliest` | The number of the first release that this campaign goes back to. A `stop`, `go-back` and a line `back:` lead it to none ahead of that one, and each says so. It then keeps what it has until a later release comes. A first lay in a new join takes the release in force all the same. No number by default. |
 | `after` | The campaign's test behind each lay in `tree`. Its failure takes the lay back. It starts in the campaign's own directory with a `TMPDIR` of its own, as `ready` does. |
 | `revise_after_minutes` | The campaign's changes in `tree` become its own revision once they have read the same this long. |
 | `diff` | The directory that takes one patch for each release that reaches the campaign, for its driver (below). None by default. The first patch makes it where the directory above it stands. |
@@ -278,11 +279,16 @@ stood ahead of it is in force again in the same head, and each host goes back at
 host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
 
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
-changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
-last reports say so already, and `advance` and `fleet` name each one that still has the release, with the reason that its host gives, until
-none has it.** That goes on behind the next release that stands. What ends the wait is the end of the hold, a `ready` that passes, the two texts
-joined by the agent that holds the campaign, a release of the join's own contract, or the next pass of the timer. `fleet --json` has each such
-campaign in `stays`, with the `kind` of the one who ends it ([the list](#what-a-release-waits-for)) and `since`, the time of the stop.
+changed too, a join whose contract the earlier release does not have, an `earliest` above that release, or a timer that rests. **`stop` names each
+campaign of which the last reports say so already, and `advance` and `fleet` name each one that still has the release, with the reason that its
+host gives, until none has it.** That goes on behind the next release that stands. What ends the wait is the end of the hold, a `ready` that
+passes, the two texts joined by the agent that holds the campaign, a release of the join's own contract, a later release for a join with
+`earliest`, or the next pass of the timer. `fleet --json` has each such campaign in `stays`, with the `kind` of the one who ends it
+([the list](#what-a-release-waits-for)) and `since`, the time of the stop.
+
+**A way back comes ahead of each later release, the cure among them.** So a way back that the campaign's `ready` never lets by keeps the cure out
+there, and `status` says so. For a campaign that may not run the earlier release again, name the first release that it may go back to as
+`earliest` in its join, and call `join` again. The next pass ends that way back, and the cure takes its turn.
 
 Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift`. `stop` names it, and there `kit-store go-back
 CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none of the other waits.
@@ -1092,7 +1098,7 @@ By hand the same is `kit-store go-back CAMPAIGN KIT [RELEASE] WHY` at the host.
 
 It needs a head that reads. A release that ran ahead of the one before it comes as the publisher shipped it, and only what the campaign changed
 since is carried into it. A `leave` ends the way back, so a new join takes the newest release. A line that cannot be done, such as one with a
-wrong number, is a fault in `status`, and the campaign keeps what it has.
+wrong number or one that leads ahead of `earliest` in the join, is a fault in `status`, and the campaign keeps what it has.
 
 **The pins.** A program of a campaign can hold the sum of a kit file and refuse at another one. A row names the path, the program and what
 it does, with a tab between them; a path with a slash at its end stands for the directory. A release that changes such a file waits for the
@@ -1276,7 +1282,7 @@ says who ends the wait:
 | `time` | the clock, more uses, the next pass, or the campaign's present work | no |
 | `release` | the end of a later release that is on trial at the same host | no |
 | `campaign` | the campaign's driver, by a word, a pin or a go | the driver |
-| `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release | the publisher |
+| `publisher` | the publisher, by `lift`, by `stop`, by `--rest` or by a later release, as for a campaign that `earliest` keeps on a stopped one | the publisher |
 | `channel` | whoever keeps the channel: a head or an archive does not arrive or does not read | yes, where it lasts |
 | `host` | whoever keeps the host: its report is absent, 20 minutes old, or does not read | yes, where it lasts |
 | `unknown` | no rule fits the reason, or it has more than one end. Whoever keeps the channel reads the sentence and gives it to the one whom that names | yes, for a look |
@@ -1291,6 +1297,7 @@ in this order. A release that waits for time at one host and for a hand at anoth
 |---|---|
 | a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
 | a word of the campaign that stays, also behind a later one with an hour | `campaign` |
+| a way back that the campaign's `ready` refuses while a later release waits behind it | `campaign` |
 | a word in a place that is closed to others, or a go file of which the host says that nobody reads it | `hand` |
 | a count of uses that has not passed its highest value for 36 hours, also where the release began anew in between | `publisher` |
 | a later release that has been ahead for three days and the longest `--rest` among all of them | `publisher` |
@@ -1531,6 +1538,8 @@ Hosts run different builds of the store for days, so each build meets files that
   Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
 - **A `ready` that asks `kit-store holds`** gets no answer from a build ahead of 0.3.20 and so holds each lay, a way back too. Set such a join up
   with its former `ready` ahead of a host's way back to one. The same build refuses a join with `search` or `ends`.
+- **A build that does not know `earliest`** refuses a file with it. Where such a build runs behind a later one, it leads a campaign back as if its join
+  had no such number, so keep a `ready` that refuses these releases until each build that a host can go back to knows the field.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
   A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
 - **A gate that goes back to a build without the wait for a join,** such as 0.3.21, looks at each waiting candidate anew. One without

@@ -243,6 +243,18 @@ fn goes(top: &Top, key: &Subscription, bar: Bar, from: Option<u64>, to: u64) -> 
             }
 }
 
+/// `is_barred` returns true when `generation` matches the recorded way back and its base release is below both the running base release and
+/// `join.earliest`.
+fn is_barred(top: &Top, join: &Join, generation: u64) -> Res<bool> {
+    let key = key_of(join);
+    if join.earliest.is_none() || files::optional(&back_file(top, &key))? != Some(generation) {
+        return Ok(false);
+    }
+    let runs = what_runs(top, join)?.map_or(0, |(runs, _)| runs);
+    let (runs, to) = (base_of(top, &key, runs)?, base_of(top, &key, generation)?);
+    Ok(to < runs && !join.goes_back_to(to))
+}
+
 fn back_file(top: &Top, key: &Subscription) -> PathBuf {
     top.checks(&key.campaign, &key.kit).join("back")
 }
@@ -382,7 +394,7 @@ fn furnish(
     }
     let (key, from) = (key_of(join), Some(held.generation));
     let goes = goes(top, &key, bar, from, generation);
-    if !goes && is_stopped(top, &key, generation) {
+    if is_barred(top, join, generation)? || !goes && is_stopped(top, &key, generation) {
         lay::take_back_cut(top, join)?;
         return lay::waive(top, join);
     }
@@ -678,24 +690,45 @@ fn wanted(
     };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
-    let next = || row.wants(&config.host, base, least);
     let running = what_runs(top, join)?;
     let runs = running.as_ref().map(|(generation, _)| *generation);
     let runs = base_of(top, &key, runs.unwrap_or_default())?;
+    let ahead = |to: &Named| to.generation < runs && !join.goes_back_to(to.generation);
+    let next = || {
+        row.wants(&config.host, base, least)
+            .filter(|next| !ahead(next))
+    };
+    let (mut barred, mut behind) = (None, None);
     let (stopped, release) = match leaves(top, join, row, left, (base, target), runs)? {
         // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
         // never came into use.
-        Leaves::One(from) => match row
-            .leads(from, stood)
-            .map_or_else(|| last(from), |to| Ok(Some(to)))?
-        {
-            None => (None, next()),
-            back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
-                None => (Some(from), back),
-                next => (None, next),
-            },
-        },
-        Leaves::Soon => (None, None),
+        Leaves::One(from) => {
+            let back = row
+                .leads(from, stood)
+                .map_or_else(|| last(from), |to| Ok(Some(to)))?;
+            barred = back.as_ref().filter(|to| ahead(to)).map(|to| to.generation);
+            match back.filter(|_| barred.is_none()) {
+                None => (None, next()),
+                back => match next().filter(|next| next.generation > from && !row.stops_at(runs)) {
+                    None => (Some(from), back),
+                    next => (None, next),
+                },
+            }
+        }
+        Leaves::Barred => {
+            barred = Some(base);
+            (None, next())
+        }
+        Leaves::Soon(no) => {
+            behind = no.zip(next()).map(|(since, later)| {
+                format!(
+                    "Release {} comes behind the way back to release {base}, which the campaign's `ready` has refused since {since}. An `earliest` \
+                     above {base} in its join ends that wait: the campaign then goes back to no release ahead of that number",
+                    later.generation
+                )
+            });
+            (None, None)
+        }
         Leaves::None => (None, next()),
     };
     state.stops.remove(&part);
@@ -705,12 +738,23 @@ fn wanted(
         let why = why.or_else(|| row.sentence(runs));
         let why = why.or_else(|| row.sentence(left?));
         let stays = stopped.is_none() && row.halted(runs) && row.stands_at() == 0;
-        let stays = match stays {
-            true => ". Nothing that ran here stands behind it, so this host keeps it until the next release",
-            false => "",
+        let stays = match barred.zip(join.earliest) {
+            Some((to, least)) => format!(
+                ". The way back leads to release {to}, and this campaign goes back to none ahead of release {least}, by `earliest` in its join. So it \
+                 keeps what it has until a later release"
+            ),
+            None if stays => {
+                ". Nothing that ran here stands behind it, so this host keeps it until the next release".into()
+            }
+            None => String::new(),
         };
-        let why = why.map(|why| (part.clone(), why + stays));
+        let why = why.map(|why| (part.clone(), why + &stays));
         state.held.extend(why.clone());
+        if let Some(behind) = behind {
+            let held = state.held.remove(&part);
+            let held = held.map_or(String::new(), |held| format!(". {held}"));
+            state.held.insert(part.clone(), behind + &held);
+        }
         state.stops.extend(why);
     }
     let Some(release) = release else {
@@ -733,6 +777,7 @@ fn wanted(
     // any other.
     let ran = state.before_of.get(&part).filter(|_| stopped.is_some());
     let ran = ran.filter(|ran| **ran < release.generation && !stood(release.generation) && !asked);
+    let ran = ran.filter(|ran| join.goes_back_to(**ran));
     let object = ran.map(|ran| format!("releases/{ran}"));
     let object = object.and_then(|object| {
         config
@@ -801,6 +846,11 @@ fn recall(
     if to > from {
         return Err(format!(
             "release {to} is later than release {from}, which runs here"
+        ));
+    }
+    if let Some(least) = join.earliest.filter(|least| to < from && to < *least) {
+        return Err(format!(
+            "release {to} is no way back here. This campaign goes back to none ahead of release {least}, by `earliest` in its join"
         ));
     }
     if let Some(stop) = halt(to) {
@@ -938,8 +988,9 @@ enum Leaves {
     None,
     /// This release.
     One(u64),
-    /// The way back is under way.
-    Soon,
+    /// The way back is under way. `Some(since)` records when `ready` began refusing the way back.
+    Soon(Option<String>),
+    Barred,
 }
 
 /// The stopped release that JOIN has to leave. BASE is the one that it took last, as the generation TARGET. The campaign can
@@ -955,13 +1006,16 @@ fn leaves(
     if row.stops_at(base) {
         return Ok(Leaves::One(base));
     }
+    if is_barred(top, join, target)? {
+        return Ok(Leaves::Barred);
+    }
     // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
     let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));
     if back
         && !ended(observed(top, &key_of(join))?.as_ref(), target)
         && words::holds(top, join, base, false).is_some()
     {
-        return Ok(Leaves::Soon);
+        return Ok(Leaves::Soon(None));
     }
     // The same for one that has passed its checks and waits for its lay.
     let back = back && runs > base;
@@ -971,11 +1025,12 @@ fn leaves(
     let seen = observed(top, &key_of(join))?;
     let passed = seen.is_some_and(|seen| seen.exercised == Some(target));
     let refusal = lay::record(top, join)?.and_then(|held| held.refusal);
-    let open = passed && refusal.is_none_or(|refusal| refusal.waits);
+    let open = passed && refusal.as_ref().is_none_or(|refusal| refusal.waits);
+    let no = refusal.filter(|refusal| refusal.why.starts_with("exit status: "));
     Ok(match runs < base {
         // The way back comes once. Where it failed, the later release is what remains.
         true if left != Some(runs) => Leaves::One(runs),
-        false if open => Leaves::Soon,
+        false if open => Leaves::Soon(no.map(|refusal| refusal.since)),
         _ => Leaves::None,
     })
 }
@@ -1050,7 +1105,9 @@ fn take(
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
     let target = target.unwrap_or_default();
     let seen = observed(top, &key_of(join))?;
-    let last = (target.generation, ended(seen.as_ref(), target.generation));
+    let ended = ended(seen.as_ref(), target.generation);
+    let ended = ended || is_barred(top, join, target.generation)?;
+    let last = (target.generation, ended);
     let found = wanted(top, config, join, force, newest, state, last)?;
     let Some(Wanted { parcel, stopped }) = found else {
         return retry(top, config, join, force, newest, state, seen);
@@ -1671,6 +1728,7 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
     let cut =
         (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
     let due = !current && (seen.misfit.is_none() || cut.is_some());
+    let due = due && !is_barred(top, join, seen.desired)?;
     // The word of the campaign comes ahead of the checks too, which can take their time and its host's.
     let base = base_of(top, key, seen.desired)?;
     let back = files::optional(&back_file(top, key)) == Ok(Some(seen.desired));
@@ -2198,7 +2256,10 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let rows = report["directories"].as_array().into_iter().flatten();
     let opens: String = rows.map(|row| row["opens"].to_string()).collect();
     let (_, opens) = sha256(opens.as_bytes()).at("report")?;
-    let shape = format!("{} {} {opens}", report["lines"], report["key"]);
+    let rows = report["campaigns"].as_array().into_iter().flatten();
+    let least = rows.filter_map(|row| Some((&row["subscription"], row.get("earliest")?)));
+    let least: String = least.map(|(of, n)| format!(" {of} {n}")).collect();
+    let shape = format!("{} {} {opens}{least}", report["lines"], report["key"]);
     if let Some((at, last)) = &state.reported {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
@@ -2227,7 +2288,7 @@ fn line(
     key: &Subscription,
     seen: &Observation,
     last: Option<&str>,
-    (files_alone, closed): (bool, bool),
+    (files_alone, closed, barred): (bool, bool, bool),
 ) -> String {
     let named = |generation| named(told(top, key, generation));
     let name = format!("{} {}", key.campaign, key.kit);
@@ -2277,6 +2338,8 @@ fn line(
         )
     } else if let Some(waits) = waits {
         return format!("{name}: {runs}. {waits}");
+    } else if barred {
+        format!("{} stays out", named(seen.desired))
     } else {
         format!("{} has arrived and takes its turn", named(seen.desired))
     };
@@ -2313,11 +2376,11 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let (mut rows, mut directories) = (Vec::new(), Vec::new());
     let program = digest_of(&top.program());
     let (joins, _) = top.joins()?;
-    let files_alone = |key: &Subscription| {
+    let join_of = |key: &Subscription| {
         let mut joins = joins.iter().flat_map(|laid| &laid.join);
-        let join = joins.find(|j| j.campaign == key.campaign && j.kit == key.kit);
-        join.is_some_and(|j| j.tree.is_some())
+        joins.find(|j| j.campaign == key.campaign && j.kit == key.kit)
     };
+    let files_alone = |key: &Subscription| join_of(key).is_some_and(|j| j.tree.is_some());
     let closed = |key: &Subscription| {
         let own = |laid: &&Laid| {
             (laid.join.as_ref()).is_some_and(|j| j.campaign == key.campaign && j.kit == key.kit)
@@ -2346,12 +2409,14 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let store = top.store(&key.campaign, &key.kit);
                 let last = deployment::last_start(&store, &key).ok().flatten();
                 let last = last.and_then(|start| start.fallback);
+                let barred = join_of(&key)
+                    .is_some_and(|join| is_barred(top, join, seen.desired).unwrap_or_default());
                 let said = line(
                     top,
                     &key,
                     &seen,
                     last.as_deref(),
-                    (files_alone(&key), closed(&key)),
+                    (files_alone(&key), closed(&key), barred),
                 );
                 let digest = seen.exercised_digest.as_deref();
                 let own = digest.filter(|digest| key.campaign == HOST && earlier(top, digest));
@@ -2368,6 +2433,9 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let mut row = serde_json::json!(seen);
                 // `exercised` counts for this host alone.
                 row["release"] = release.into();
+                if let Some(least) = join_of(&key).and_then(|join| join.earliest) {
+                    row["earliest"] = least.into();
+                }
                 rows.push(row);
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(

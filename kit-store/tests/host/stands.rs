@@ -1886,33 +1886,43 @@ fn a_campaign_that_keeps_a_stopped_release_stays_in_the_list_behind_each_later_o
 
 /// The campaign two took release 5 straight behind release 2, which was stopped meanwhile. Rejects a `stop` of release 5 that says nothing of
 /// where that campaign goes first, also under a freeze, where it stays there.
+///
+/// With `earliest` set to 4, `two/page` returns directly to release 4.
 #[test]
 fn a_stop_names_a_host_that_goes_back_to_a_release_of_its_own_which_was_stopped() {
-    let fleet = five();
-    let hold = fleet.hold("two", 2);
-    fleet.publish("stop", &["page", "2", "it loses rows"]);
-    (0..2).for_each(|_| (1..=2).for_each(|n| drop(fleet.pass(n))));
-    for text in ["fourth", "fifth"] {
-        page_stands(&fleet, text, &["--stages", "h1"], 1..=1);
-    }
-    fs::remove_file(hold).unwrap();
-    (0..3).for_each(|_| drop(fleet.pass(2)));
-    assert_eq!(fleet.page("two"), "fifth");
-    fleet.advance();
-    let said = fleet.publish("stop", &["page", "5", "a small fault"]);
+    let stopped = |earliest: Option<u64>| {
+        let fleet = five();
+        let hold = fleet.hold("two", 2);
+        fleet.publish("stop", &["page", "2", "it loses rows"]);
+        (0..2).for_each(|_| (1..=2).for_each(|n| drop(fleet.pass(n))));
+        for text in ["fourth", "fifth"] {
+            page_stands(&fleet, text, &["--stages", "h1"], 1..=1);
+        }
+        fs::remove_file(hold).unwrap();
+        (0..3).for_each(|_| drop(fleet.pass(2)));
+        assert_eq!(fleet.page("two"), "fifth");
+        fleet.advance();
+        let file = fleet.host.dir.join("two.json");
+        change(&file, |join| join["earliest"] = earliest.into());
+        passes(&fleet.on(2, &["join", file.to_str().unwrap()]));
+        let said = fleet.publish("stop", &["page", "5", "a small fault"]);
+        assert!(!said.contains("h1: one/page"), "{said}");
+        fleet.publish("freeze", &["a bad day"]);
+        (0..3).for_each(|_| (1..=2).for_each(|n| drop(fleet.pass(n))));
+        let pages = ["one", "two"].map(|name| fleet.page(name));
+        (fleet, said, pages)
+    };
+    let (_, said, pages) = stopped(Some(4));
+    assert!(!said.contains("two/page"), "{said}");
+    assert_eq!(pages, ["fourth"; 2]);
+    let (fleet, said, pages) = stopped(None);
     let line = "h2: two/page goes back to release 2 first, which it ran ahead of release 5. Release 2 was stopped at ";
     assert!(
         said.contains(line)
             && said.contains("It takes release 4 behind that, and a freeze keeps it there"),
         "{said}"
     );
-    assert!(!said.contains("h1: one/page"), "{said}");
-    fleet.publish("freeze", &["a bad day"]);
-    (0..3).for_each(|_| (1..=2).for_each(|n| drop(fleet.pass(n))));
-    assert_eq!(
-        ["one", "two"].map(|name| fleet.page(name)),
-        ["fourth", "second"]
-    );
+    assert_eq!(pages, ["fourth", "second"]);
     let said = fleet.advance();
     assert!(
         said.contains("h2: two/page keeps release 2. Release 2 was stopped at "),
@@ -1925,7 +1935,7 @@ fn a_stop_names_a_host_that_goes_back_to_a_release_of_its_own_which_was_stopped(
 
 impl Fleet {
     /// The campaign NAME at host N says that nothing is laid. The answer is that file.
-    fn hold(&self, name: &str, n: u32) -> PathBuf {
+    pub fn hold(&self, name: &str, n: u32) -> PathBuf {
         let words = self.host.dir.join(format!("said/{name}"));
         directory(&words).unwrap();
         let place = self.host.dir.join(format!("store-{n}/words"));
