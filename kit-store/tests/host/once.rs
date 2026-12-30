@@ -164,6 +164,28 @@ fn a_stop_over_two_channels_ends_no_sound_release_where_one_read_is_lost() {
     }
 }
 
+/// The record of a stopped release of the first channel does not read. One `stop` over both channels asks for it once and ends nothing.
+#[test]
+fn a_record_that_does_not_read_is_asked_once_by_a_stop() {
+    let two = Two::new();
+    two.ships("channel.json", "bad", "h1 / *");
+    two.bucket.stops("2");
+    two.ships("other.json", "sound", "h2 / *");
+    cost::hook(&two.bucket.fleet, "");
+    let root = &two.bucket.root;
+    fs::write(root.join("calls"), "").unwrap();
+    fs::write(root.join("away"), "channel/tool/releases/2.json").unwrap();
+    let key = two.path("key");
+    let out = two
+        .bucket
+        .fleet
+        .cloud(&["stop", &two.both, &key, "tool", "2", "it loses rows"]);
+    stands::lacks(&out, "nothing is ended");
+    let calls = fs::read_to_string(root.join("calls")).unwrap();
+    let asked = calls.matches("channel/tool/releases/2.json").count();
+    assert_eq!((asked, two.lives()), (1, true), "{calls}");
+}
+
 /// One harm is release 2 in both channels, and a `stop` reached the first one alone. The same call again says 0 where the harm has ended in the other one too.
 #[test]
 fn a_stop_that_says_it_is_done_has_ended_the_harm_where_one_read_is_lost() {

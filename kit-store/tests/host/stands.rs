@@ -42,7 +42,7 @@ fn state(row: &Value) -> (u64, Vec<u64>) {
     (number(&row["stands"]).unwrap_or(0), trials.collect())
 }
 
-fn lacks(out: &Output, why: &str) {
+pub fn lacks(out: &Output, why: &str) {
     let said = text(&out.stderr);
     let status = out.status.code();
     assert!(status == Some(1) && said.contains(why), "{why}: {out:?}");
