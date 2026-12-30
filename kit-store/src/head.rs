@@ -2434,7 +2434,17 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let reports = seen.reports.iter().flatten().chain(seen.before());
             reports.filter(|report| seen.has(report, kit) != Some(false))
         });
-        let strange = all[*n].iter().flat_map(|seen| seen.strange.keys());
+        // A report of the host itself that names its kits says which trials it can hold, also where another part of it does not read.
+        let strange = all[*n].iter().flat_map(|seen| {
+            let lacks = |host: &str| {
+                let mut own = seen.reports.iter().flatten();
+                own.any(|own| {
+                    let named = host_of(own) == host && own["kits"].is_array();
+                    named && seen.has(own, kit) == Some(false)
+                })
+            };
+            seen.strange.keys().filter(move |host| !lacks(host))
+        });
         let hosts = with.map(host_of).chain(strange.map(String::as_str));
         let hosts = hosts.filter(|_| trial.hosts.contains(ALL));
         let named = trial.hosts.iter().filter(|host| *host != ALL);
@@ -2514,7 +2524,7 @@ fn holds(seen: &Seen, host: &str, release: (&str, u64), since: &str) -> Option<(
     // What lies there and is no report of the host can stand for a word that the release failed.
     if let Some(why) = seen.torn(host) {
         let text = format!(
-            "the report of {who} reads again: {why}. The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`"
+            "the report of {who} reads again: {why}. The keeper of the channel repairs what writes it there, or ends the wait by `stop`, by `advance` over this channel alone, or by `forget` where the host reports no more"
         );
         return Some((Kind::Host, text));
     }

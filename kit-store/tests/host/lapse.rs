@@ -850,7 +850,7 @@ fn a_lapse_waits_for_a_report_that_does_not_read_at_any_age() {
                 "until the report of h2 of {} reads again: ",
                 host.path("other")
             );
-            let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
+            let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `stop`, by `advance` over this channel alone, or by `forget` where the host reports no more";
             assert!(
                 said.contains(&line_of) && said.contains(ends),
                 "{torn}, {days}: {said}"
@@ -1016,6 +1016,52 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
         }
         let (said, at) = said(&bare);
         assert_eq!(at, json!(next), "{hosts}, {verdict}: {said}");
+    }
+}
+
+/// The trial of the other channel is at each host with the kit, and h5 there reports that it has another kit alone. One of its trials does not read. It holds the lapse only where
+/// its report does not say which kits it has.
+#[test]
+fn a_lapse_goes_past_a_host_without_the_kit_whose_report_has_a_damaged_part() {
+    for (kits, goes_on) in [
+        (json!(["page"]), true),
+        (json!(["page", "tool"]), false),
+        (Value::Null, false),
+    ] {
+        let (fleet, both) = lapsed_beside_another_channel();
+        let host = &fleet.host;
+        let mut head = body(&host.dir.join("other/head.json"));
+        head["kits"]["tool"]["staged"]["hosts"] = json!(["*"]);
+        head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+        sign_at(host, "other/head.json", &head);
+        let place = host.dir.join("other/hosts/h2.json");
+        change(&place, |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+            own.unwrap()["verdict"] = "lapsed".into();
+        });
+        let mut report = json_at(&place);
+        for (name, value) in [
+            ("host", json!("h5")),
+            ("kits", kits.clone()),
+            ("campaigns", json!([])),
+            ("directories", json!([])),
+        ] {
+            report[name] = value;
+        }
+        report["trials"] = json!([{"kit": "page", "release": 7, "verdict": "waits", "why": "", "begun": "a minute ago"}]);
+        fs::write(host.dir.join("other/hosts/h5.json"), report.to_string()).unwrap();
+        let said = host.ok(&["advance", &both, &host.path("key")]);
+        assert_eq!(
+            said.contains("release 2 goes on to h3 alone"),
+            goes_on,
+            "{kits}: {said}"
+        );
+        assert_eq!(
+            said.contains("until the report of h5 of "),
+            !goes_on,
+            "{kits}: {said}"
+        );
     }
 }
 
