@@ -17,6 +17,7 @@ use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -550,14 +551,19 @@ impl Top {
         Ok(lost.collect())
     }
 
-    fn unrecorded(&self) -> Res<Vec<(String, String)>> {
+    fn stores(&self) -> Res<Vec<(String, String)>> {
         let all = files::entries(&self.at("store"))?.unwrap_or_default();
         let all = all.into_iter().filter_map(|path| {
             let (campaign, kit) = path.file_name()?.to_str()?.split_once('.')?;
-            let lacks = !files::stands(&self.laid(campaign, kit));
-            lacks.then(|| (campaign.to_owned(), kit.to_owned()))
+            Some((campaign.to_owned(), kit.to_owned()))
         });
         Ok(all.collect())
+    }
+
+    fn unrecorded(&self) -> Res<Vec<(String, String)>> {
+        let mut all = self.stores()?;
+        all.retain(|(campaign, kit)| !files::stands(&self.laid(campaign, kit)));
+        Ok(all)
     }
 
     /// One pass, one setup or one removal works on the store at a time.
@@ -884,14 +890,19 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     if !store.exists() {
         return Ok(BTreeMap::new());
     }
-    for entry in fs::read_dir(&store).at(store.display())?.flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("publication-")
-        {
-            files::remove(&entry.path())?;
-        }
+    // `retire` returns an error if `store` is missing on both listing attempts.
+    let listed = || -> Res<Vec<PathBuf>> {
+        let all = fs::read_dir(&store).at(store.display())?;
+        let all = all.map(|entry| Ok(entry.at(store.display())?.path()));
+        all.collect()
+    };
+    let entries = listed().or_else(|_| listed())?;
+    let published = |path: &&PathBuf| {
+        let name = path.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with("publication-")
+    };
+    for path in entries.iter().filter(published) {
+        files::remove(path)?;
     }
     files::directory(&store.join("subscriptions"))?;
     let keep = if files::stands(&store.join(LINKED)) {
@@ -1240,6 +1251,27 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
             kept.join("; ")
         );
         return Ok((said, Some(why)));
+    }
+    let left = top.stores().map(|all| {
+        all.into_iter().find_map(|(campaign, kit)| {
+            let store = top.store(&campaign, &kit);
+            let seen = match store.metadata() {
+                Ok(_) => "still stands".to_owned(),
+                Err(why) if why.kind() == ErrorKind::NotFound => return None,
+                Err(why) if why.kind() == ErrorKind::NotADirectory => return None,
+                Err(why) => format!("does not read: {why}"),
+            };
+            Some(format!(
+                "{} {seen}, so {} stays. Run remove again, behind `leave {campaign} {kit}` where {} stands",
+                store.display(),
+                top.path().display(),
+                top.laid(&campaign, &kit).display()
+            ))
+        })
+    });
+    match left {
+        Ok(None) => {}
+        Ok(Some(why)) | Err(why) => return Ok((said, Some(why))),
     }
     // Ahead of the store's own directory, whose settings name this one.
     if let Some(records) = &config.archive {
