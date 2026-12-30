@@ -2739,7 +2739,9 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         said += &format!(
             ". The files of {} {} since {}: {}",
             named(refusal.generation),
-            if refusal.waits {
+            if pass::never(&refusal.why) {
+                "are refused by the campaign for good,"
+            } else if refusal.waits {
                 "wait for a moment that cuts nothing,"
             } else {
                 "were not laid"
@@ -2747,6 +2749,10 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             refusal.since,
             refusal.why.replace('\n', " | ")
         );
+        let asked = pass::of_ready(&refusal.why).is_some() && !pass::never(&refusal.why);
+        if refusal.waits && asked && pass::leads_back(top, &key_of(join), refusal.generation) {
+            said += ". This way back comes ahead of each later release until `ready` lets it by or ends with `never REASON`";
+        }
         if let Some(end) = owes.and_then(|owes| owes.lapses) {
             said += &format!(". It lapses at {end}");
         }

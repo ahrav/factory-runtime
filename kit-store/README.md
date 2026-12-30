@@ -98,7 +98,7 @@ store and set the host up anew. The new store knows nothing of the former one:
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
 | `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
-| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
+| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
 | `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
@@ -287,6 +287,11 @@ last reports say so already, and `advance` and `fleet` name each one that still 
 none has it.** That goes on behind the next release that stands. What ends the wait is the end of the hold, a `ready` that passes, the two texts
 joined by the agent that holds the campaign, a release of the join's own contract, or the next pass of the timer. `fleet --json` has each such
 campaign in `stays`, with the `kind` of the one who ends it ([the list](#what-a-release-waits-for)) and `since`, the time of the stop.
+
+**A way back that waits for `ready` comes ahead of each later release, the cure among them,** and `status` says so beside its reason. A campaign that may
+never run the earlier release again says so with `never REASON` as the last line of its `ready`. It then keeps what it has, and the next release that its
+host takes comes in place of the way back, joined with what the campaign changed in its files. Let such a `ready` go by what lies in `TREE`, since the
+same tree can be shipped again under a later number.
 
 Under a freeze a host goes back to what it ran, so one that ran nothing else waits for the `lift`. `stop` names it, and there `kit-store go-back
 CAMPAIGN KIT RELEASE WHY` takes that campaign back at once. `go-back` ends none of the other waits.
@@ -1296,6 +1301,7 @@ in this order. A release that waits for time at one host and for a hand at anoth
 |---|---|
 | a fault of this kit or of the store, such as `own program` or `directory of CAMPAIGN/KIT` | `hand`, and `channel` for `channel for CAMPAIGN/KIT` |
 | a word of the campaign that stays, also behind a later one with an hour | `campaign` |
+| a release that the campaign's `ready` refuses with `never` | `publisher` |
 | a word in a place that is closed to others, or a go file of which the host says that nobody reads it | `hand` |
 | a count of uses that has not passed its highest value for 36 hours, also where the release began anew in between | `publisher` |
 | a later release that has been ahead for three days and the longest `--rest` among all of them | `publisher` |
@@ -1538,6 +1544,9 @@ Hosts run different builds of the store for days, so each build meets files that
   Each form has to keep `serial`, `at`, `expires`, `source`, `frozen` and the row of `kit-store` as they are.
 - **A `ready` that asks `kit-store holds`** gets no answer from a build ahead of 0.3.20 and so holds each lay, a way back too. Set such a join up
   with its former `ready` ahead of a host's way back to one. The same build refuses a join with `search` or `ends`.
+- **A build that does not know the word `never` of a `ready`** takes it for any other last line. The release stays out there all the same. A way back
+  keeps its turn ahead of each later release, and behind a day `status` calls that wait a fault. The `fleet` of a later build gives that wait the kind
+  `publisher` all the same.
 - **The publisher's program** signs no head over one with a field that it does not know, since that field would be lost.
   A `freeze` without the channel is refused so too. A release that a `stop` signs again keeps each such field.
 - **A gate that goes back to a build without the wait for a join,** such as 0.3.21, looks at each waiting candidate anew. One without

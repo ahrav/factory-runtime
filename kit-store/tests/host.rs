@@ -46,6 +46,8 @@ mod limits;
 mod looked;
 #[path = "host/lost.rs"]
 mod lost;
+#[path = "host/never.rs"]
+mod never;
 #[path = "host/once.rs"]
 mod once;
 #[path = "host/owed.rs"]
@@ -3299,8 +3301,12 @@ fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
             fault,
             "{said}: {status}"
         );
+        let lay = match said.starts_with("never ") {
+            true => "are refused by the campaign for good",
+            false => "wait for a moment that cuts nothing",
+        };
         assert!(
-            status.contains("wait for a moment that cuts nothing") && status.contains(said),
+            status.contains(lay) && status.contains(said) && !status.contains("This way back"),
             "{said}: {status}"
         );
         let why = json_at(&record)["refusal"]["why"].clone();
@@ -3309,6 +3315,7 @@ fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
     };
     let days = 48 * 60;
     says(days, "keeps its tools until the run ends", false);
+    says(days, "never with this program", false);
     for at in [minute(-60), minute(23 * 60), second(23 * 60), ago(23 * 60)] {
         says(days, &format!("later {at} the gate run ends"), false);
     }
@@ -3329,6 +3336,7 @@ fn ready_says_in_its_last_line_how_long_a_wait_is_no_fault() {
         "later",
         &format!("later {}", minute(23 * 60)),
         "keeps",
+        "never",
         "it keeps its tools",
     ] {
         says(days, other, true);

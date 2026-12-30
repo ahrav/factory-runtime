@@ -1,7 +1,7 @@
 //! `Kind` identifies what ends a trial wait in machine-readable reports. `of` infers it from a sentence.
 
 use crate::lay;
-use crate::pass::{last_line, moment, older};
+use crate::pass::{last_line, moment, never, older};
 use crate::text::{parse_rfc3339, rfc3339};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
@@ -161,6 +161,7 @@ pub fn of_lay(why: &str) -> Kind {
         let keeps = words.next() == Some("keeps") && words.next().is_some();
         return match keeps {
             _ if unread(last) => Kind::Hand,
+            _ if never(why) => Kind::Publisher,
             true => Kind::Campaign,
             false => Kind::Time,
         };
