@@ -51,7 +51,7 @@ fn is_staging(name: &str) -> bool {
 }
 
 fn names(dir: &Path) -> io::Result<Vec<String>> {
-    let entries = match fs::read_dir(dir) {
+    let entries = match fs::read_dir(dir).or_else(|_| fs::read_dir(dir)) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };

@@ -31,7 +31,9 @@ pub fn directory_of(path: &Path) -> &Path {
 /// Whether an entry stands at PATH. A link whose target is gone is one, and a name that the store cannot look at counts
 /// as one.
 pub fn stands(path: &Path) -> bool {
-    !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+    let absent =
+        || matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound);
+    !(absent() && absent())
 }
 
 /// `entries` returns paths from `dir` in name order, or `None` if `read_dir` returns `NotFound`. If reading any entry fails, it returns that error.
@@ -179,7 +181,8 @@ pub fn save(path: &Path, value: &impl serde::Serialize) -> Res<()> {
 
 /// Removes a tree that holds sealed directories. An absent one is no error.
 pub fn remove(path: &Path) -> Res<()> {
-    let kind = match path.symlink_metadata() {
+    let look = || path.symlink_metadata();
+    let kind = match look().or_else(|_| look()) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         seen => seen.at(path.display())?,
     };

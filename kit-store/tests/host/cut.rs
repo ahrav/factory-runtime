@@ -497,15 +497,22 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
     let own = ["leave", "made", "tool"];
     let store = "store/made.tool";
     let publication = "store/made.tool/publication-tool.json";
+    let releases = "store/made.tool/releases";
     for (left, words, call_of, place, error) in [
         (false, &own[..], "LISTING", store, 5),
         (false, &own, "ENTRY", publication, 5),
         (false, &own, "OPEN", store, 2),
+        (false, &own, "LOOK", SUBSCRIPTION, 2),
+        (false, &own, "LOOK", publication, 2),
+        (false, &own, "OPEN", releases, 2),
         (false, &["remove"], "OPEN", store, 2),
+        (false, &["remove"], "OPEN", releases, 2),
         (true, &["remove"], "OPEN", store, 2),
+        (true, &["remove"], "OPEN", releases, 2),
         (true, &["remove"], "LISTING", store, 5),
         (true, &["remove"], "LOOK", store, 5),
         (true, &["remove"], "LOOK", "joins/made.tool.json", 5),
+        (true, &["pass"], "OPEN", releases, 2),
     ] {
         for turn in 1.. {
             let (host, job, program) = at_work();
@@ -517,9 +524,9 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
             let out = faulty(&[at.clone(), nth(error, turn)], &host, words);
             assert!(program.exists(), "{words:?} {at} {turn}: {out:?}");
             let named = text(&out.stderr).contains("Input/output error");
-            let ends = match words == own {
-                true => out.status.success() || named,
-                false => out.status.code() == Some(1),
+            let ends = match words {
+                ["remove"] => out.status.code() == Some(1),
+                _ => out.status.success() || named,
             };
             assert!(ends, "{words:?} {at} {turn}: {out:?}");
             halt(job);
@@ -527,6 +534,36 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
             assert!(!host.dir.join("store").exists());
             if !met(&out) {
                 assert!(turn > 1, "{words:?} {at}");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_release_that_a_link_led_to_stays_for_its_time_behind_one_false_look() {
+    let leave = ["leave", "made", "tool"];
+    let (store, mark) = ("store/store/made.tool", "store/store/made.tool/linked");
+    for (left, words, place) in [
+        (false, &leave[..], store),
+        (false, &leave, mark),
+        (true, &["pass"], mark),
+    ] {
+        for turn in 1.. {
+            let host = whole();
+            if left {
+                host.top(&leave, 0);
+            }
+            let at = format!("LOOK={}", host.path(place));
+            let out = faulty(&[at, nth(2, turn)], &host, words);
+            let named = text(&out.stderr).contains("No such file or directory");
+            let what = format!("{words:?} {place} {turn}: {out:?}");
+            assert!(out.status.success() || named, "{what}");
+            assert_eq!(host.releases(), 1, "{what}");
+            host.top(&["remove"], 0);
+            assert!(!host.dir.join("store").exists());
+            if !met(&out) {
+                assert!(turn > 1, "{words:?} {place}");
                 break;
             }
         }
