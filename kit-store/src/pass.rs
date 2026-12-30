@@ -1363,7 +1363,69 @@ fn enter(top: &Top, join: &Join, tree: &Path, description: &Release) -> Res<()> 
 /// release with the files that the campaign has changed in its directory. It passes the same checks
 /// as a release, and the campaign stays on the last good one where it fails them.
 pub fn revise(top: &Top, join: &Join, tree: Option<&Path>) -> Res<String> {
-    revise_with(top, join, tree, None)
+    let by_hand = tree.map(|tree| by_hand(top, join, tree)).transpose()?;
+    let done = revise_with(top, join, tree, None)?;
+    Ok(match by_hand {
+        Some(word) => format!("{done}. {word}"),
+        None => done,
+    })
+}
+
+/// What `revise` says of TREE, which a hand gives. A release on trial and one that was stopped are refused: here such a tree would lie under the
+/// number of the release that runs, so the trial would not count it and no `stop` of its own number would reach it.
+fn by_hand(top: &Top, join: &Join, tree: &Path) -> Res<String> {
+    let config = top.config()?;
+    let force = Force::of(top, &config);
+    // The digest reads each file, and this tree can hold what the campaign closed.
+    let held = lay::record(top, join)?.unwrap_or_default();
+    lay::open_alone(join, &held, tree)?;
+    let digest = bundle::digest(tree).at(tree.display())?;
+    let runs = what_runs(top, join)?.is_some_and(|(_, runs)| runs == digest);
+    let mut word = String::from(
+        "No `stop` and no `go-back` takes a tree back that was given by hand. A later release takes its place",
+    );
+    let row = match &force.head {
+        // This campaign runs this very tree by its own number, so the call changes nothing.
+        _ if runs => None,
+        Ok(head) => head.as_ref().and_then(|head| head.kits.get(&join.kit)),
+        Err(_) => {
+            word += ". The channel's head does not read, so nobody knows whether this tree is on trial or was stopped";
+            None
+        }
+    };
+    let kit = &join.kit;
+    let stays = "As a revision it would lie here under the number of the release that runs, where no `stop` of its own number reaches it";
+    let mut trials = row.into_iter().flat_map(Row::trials);
+    if let Some(staged) = trials.find(|staged| staged.release.digest == digest) {
+        return Err(format!(
+            "this tree is release {} of {kit}, which is on trial. {stays}. To have it here ahead of its stage, the publisher ships it once more, \
+             with this host as the first stage: `--stages \"{} / *\"`",
+            staged.release.generation, config.host
+        ));
+    }
+    for stop in row.into_iter().flat_map(Row::halts) {
+        let object = format!("releases/{}", stop.of);
+        match config.channel.parcel(kit, &object, &top.scratch()) {
+            Ok(Some((parcel, _))) if parcel.release.digest == digest => {
+                return Err(format!(
+                    "this tree is release {} of {kit}. {}. {stays}",
+                    stop.of,
+                    stop.sentence()
+                ));
+            }
+            Ok(_) => {}
+            Err(why) => {
+                word += &format!(
+                    ". Whether it is the stopped release {} is not known: {why}",
+                    stop.of
+                )
+            }
+        }
+    }
+    if force.holds(kit) {
+        word += &format!(". {kit} is frozen, and this tree goes past that");
+    }
+    Ok(word)
 }
 
 /// ALONE: the revision takes these changed files and leaves each other one as changed.

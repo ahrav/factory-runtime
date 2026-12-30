@@ -2412,3 +2412,51 @@ fn the_end_of_a_freeze_of_every_kit_leaves_a_harm_without_a_cure_frozen() {
         assert_eq!(fleet.work(6, 1), "own x");
     }
 }
+
+/// Rejects a `revise` that gives a host a release by hand ahead of its stage, or one that was stopped. It would lie there under the number of the
+/// release that runs, so no `stop` would reach it.
+#[test]
+fn no_hand_makes_a_release_on_trial_or_a_stopped_one_a_revision() {
+    let fleet = Fleet::new();
+    let [two, own] =
+        ["two", "own"].map(|name| fleet.tree(name, &format!("echo release {name} \"$@\"")));
+    let give = |tree: &str| fleet.on(3, &["revise", "c3", "tool", tree]);
+    fleet.publish("ship", &["tool", "v1", &two, "says", "--stages", "h1 / *"]);
+    fleet.round();
+    let ran = fleet.work(3, 1);
+    let named = "this tree is release 2 of tool";
+    let out = give(&two);
+    lacks(&out, &format!("{named}, which is on trial"));
+    lacks(
+        &out,
+        "with this host as the first stage: `--stages \"h3 / *\"`",
+    );
+    // The host of the trial has it by its own number.
+    let same = fleet.on(1, &["revise", "c1", "tool", &two]);
+    passes(&same);
+    assert!(
+        text(&same.stdout).contains("holds exactly this tree already"),
+        "{same:?}"
+    );
+    fleet.publish("freeze", &["a doubt"]);
+    lacks(&give(&two), &format!("{named}, which is on trial"));
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    fleet.round();
+    let out = give(&two);
+    lacks(&out, &format!("{named}. Release 2 was stopped at "));
+    lacks(&out, ": it loses rows. As a revision it would lie here");
+    fleet.pass(3);
+    assert_eq!(fleet.work(3, 1), ran);
+    // Another tree goes, and the call says what it is.
+    let out = give(&own);
+    passes(&out);
+    let said = text(&out.stdout);
+    for word in [
+        "No `stop` and no `go-back` takes a tree back that was given by hand",
+        "tool is frozen, and this tree goes past that",
+    ] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    fleet.pass(3);
+    assert_eq!(fleet.work(3, 1), "release own x");
+}

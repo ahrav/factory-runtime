@@ -1178,6 +1178,11 @@ build ahead of 0.3.11, each goes on until one of them changes it.
 behind these words, that tree becomes the revision. With `revise_after_minutes` in the join the store does
 this by itself.
 
+**A tree given by hand has no way back.** No `stop` and no `go-back` takes it away, a freeze does not hold it, and a later release takes its
+place. The call says so. It refuses a tree that is a release on trial or one that was stopped since a release last stood, since such a tree
+would lie here under the number of the release that runs, where a `stop` of its own number does not reach it. To have a release at one host
+ahead of its stage, ship it once more with that host as the first stage: `--stages "HOST / *"`.
+
 The lay of a revision that was copied from the directory writes no file. What the campaign changes or takes back behind
 the copy stays, and `status` names it as changed. With `revise_after_minutes` it becomes the next revision once the files
 have rested again. A tree that was given by hand brings its files. Where the campaign has changed one of them, no file of
