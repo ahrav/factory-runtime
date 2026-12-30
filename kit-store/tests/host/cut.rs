@@ -9,6 +9,7 @@ const UNFINISHED: &str = ".config.json";
 const FEW_OPEN: &str = "ulimit -n 64";
 const SMALL_FILES: &str = "ulimit -f 64; ulimit -c 0";
 const ENDED_PROCESS: u32 = u32::MAX;
+const SUBSCRIPTION: &str = "store/made.tool/subscriptions/made/tool";
 
 fn call(host: &Host, words: &[&str]) -> Command {
     let mut call = host.command();
@@ -37,47 +38,85 @@ fn limited(limits: &str, call: &Command) -> Output {
 }
 
 const FAULTS: &str = r##"
-use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{env, fs};
 extern "C" {
     fn dlsym(from: *mut c_void, name: *const c_char) -> *mut c_void;
     fn dirfd(dir: *mut c_void) -> c_int;
+    fn telldir(dir: *mut c_void) -> c_long;
     fn __errno_location() -> *mut c_int;
 }
-fn fails(call: &str, at: &[u8]) -> bool {
-    static SEEN: AtomicU32 = AtomicU32::new(0);
-    let turn = || env::var("TURN").unwrap() == (SEEN.fetch_add(1, Relaxed) + 1).to_string();
-    let named = env::var_os(call).is_some_and(|name| name.as_encoded_bytes() == at);
-    named && (env::var_os("TURN").is_none() || turn())
+fn error(selects: &[(&str, PathBuf)]) -> c_int {
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    let named = |(by, at): &(&str, PathBuf)| env::var_os(by).is_some_and(|name| name == at.as_os_str());
+    if !selects.iter().any(named) {
+        return 0;
+    }
+    let seen = SEEN.fetch_add(1, Relaxed);
+    let error = env::var("ERRORS").map_or(5, |all| {
+        all.split(',').nth(seen).map_or(0, |error| error.parse().unwrap())
+    });
+    if error != 0 {
+        eprintln!("a made fault");
+    }
+    error
 }
 #[no_mangle]
 pub unsafe extern "C" fn readdir64(dir: *mut c_void) -> *mut c_void {
-    let at = fs::read_link(format!("/proc/self/fd/{}", dirfd(dir)));
-    let fails = at.is_ok_and(|at| fails("LISTING", at.as_os_str().as_encoded_bytes()));
-    *__errno_location() = if fails { 5 } else { 0 };
-    if fails {
-        return std::ptr::null_mut();
+    let before = *__errno_location();
+    let at = fs::read_link(format!("/proc/self/fd/{}", dirfd(dir))).unwrap_or_default();
+    let mut selects = Vec::new();
+    if telldir(dir) == 0 {
+        selects.push(("LISTING", at.clone()));
     }
     let next = dlsym(-1isize as *mut c_void, c"readdir64".as_ptr());
-    std::mem::transmute::<_, extern "C" fn(*mut c_void) -> *mut c_void>(next)(dir)
+    *__errno_location() = before;
+    let entry = std::mem::transmute::<_, extern "C" fn(*mut c_void) -> *mut c_void>(next)(dir);
+    let own = *__errno_location();
+    if !entry.is_null() {
+        let name = CStr::from_ptr((entry as *const c_char).add(19));
+        selects.push(("ENTRY", at.join(OsStr::from_bytes(name.to_bytes()))));
+    }
+    let made = error(&selects);
+    *__errno_location() = if made != 0 { made } else { own };
+    if made != 0 { std::ptr::null_mut() } else { entry }
+}
+#[no_mangle]
+pub unsafe extern "C" fn opendir(path: *const c_char) -> *mut c_void {
+    let at = OsStr::from_bytes(CStr::from_ptr(path).to_bytes()).into();
+    let made = error(&[("OPEN", at)]);
+    if made != 0 {
+        *__errno_location() = made;
+        return std::ptr::null_mut();
+    }
+    let next = dlsym(-1isize as *mut c_void, c"opendir".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(*const c_char) -> *mut c_void>(next)(path)
 }
 type Look = extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut c_void) -> c_int;
 #[no_mangle]
 pub unsafe extern "C" fn statx(
     dir: c_int, path: *const c_char, flags: c_int, mask: c_uint, to: *mut c_void,
 ) -> c_int {
-    if !path.is_null() && fails("LOOK", CStr::from_ptr(path).to_bytes()) {
-        *__errno_location() = 5;
-        return -1;
+    if !path.is_null() {
+        let at = OsStr::from_bytes(CStr::from_ptr(path).to_bytes()).into();
+        let made = error(&[("LOOK", at)]);
+        if made != 0 {
+            *__errno_location() = made;
+            return -1;
+        }
     }
     let next = dlsym(-1isize as *mut c_void, c"statx".as_ptr());
     std::mem::transmute::<_, Look>(next)(dir, path, flags, mask, to)
 }
 "##;
 
-/// `LISTING=DIR` in `faults` makes the command's `readdir64` calls on directory `DIR` fail with `EIO`, and `LOOK=PATH` its `statx`
-/// calls on `PATH`. With `TURN=N`, only the N-th of these calls fails.
+/// `LISTING=DIR` in `faults` selects `readdir64` calls whose directory descriptor resolves to `DIR` and whose starting `telldir` is zero. `ENTRY=PATH`
+/// selects the full entry path built from that directory and the returned name. `OPEN=PATH` and `LOOK=PATH` match the pathname argument to `opendir`
+/// and to `statx` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
+/// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted.
 fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
     let [source, library] = ["faults.rs", "faults.so"].map(|name| host.path(name));
     fs::write(&source, FAULTS).unwrap();
@@ -90,6 +129,15 @@ fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
     let faults = faults.iter().map(String::as_str);
     let ahead: Vec<_> = ["env", &library].into_iter().chain(faults).collect();
     under(&ahead, &call(host, words))
+}
+
+/// `nth(error, turn)` selects `error` at the one-based `turn` in each loaded instance of the fault library.
+fn nth(error: i32, turn: usize) -> String {
+    format!("ERRORS={}{error}", "0,".repeat(turn - 1))
+}
+
+fn met(out: &Output) -> bool {
+    text(&out.stderr).contains("a made fault")
 }
 
 fn unlisted(dir: &Path, host: &Host, words: &[&str]) -> Output {
@@ -130,6 +178,31 @@ fn without_own_join() -> Host {
     fs::remove_file(store.join("joins/this-host.kit-store.json")).unwrap();
     fs::remove_dir_all(store.join("store/this-host.kit-store")).unwrap();
     host
+}
+
+/// `at_work` returns the host, the running job, and the path to the release program the job keeps.
+fn at_work() -> (Host, Child, PathBuf) {
+    let host = empty();
+    change(&host.dir.join("made.json"), |join| {
+        join["links"] = json!([])
+    });
+    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.top(&["join", &host.path("made.json")], 0);
+    let mut job = Command::new(host.dir.join("work/tool"));
+    let job = job.arg("wait").spawn().unwrap();
+    let begun = std::time::Instant::now();
+    while host.uses().is_empty() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let digest = host.uses()[0]["digest"].as_str().unwrap().to_owned();
+    let releases = host.dir.join("store/store/made.tool/releases");
+    let program = releases.join(digest).join("bin/tool");
+    (host, job, program)
+}
+
+fn halt(mut job: Child) {
+    job.kill().unwrap();
+    job.wait().unwrap();
 }
 
 fn whole() -> Host {
@@ -408,40 +481,187 @@ fn a_go_that_was_used_leaves_its_name_to_the_next_one_in_a_store_that_lost_a_rec
 
 #[test]
 fn a_pass_goes_on_where_one_look_at_its_working_directory_fails() {
-    for turn in ["TURN=1", "TURN=2"] {
+    for turn in [1, 2] {
         let host = whole();
         host.ship("echo release two \"$@\"");
         let look = format!("LOOK={}", host.path("store/tmp"));
-        let out = faulty(&[look, turn.into()], &host, &["pass"]);
-        assert!(out.status.success(), "{turn}: {out:?}");
+        let out = faulty(&[look, nth(5, turn)], &host, &["pass"]);
+        assert!(met(&out) && out.status.success(), "{turn}: {out:?}");
         assert_eq!(host.start(), "release two x", "{turn}");
         assert_eq!(told(&host)["campaigns"][0]["release"], 2, "{turn}");
     }
 }
 
 #[test]
-fn a_removal_that_fails_at_its_second_look_at_a_store_leaves_the_job_its_release() {
-    let host = empty();
-    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
-    host.top(&["join", &host.path("made.json")], 0);
-    let mut job = Command::new(host.dir.join("work/tool"));
-    let mut job = job.arg("wait").spawn().unwrap();
-    let begun = std::time::Instant::now();
-    while host.uses().is_empty() && begun.elapsed() < Duration::from_secs(60) {
-        std::thread::sleep(Duration::from_millis(5));
+fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
+    let own = ["leave", "made", "tool"];
+    let store = "store/made.tool";
+    let publication = "store/made.tool/publication-tool.json";
+    for (left, words, call_of, place, error) in [
+        (false, &own[..], "LISTING", store, 5),
+        (false, &own, "ENTRY", publication, 5),
+        (false, &own, "OPEN", store, 2),
+        (false, &["remove"], "OPEN", store, 2),
+        (true, &["remove"], "OPEN", store, 2),
+        (true, &["remove"], "LISTING", store, 5),
+        (true, &["remove"], "LOOK", store, 5),
+        (true, &["remove"], "LOOK", "joins/made.tool.json", 5),
+    ] {
+        for turn in 1.. {
+            let (host, job, program) = at_work();
+            if left {
+                host.top(&own, 0);
+                symlink("nowhere", host.dir.join("store/store/aaa.tool")).unwrap();
+            }
+            let at = format!("{call_of}={}", host.dir.join("store").join(place).display());
+            let out = faulty(&[at.clone(), nth(error, turn)], &host, words);
+            assert!(program.exists(), "{words:?} {at} {turn}: {out:?}");
+            let named = text(&out.stderr).contains("Input/output error");
+            let ends = match words == own {
+                true => out.status.success() || named,
+                false => out.status.code() == Some(1),
+            };
+            assert!(ends, "{words:?} {at} {turn}: {out:?}");
+            halt(job);
+            host.top(&["remove"], 0);
+            assert!(!host.dir.join("store").exists());
+            if !met(&out) {
+                assert!(turn > 1, "{words:?} {at}");
+                break;
+            }
+        }
     }
-    assert_eq!(host.uses().len(), 1);
-    host.top(&["leave", "made", "tool"], 0);
-    let look = format!("LOOK={}", host.path("store/store/made.tool"));
-    let out = faulty(&[look, "TURN=2".into()], &host, &["remove"]);
-    let said = text(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(said.contains("Input/output error"), "{said}");
-    assert_eq!(host.releases(), 1);
-    job.kill().unwrap();
-    job.wait().unwrap();
+}
+
+#[test]
+fn a_leave_lists_a_store_anew_behind_one_error_and_names_the_second() {
+    for (call_of, errors, second) in [
+        ("ENTRY", "5", None),
+        ("ENTRY", "5,13", Some("Permission denied")),
+        ("OPEN", "2", None),
+        ("OPEN", "2,2", Some("made.tool: No such file or directory")),
+    ] {
+        let (host, job, program) = at_work();
+        let store = host.dir.join("store/store/made.tool");
+        let all = || {
+            fs::read_dir(&store)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+        };
+        let publications = || -> BTreeSet<_> {
+            let own = |path: &PathBuf| path.to_str().unwrap().contains("/publication-");
+            all().filter(own).collect()
+        };
+        let before = publications();
+        let at = match call_of {
+            "ENTRY" => all().last().unwrap(),
+            _ => store.clone(),
+        };
+        let faults = [
+            format!("{call_of}={}", at.display()),
+            format!("ERRORS={errors}"),
+        ];
+        let out = faulty(&faults, &host, &["leave", "made", "tool"]);
+        assert!(met(&out) && program.exists(), "{faults:?}: {out:?}");
+        if let Some(second) = second {
+            assert_eq!(out.status.code(), Some(1), "{faults:?}: {out:?}");
+            assert!(text(&out.stderr).contains(second), "{faults:?}: {out:?}");
+            assert_eq!(publications(), before);
+        } else {
+            assert!(out.status.success(), "{faults:?}: {out:?}");
+        }
+        halt(job);
+    }
+}
+
+#[test]
+fn a_removal_that_met_an_error_at_the_list_of_its_stores_does_not_end_well() {
+    for turn in 1.. {
+        let host = whole();
+        let at = format!("LISTING={}", host.path("store/store"));
+        let out = faulty(&[at, nth(5, turn)], &host, &["remove"]);
+        assert_eq!(out.status.success(), !met(&out), "{turn}: {out:?}");
+        if !met(&out) {
+            assert!(turn > 1);
+            break;
+        }
+        host.top(&["remove"], 0);
+        assert!(!host.dir.join("store").exists());
+    }
+}
+
+#[test]
+fn a_join_ends_well_beside_a_left_store_that_does_not_read() {
+    for (call_of, place, once) in [
+        ("LOOK", SUBSCRIPTION, false),
+        ("LOOK", "store/made.tool", false),
+        ("LISTING", "store/made.tool", true),
+    ] {
+        let (host, job, program) = at_work();
+        host.top(&["leave", "made", "tool"], 0);
+        host.join_file("other", "v1", &json!({"says": "says"}));
+        let at = host.dir.join("store").join(place);
+        let mut faults = vec![format!("{call_of}={}", at.display())];
+        faults.extend(once.then(|| nth(5, 1)));
+        let out = faulty(&faults, &host, &["join", &host.path("other.json")]);
+        assert!(met(&out) && out.status.success(), "{faults:?}: {out:?}");
+        assert!(program.exists(), "{faults:?}: {out:?}");
+        halt(job);
+        host.top(&["remove"], 0);
+        assert!(!host.dir.join("store").exists());
+    }
+}
+
+#[test]
+fn a_removal_keeps_a_store_that_does_not_read_and_names_it() {
+    let store = "store/made.tool";
+    for (call_of, place, named) in [
+        (
+            "LOOK",
+            "joins/made.tool.json",
+            "store/made.tool still stands",
+        ),
+        ("LOOK", store, "made.tool does not read: Input/output error"),
+        ("LISTING", store, "store/made.tool: Input/output error"),
+    ] {
+        let (host, job, program) = at_work();
+        host.top(&["leave", "made", "tool"], 0);
+        let at = host.dir.join("store").join(place);
+        let at = format!("{call_of}={}", at.display());
+        let out = faulty(&[at], &host, &["remove"]);
+        assert!(met(&out) && program.exists(), "{place}: {out:?}");
+        assert_eq!(out.status.code(), Some(1), "{place}: {out:?}");
+        assert!(text(&out.stderr).contains(named), "{place}: {out:?}");
+        assert!(host.dir.join("state/store").exists(), "{place}: {out:?}");
+        halt(job);
+        host.top(&["remove"], 0);
+        assert!(!host.dir.join("store").exists());
+        assert!(!host.dir.join("state/store").exists());
+    }
+}
+
+#[test]
+fn a_removal_names_the_leave_that_ends_an_empty_record() {
+    let host = whole();
+    let store = host.dir.join("store");
+    directory(store.join("store/other.tool")).unwrap();
+    fs::write(store.join("joins/other.tool.json"), "{}").unwrap();
+    let said = host.top(&["remove"], 1);
+    assert!(said.contains("behind `leave other tool`"), "{said}");
+    host.top(&["leave", "other", "tool"], 0);
     host.top(&["remove"], 0);
-    assert!(!host.dir.join("store").exists());
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_removal_takes_a_link_that_leads_nowhere_with_the_store() {
+    for place in ["nowhere", "made.json/below"] {
+        let host = whole();
+        let link = host.dir.join("store/store/other.tool");
+        symlink(host.dir.join(place), link).unwrap();
+        host.top(&["remove"], 0);
+        assert!(!host.dir.join("store").exists());
+    }
 }
 
 #[test]
