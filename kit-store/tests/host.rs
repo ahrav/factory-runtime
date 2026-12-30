@@ -52,6 +52,8 @@ mod once;
 mod owed;
 #[path = "host/party.rs"]
 mod party;
+#[path = "host/patches.rs"]
+mod patches;
 #[path = "host/proof.rs"]
 mod proof;
 #[path = "host/rebuilt.rs"]

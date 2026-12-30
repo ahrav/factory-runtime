@@ -1430,15 +1430,17 @@ To put an offer into that list:
 
 ### What a release changes
 
-Where the join names `diff`, the store writes one patch there for each release, `CAMPAIGN.KIT.release-N.patch` at mode 0644.
-It writes it ahead of the lay. `ready` and `after` get its path in `DIFF`, so a notice of `after` can show the changed words
-and not the names alone. A release can also wait: where `ready` fails, where the campaign changed a file that the release changes
-too, or where it does not name the campaign's own revision. `status` then names the patch, and a longer wait writes no second
-one. The patch stays behind the lay, and the campaign may delete it. A patch that cannot be written is a fault in `status`
-and holds up no lay; `DIFF` is then not set.
+Where the join names `diff`, the store writes one patch there for each release that it compares, at mode 0644. The patch of a lay is
+`CAMPAIGN.KIT.release-N.patch`, or `CAMPAIGN.KIT.release-N-revision-R.patch` where the lay brings a revision. A release that waits for its
+publisher has the first name in each case. The store writes the patch ahead of the lay. `ready` and `after` get its path in `DIFF`, so a notice of
+`after` can show the changed words and not the names alone. The store looks for the file ahead of each of these calls, and leaves `DIFF` unset where
+it finds none. A release can also wait: where `ready` fails, where the campaign changed a file that the release changes too, or where it does not
+name the campaign's own revision. `status` then names the patch. A later lay attempt reuses the saved patch path if its existence check succeeds.
+Otherwise it tries to write the patch again. The patch stays behind the lay, and the campaign may delete it. `status` can name a deleted patch as
+long as the release waits. A failed patch write leaves `DIFF` unset and lets the lay proceed. `status` reports that failure unless another fault of
+the lay takes precedence.
 
-- The first release has none, since no release stood before it. A revision that the campaign made of the release that it
-  holds has none either.
+- The first lay has none, since the directory holds no release before it. A revision that `revise` copied from the directory has none either.
 - It goes from the release that the campaign's directory holds, or from the campaign's revision, to the one that comes.
   `patch -p1` over the text files of the first gives those of the second.
 - A file that is no text, such as a built program, has one line with its two digests.

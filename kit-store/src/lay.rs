@@ -1127,6 +1127,8 @@ fn ask_with(
     (scratch, limit, lines): (&Path, Duration, usize),
     more: &[(&str, &Path)],
 ) -> Res<Result<String, String>> {
+    // A failed lookup reads as an absent file, so a second one follows.
+    let patch = diff.filter(|file| (0..2).any(|_| Path::new(file).is_file()));
     // A file that the script makes in its working directory is the campaign's. This place goes behind it.
     let own = scratch.join("asked");
     files::remove(&own)?;
@@ -1139,7 +1141,7 @@ fn ask_with(
             .env("SINCE", since)
             .env("KIT_STORE_READS_GO", "1")
             .env_remove("DIFF")
-            .envs(diff.map(|file| ("DIFF", file)))
+            .envs(patch.map(|file| ("DIFF", file)))
             .env_remove("CHANGES")
             .env_remove("REST")
             .envs(more.iter().copied())

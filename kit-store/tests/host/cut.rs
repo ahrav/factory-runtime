@@ -117,7 +117,7 @@ pub unsafe extern "C" fn statx(
 /// selects the full entry path built from that directory and the returned name. `OPEN=PATH` and `LOOK=PATH` match the pathname argument to `opendir`
 /// and to `statx` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
 /// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted.
-fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
+pub fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
     let [source, library] = ["faults.rs", "faults.so"].map(|name| host.path(name));
     fs::write(&source, FAULTS).unwrap();
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
@@ -132,11 +132,11 @@ fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
 }
 
 /// `nth(error, turn)` selects `error` at the one-based `turn` in each loaded instance of the fault library.
-fn nth(error: i32, turn: usize) -> String {
+pub fn nth(error: i32, turn: usize) -> String {
     format!("ERRORS={}{error}", "0,".repeat(turn - 1))
 }
 
-fn met(out: &Output) -> bool {
+pub fn met(out: &Output) -> bool {
     text(&out.stderr).contains("a made fault")
 }
 
