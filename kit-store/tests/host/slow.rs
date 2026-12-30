@@ -224,7 +224,7 @@ fn a_slow_host_counts_as_one_only_where_its_report_is_fresh_and_whole() {
             report["faults"]["joins"] = json!(["2026-12-27T10:00:00.000Z", "cut"]);
         }),
         ("no report since", |report| {
-            report["at"] = "2026-12-27T10:00:00.000Z".into();
+            report["at"] = ago(30).into();
         }),
         ("its files wait", |report| {
             let trials = report["trials"].as_array_mut().unwrap();
