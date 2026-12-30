@@ -418,11 +418,12 @@ struct Selected {
 }
 
 fn selected(top: &Top, join: &Join) -> Res<Option<Selected>> {
+    let key = pass::key_of(join);
     let Some((generation, digest)) = pass::what_runs(top, join)? else {
         return Ok(None);
     };
-    let key = pass::key_of(join);
     let release = pass::base_of(top, &key, generation)?;
+    // If a pass selects a release between the two reads, `at` can reflect that release's `exercised_at`.
     let at = pass::observed(top, &key)?.and_then(|seen| seen.exercised_at);
     Ok(Some(Selected {
         release,
@@ -656,6 +657,10 @@ fn facts(
         "launchers": attach::obstacles(laid),
         "head": {"serial": known.serial, "read": known.read, "ends": known.ends},
     });
+    // For a tree with `own == Ok(None)`, a subscription check can add an error to `unread` while preserving `row`.
+    if join.tree.is_some() && matches!(own, Ok(None)) {
+        unread.extend(pass::observed(top, &pass::key_of(join)).err());
+    }
     (row, unread, aside.into_iter().chain(faults).collect())
 }
 

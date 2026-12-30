@@ -605,6 +605,42 @@ fn a_campaign_is_current_only_where_it_runs_the_approved_files() {
     );
 }
 
+#[test]
+fn a_campaign_on_a_stopped_release_has_the_words_of_its_host_on_the_approved_one() {
+    let fleet = Fleet::new();
+    let first = body(&fleet.host.dir.join("channel/tool/releases/1.json"));
+    let first = first["release"]["digest"].as_str().unwrap();
+    let file = fleet.host.dir.join("c1.json");
+    change(&file, |join| join["contract"] = "v2".into());
+    let tree = fleet.host.made("two", "echo release 2 \"$@\"");
+    let note = "the row of c1 at h1 approves another tree of this kit, and not at an earlier time";
+    fleet.publish("ship", &["tool", "v2", &tree, "says", "--urgent", note]);
+    let joined = fleet.on(1, &["join", file.to_str().unwrap()]);
+    assert!(joined.status.success(), "{joined:?}");
+    assert_eq!(fleet.work(1, 5), "release 2 x");
+    fleet.expect(&[["h1", "c1", DAY, "tool", first, DAY]]);
+    directory(fleet.host.dir.join("inbox")).unwrap();
+    let why = "the campaign runs release 2, which was shipped behind the approved release 1. Its host says: runs release 2";
+    let misfit = ". release 1 does not fit: it is made for contract v1, and the campaign has v2. Release 2 was stopped at ";
+    for (stopped, more) in [(false, ", the newest"), (true, misfit)] {
+        if stopped {
+            fleet.publish("stop", &["tool", "2", "it loses rows"]);
+        }
+        fleet.reports(1);
+        let row = fleet.owed(true)["c1"].clone();
+        is(&row, "unknown", &format!("{why}{more}"));
+        assert!(row["why"].as_str().unwrap().ends_with(note), "{row}");
+        let gate = fleet.gate_with(|_| {}, &["--expected", &fleet.host.path("expected")]);
+        assert!(gate.status.success(), "{gate:?}");
+    }
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    change(&report, |report| report["lines"] = json!(["c1 tool: "]));
+    let row = fleet.owed(true)["c1"].clone();
+    let why = row["why"].as_str().unwrap();
+    assert!(why.ends_with("behind the approved release 1"), "{row}");
+    assert_eq!(fleet.work(1, 1), "release 2 x");
+}
+
 /// Rejects a list that takes `-` for an end, one where a single new row stands for two lost ones, and one that lets a word of an
 /// end win over a word that the campaign runs.
 #[test]
