@@ -2547,6 +2547,10 @@ pub fn count(row: &serde_json::Value, name: &str) -> usize {
 pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
     let rows = report["directories"].as_array_mut().into_iter().flatten();
     let marks: Vec<_> = rows.map(|row| row["opens"].take()).collect();
+    // A campaign's own lists have no bound, so they come last. Null says that the report does not have them.
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    let renewed = |row: &mut serde_json::Value| Some(row.get_mut("renewed")?.take());
+    let renewed: Vec<_> = rows.map(renewed).collect();
     // The time of the report comes later, and each row has a few bytes of form.
     let form = 4096 + 256 * marks.len();
     let length = |report: &serde_json::Value| {
@@ -2587,6 +2591,16 @@ pub fn bound(report: &mut serde_json::Value, limit: u64) -> Res<()> {
         if let Some(rest) = left.checked_sub(marks.to_string().len()) {
             left = rest;
             row["opens"] = marks;
+        }
+    }
+    let rows = report["directories"].as_array_mut().into_iter().flatten();
+    for (row, names) in rows.zip(renewed) {
+        let Some(names) = names else { continue };
+        // Each name has a line of its own in the report.
+        let lines = 16 * names.as_array().map_or(0, Vec::len);
+        if let Some(rest) = left.checked_sub(names.to_string().len() + lines) {
+            left = rest;
+            row["renewed"] = names;
         }
     }
     Ok(())
@@ -2817,5 +2831,26 @@ mod tests {
         assert_eq!(bounded(bare + list - 1), ([0, 0], true));
         assert_eq!(bounded(bare), ([100, 100], false));
         assert_eq!(bounded(bare - 1), ([0, 0], false));
+    }
+
+    #[test]
+    fn the_files_that_each_lay_writes_anew_give_way_to_every_other_fact_of_a_report() {
+        let marks = serde_json::json!("m".repeat(20_000));
+        let names = serde_json::json!(vec!["n".repeat(100); 1000]);
+        let made = || serde_json::json!({"directories": [{"opens": marks, "renewed": names}, {"opens": marks}]});
+        let bounded = |limit: u64| {
+            let mut report = made();
+            bound(&mut report, limit).unwrap();
+            let rows = report["directories"].as_array().unwrap().clone();
+            assert!(serde_json::to_vec_pretty(&report).unwrap().len() < limit as usize);
+            assert!(rows.iter().all(|row| row["opens"] == marks));
+            assert!(rows[1].get("renewed").is_none());
+            rows[0]["renewed"].clone()
+        };
+        assert_eq!(bounded(200_000), names);
+        assert!(
+            bounded(100_000).is_null(),
+            "a list that is left out is null and not empty"
+        );
     }
 }

@@ -1311,14 +1311,21 @@ impl Channel {
         sent.map(|_| ())
     }
 
-    /// Unpacks a revision that `send_revision` laid, and returns its directory below SCRATCH.
-    pub fn revision(&self, host: &str, name: &str, digest: &str, scratch: &Path) -> Res<PathBuf> {
+    /// Unpacks a revision that `send_revision` laid, and returns its directory below SCRATCH. None: the channel has no such revision.
+    pub fn revision(
+        &self,
+        host: &str,
+        name: &str,
+        digest: &str,
+        scratch: &Path,
+    ) -> Res<Option<PathBuf>> {
         /// More than any revision has. A longer object is no whole archive.
         const MOST: u64 = 4 << 30;
         let object = format!("revisions/{host}.{name}/{digest}.tar.zst");
         let (archive, tree) = (scratch.join("revision.archive"), scratch.join("revision"));
-        (self.get(&object, &archive, MOST)?)
-            .ok_or_else(|| format!("{object}: the channel lacks it"))?;
+        if self.get(&object, &archive, MOST)?.is_none() {
+            return Ok(None);
+        }
         files::remove(&tree)?;
         files::directory(&tree)?;
         run(Command::new("tar")
@@ -1328,7 +1335,7 @@ impl Channel {
             .arg(&tree))?;
         files::remove(&archive)?;
         match bundle::digest(&tree).at(&object)? {
-            sum if sum == digest => Ok(tree),
+            sum if sum == digest => Ok(Some(tree)),
             sum => Err(format!("{object}: it holds another tree, {sum}")),
         }
     }

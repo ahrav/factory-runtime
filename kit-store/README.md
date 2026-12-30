@@ -221,10 +221,12 @@ came later and was never read holds up no stage that does not name it, so a kit 
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
 `both CHANNEL.json KIT TREE [REVISION ...]` tells ahead of a ship what TREE would meet: each campaign that changed a file in its revision to another
-form than TREE has, by the comparison that the host makes, and each one that changed such a file behind its revision. The last report of a host
-has the names of those, and it reads the laid files every ten minutes. It ends at 3 where a report, a release or a revision does not read, and says
-which. It refuses nothing. It does not know a file that the campaign alone has and that TREE brings, nor one that the campaign had ahead of the kit
-and that a lay lets go: the host says that at the lay.
+form than TREE has, by the comparison that the host makes; each one that changed such a file behind its revision; each one where another release
+waits with a revision of the campaign, so that TREE would wait behind it; and each one where TREE names a revision and lacks its change, or makes a
+directory of a file. The last report of a host has the names of what changed behind a revision,
+and it reads the laid files every ten minutes. The call ends at 3 where a report, a release or a revision does not read, and says which. It refuses
+nothing. Three things the host alone knows and says at the lay: a file that the campaign alone has and that TREE brings, one that it had ahead of the
+kit and that a lay lets go, and one that `forget-paths` took out of the kit's hands.
 
 ### Several releases on trial
 
