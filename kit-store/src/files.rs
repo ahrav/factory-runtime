@@ -34,6 +34,18 @@ pub fn stands(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
 }
 
+/// `entries` returns paths from `dir` in name order, or `None` if `read_dir` returns `NotFound`. If reading any entry fails, it returns that error.
+pub fn entries(dir: &Path) -> Res<Option<Vec<PathBuf>>> {
+    let all = match fs::read_dir(dir) {
+        Err(why) if why.kind() == ErrorKind::NotFound => return Ok(None),
+        all => all.at(dir.display())?,
+    };
+    let all = all.map(|entry| Ok(entry.at(dir.display())?.path()));
+    let mut all = all.collect::<Res<Vec<_>>>()?;
+    all.sort();
+    Ok(Some(all))
+}
+
 fn beside(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.new-{}", std::process::id()))

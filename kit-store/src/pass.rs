@@ -1799,7 +1799,14 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             Err(error) => faults.push(format!("it stopped ahead of the next removal: {error}")),
         }
     }
-    state.kept.extend(retired(top, keep)?);
+    let kept = top.lost().and_then(|lost| {
+        faults.extend(lost);
+        retired(top, keep)
+    });
+    match kept {
+        Ok(kept) => state.kept.extend(kept),
+        Err(why) => faults.push(why),
+    }
     let extra = state.removed.len().saturating_sub(20);
     state.removed.drain(..extra);
     if faults.is_empty() {
