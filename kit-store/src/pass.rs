@@ -1623,14 +1623,36 @@ pub fn undo(top: &Top) -> Res<()> {
     }
 }
 
-pub fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
-    let all = deployment::status(&top.store(&key.campaign, &key.kit)).at("store")?;
+type Seen = Vec<(Subscription, std::io::Result<Observation>)>;
+
+fn all_seen(top: &Top, key: &Subscription) -> Res<Seen> {
+    deployment::status(&top.store(&key.campaign, &key.kit)).at("store")
+}
+
+fn of_key(all: Seen, key: &Subscription) -> Res<Option<Observation>> {
     match all.into_iter().find(|(k, _)| k == key) {
         Some((_, Ok(seen))) => Ok(Some(seen)),
         Some((_, Err(error))) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(error.to_string())
         }
         _ => Ok(None),
+    }
+}
+
+/// What the records say of KEY. A subscription that is not listed counts as none here.
+pub fn listed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
+    all_seen(top, key).and_then(|all| of_key(all, key))
+}
+
+/// The same, and a listing that fails is an error.
+pub fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
+    let all = all_seen(top, key)?;
+    let unlisted = |(k, _): &&(Subscription, _)| k.campaign == key.campaign && k.kit.is_empty();
+    match all.iter().find(unlisted) {
+        Some((_, Err(error))) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("subscriptions/{}: {error}", key.campaign))
+        }
+        _ => of_key(all, key),
     }
 }
 
@@ -2498,7 +2520,7 @@ pub fn records(top: &Top) -> Res<String> {
     let mut lines: Vec<_> = unread.iter().map(|_| "a join: unread".to_owned()).collect();
     for join in joins.iter().flat_map(|laid| &laid.join) {
         let key = key_of(join);
-        let said = match observed(top, &key) {
+        let said = match listed(top, &key) {
             Ok(None) => "no release".to_owned(),
             Ok(Some(seen)) => format!(
                 "release {} digest {}",

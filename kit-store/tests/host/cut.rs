@@ -575,6 +575,131 @@ fn a_leave_lists_a_store_anew_behind_one_error_and_names_the_second() {
 }
 
 #[test]
+fn a_campaigns_revision_stays_where_one_listing_in_a_pass_fails() {
+    for call_of in ["LISTING", "OPEN"] {
+        for turn in 1.. {
+            let host = whole();
+            let own = host.made("own", "echo release one repaired \"$@\"");
+            host.top(&["revise", "made", "tool", &own], 0);
+            host.ship("echo release two \"$@\"");
+            let at = host.path("store/store/made.tool/subscriptions/made");
+            let fault = [format!("{call_of}={at}"), nth(5, turn)];
+            let out = faulty(&fault, &host, &["pass"]);
+            assert!(out.status.success(), "{fault:?}: {out:?}");
+            assert_eq!(host.start(), "release one repaired x", "{fault:?}");
+            // The pass must record either a hold for release 2 or the I/O error at subscriptions/made.
+            let state = json_at(&host.dir.join("store/state.json"));
+            let decided = state["held"]["made/tool"]
+                .to_string()
+                .contains("Release 2 waits: ");
+            let faults = state["faults"].to_string();
+            let named = faults.contains("subscriptions/made: Input/output error");
+            assert!(decided || named, "{fault:?}: {state}");
+            let said = host.pass();
+            assert!(said.contains("Release 2 waits: "), "{fault:?}: {said}");
+            assert_eq!(host.start(), "release one repaired x", "{fault:?}");
+            if !met(&out) {
+                assert!(turn > 1);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn an_answer_names_the_listing_that_failed_and_keeps_the_release_that_it_knows() {
+    let fleet = Fleet::new();
+    fleet.installs_all(2);
+    fleet.activate("2");
+    fleet.round();
+    let (host, store) = (&fleet.host, fleet.host.path("store-1"));
+    let at = format!("LISTING={store}/store/c1.tool/subscriptions/c1");
+    let words = [
+        "--top",
+        &store,
+        "--host",
+        "h1",
+        "effective",
+        "c1",
+        "tool",
+        "--json",
+    ];
+    let answer = |turn| {
+        let out = faulty(&[at.clone(), nth(5, turn)], host, &words);
+        let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (met(&out), out.status.code(), said)
+    };
+    let (hit, status, whole) = answer(9);
+    let own = &whole["selected"];
+    assert_eq!((hit, status, &own["release"]), (false, Some(0), &json!(2)));
+    // The effective command uses the first listing of subscriptions/c1 to identify the selected release.
+    let (hit, status, said) = answer(1);
+    assert_eq!(
+        (hit, status, &said["selected"]),
+        (true, Some(2), &json!("unknown")),
+        "{said}"
+    );
+    let why = said["why"].to_string();
+    assert!(
+        why.contains("subscriptions/c1: Input/output error"),
+        "{said}"
+    );
+    // The effective command uses the second listing of subscriptions/c1 to populate selected.at.
+    let (hit, status, said) = answer(2);
+    let known = json!({"release": 2, "digest": own["digest"], "at": null});
+    assert_eq!(
+        (hit, status, &said["selected"]),
+        (true, Some(0), &known),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_link_that_a_join_could_not_look_at_has_its_earlier_target_behind_the_leave() {
+    let host = empty();
+    let (file, link) = (host.path("made.json"), host.path("work/kit"));
+    let fault = [format!("LOOK={link}"), nth(5, 1)];
+    let out = faulty(&fault, &host, &["join", &file]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = format!("{link}: Input/output error");
+    assert!(text(&out.stderr).contains(&why), "{out:?}");
+    host.top(&["join", &file], 0);
+    host.top(&["leave", "made", "tool"], 0);
+    assert_eq!(fs::read_link(&link).unwrap(), Path::new("mine"));
+}
+
+#[test]
+fn a_link_that_no_place_can_hold_joins_nothing() {
+    for (name, why) in [
+        (&*"a".repeat(256), "File name too long"),
+        ("plain/kit", "Not a directory"),
+        ("a\0b", "unexpected NUL byte"),
+    ] {
+        let host = empty();
+        fs::write(host.dir.join("work/plain"), "mine").unwrap();
+        let link = host.path(&format!("work/{name}"));
+        let file = host.path("made.json");
+        change(Path::new(&file), |join| join["links"] = json!([link]));
+        let said = host.top(&["join", &file], 1);
+        assert!(said.contains(why), "{said}");
+        assert!(said.contains("nothing of this campaign changed"), "{said}");
+        assert_eq!(host.start(), "own x");
+        assert!(!host.dir.join("store/joins/made.tool.json").exists());
+    }
+}
+
+#[test]
+fn an_unlisted_subscription_has_the_line_that_the_build_in_use_gives_too() {
+    let host = whole();
+    let at = host.dir.join("store/store/made.tool/subscriptions/made");
+    let open = |mode| fs::set_permissions(&at, Permissions::from_mode(mode)).unwrap();
+    open(0o300);
+    let said = host.ok(&["records", &host.path("store")]);
+    open(0o700);
+    assert!(said.contains("made tool: no release"), "{said}");
+}
+
+#[test]
 fn a_removal_that_met_an_error_at_the_list_of_its_stores_does_not_end_well() {
     for turn in 1.. {
         let host = whole();
