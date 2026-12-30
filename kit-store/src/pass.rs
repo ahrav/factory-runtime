@@ -592,12 +592,12 @@ fn in_use(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
 }
 
 /// Whether the checks of the generation TARGET have ended here.
-fn ended(top: &Top, key: &Subscription, target: u64) -> Res<bool> {
-    Ok(observed(top, key)?.is_some_and(|seen| {
-        let failed = seen.failure.filter(|failure| !failure.interrupted);
+fn ended(seen: Option<&Observation>, target: u64) -> bool {
+    seen.is_some_and(|seen| {
+        let failed = seen.failure.as_ref().filter(|failure| !failure.interrupted);
         let failed = failed.map(|failure| failure.generation);
         [seen.exercised, failed].contains(&Some(target))
-    }))
+    })
 }
 
 // The head names what this host takes. Without one it is the channel's newest release.
@@ -608,12 +608,12 @@ fn wanted(
     force: &Force,
     newest: &mut Newest,
     state: &mut State,
-    target: u64,
+    (target, ended): (u64, bool),
 ) -> Res<Option<Wanted>> {
     let (part, key) = (part_of(join), key_of(join));
     let base = base_of(top, &key, target)?;
     // While a revision of an earlier release awaits its checks, only a release behind that number takes its place.
-    let least = match ended(top, &key, target)? {
+    let least = match ended {
         true => 0,
         false => target / STEP,
     };
@@ -957,7 +957,9 @@ fn leaves(
     }
     // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
     let back = files::optional(&back_file(top, &key_of(join))) == Ok(Some(target));
-    if back && !ended(top, &key_of(join), target)? && words::holds(top, join, base, false).is_some()
+    if back
+        && !ended(observed(top, &key_of(join))?.as_ref(), target)
+        && words::holds(top, join, base, false).is_some()
     {
         return Ok(Leaves::Soon);
     }
@@ -987,6 +989,53 @@ fn approved(top: &Top, join: &Join, row: &Row, base: u64) -> Res<bool> {
     Ok(row.stood(base) || back == Some(base) && !open)
 }
 
+/// `retry` removes the incompatible mark from the target of `join` when that release fits now and this pass would deliver it, as shipped, as a later release
+/// than the last one that passed.
+fn retry(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    force: &Force,
+    newest: &mut Newest,
+    state: &State,
+    seen: Option<Observation>,
+) -> Res<()> {
+    let fits =
+        |seen: &Observation| seen.incompatible == Some(seen.desired) && seen.misfit.is_none();
+    let Some(seen) = seen.filter(fits) else {
+        return Ok(());
+    };
+    let key = key_of(join);
+    let base = base_of(top, &key, seen.desired)?;
+    let back = files::optional(&back_file(top, &key))? == Some(seen.desired);
+    let waits = words::holds(top, join, base, false).is_some();
+    if back || waits || behind_built(top, join)?.is_some() {
+        return Ok(());
+    }
+    let last = (seen.exercised.unwrap_or_default(), true);
+    let found = wanted(top, config, join, force, newest, &mut state.clone(), last)?;
+    let Some(Wanted {
+        parcel,
+        stopped: None,
+    }) = found
+    else {
+        return Ok(());
+    };
+    let holds = |(generation, digest): &(u64, String)| {
+        generation % STEP == 0 || parcel.holds.contains(digest)
+    };
+    if parcel.release.generation != base || !in_use(top, join)?.iter().all(holds) {
+        return Ok(());
+    }
+    let release = Release {
+        generation: seen.desired,
+        more: BTreeMap::new(),
+        ..parcel.release
+    };
+    let store = top.store(&join.campaign, &join.kit);
+    deployment::unmark(&store, &key, serde_json::json!(release)).at("the refused release")
+}
+
 // A release that leaves out a campaign's own revision would take its repairs away, so it enters only
 // where its publisher states that it holds them.
 fn take(
@@ -1000,9 +1049,11 @@ fn take(
     let store = top.store(&join.campaign, &join.kit);
     let target = deployment::delivered(&store, &join.kit).at(&join.kit)?;
     let target = target.unwrap_or_default();
-    let found = wanted(top, config, join, force, newest, state, target.generation)?;
+    let seen = observed(top, &key_of(join))?;
+    let last = (target.generation, ended(seen.as_ref(), target.generation));
+    let found = wanted(top, config, join, force, newest, state, last)?;
     let Some(Wanted { parcel, stopped }) = found else {
-        return Ok(());
+        return retry(top, config, join, force, newest, state, seen);
     };
     let part = part_of(join);
     let release = parcel.release.generation;
@@ -2200,6 +2251,13 @@ fn line(
         });
         return format!("{name}: {runs}, the newest{fell}");
     }
+    let refused = seen.misfit.is_none() && seen.incompatible == Some(seen.desired);
+    let waits = refused.then(|| {
+        format!(
+            "This delivery of {} did not fit the join when it arrived and is still marked incompatible",
+            named(seen.desired)
+        )
+    });
     let why = if let Some(misfit) = &seen.misfit {
         format!("{} does not fit: {misfit}", named(seen.desired))
     } else if let Some(failure) = seen.failure.as_ref().filter(|f| f.interrupted) {
@@ -2217,10 +2275,13 @@ fn line(
             failure.since,
             failure.why.replace('\n', " | ")
         )
+    } else if let Some(waits) = waits {
+        return format!("{name}: {runs}. {waits}");
     } else {
         format!("{} has arrived and takes its turn", named(seen.desired))
     };
-    format!("{name}: {runs}. {why}")
+    let waits = waits.map_or(String::new(), |waits| format!(". {waits}"));
+    format!("{name}: {runs}. {why}{waits}")
 }
 
 fn times(attempts: u32) -> String {

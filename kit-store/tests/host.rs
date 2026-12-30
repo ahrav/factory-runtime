@@ -1142,6 +1142,479 @@ fn an_exercise_that_a_kill_cut_is_repeated_by_the_next_pass() {
 }
 
 #[test]
+fn a_release_that_came_ahead_of_a_change_of_contract_is_taken_behind_it() {
+    let host = Host::new();
+    let joins = |contract: &str, checks: Value| {
+        change(&host.dir.join("made.json"), |join| {
+            join["contract"] = contract.into();
+            join["checks"] = checks.clone();
+        });
+        host.top(&["join", &host.path("made.json")], 0)
+    };
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let out = host.ship_as("echo release two \"$@\"", "v2", "says");
+    assert!(out.status.success(), "{out:?}");
+    let said = host.pass();
+    assert!(said.contains("release 2 does not fit"), "{said}");
+    let said = joins("v2", json!({"says": "says", "more": "says"}));
+    assert!(said.contains("release 2 does not fit"), "{said}");
+    assert_eq!(host.start(), "own x");
+    for _ in 0..2 {
+        let said = joins("v2", json!({"says": "says"}));
+        assert!(said.contains("runs release 2, the newest"), "{said}");
+        assert_eq!(host.start(), "release two x");
+    }
+    host.ship("echo release three \"$@\"");
+    let said = host.pass();
+    assert!(said.contains("release 3 does not fit"), "{said}");
+    assert_eq!(host.start(), "release two x");
+}
+
+#[test]
+fn a_refused_release_waits_where_the_channel_went_back_to_an_earlier_one() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let latest = host.dir.join("channel/tool/latest.json");
+    let mut earlier = Vec::new();
+    for (body, contract, why) in [
+        ("exit 3", "v1", "release 2 failed once"),
+        ("echo release three \"$@\"", "v2", "release 3 does not fit"),
+    ] {
+        earlier.push(fs::read(&latest).unwrap());
+        let out = host.ship_as(body, contract, "says");
+        assert!(out.status.success(), "{out:?}");
+        let said = host.pass();
+        assert!(said.contains(why), "{said}");
+    }
+    let newest = fs::read(&latest).unwrap();
+    fs::write(&latest, &earlier[1]).unwrap();
+    change(&host.dir.join("made.json"), |join| {
+        join["contract"] = "v2".into()
+    });
+    let said = host.top(&["join", &host.path("made.json")], 1);
+    for why in [
+        "newest is release 2, behind release 3 here",
+        ". release 2 failed once since ",
+        ". This delivery of release 3 did not fit the join when it arrived",
+    ] {
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(host.start(), "own x");
+    fs::write(&latest, newest).unwrap();
+    host.pass();
+    assert_eq!(host.start(), "release three x");
+}
+
+#[test]
+fn a_refused_release_waits_where_the_channel_began_anew_and_has_another_one_with_its_number() {
+    let host = Host::new();
+    let ships = |name: &str, contract: &str| {
+        let out = host.ship_as(&format!("echo release {name} \"$@\""), contract, "says");
+        assert!(out.status.success(), "{out:?}");
+    };
+    ships("one", "v1");
+    host.pass();
+    ships("two", "v2");
+    host.pass();
+    fs::remove_dir_all(host.dir.join("channel/tool")).unwrap();
+    ships("other one", "v1");
+    ships("other two", "v2");
+    fs::remove_dir_all(host.dir.join("channel/tool/archives")).unwrap();
+    change(&host.dir.join("made.json"), |join| {
+        join["contract"] = "v2".into()
+    });
+    let said = host.top(&["join", &host.path("made.json")], 0);
+    let why = "This delivery of release 2 did not fit the join when it arrived";
+    assert!(said.contains(why), "{said}");
+    assert_eq!(host.start(), "own x");
+}
+
+#[test]
+fn a_refused_release_waits_where_the_channel_names_other_checks_for_it() {
+    let host = Host::new();
+    for (name, contract, checks) in [("one", "v1", "says"), ("two", "v2", "more,says")] {
+        let out = host.ship_as(&format!("echo release {name} \"$@\""), contract, checks);
+        assert!(out.status.success(), "{out:?}");
+        host.pass();
+    }
+    let names = |checks: &[&str]| {
+        for place in ["channel/tool/latest.json", "channel/tool/releases/2.json"] {
+            let mut record = body(&host.dir.join(place));
+            record["release"]["checks"] = json!(checks);
+            sign_at(&host, place, &record);
+        }
+    };
+    change(&host.dir.join("made.json"), |join| {
+        join["contract"] = "v2".into();
+        join["checks"] = json!({"says": "says", "more": "says"});
+    });
+    for other in [
+        &["more", "other", "says"][..],
+        &["says"],
+        &["other", "says"],
+    ] {
+        names(other);
+        let said = host.top(&["join", &host.path("made.json")], 0);
+        let why = "This delivery of release 2 did not fit the join when it arrived";
+        assert!(said.contains(why), "{other:?}: {said}");
+        assert_eq!(host.start(), "own x");
+    }
+    names(&["more", "says"]);
+    host.pass();
+    assert_eq!(host.start(), "release two x");
+}
+
+#[test]
+fn a_pass_asks_for_no_release_that_the_join_still_refuses() {
+    let fleet = Fleet::new();
+    let tree = fleet.host.made("next", "echo release 2 \"$@\"");
+    fleet.publish("ship", &["tool", "v2", &tree, "says", "--stages", "h1 / *"]);
+    fleet.pass(1);
+    let record = fleet.host.dir.join("channel/tool/releases/2.json");
+    fs::remove_file(record).unwrap();
+    let said = fleet.pass(1);
+    assert!(said.contains("release 2 does not fit"), "{said}");
+    assert!(fleet.on(1, &["status"]).status.success(), "{said}");
+}
+
+#[test]
+fn a_stop_of_a_release_that_came_again_brings_back_what_ran_ahead_of_it() {
+    let fleet = Fleet::new();
+    let file = fleet.host.dir.join("c1.json");
+    let joins = |contract: &str| {
+        change(&file, |join| join["contract"] = contract.into());
+        fleet.on(1, &["join", file.to_str().unwrap()]);
+        fleet.work(1, 1)
+    };
+    let own = fleet.host.made("own", "echo release 1, repaired \"$@\"");
+    let out = fleet.on(1, &["revise", "c1", "tool", &own]);
+    assert!(out.status.success(), "{out:?}");
+    let selection = "store-1/store/c1.tool/subscriptions/c1/tool/selection.json";
+    let chosen = json_at(&fleet.host.dir.join(selection))["exercised"].take();
+    let holds = chosen["digest"].as_str().unwrap();
+    let tree = fleet.host.made("next", "echo release 2 \"$@\"");
+    let words = ["tool", "v2", &tree, "says", "made", holds];
+    fleet.publish("ship", &[&words[..], &["--stages", "h1 / *"]].concat());
+    assert!(fleet.pass(1).contains("release 2 does not fit"));
+    assert_eq!(joins("v2"), "release 2 x");
+    fleet.publish("stop", &["tool", "2", "a doubt"]);
+    assert_eq!(joins("v1"), "release 1, repaired x");
+}
+
+#[test]
+fn a_stop_leads_to_the_same_releases_with_and_without_the_retry() {
+    let after = [false, true].map(|retried| {
+        let host = Host::new();
+        gated(&host);
+        host.ship("echo release 1 \"$@\"");
+        host.pass();
+        let publish = |word: &str, words: &[&str]| {
+            let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
+            host.ok(&[&[word, &channel, &key], words].concat())
+        };
+        let ship = |n: u32, contract: &str| {
+            let tree = host.made(&format!("next-{n}"), &format!("echo release {n} \"$@\""));
+            let stages = ["--stages", "made-host / *"];
+            let words = ["tool", contract, &tree, "says"];
+            publish("ship", &[&words[..], &stages].concat())
+        };
+        let joins = |contract: &str| {
+            let file = host.dir.join("made.json");
+            change(&file, |join| join["contract"] = contract.into());
+            host.top(&["join", file.to_str().unwrap()], 0);
+            host.start()
+        };
+        publish("sign", &["tool"]);
+        ship(2, "v1");
+        assert!(cut(&host));
+        ship(3, "v2");
+        let said = host.pass();
+        let why = "runs release 2. release 3 does not fit";
+        assert!(said.contains(why), "{said}");
+        if retried {
+            assert_eq!(joins("v2"), "release 3 x");
+        }
+        publish("stop", &["tool", "3", "a doubt"]);
+        let first = joins("v1");
+        host.pass();
+        [first, host.start()]
+    });
+    assert_eq!(after[0], after[1]);
+    assert_eq!(after[0][1], "release 2 x");
+}
+
+#[test]
+fn a_first_join_with_a_wrong_contract_gets_what_the_channel_has_once_it_is_put_right() {
+    let host = Host::bare();
+    host.own("own");
+    host.join_file("made", "v2", &json!({"says": "says"}));
+    host.ship("echo release one \"$@\"");
+    let [channel, file] = ["channel.json", "made.json"].map(|name| host.path(name));
+    let said = host.top(&["setup", &channel, &file], 0);
+    assert!(said.contains("release 1 does not fit"), "{said}");
+    assert_eq!(host.start(), "own x");
+    change(Path::new(&file), |join| join["contract"] = "v1".into());
+    host.top(&["join", &file], 0);
+    assert_eq!(host.start(), "release one x");
+}
+
+#[test]
+fn a_refused_release_is_taken_only_where_the_channel_offers_it_at_that_time() {
+    for now in [
+        "on offer",
+        "stands",
+        "stopped",
+        "no head",
+        "stopped, no head",
+        "another trial",
+        "another name",
+    ] {
+        for holds in ["nothing", "the campaign", "a freeze"] {
+            let fleet = Fleet::new();
+            let host = &fleet.host;
+            let ships = |contract: &str, stages: &str| {
+                let tree = host.made(&format!("next-{contract}"), "echo release two \"$@\"");
+                let words = ["tool", contract, &tree, "says", "--stages", stages];
+                fleet.publish("ship", &words)
+            };
+            ships("v2", "h1 / *");
+            assert!(fleet.pass(1).contains("release 2 does not fit"));
+            let changes = || {
+                if now.starts_with("stopped") {
+                    fleet.publish("stop", &["tool", "2", "a doubt"]);
+                }
+                if now.ends_with("no head") {
+                    fs::write(host.dir.join("channel/head.json"), "{").unwrap();
+                }
+                if now == "stands" {
+                    let mut head = body(&host.dir.join("channel/head.json"));
+                    let row = &mut head["kits"]["tool"];
+                    row["stands"] = row["staged"]["release"].take();
+                    row.as_object_mut().unwrap().remove("staged");
+                    sign_head(host, &head);
+                }
+                if now == "another trial" {
+                    ships("v3", "h2 / *");
+                }
+                if now == "another name" {
+                    let channel = host.path("channel.json");
+                    fleet.on(1, &["--host", "h3", "setup", &channel]);
+                }
+            };
+            let words = host.dir.join("store-1/words");
+            let hold = words.join("c1/KIT-STORE-HOLD");
+            match holds {
+                "the campaign" => {
+                    directory(host.dir.join("said/c1")).unwrap();
+                    std::os::unix::fs::symlink(host.dir.join("said"), &words).unwrap();
+                    fs::write(&hold, "").unwrap();
+                }
+                "a freeze" => drop(fleet.publish("freeze", &["a doubt"])),
+                _ => changes(),
+            }
+            let file = host.dir.join("c1.json");
+            change(&file, |join| join["contract"] = "v2".into());
+            fleet.on(1, &["join", file.to_str().unwrap()]);
+            if holds != "nothing" {
+                assert_eq!(fleet.work(1, 1), "own x");
+                match holds {
+                    "a freeze" => drop(fleet.publish("lift", &[])),
+                    _ => fs::remove_file(&hold).unwrap(),
+                }
+                changes();
+            }
+            let said = fleet.pass(1);
+            let runs = match now {
+                "on offer" | "stands" => "release two x",
+                _ => "own x",
+            };
+            assert_eq!(fleet.work(1, 1), runs, "{now}, {holds}: {said}");
+            let waits = said.contains("This delivery of release 2 did not fit the join");
+            let goes = ["on offer", "stands", "stopped"].contains(&now);
+            assert_eq!(waits, !goes, "{now}, {holds}: {said}");
+        }
+    }
+}
+
+/// Host 1's v3 join refuses release 1 when `stop` selects it as the rollback target for release 2.
+fn refuses_its_way_back() -> Fleet {
+    let fleet = Fleet::new();
+    let tree = fleet.host.made("next", "echo release 2 \"$@\"");
+    let words = ["tool", "v1", &tree, "says,more", "--stages", "h1 / *"];
+    fleet.publish("ship", &words);
+    fleet.joins("v1");
+    assert_eq!(fleet.work(1, 1), "release 2 x");
+    fleet.joins("v3");
+    assert_eq!(fleet.work(1, 1), "own x");
+    fleet.publish("stop", &["tool", "2", "a doubt"]);
+    let said = fleet.pass(1);
+    assert!(said.contains("release 1 does not fit"), "{said}");
+    fleet
+}
+
+impl Fleet {
+    fn joins(&self, contract: &str) -> String {
+        let file = self.host.dir.join("c1.json");
+        change(&file, |join| {
+            join["contract"] = contract.into();
+            join["checks"] = json!({"says": "says", "more": "says"});
+        });
+        let out = self.on(1, &["join", file.to_str().unwrap()]);
+        text(&out.stdout) + &text(&out.stderr)
+    }
+
+    fn renews(&self, contract: &str) -> String {
+        let file = self.host.dir.join("c1.json");
+        change(&file, |join| join["contract"] = contract.into());
+        self.on(1, &["join", file.to_str().unwrap()]);
+        self.pass(1)
+    }
+}
+
+#[test]
+fn a_way_back_that_did_not_fit_stays_out_until_the_next_release() {
+    let fleet = refuses_its_way_back();
+    let said = fleet.joins("v1");
+    let why = "This delivery of release 1 did not fit the join when it arrived";
+    assert!(said.contains(why), "{said}");
+    fleet.pass(1);
+    assert_eq!(fleet.work(1, 1), "release 2 x");
+    let tree = fleet.host.made("later", "echo release 3 \"$@\"");
+    let words = ["tool", "v1", &tree, "says,more", "--stages", "h1 / *"];
+    fleet.publish("ship", &words);
+    fleet.pass(1);
+    assert_eq!(fleet.work(1, 1), "release 3 x");
+}
+
+/// Stopping release 2 makes release 1 the fallback for host 1. The incompatibility mark from its v0 join still applies after the host renews with v1.
+#[test]
+fn no_host_begins_with_a_way_back_that_its_join_refused() {
+    for harm in [false, true] {
+        let fleet = Fleet::new();
+        fleet.on(1, &["leave", "c1", "tool"]);
+        assert!(fleet.renews("v0").contains("release 1 does not fit"));
+        let tree = fleet.host.made("next", "echo release 2 \"$@\"");
+        let words = ["tool", "v2", &tree, "says", "--stages", "h1 / *"];
+        fleet.publish("ship", &words);
+        assert!(fleet.pass(1).contains("release 2 does not fit"));
+        fleet.publish("stop", &["tool", "2", "a doubt"]);
+        assert!(fleet.pass(1).contains("release 1 does not fit"));
+        if harm {
+            fleet.call("stop", &["tool", "1", "it loses rows"]);
+            fleet.publish("lift", &["tool"]);
+        }
+        let said = fleet.renews("v1");
+        assert!(said.contains("is still marked incompatible"), "{said}");
+        assert_eq!(fleet.work(1, 1), "own x", "{harm}");
+    }
+}
+
+/// Release 1 stands and lies at host 1 as a release that its v2 join refused.
+#[test]
+fn a_refused_release_that_does_harm_starts_at_no_host() {
+    for harm in [false, true] {
+        let fleet = Fleet::new();
+        fleet.on(1, &["leave", "c1", "tool"]);
+        assert!(fleet.renews("v2").contains("release 1 does not fit"));
+        if harm {
+            let out = fleet.call("stop", &["tool", "1", "it loses rows"]);
+            let said = text(&out.stderr);
+            assert!(said.contains("no new host takes it"), "{out:?}");
+            fleet.publish("lift", &["tool"]);
+        }
+        fleet.renews("v1");
+        let runs = ["release 1 x", "own x"][usize::from(harm)];
+        assert_eq!(fleet.work(1, 1), runs, "{harm}");
+    }
+}
+
+#[test]
+fn a_refused_release_waits_where_the_campaign_has_a_revision_that_it_lacks() {
+    let host = Host::new();
+    gated(&host);
+    host.ship("echo release 1 \"$@\"");
+    host.pass();
+    let [gate, held] = ["gate", "held"].map(|name| host.dir.join(name));
+    fs::write(&gate, "").unwrap();
+    let own = host.made("own", "echo release 1, repaired \"$@\"");
+    let mut revise = host.command();
+    revise.args(["--top", &host.path("store"), "revise", "made", "tool", &own]);
+    let mut revise = revise.spawn().unwrap();
+    while !held.exists() {
+        assert!(revise.try_wait().unwrap().is_none());
+        std::thread::yield_now();
+    }
+    revise.kill().unwrap();
+    revise.wait().unwrap();
+    fs::remove_file(gate).unwrap();
+    while held.exists() {
+        std::thread::yield_now();
+    }
+    let out = host.ship_as("echo release 2 \"$@\"", "v2", "says");
+    assert!(out.status.success(), "{out:?}");
+    let said = host.pass();
+    assert!(said.contains("release 2 does not fit"), "{said}");
+    assert_eq!(host.start(), "release 1, repaired x");
+    change(&host.dir.join("made.json"), |join| {
+        join["contract"] = "v2".into()
+    });
+    let said = host.top(&["join", &host.path("made.json")], 0);
+    let why = "This delivery of release 2 did not fit the join when it arrived";
+    assert!(said.contains(why), "{said}");
+    host.pass();
+    assert_eq!(host.start(), "own x");
+}
+
+impl Whole {
+    fn page(&self, text: &str) -> PathBuf {
+        self.made(&[
+            ("LEAD.md", "read this\n"),
+            ("page", text),
+            ("ops/tick", TICK),
+        ])
+    }
+
+    fn ship_as(&self, contract: &str, tree: &Path) {
+        let [channel, key] = ["channel.json", "key"].map(|name| self.host.path(name));
+        let tree = tree.to_str().unwrap();
+        self.host
+            .ok(&["ship", &channel, &key, "camp", contract, tree, "reads"]);
+    }
+
+    fn texts(&self) -> [String; 2] {
+        ["LEAD.md", "page"].map(|name| self.read(name))
+    }
+}
+
+/// `whole` runs its own revision of release 1 and refuses release 2, whose contract is `v2`.
+fn refuses_a_release_with_its_own_changes() -> Whole {
+    let whole = Whole::new();
+    whole.ship_as("v1", &whole.page("one\n"));
+    whole.host.pass();
+    fs::write(whole.at("LEAD.md"), "read this, and mine\n").unwrap();
+    whole.revise();
+    whole.ship_as("v2", &whole.page("two\n"));
+    let said = whole.host.pass();
+    let why = "release 2 in this campaign's own revision 1 does not fit";
+    assert!(said.contains(why), "{said}");
+    whole
+}
+
+#[test]
+fn a_refused_release_that_holds_a_revision_stays_out_until_the_next_one() {
+    let whole = refuses_a_release_with_its_own_changes();
+    whole.renew(&[("contract", json!("v2"))]);
+    let said = whole.host.pass();
+    assert!(said.contains("is still marked incompatible"), "{said}");
+    assert_eq!(whole.texts(), ["read this, and mine\n", "one\n"]);
+    whole.ship_as("v2", &whole.page("three\n"));
+    whole.host.pass();
+    assert_eq!(whole.texts(), ["read this, and mine\n", "three\n"]);
+}
+
+#[test]
 fn a_release_whose_checks_end_three_passes_gives_way_to_its_successor() {
     let host = Host::new();
     gated(&host);

@@ -559,6 +559,31 @@ fn publish(
     Ok(compatible)
 }
 
+/// `unmark` clears the incompatibility mark when `key` targets `release`, the mark matches `release.generation`, the policy accepts `release` for `key`, and the
+/// registry bundle verifies against `release.digest`.
+pub fn unmark(root: &Path, key: &Subscription, release: serde_json::Value) -> io::Result<()> {
+    let release: Release = serde_json::from_value(release)?;
+    let dir = key.dir(root)?;
+    let _writer = publication_lock(root, &key.kit)?;
+    let path = dir.join("desired.json");
+    let marked = |target: &Desired| {
+        target.release == release && target.incompatible == Some(release.generation)
+    };
+    let Some(target) = optional::<Desired>(&path)?.filter(marked) else {
+        return Ok(());
+    };
+    if !release.compatible(key, &policy(&dir)?)? {
+        return Ok(());
+    }
+    let registry = root.join("registry").join(&key.kit);
+    bundle::verify(&registry.join(&release.digest), &release.digest)?;
+    let target = Desired {
+        incompatible: None,
+        ..target
+    };
+    save(&path, &target)
+}
+
 /// Whether a store takes a release with this description, for a publisher ahead of its publication.
 pub fn admits(description: &[u8]) -> io::Result<()> {
     serde_json::from_slice::<Release>(description)?.complete()
