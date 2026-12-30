@@ -1308,8 +1308,9 @@ its next pass ends, such as `channel` for an archive that is late once.
 
 `since` is null where no start is known, and `host` is null for a wait of the whole channel, such as a freeze. A frozen release that has
 passed has such a wait too. A release that nothing holds has the kind null and no waits, and so has one that failed, which `advance`
-stops. `why` beside `verdict` has the sentences of `advance`. Where several campaigns of one host wait, that sentence is of the first
-one, and the wait is of the one that needs attention most. The list `late` also has the lays of a release that is on trial no more.
+stops. `why` beside `verdict` has the reasons of that verdict. Where several campaigns of one host wait, one sentence behind the name of
+that host has each of their reasons once, in the order of its report, and the wait is of the campaign that needs attention most. The list
+`late` also has the lays of a release that is on trial no more.
 
 A trial has the verdict `lapsed` where each campaign that has the release let the offer lapse and `advance` is about to send it to one more host.
 

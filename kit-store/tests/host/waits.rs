@@ -671,8 +671,8 @@ fn a_candidate_that_waits_in_the_inbox_says_for_whom() {
     assert_eq!(gate::outcome(&first)["kind"], Value::Null);
 }
 
-/// On `h1`, `one` waits for time and `two` needs a hand. The host row reports `kind: hand` and `waits[0].why` describes the conflict in `two`,
-/// while `advance` prints the sentence of `one`.
+/// On `h1`, `one` waits for time and `two` needs a hand. The host row reports `kind: hand` and `waits[0].why` describes the conflict in `two`.
+/// `fleet.advance()` and `fleet.says()` report both reasons in the order of `row["why"]`.
 #[test]
 fn a_host_has_the_kind_of_its_worst_campaign() {
     let fleet = pages(&[&["one", "two"], &[], &[], &[], &[]]);
@@ -691,12 +691,65 @@ fn a_host_has_the_kind_of_its_worst_campaign() {
     let why = waits[0]["why"].as_str().unwrap();
     let both = "h1: its files wait: the campaign and this release both changed";
     assert!(why.starts_with(both), "{row}");
-    let first = row["why"][0].as_str().unwrap();
-    assert!(first.starts_with("h1: its files stand since "), "{row}");
+    let both = row["why"][0].as_str().unwrap();
+    let last = why.strip_prefix("h1").unwrap().replacen(": ", "; ", 1);
+    assert!(both.starts_with("h1: its files stand since "), "{row}");
+    assert!(both.ends_with(&last), "{row}");
+    assert_eq!(row["why"].as_array().unwrap().len(), 1, "{row}");
     let said = fleet.advance();
-    let line = format!("page release 2 waits at h1: {first}");
-    assert!(said.contains(&line), "{said}");
-    assert!(!said.contains("both changed"), "{said}");
+    let line = format!("page release 2 waits at h1: {both}");
+    assert!(said.lines().any(|told| told == line), "{said}");
+    let said = fleet.says();
+    let line = format!("then at none: it waits for {both}");
+    assert!(said.lines().any(|told| told.ends_with(&line)), "{said}");
+}
+
+#[test]
+fn a_timed_run_excuses_its_own_campaign_alone() {
+    let campaigns = ["a", "b", "c"];
+    let fleet = pages(&[&campaigns, &["d"]]);
+    let dir = &fleet.host.dir;
+    let answer = |campaign: &str| dir.join(format!("{campaign}.txt"));
+    let run = "hold-lay: a run of an hour until 23:00";
+    let copy = "hold-lay: a copy until 22:00";
+    let (gate, build) = ("a gate runs", "a build runs");
+    for campaign in campaigns {
+        let cat = format!("cat '{}'; exit 1", answer(campaign).display());
+        script(&dir.join(campaign), &cat);
+        let file = dir.join(format!("{campaign}.json"));
+        change(&file, |join| join["ready"] = campaign.into());
+        let out = fleet.on(1, &["join", file.to_str().unwrap()]);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let stages = ["--stages", "h1 / *", "--rest", "1"];
+    assert!(fleet.ship_page("first", &stages).status.success());
+    for (whys, named, faults) in [
+        ([run, run, run], vec![run], 0),
+        ([run, copy, run], vec![run, copy], 0),
+        ([run, copy, gate], vec![run, copy, gate], 1),
+        ([run, gate, run], vec![run, gate], 1),
+        ([gate, run, gate], vec![gate, run], 1),
+        ([gate, build, gate], vec![gate, build], 1),
+        ([build, gate, gate], vec![build, gate], 1),
+    ] {
+        for (campaign, why) in campaigns.iter().zip(whys) {
+            fs::write(answer(campaign), why).unwrap();
+        }
+        fleet.reports(1);
+        fleet.at_stage_for(120);
+        let named: Vec<_> = named
+            .iter()
+            .map(|why| format!("its files wait: exit status: 1: {why}"))
+            .collect();
+        let row = fleet.host.row("page", 1);
+        let all = format!("h1: {}", named.join("; "));
+        assert_eq!(row["why"], json!([all]));
+        assert_eq!(row["waits"][0]["why"], format!("h1: {}", named[0]));
+        let line = format!("page release 1 waits at h1: {all}");
+        let said = fleet.advance();
+        assert!(said.lines().any(|told| told == line), "{said}");
+        assert_eq!(fleet.host.faults_of_ours().len(), faults, "{whys:?}");
+    }
 }
 
 /// A campaign hold gives unstarted checks the kind `campaign`, and a failed write of a `stop` gives them `hand`.

@@ -2172,11 +2172,7 @@ fn stuck(staged: &Staged, judged: &Stage) -> Option<String> {
         return None;
     }
     match judged {
-        Stage::Waits(waits)
-            if !waits
-                .iter()
-                .all(|wait| wait.lapsed || late::timed(&wait.said)) =>
-        {
+        Stage::Waits(waits) if !waits.iter().all(|wait| wait.lapsed || wait.timed) => {
             Some(waits::said(waits).join("; "))
         }
         Stage::Passed(_) => Some(
@@ -2356,11 +2352,13 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                     _ => last(Kind::Time, false),
                 };
                 Wait::at(host, kind, "no word on this release yet").since(Some(&staged.since))
-            } else if let Some(first) = open().next() {
-                let worst = open().rev().max_by_key(|trial| kind(trial));
-                let worst = worst.unwrap_or(first);
+            } else if let Some(worst) = open().rev().max_by_key(|trial| kind(trial)) {
                 let mut wait = Wait::at(host, kind(worst), &worst.why).since(worst.begun());
-                wait.said = format!("{host}: {}", first.why);
+                let mut told = BTreeSet::new();
+                let each = open().map(|trial| trial.why.as_str());
+                let each: Vec<_> = each.filter(|why| told.insert(*why)).collect();
+                wait.said = format!("{host}: {}", each.join("; "));
+                wait.timed = open().all(|trial| late::timed(&trial.why));
                 if wait.kind == Kind::Release {
                     wait.later = later;
                 }
