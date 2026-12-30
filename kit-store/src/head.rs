@@ -1787,6 +1787,15 @@ impl Seen {
         self.lost.get(host).or_else(|| self.strange.get(host))
     }
 
+    /// Each host whose report is a whole word of it, in which the record of each join reads.
+    fn words(&self) -> impl Iterator<Item = (&str, &Value)> {
+        let whole = self
+            .whole
+            .iter()
+            .filter(|(host, _)| self.torn(host).is_none() && !self.removed.contains_key(*host));
+        whole.map(|(host, report)| (host.as_str(), report))
+    }
+
     /// The last whole report of each host whose present one does not read. A store that was removed has none.
     pub fn before(&self) -> impl Iterator<Item = &Value> {
         let last = self.lost.keys().filter_map(|host| self.last.get(host));
@@ -1956,8 +1965,8 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
     all
 }
 
-/// Whether REPORT is a whole word of HOST on its releases on trial. `holds` ends a wait by it, so each part that it goes by has to read: the name, the time, each trial with a
-/// verdict that this build knows and with its times, and the fault in `joins`. A trial that waits has its start, which a report at its limit leaves out.
+/// Whether REPORT is a whole word of HOST on its releases on trial. `words_on` and `holds` end a wait by it, so each part that they go by has to read: the name, the time, each
+/// trial with a verdict that this build knows and with its times, and the fault in `joins`.
 fn is_word(report: &Value, host: &str) -> bool {
     let timed = |at: Option<&str>| at.is_none_or(|at| parse_rfc3339(at).is_some());
     let whole = |own: &Value| {
@@ -1965,8 +1974,7 @@ fn is_word(report: &Value, host: &str) -> bool {
             return false;
         };
         let known = serde_json::to_value(trial.verdict).is_ok_and(|word| word == own["verdict"]);
-        let starts = trial.verdict != Verdict::Waits || own["begun"].is_string();
-        known && starts && timed(trial.begun()) && timed(trial.moved())
+        known && timed(trial.begun()) && timed(trial.moved())
     };
     // A report of an early build has no list of trials.
     let trials = report.get("trials").is_none_or(|all| {
@@ -2529,6 +2537,13 @@ fn holds(seen: &Seen, host: &str, release: (&str, u64), since: &str) -> Option<(
     let end = match report["faults"]["joins"][1].is_string() {
         _ if says(Verdict::Slow) => "has said more than that its checks ran out of time".to_owned(),
         true => "reads the record of each join again".into(),
+        // A report at its limit says neither when the wait began nor when the release was last used.
+        _ if trials
+            .iter()
+            .any(|of| of.verdict == Verdict::Waits && !of.starts()) =>
+        {
+            format!("has said since when it tries release {}", release.1)
+        }
         false => {
             let uses = trials.iter().filter_map(|of| of.moved().or(of.begun()));
             let used = left(uses.max().unwrap_or(since))?;
@@ -2549,11 +2564,11 @@ fn words_on<'a>(
     kit: &str,
     trial: &Staged,
 ) -> BTreeMap<&'a str, Option<Verdict>> {
-    let reports = all[n].iter().flat_map(|seen| seen.reports.iter().flatten());
-    // `judge` waits for a host whose report is silent, has no head or has a join that does not read. So its verdict counts in no channel.
+    let reports = all[n].iter().flat_map(Seen::words);
+    // `judge` waits for a host whose report is silent or has no head. So its verdict counts in no channel.
     let counts = |report: &Value| {
         let fresh = age(report).is_some_and(|age| age < crate::pass::QUIET);
-        fresh && report.get("head").is_some() && !report["faults"]["joins"][1].is_string()
+        fresh && report.get("head").is_some()
     };
     let said = |report: &Value| {
         if !counts(report) {
@@ -2567,9 +2582,7 @@ fn words_on<'a>(
         }
         (!mine.is_empty() && only(&[Verdict::Lapsed])).then_some(Verdict::Lapsed)
     };
-    reports
-        .map(|report| (host_of(report), said(report)))
-        .collect()
+    reports.map(|(host, report)| (host, said(report))).collect()
 }
 
 /// The host of channel N that can try TRIAL next: one of its next stage that has the kit and reports. A freeze lets none go on in
