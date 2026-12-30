@@ -2083,6 +2083,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         let sent = send(top, &config, join, &mut state);
         state.note(&format!("revision of {part}"), sent);
     }
+    // A partial delivery can fill the disk; clearing scratch frees space for `state.json`.
+    state.note("working directory", top.empty_scratch());
     match harms(top, &joins, &state) {
         Ok(harms) => {
             state.harms = harms;

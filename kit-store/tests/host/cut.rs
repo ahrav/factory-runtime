@@ -41,7 +41,7 @@ const FAULTS: &str = r##"
 use std::cell::Cell;
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{env, fs};
 extern "C" {
@@ -139,9 +139,21 @@ pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: c_uint)
     let next = dlsym(-1isize as *mut c_void, c"open64".as_ptr());
     std::mem::transmute::<_, extern "C" fn(*const c_char, c_int, c_uint) -> c_int>(next)(path, flags, mode)
 }
+fn has_large(dir: &Path) -> bool {
+    let mut entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.any(|entry| match entry.file_type() {
+        Ok(kind) if kind.is_dir() => has_large(&entry.path()),
+        _ => entry.metadata().is_ok_and(|seen| seen.len() > 500_000),
+    })
+}
 #[no_mangle]
 pub unsafe extern "C" fn write(fd: c_int, from: *const c_void, size: usize) -> isize {
     let at = fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_default();
+    let crowded = env::var_os("CROWDED").map(PathBuf::from);
+    if crowded.is_some_and(|dir| at.starts_with(dir.parent().unwrap()) && has_large(&dir)) {
+        *__errno_location() = 28;
+        return -1;
+    }
     let below = env::var_os("BELOW").map(PathBuf::from).filter(|dir| at.starts_with(dir));
     let made = error(&[("WRITE", at), ("BELOW", below.unwrap_or_default())]);
     if made != 0 {

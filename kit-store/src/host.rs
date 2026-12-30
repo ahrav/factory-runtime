@@ -487,6 +487,12 @@ impl Top {
         files::directory(&self.scratch())
     }
 
+    /// `empty_scratch` preserves the existing scratch directory.
+    pub fn empty_scratch(&self) -> Res<()> {
+        let all = files::entries(&self.scratch())?.ok_or("it is gone")?;
+        all.iter().try_for_each(|entry| files::remove(entry))
+    }
+
     /// The store's directory can hold a file of another hand, and that one stays whatever its name is.
     fn clear(&self) {
         files::clear(self.path(), 0, &|name| OWN.contains(&name));

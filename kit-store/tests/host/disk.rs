@@ -326,6 +326,79 @@ fn an_error_of_a_disk_in_the_words_of_a_program_excuses_no_release() {
     fleet.is_stopped(&said);
 }
 
+#[test]
+fn a_release_that_fills_the_disk_leaves_room_for_the_count_and_the_report() {
+    let fleet = a_second_page();
+    let used = fleet.host.dir.join("jobs");
+    let count = "[ ! -e JOBS ] || exec dd if=JOBS 2>/dev/null; echo 0";
+    let count = count.replace("JOBS", used.to_str().unwrap());
+    script(&fleet.host.dir.join("used"), &count);
+    let one = fleet.host.dir.join("one.json");
+    change(&one, |join| join["used"] = "used".into());
+    fleet.host.own("own");
+    fleet.host.join_file("zz", "v1", &json!({"says": "says"}));
+    for join in ["one.json", "zz.json"] {
+        looked::passes(&fleet.on(1, &["join", &fleet.host.path(join)]));
+    }
+    fleet.host.ship("echo release 1 \"$@\"");
+    fleet.publish("sign", &["tool"]);
+    fleet.pass(1);
+    assert_eq!(fleet.page("one"), "second");
+    let tree = fleet.host.dir.join("large");
+    script(&tree.join("bin/tool"), "echo release 2 \"$@\"");
+    let fill = format!("head -c 2000000 /dev/urandom > '{}/blob'", tree.display());
+    let fill = Command::new("sh").args(["-c", &fill]).status();
+    assert!(fill.unwrap().success());
+    let tree = tree.to_str().unwrap();
+    fleet.publish("ship", &["tool", "v1", tree, "says", "--stages", "h1 / *"]);
+    fs::write(used, "9\n").unwrap();
+    let faults = [format!("CROWDED={}", fleet.host.path("store-1/tmp"))];
+    let out = behind(&faults, &fleet.host, &fleet.at(1, &["pass"]));
+    assert!(out.status.success(), "{out:?}");
+    let said = text(&fleet.on(1, &["status"]).stdout);
+    assert!(said.contains("release 2 did not arrive"), "{said}");
+    let report = json_at(&fleet.host.dir.join("channel/hosts/h1.json"));
+    let trials = report["trials"].as_array().unwrap();
+    let trial = |kit| trials.iter().find(|t| t["kit"] == kit && t["release"] == 2);
+    assert_eq!(trial("page").unwrap()["verdict"], "passed", "{report}");
+    let why = &trial("tool").unwrap()["why"];
+    assert!(why.as_str().unwrap().contains("No space left"), "{why}");
+
+    let open = fleet.host.dir.join("open");
+    let report = fleet.host.dir.join("channel/hosts/h1.json");
+    change(&one, |join| {
+        join["ready"] = "ready".into();
+        join["used"] = Value::Null;
+    });
+    for (text, ends, why) in [
+        ("third", "chmod 500", "Permission denied"),
+        ("fourth", "rm -r", "it is gone"),
+    ] {
+        let ends = format!(
+            "[ -e {} ] || {{ {ends} \"${{TMPDIR%/*}}\"; exit 1; }}",
+            open.display()
+        );
+        script(&fleet.host.dir.join("ready"), &ends);
+        looked::passes(&fleet.on(1, &["join", &fleet.host.path("one.json")]));
+        let out = fleet.ship_page(text, &["--stages", "h1 / *"]);
+        assert!(out.status.success(), "{out:?}");
+        let said = fleet.pass(1);
+        let fault = said
+            .lines()
+            .find(|line| line.contains(" in working directory: "));
+        assert!(fault.is_some_and(|fault| fault.contains(why)), "{said}");
+        fs::write(&open, "").unwrap();
+        if text == "third" {
+            fleet.due(LAID, "refusal");
+        }
+        let before = json_at(&report)["at"].clone();
+        let said = fleet.pass(1);
+        assert_eq!(fleet.page("one"), text, "{said}");
+        assert_ne!(json_at(&report)["at"], before, "{said}");
+        fs::remove_file(&open).unwrap();
+    }
+}
+
 /// Each creation in `store/lays` meets `ENOSPC` once. The next pass lays release 2 by the same go.
 #[test]
 fn a_go_outlives_a_lay_that_the_disk_did_not_take() {
