@@ -745,6 +745,9 @@ fn enter(top: &Top, mut asked: Asked) -> Res<Join> {
         }
     }
     apart(top, join)?;
+    if before.is_none() {
+        crate::pass::anew(top, join)?;
+    }
     laid.join = Some(join.clone());
     // Where the channel does not answer, the first pass that reads its head closes them.
     let alone = !join.programs.is_empty() || !join.units.is_empty();

@@ -82,6 +82,9 @@ pub struct State {
     /// that stands.
     #[serde(default)]
     pub before_of: BTreeMap<String, u64>,
+    /// For each join, `revised` maps a release that ran with the campaign's changes to the tree that it ended with and the one that it began with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub revised: BTreeMap<String, BTreeMap<u64, (String, String)>>,
     /// For each join on trial, `ran` records the release number and the digest of the tree that the trial began with.
     #[serde(default)]
     pub ran: BTreeMap<String, (u64, String)>,
@@ -160,6 +163,36 @@ impl State {
         last.map(|(_, _, why)| why)
     }
 
+    /// `stands` selects join keys. `trials` uses the prefix before `#` as its join key, and `led` follows the retained `asked` records.
+    fn keep(&mut self, stands: &dyn Fn(&String) -> bool) {
+        self.sent.retain(|part, _| stands(part));
+        self.judged.retain(|part, _| stands(part));
+        self.before.retain(|part, _| stands(part));
+        self.before_of.retain(|part, _| stands(part));
+        self.revised.retain(|part, _| stands(part));
+        self.ran.retain(|part, _| stands(part));
+        self.tried.retain(|part, _| stands(part));
+        self.left.retain(|part, _| stands(part));
+        self.stops.retain(|part, _| stands(part));
+        self.moves.retain(|part, _| stands(part));
+        self.broken.retain(|part, _| stands(part));
+        self.recalls.retain(|part, _| stands(part));
+        self.asked.retain(|part, _| stands(part));
+        // A `led` key survives only if `asked` still contains its `(file, line)` pair under `part`.
+        let asked = &self.asked;
+        self.led.retain(|word, _| {
+            let mut parts = word.splitn(3, '\t');
+            let [part, file, line] = [(); 3].map(|()| parts.next().unwrap_or_default());
+            let mut done = asked.get(part).into_iter().flatten();
+            done.any(|(of, said, _)| of == file && said == line)
+        });
+        self.urgent.retain(|part, _| stands(part));
+        self.installed.retain(|part, _| stands(part));
+        self.known.retain(|part, _| stands(part));
+        self.trials
+            .retain(|name, _| stands(&name.split('#').next().unwrap_or_default().to_owned()));
+    }
+
     /// Whether the join PART ran the tree DIGEST ahead of a later release.
     pub fn ran_here(&self, part: &str, digest: &str) -> bool {
         let tried = self.tried.get(part).into_iter().flat_map(BTreeMap::values);
@@ -187,6 +220,9 @@ impl State {
         }
     }
 }
+
+/// `State::revised` retains up to `REVISED` releases per join.
+const REVISED: usize = 3;
 
 /// A program of the store that failed its first pass can have met a passing trouble of the host.
 const PROGRAM_RETRY: Duration = Duration::from_secs(1800);
@@ -770,19 +806,37 @@ fn wanted(
             .channel
             .numbered(&join.kit, &release, &top.scratch())?,
     };
-    if let (None, Some((_, digest))) = (stopped, running) {
+    if let (None, Some((generation, digest))) = (stopped, running) {
+        let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
+        let began = began.map_or_else(|| digest.clone(), |(_, began)| began.clone());
+        let revised = state.revised.entry(part.clone()).or_default();
+        revised.retain(|release, _| *release != runs && !row.halted(*release));
+        if generation % STEP != 0 || began != digest {
+            while revised.len() >= REVISED {
+                revised.pop_first();
+            }
+            revised.insert(runs, (digest.clone(), began.clone()));
+        }
         if approved(top, join, row, runs)? && !chose(state, runs) {
             state.before.insert(part.clone(), digest);
             state.before_of.insert(part.clone(), runs);
             state.tried.remove(&part);
         } else if !row.halted(runs) {
-            let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
-            let began = began.map_or_else(|| digest.clone(), |(_, began)| began.clone());
             let tried = state.tried.entry(part.clone()).or_default();
             tried.insert(runs, (digest, began));
         }
     }
     Ok(Some(Wanted { parcel, stopped }))
+}
+
+/// `anew` uses `part_of(join)` as the key for cleanup in `state.json`.
+pub fn anew(top: &Top, join: &Join) -> Res<()> {
+    let Ok(Some(mut state)) = files::optional::<State>(&top.at("state.json")) else {
+        return Ok(());
+    };
+    let part = part_of(join);
+    state.keep(&|other| *other != part);
+    files::save(&top.at("state.json"), &state)
 }
 
 /// What the campaign runs: the generation whose files its directory holds, or the last one that passed where the kit lays
@@ -1086,7 +1140,8 @@ fn take(
         state.held.insert(part, why);
         return Ok(());
     }
-    let tried = state.tried.get(&part).cloned().unwrap_or_default();
+    let mut tried = state.revised.get(&part).cloned().unwrap_or_default();
+    tried.extend(state.tried.get(&part).cloned().unwrap_or_default());
     let again = stopped.and_then(|_| tried.get(&release)).cloned();
     let of = state.before_of.get(&part);
     let before = stopped.and_then(|_| match &again {
@@ -1098,14 +1153,21 @@ fn take(
     let ran = ran.filter(|(release, _)| Some(*release) == stopped);
     let ran = ran.map(|(_, began)| began);
     let ran = ran.or_else(|| tried.get(&stopped?).map(|(_, began)| began));
-    let ran = ran.and_then(|digest| kept(&store, &join.kit, digest));
+    // Even at a `STEP` boundary, the join is judged when `before` differs from the shipped tree and the unheld digest in use differs from
+    // the recorded starting digest.
+    let undone = |digest: &String| {
+        let revised = before
+            .as_ref()
+            .is_some_and(|tree| *tree != parcel.release.digest);
+        revised && ran.is_some_and(|began| began != digest)
+    };
     let mut own = None;
     if let Some((generation, digest)) = in_use(top, join)? {
         let held = match stopped {
             Some(_) => before.as_ref() == Some(&digest),
             None => parcel.holds.contains(&digest),
         };
-        if generation % STEP != 0 && !held {
+        if (generation % STEP != 0 || undone(&digest)) && !held {
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
             let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
@@ -1119,6 +1181,7 @@ fn take(
             own = Some((generation, digest, look));
         }
     }
+    let ran = ran.and_then(|digest| kept(&store, &join.kit, digest));
     let arrived = |parcel: &Parcel| arrived(top, config, join, parcel);
     let late = |miss: Miss, release: u64| {
         format!("release {release} did not arrive: {}", String::from(miss))
@@ -1869,6 +1932,11 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             state.before.get(&part).cloned(),
             "it is what ran here ahead of the last trials",
         );
+        for (release, (tree, began)) in state.revised.get(&part).into_iter().flatten() {
+            let why = format!("release {release} ran here with the campaign's changes, and a stop of a later one can lead back to it");
+            add(Some(tree.clone()), &why);
+            add(Some(began.clone()), &why);
+        }
         add(
             state.ran.get(&part).map(|(_, digest)| digest.clone()),
             "the last trial began with it",
@@ -2006,29 +2074,7 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         names.is_some_and(|(campaign, kit)| files::stands(&top.laid(campaign, kit)))
     };
     state.held.retain(|part, _| parts.contains(part));
-    state.sent.retain(|part, _| stands(part));
-    state.judged.retain(|part, _| stands(part));
-    state.before.retain(|part, _| stands(part));
-    state.before_of.retain(|part, _| stands(part));
-    state.ran.retain(|part, _| stands(part));
-    state.tried.retain(|part, _| stands(part));
-    state.left.retain(|part, _| stands(part));
-    state.stops.retain(|part, _| stands(part));
-    state.moves.retain(|part, _| stands(part));
-    state.broken.retain(|part, _| stands(part));
-    state.recalls.retain(|part, _| stands(part));
-    state.asked.retain(|part, _| stands(part));
-    // A word goes from both at once.
-    let asked = &state.asked;
-    state.led.retain(|word, _| {
-        let mut parts = word.splitn(3, '\t');
-        let [part, file, line] = [(); 3].map(|()| parts.next().unwrap_or_default());
-        let mut done = asked.get(part).into_iter().flatten();
-        done.any(|(of, said, _)| of == file && said == line)
-    });
-    state.urgent.retain(|part, _| stands(part));
-    state.installed.retain(|part, _| stands(part));
-    state.known.retain(|part, _| stands(part));
+    state.keep(&stands);
     // The key comes ahead of all that it signs, whether the head verifies or not.
     let (looked, refused) = match rotate::follow(top, &mut config) {
         Ok(refused) => (Ok(()), refused),
