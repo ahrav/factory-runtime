@@ -4,9 +4,11 @@
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::host::{systemctl, unit_directory, Config, Join, Top};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -316,7 +318,7 @@ pub fn close(top: &Top, config: &Config, laid: &mut Laid) -> Res<()> {
 /// read.
 fn renew(path: &Path, before: &str, text: &str) -> Res<()> {
     let seen = match path.symlink_metadata() {
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(why) if why.kind() == ErrorKind::NotFound => return Ok(()),
         seen => seen.at(path.display())?,
     };
     if !seen.is_file() || fs::read(path).at(path.display())? != before.as_bytes() {
@@ -385,7 +387,7 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid, alone: b
                 return Err(format!("{}: expected a link or nothing", link.display()))
             }
             Ok(_) => Some(fs::read_link(link).at(link.display())?),
-            Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
+            Err(why) if why.kind() == ErrorKind::NotFound => None,
             Err(why) => return Err(format!("{}: {why}", link.display())),
         };
         laid.links.insert(link.clone(), earlier);
@@ -506,6 +508,40 @@ fn same(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// What SEEN finds at PATH. A look that fails is made once more. None: PATH has nothing of the kind that SEEN looks for. Any other error is no answer.
+pub fn look<T>(path: &Path, seen: impl Fn() -> std::io::Result<T>) -> Res<Option<T>> {
+    use Errno as E;
+    let none = |why: &std::io::Error| {
+        let number = Errno::from_io_error(why);
+        // This kind is EINVAL, and also a name with a NUL, which has no number of the system.
+        why.kind() == ErrorKind::InvalidInput
+            || matches!(
+                number,
+                Some(E::NOENT | E::NOTDIR | E::LOOP | E::NAMETOOLONG)
+            )
+    };
+    match seen().or_else(|_| seen()) {
+        Err(why) if none(&why) => Ok(None),
+        seen => seen.at(path.display()).map(Some),
+    }
+}
+
+/// Whether PATH leads to a regular file with the bytes of TEXT. One of another length is not read.
+fn reads(path: &Path, text: &str) -> Res<bool> {
+    let seen = look(path, || path.metadata())?;
+    if !seen.is_some_and(|seen| seen.is_file() && seen.len() == text.len() as u64) {
+        return Ok(false);
+    }
+    let now = look(path, || fs::read(path))?;
+    Ok(now.is_some_and(|now| now == text.as_bytes()))
+}
+
+/// Whether something other than TEXT stands at FILE.
+fn differs(file: &Path, text: &str) -> Res<bool> {
+    let stands = look(file, || file.symlink_metadata())?.is_some();
+    Ok(stands && !reads(file, text)?)
+}
+
 /// Gives each program of LAID back to the campaign.
 pub fn detach(top: &Top, config: &Config, laid: &Laid) -> Res<Vec<String>> {
     give_back(top, config, laid, None)
@@ -515,10 +551,18 @@ pub fn detach(top: &Top, config: &Config, laid: &Laid) -> Res<Vec<String>> {
 /// A file that someone has replaced since stays as it is and is named in the answer, and KEPT
 /// takes the campaign's earlier program.
 pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -> Res<Vec<String>> {
-    let launches =
-        |path: &Path, held: &Program| fs::read_to_string(path).is_ok_and(|text| text == held.text);
+    // Each place is looked at here, so one that does not read ends the call ahead of its first change. What becomes of a place is decided by the
+    // look right ahead of its own change.
+    for link in laid.links.keys() {
+        look(link, || fs::read_link(link))?;
+    }
+    for held in laid.units.values() {
+        differs(&held.file, &held.text)?;
+    }
     for (path, held) in &laid.programs {
-        if launches(path, held) && !held.own.exists() && !held.is_alone() {
+        let own = &held.own;
+        let lost = || look(own, || own.metadata()).map(|seen| seen.is_none());
+        if reads(path, &held.text)? && lost()? && !held.is_alone() {
             return Err(format!(
                 "{} is lost, so {} would start nothing without the store. Lay the campaign's \
                  program there, by name {}, and leave again",
@@ -530,8 +574,7 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     }
     let mut said = Vec::new();
     for held in laid.units.values() {
-        let seen = fs::read_to_string(&held.file);
-        if seen.as_ref().is_ok_and(|text| *text != held.text) {
+        if differs(&held.file, &held.text)? {
             said.push(format!(
                 "{} was changed by hand and stays",
                 held.file.display()
@@ -560,17 +603,14 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
     }
     let mut behind = Vec::new();
     for (path, held) in &laid.programs {
-        if launches(path, held) && held.is_alone() {
+        let stands = look(&held.own, || held.own.metadata())?.is_some();
+        let launcher = reads(path, &held.text)?;
+        let name = Path::new("programs").join(path.strip_prefix("/").unwrap_or(path));
+        let aside = |dir: &Path| crate::host::archive(top, dir, &held.own, &name);
+        if launcher && held.is_alone() {
             // The campaign's program stays with its records, or beside the place where it was.
-            let to = kept.filter(|_| held.own.exists()).map(|dir| {
-                dir.join("programs")
-                    .join(path.strip_prefix("/").unwrap_or(path))
-            });
-            if let Some(to) = &to {
-                files::directory(files::directory_of(to))?;
-                fs::copy(&held.own, to).at(to.display())?;
-                behind.push(&held.own);
-            }
+            let to = kept.filter(|_| stands).map(aside).transpose()?;
+            behind.extend(to.is_some().then_some(&held.own));
             files::remove(path)?;
             said.push(match held.sum.is_empty() {
                 true => format!(
@@ -583,7 +623,7 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
                     to.as_deref().unwrap_or(&held.own).display()
                 ),
             });
-        } else if launches(path, held) {
+        } else if launcher {
             // The program is back ahead of the removal of its other name, which a launcher that
             // has begun still starts.
             // The link is refused where a file of this name stands.
@@ -592,16 +632,20 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
             fs::hard_link(&held.own, &new).at(new.display())?;
             fs::rename(&new, path).at(path.display())?;
             behind.push(&held.own);
+        } else if look(path, || path.symlink_metadata())?.is_some_and(|seen| seen.is_symlink()) {
+            // `give_back` keeps `held.own` because the campaign's symlink can resolve to it.
+            said.push(format!("{} was changed by hand and stays", path.display()));
+            said.extend(stands.then(|| {
+                format!(
+                    "the program it had ahead of the store is {}",
+                    held.own.display()
+                )
+            }));
         } else if same(&held.own, path) || sum(path).is_ok_and(|now| now == held.sum) {
             behind.push(&held.own);
         } else {
             said.push(format!("{} was changed by hand and stays", path.display()));
-            if let (Some(dir), true) = (kept, held.own.exists()) {
-                let to = dir
-                    .join("programs")
-                    .join(path.strip_prefix("/").unwrap_or(path));
-                files::directory(files::directory_of(&to))?;
-                fs::copy(&held.own, &to).at(to.display())?;
+            if let Some(to) = kept.filter(|_| stands).map(aside).transpose()? {
                 said.push(format!(
                     "the program it had ahead of the store is {}",
                     to.display()
@@ -617,7 +661,7 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
         files::remove(own)?;
     }
     for (link, earlier) in &laid.links {
-        let Ok(now) = fs::read_link(link) else {
+        let Some(now) = look(link, || fs::read_link(link))? else {
             continue;
         };
         if !now.starts_with(top.path()) {

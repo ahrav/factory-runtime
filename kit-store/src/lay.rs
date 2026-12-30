@@ -2446,9 +2446,8 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)>
         }
         let same = !changed.contains_key(path) && held.files.get(path) == Some(was);
         if let Some((copy, _)) = places.former(path, was)?.filter(|_| !same) {
-            let to = to.join(path);
-            files::directory(to.parent().unwrap_or(&to))?;
-            fs::copy(&copy, &to).at(to.display())?;
+            let name = Path::new(crate::host::FORMER).join(path);
+            crate::host::archive(top, to, &copy, &name)?;
             copied += 1;
         }
     }

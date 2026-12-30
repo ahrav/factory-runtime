@@ -3,7 +3,7 @@
 use super::*;
 
 /// Each path below DIR that is no directory, by its name behind the directory of its `leave`.
-fn below(dir: &Path) -> Vec<String> {
+pub fn below(dir: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut open = vec![dir.to_owned()];
     while let Some(dir) = open.pop() {

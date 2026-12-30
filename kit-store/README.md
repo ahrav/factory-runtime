@@ -29,10 +29,13 @@ campaign: the files that `tree` laid, with their release, and the go files that 
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
 `remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
 file that a release changed, under `former`, and a program of its own that somebody changed by hand, under `programs`. `remove`
-names each such place that has the mark of this store, and nobody reads it from then on. A `leave` that was cut off can leave a copy without that
-mark, which stays and is not named. **A job that still runs from a release keeps the store's directory,** since
+names each such place that has the mark of this store, and nobody reads it from then on. Under an earlier build, a `leave` that was cut off could
+leave a copy without that mark, which stays and is not named. `leave` and `remove` look at each launcher, link and unit file of a campaign ahead of
+their first change there, and try a failed look once more. If one of these looks fails twice, that campaign stays as it is. If a later one does,
+the changes so far stay, and so does the join. Each time the call ends with 1 and names the path, and the same call later does the rest.
+**A job that still runs from a release keeps the store's directory,** since
 it reads its programs from there until it ends, and `remove` ends no job. The first call then gives the campaigns their programs back, stops
-the timer and says which job it is. The same call behind that job's end takes the rest. The host's report in
+the timer and names the release that stays and why. The same call behind that job's end takes the rest. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 

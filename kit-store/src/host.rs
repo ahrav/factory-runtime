@@ -819,11 +819,21 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
         dir.join(format!("{campaign}.{kit}.{}", stamp.replace(':', "")))
     });
     let mut said = attach::give_back(top, &config, &laid, kept.as_deref())?;
+    let subscription = top.subscription(campaign, kit);
+    if let Some(kept) = &kept {
+        for name in RECORDS {
+            let from = subscription.join(name);
+            let seen = attach::look(&from, || from.metadata())?;
+            if seen.is_some_and(|seen| seen.is_file()) {
+                archive(top, kept, &from, Path::new(name))?;
+            }
+        }
+    }
     if let Some(join) = &laid.join {
         said.extend(crate::lay::stays(top, join));
         said.extend(crate::go::stays(join));
-        if let Some(to) = kept.as_ref().map(|kept| kept.join("former")) {
-            let (copied, lost) = crate::lay::hand_back(top, join, &to)?;
+        if let Some(kept) = &kept {
+            let (copied, lost) = crate::lay::hand_back(top, join, kept)?;
             said.extend((!lost.is_empty()).then(|| {
                 format!(
                     "{campaign}: the store keeps no former text of these, which the campaign closed or has off its list: {}",
@@ -833,7 +843,7 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
             said.extend((copied > 0).then(|| {
                 format!(
                     "{campaign}: {copied} files of its own read otherwise than ahead of the kit. Their former text lies in {}",
-                    to.display()
+                    kept.join(FORMER).display()
                 )
             }));
         }
@@ -842,18 +852,6 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
             left.iter()
                 .map(|name| format!("{name} stays: its directory is closed")),
         );
-    }
-    let subscription = top.subscription(campaign, kit);
-    let mut records = RECORDS.map(|name| (name, subscription.join(name))).to_vec();
-    records.retain(|(_, from)| from.is_file());
-    if let Some(kept) = kept.filter(|kept| kept.is_dir() || !records.is_empty()) {
-        files::directory(&kept)?;
-        // The `OWNER` file identifies the store for records that outlive the join.
-        let me = top.path().display().to_string();
-        files::write(&kept.join(OWNER), me.as_bytes(), 0o600)?;
-        for (name, from) in records {
-            fs::copy(&from, kept.join(name)).at(from.display())?;
-        }
     }
     let store = top.store(campaign, kit);
     if !laid.links.is_empty() && files::stands(&store) {
@@ -910,7 +908,13 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     for path in entries.iter().filter(published) {
         files::remove(path)?;
     }
-    files::directory(&store.join("subscriptions"))?;
+    // Clearing the existing `subscriptions` directory in place avoids allocating a replacement when the disk is full.
+    let records = store.join("subscriptions");
+    files::directory(&records)?;
+    let left = files::entries(&records).or_else(|_| files::entries(&records))?;
+    for path in left.unwrap_or_default() {
+        files::remove(&path)?;
+    }
     let keep = if files::stands(&store.join(LINKED)) {
         // None stays beyond its time, since no later release follows. None goes ahead of it, since a
         // job that a link started may still read there.
@@ -923,15 +927,47 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
         NOTHING
     };
     let cleaned = crate::deployment::clean(&store, &BTreeMap::new(), keep).at(store.display())?;
-    if cleaned.kept.is_empty() {
+    let mut kept = cleaned.kept;
+    if kept.is_empty() {
+        for dir in ["releases", "trash"] {
+            let place = store.join(dir);
+            let trees = files::entries(&place).or_else(|_| files::entries(&place));
+            let trees = match trees {
+                Ok(trees) => trees.unwrap_or_default(),
+                Err(why) => {
+                    kept.insert(dir.to_owned(), why);
+                    continue;
+                }
+            };
+            let names = trees.iter().filter_map(|tree| tree.file_name()?.to_str());
+            let names = names.filter(|name| dir == "trash" || crate::deployment::is_digest(name));
+            let why = "the cleanup did not find it, and the next one looks again";
+            kept.extend(names.map(|name| (format!("{dir}/{name}"), why.to_owned())));
+        }
+    }
+    if kept.is_empty() {
         files::remove(&store)?;
     }
-    Ok(cleaned.kept)
+    Ok(kept)
 }
 
 /// What each `leave` kept in a directory of its own below the records of the store, beside the name of that store.
 const RECORDS: [&str; 3] = ["uses.jsonl", "uses.1.jsonl", "selection.json"];
 const OWNER: &str = "of";
+pub const FORMER: &str = "former";
+
+/// `archive` records the owning store's path in `kept.join(OWNER)` before copying `from`.
+pub fn archive(top: &Top, kept: &Path, from: &Path, name: &Path) -> Res<PathBuf> {
+    files::directory(kept)?;
+    let (mark, me) = (kept.join(OWNER), top.path().display().to_string());
+    if !fs::read(&mark).is_ok_and(|text| text == me.as_bytes()) {
+        files::write(&mark, me.as_bytes(), 0o600)?;
+    }
+    let to = kept.join(name);
+    files::directory(files::directory_of(&to))?;
+    fs::copy(from, &to).at(to.display())?;
+    Ok(to)
+}
 
 /// Removes the records that each `leave` of this store kept below DIR. Another store with the same last name has its own there. The
 /// answer names what stays: what is the campaigns', which is the former text of a file of theirs or a program that changed by hand,

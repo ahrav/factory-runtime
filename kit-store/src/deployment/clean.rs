@@ -34,7 +34,7 @@ pub struct Cleaned {
     pub kept: BTreeMap<String, String>,
 }
 
-pub(super) fn is_digest(name: &str) -> bool {
+pub fn is_digest(name: &str) -> bool {
     name.len() == 64 && name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 

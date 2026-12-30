@@ -2,7 +2,8 @@
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::symlink;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{symlink, MetadataExt};
 use std::sync::Mutex;
 
 const UNFINISHED: &str = ".config.json";
@@ -58,13 +59,18 @@ fn error(selects: &[(&str, PathBuf)]) -> c_int {
         return 0;
     }
     let seen = SEEN.fetch_add(1, Relaxed);
-    let error = env::var("ERRORS").map_or(5, |all| {
+    let error: c_int = env::var("ERRORS").map_or(5, |all| {
         all.split(',').nth(seen).map_or(0, |error| error.parse().unwrap())
     });
     if error != 0 && env::var_os("QUIET").is_none() {
         SAYS.set(true);
         eprintln!("a made fault");
         SAYS.set(false);
+    }
+    if error < 0 {
+        let at = |name| env::var_os(name).unwrap();
+        fs::rename(at("FROM"), at("TO")).unwrap();
+        return 0;
     }
     error
 }
@@ -114,6 +120,17 @@ pub unsafe extern "C" fn statx(
     }
     let next = dlsym(-1isize as *mut c_void, c"statx".as_ptr());
     std::mem::transmute::<_, Look>(next)(dir, path, flags, mask, to)
+}
+#[no_mangle]
+pub unsafe extern "C" fn readlink(path: *const c_char, to: *mut c_char, room: usize) -> isize {
+    let at = OsStr::from_bytes(CStr::from_ptr(path).to_bytes()).into();
+    let made = error(&[("LINK", at)]);
+    if made != 0 {
+        *__errno_location() = made;
+        return -1;
+    }
+    let next = dlsym(-1isize as *mut c_void, c"readlink".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(*const c_char, *mut c_char, usize) -> isize>(next)(path, to, room)
 }
 unsafe fn makes(path: *const c_char) -> bool {
     let at = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(path).to_bytes()));
@@ -166,11 +183,12 @@ pub unsafe extern "C" fn write(fd: c_int, from: *const c_void, size: usize) -> i
 "##;
 
 /// `LISTING=DIR` in `faults` selects `readdir64` calls whose directory descriptor resolves to `DIR` and whose starting `telldir` is zero. `ENTRY=PATH`
-/// selects the full entry path built from that directory and the returned name. `OPEN=PATH` and `LOOK=PATH` match the pathname argument to `opendir`
-/// and to `statx` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with `EIO`; otherwise the
-/// N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted. `MAKE=DIR`
-/// selects `mkdir` and `O_CREAT` calls whose target has parent `DIR`. `WRITE=PATH` selects writes to `PATH`. `BELOW=DIR` selects writes to the
-/// files below `DIR`. When `QUIET` is unset, each failed call prints `a made fault` to stderr.
+/// selects the full entry path built from that directory and the returned name. `OPEN=PATH`, `LOOK=PATH` and `LINK=PATH` match the pathname argument
+/// to `opendir`, `statx` and `readlink` byte for byte. Each loaded instance of the library counts selected calls. With `ERRORS` unset, each fails with
+/// `EIO`; otherwise the N-th selected call uses the N-th number. The call proceeds normally when that number is zero or the list is exhausted. At a
+/// number below zero the library moves the file `FROM` to `TO` ahead of the call, which then proceeds. `MAKE=DIR` selects `mkdir` and `O_CREAT` calls
+/// whose target has parent `DIR`. `WRITE=PATH` selects writes to `PATH`. `BELOW=DIR` selects writes to the files below `DIR`. When `QUIET` is unset,
+/// each selected call with a nonzero value prints `a made fault` to stderr.
 pub fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
     behind(faults, host, &call(host, words))
 }
@@ -238,8 +256,18 @@ fn without_own_join() -> Host {
     host
 }
 
+/// `Job` attempts to kill and reap the child even when an assertion unwinds the stack.
+struct Job(Child);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// `at_work` returns the host, the running job, and the path to the release program the job keeps.
-fn at_work() -> (Host, Child, PathBuf) {
+fn at_work() -> (Host, Job, PathBuf) {
     let host = empty();
     change(&host.dir.join("made.json"), |join| {
         join["links"] = json!([])
@@ -247,7 +275,7 @@ fn at_work() -> (Host, Child, PathBuf) {
     host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release one \"$@\"");
     host.top(&["join", &host.path("made.json")], 0);
     let mut job = Command::new(host.dir.join("work/tool"));
-    let job = job.arg("wait").spawn().unwrap();
+    let job = Job(job.arg("wait").spawn().unwrap());
     let begun = std::time::Instant::now();
     while host.uses().is_empty() && begun.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(5));
@@ -256,11 +284,6 @@ fn at_work() -> (Host, Child, PathBuf) {
     let releases = host.dir.join("store/store/made.tool/releases");
     let program = releases.join(digest).join("bin/tool");
     (host, job, program)
-}
-
-fn halt(mut job: Child) {
-    job.kill().unwrap();
-    job.wait().unwrap();
 }
 
 fn whole() -> Host {
@@ -601,18 +624,45 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
     let own = ["leave", "made", "tool"];
     let store = "store/made.tool";
     let publication = "store/made.tool/publication-tool.json";
+    let releases = "store/made.tool/releases";
+    let trash = "store/made.tool/trash";
     for (left, words, call_of, place, error) in [
         (false, &own[..], "LISTING", store, 5),
         (false, &own, "ENTRY", publication, 5),
         (false, &own, "OPEN", store, 2),
+        (false, &own, "LOOK", SUBSCRIPTION, 2),
+        (false, &own, "LOOK", publication, 2),
+        (false, &own, "OPEN", releases, 2),
+        (false, &own, "OPEN", trash, 2),
         (false, &["remove"], "OPEN", store, 2),
+        (false, &["remove"], "LOOK", SUBSCRIPTION, 2),
+        (false, &["remove"], "LOOK", publication, 2),
+        (false, &["remove"], "OPEN", releases, 2),
+        (false, &["remove"], "OPEN", trash, 2),
         (true, &["remove"], "OPEN", store, 2),
+        (true, &["remove"], "OPEN", releases, 2),
         (true, &["remove"], "LISTING", store, 5),
         (true, &["remove"], "LOOK", store, 5),
         (true, &["remove"], "LOOK", "joins/made.tool.json", 5),
+        (true, &["pass"], "OPEN", releases, 2),
     ] {
         for turn in 1.. {
-            let (host, job, program) = at_work();
+            let (host, job, mut program) = at_work();
+            if place == trash {
+                let runs = || fs::read_to_string(format!("/proc/{}/comm", job.0.id())).unwrap();
+                let begun = std::time::Instant::now();
+                while runs() != "sleep\n" && begun.elapsed() < Duration::from_secs(60) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let tree = program.ancestors().nth(2).unwrap();
+                let digest = tree.file_name().unwrap().to_str().unwrap();
+                let aside = host.dir.join("store").join(trash);
+                directory(&aside).unwrap();
+                let aside = aside.join(format!("releases.{digest}.1"));
+                fs::set_permissions(tree, Permissions::from_mode(0o700)).unwrap();
+                fs::rename(tree, &aside).unwrap();
+                program = aside.join("bin/tool");
+            }
             if left {
                 host.top(&own, 0);
                 symlink("nowhere", host.dir.join("store/store/aaa.tool")).unwrap();
@@ -621,18 +671,58 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
             let out = faulty(&[at.clone(), nth(error, turn)], &host, words);
             assert!(program.exists(), "{words:?} {at} {turn}: {out:?}");
             let named = text(&out.stderr).contains("Input/output error");
-            let ends = match words == own {
-                true => out.status.success() || named,
-                false => out.status.code() == Some(1),
+            let ends = match words {
+                ["remove"] => out.status.code() == Some(1),
+                _ => out.status.success() || named,
             };
             assert!(ends, "{words:?} {at} {turn}: {out:?}");
-            halt(job);
+            drop(job);
             host.top(&["remove"], 0);
             assert!(!host.dir.join("store").exists());
             if !met(&out) {
                 assert!(turn > 1, "{words:?} {at}");
                 break;
             }
+        }
+    }
+}
+
+#[test]
+fn the_archive_of_a_leave_has_its_records_and_a_removal_names_each_place_with_a_program() {
+    let host = three_ways_in();
+    let records = host.dir.join("state/store");
+    let archived = |name: &str| {
+        let mut all = proof::below(&records);
+        all.retain(|path| path.ends_with(name));
+        all
+    };
+    script(&host.dir.join("work/also"), "echo edited \"$@\"");
+    let look = format!("LOOK={}", host.path("work/tool.own"));
+    let out = faulty(&[look, "ERRORS=0,5,5".into()], &host, &LEAVE);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let copies = archived("/work/also");
+    assert_eq!(copies.len(), 1);
+    let said = host.top(&["remove"], 0);
+    let place = copies[0].split_once("/programs/").unwrap().0;
+    assert!(said.contains(&format!("{place}/programs")), "{said}");
+
+    for turn in 1.. {
+        let host = whole();
+        let records = host.dir.join("state/store");
+        let store = host.dir.join("store").join(SUBSCRIPTION);
+        let look = format!("LOOK={}", store.join("selection.json").display());
+        let out = faulty(&[look, nth(5, turn)], &host, &LEAVE);
+        if !out.status.success() {
+            let why = "selection.json: Input/output error";
+            assert!(text(&out.stderr).contains(why), "{turn}: {out:?}");
+            host.top(&LEAVE, 0);
+        }
+        let mut all = proof::below(&records).into_iter();
+        let kept = all.any(|path| path.ends_with("/selection.json"));
+        assert!(kept, "{turn}: {out:?}");
+        if !met(&out) {
+            assert!(turn > 1);
+            break;
         }
     }
 }
@@ -674,7 +764,7 @@ fn a_leave_lists_a_store_anew_behind_one_error_and_names_the_second() {
         } else {
             assert!(out.status.success(), "{faults:?}: {out:?}");
         }
-        halt(job);
+        drop(job);
     }
 }
 
@@ -758,6 +848,379 @@ fn an_answer_names_the_listing_that_failed_and_keeps_the_release_that_it_knows()
     );
 }
 
+const LEAVE: [&str; 3] = ["leave", "made", "tool"];
+
+/// After `made` joins, `work/also` and `work/tool` run release one's `bin/tool`, and `aside/kit` points to release one. Before the join, `aside/kit`
+/// points to `mine`.
+fn three_ways_in() -> Host {
+    let host = empty();
+    let [also, link] = ["work/also", "aside/kit"].map(|name| host.path(name));
+    script(Path::new(&also), "echo own \"$@\"");
+    directory(host.dir.join("aside")).unwrap();
+    symlink("mine", &link).unwrap();
+    change(&host.dir.join("made.json"), |join| {
+        join["programs"][&also] = "bin/tool".into();
+        join["links"] = json!([link])
+    });
+    host.top(&["join", &host.path("made.json")], 0);
+    host
+}
+
+fn starts(program: &Path) -> String {
+    let out = Command::new(program).arg("x").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    text(&out.stdout)
+}
+
+#[derive(Debug, PartialEq)]
+enum Stage {
+    Joined,
+    ProgramsBack,
+    AllBack,
+}
+
+fn stage(host: &Host) -> Stage {
+    let places = ["work/also", "work/tool", "aside/kit"];
+    let [also, tool, link] = places.map(|name| host.dir.join(name));
+    let back = fs::read_link(&link).unwrap() == Path::new("mine");
+    assert_eq!(link.join("bin/tool").exists(), !back);
+    let own = ["work/also.own", "work/tool.own"].map(|name| host.dir.join(name).exists());
+    match ([&*starts(&also), &*starts(&tool)], back) {
+        (["release one x", "release one x"], false) => {
+            assert_eq!(own, [true; 2]);
+            Stage::Joined
+        }
+        (["own x", "own x"], false) => Stage::ProgramsBack,
+        (["own x", "own x"], true) => {
+            assert_eq!(own, [false; 2]);
+            Stage::AllBack
+        }
+        mix => panic!("{mix:?}"),
+    }
+}
+
+#[test]
+fn a_leave_and_a_removal_change_nothing_where_a_launcher_or_a_link_does_not_read() {
+    for words in [&LEAVE[..], &["remove"]] {
+        for (closed, path) in [("work/tool", "work/tool"), ("aside", "aside/kit")] {
+            let host = three_ways_in();
+            let place = host.dir.join(closed);
+            let mode = place.metadata().unwrap().permissions();
+            fs::set_permissions(&place, Permissions::from_mode(0o0)).unwrap();
+            let said = host.top(words, 1);
+            let why = format!("{}: Permission denied", host.path(path));
+            assert!(said.contains(&why), "{words:?}: {said}");
+            fs::set_permissions(&place, mode).unwrap();
+            assert_eq!(stage(&host), Stage::Joined, "{words:?} {closed}");
+            host.top(words, 0);
+            assert_eq!(stage(&host), Stage::AllBack, "{words:?} {closed}");
+        }
+    }
+}
+
+#[test]
+fn a_leave_with_one_read_error_ends_well_or_is_ended_by_the_next_one() {
+    for (call_of, path) in [
+        ("LOOK", "work/also"),
+        ("LOOK", "work/tool"),
+        ("LOOK", "work/tool.own"),
+        ("LINK", "aside/kit"),
+    ] {
+        for turn in 1.. {
+            let host = three_ways_in();
+            let fault = [format!("{call_of}={}", host.path(path)), nth(5, turn)];
+            let out = faulty(&fault, &host, &LEAVE);
+            let done = out.status.success();
+            let record = host.dir.join("store/joins/made.tool.json");
+            assert_eq!(record.exists(), !done, "{fault:?}: {out:?}");
+            assert_eq!(stage(&host) == Stage::AllBack, done, "{fault:?}: {out:?}");
+            if !done {
+                assert!(text(&out.stderr).contains("Input/output error"), "{out:?}");
+                host.top(&LEAVE, 0);
+                assert_eq!(stage(&host), Stage::AllBack, "{fault:?}");
+            }
+            if !met(&out) {
+                assert!(turn > 1, "{fault:?}");
+                break;
+            }
+        }
+    }
+}
+
+/// A place fails at two looks in a row. Rejects a `leave` that ends well then, one that takes such a launcher for a changed one and moves its program
+/// away, and one that forgets the join.
+#[test]
+fn a_leave_that_cannot_read_a_place_loses_nothing_and_the_next_one_ends_it() {
+    for (call_of, path) in [
+        ("LOOK", "work/also"),
+        ("LOOK", "work/tool"),
+        ("LINK", "aside/kit"),
+    ] {
+        for turn in 1.. {
+            let host = three_ways_in();
+            let at = host.path(path);
+            let fault = [format!("{call_of}={at}"), format!("{},5", nth(5, turn))];
+            let out = faulty(&fault, &host, &LEAVE);
+            if !met(&out) {
+                // One look comes ahead of the first change, and one ahead of the change of this place.
+                assert!(turn > 2, "{fault:?}");
+                break;
+            }
+            assert_eq!(out.status.code(), Some(1), "{fault:?}: {out:?}");
+            let why = format!("{at}: Input/output error");
+            assert!(text(&out.stderr).contains(&why), "{fault:?}: {out:?}");
+            for name in ["work/also", "work/tool"] {
+                let own = host.dir.join(format!("{name}.own")).exists();
+                match &*starts(&host.dir.join(name)) {
+                    "own x" => {}
+                    "release one x" => assert!(own, "{fault:?}: {name}"),
+                    said => panic!("{fault:?}: {said}"),
+                }
+            }
+            assert!(host.dir.join("store/joins/made.tool.json").exists());
+            host.top(&LEAVE, 0);
+            assert_eq!(stage(&host), Stage::AllBack, "{fault:?}");
+        }
+    }
+}
+
+#[test]
+fn a_leave_whose_record_does_not_read_keeps_the_lay_and_the_next_one_ends_it() {
+    let whole = Whole::new();
+    let ship = |lead| whole.ship(&[("LEAD.md", lead), ("ops/tick", TICK)]);
+    for lead in ["read this\n", "read that\n"] {
+        ship(lead);
+        whole.host.pass();
+    }
+    // The campaign's own text is that of the earlier release.
+    fs::write(whole.at("LEAD.md"), "read this\n").unwrap();
+    let store = whole.host.dir.join("store");
+    let record = store.join("store/whole.camp/subscriptions/whole/camp/selection.json");
+    let look = format!("LOOK={}", record.display());
+    let leave = ["leave", "whole", "camp"];
+    let out = faulty(&[look, "ERRORS=5,5".into()], &whole.host, &leave);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = "selection.json: Input/output error";
+    assert!(text(&out.stderr).contains(why), "{out:?}");
+    for name in ["joins/whole.camp.json", "lays/whole.camp.json"] {
+        assert!(store.join(name).exists(), "{name}");
+    }
+    whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    whole.host.top(&leave, 0);
+    assert_eq!(whole.read("LEAD.md"), "read this\n");
+    let mut all = proof::below(&whole.host.dir.join("state/store")).into_iter();
+    assert!(all.any(|path| path.ends_with("/selection.json")));
+}
+
+#[test]
+fn a_leave_without_a_release_ends_where_a_look_behind_its_cleanup_fails() {
+    for (dir, errors, stays) in [
+        ("releases", "0,5", false),
+        ("trash", "0,5", false),
+        ("releases", "0,5,5", true),
+        ("trash", "0,5,5", true),
+    ] {
+        let host = Host::bare();
+        host.own("own");
+        host.join_file("made", "v1", &json!({"says": "says"}));
+        change(&host.dir.join("made.json"), |join| {
+            join["links"] = json!([])
+        });
+        host.top(&["setup", &host.path("channel.json")], 0);
+        host.top(&["join", &host.path("made.json")], 0);
+        let place = host.dir.join("store/store/made.tool").join(dir);
+        let open = format!("OPEN={}", place.display());
+        let out = faulty(&[open, format!("ERRORS={errors}")], &host, &LEAVE);
+        assert!(met(&out) && out.status.success(), "{dir}: {out:?}");
+        let store = host.dir.join("store/store/made.tool");
+        assert_eq!(store.exists(), stays, "{dir} {errors}");
+        host.pass();
+        assert!(!store.exists(), "{dir} {errors}");
+        assert_eq!(starts(&host.dir.join("work/tool")), "own x");
+    }
+}
+
+/// Somebody changed the launcher, so its program goes into the archive. Rejects a `leave` that ends well and neither moves that program nor names it.
+#[test]
+fn a_leave_names_the_program_of_a_changed_launcher_where_one_look_at_it_fails() {
+    for turn in 1.. {
+        let host = three_ways_in();
+        let [tool, own] = ["work/tool", "work/tool.own"].map(|name| host.dir.join(name));
+        script(&tool, "echo edited");
+        let before = fs::read(&own).unwrap();
+        let fault = [format!("LOOK={}", own.display()), nth(5, turn)];
+        let out = faulty(&fault, &host, &LEAVE);
+        let said = text(&out.stdout);
+        let mut lines = said.lines();
+        let place =
+            lines.find_map(|line| line.strip_prefix("the program it had ahead of the store is "));
+        let named = place.is_some_and(|place| fs::read(place).is_ok_and(|now| now == before));
+        let done = named && !own.exists();
+        assert_eq!(out.status.success(), done, "{turn}: {out:?}");
+        assert_eq!(starts(&tool), "edited");
+        if !met(&out) {
+            assert!(turn > 1);
+            break;
+        }
+    }
+}
+
+/// The campaign puts its own file in a place between the first look and the change. Rejects a `leave` that goes by the first look, also where the new
+/// program is closed to the store.
+#[test]
+fn a_leave_keeps_what_the_campaign_puts_in_a_place_during_the_call() {
+    // The leave looks at `tool.own` once ahead of its first change and once ahead of the change of `tool`.
+    for (name, mode, turn) in [
+        ("work/tool", 0o755, 1),
+        ("work/tool", 0o755, 2),
+        ("work/tool", 0o111, 1),
+        ("aside/kit", 0, 1),
+    ] {
+        let host = three_ways_in();
+        let (place, new) = (host.dir.join(name), host.dir.join("new"));
+        match mode {
+            0 => symlink("other", &new).unwrap(),
+            mode => {
+                script(&new, "echo new");
+                fs::set_permissions(&new, Permissions::from_mode(mode)).unwrap();
+            }
+        }
+        let own = new.symlink_metadata().unwrap().ino();
+        let faults = [
+            format!("LOOK={}", host.path("work/tool.own")),
+            nth(-1, turn),
+            format!("FROM={}", new.display()),
+            format!("TO={}", place.display()),
+        ];
+        let out = faulty(&faults, &host, &LEAVE);
+        let row = format!("{name} {mode:o} {turn}: {out:?}");
+        assert!(met(&out) && out.status.success(), "{row}");
+        let stands = place.symlink_metadata().unwrap().ino();
+        assert_eq!(stands, own, "{row}");
+        let said = format!("{} was changed by hand and stays", place.display());
+        assert!(text(&out.stdout).contains(&said), "{row}");
+        assert_eq!(starts(&host.dir.join("work/also")), "own x");
+    }
+}
+
+#[test]
+fn a_leave_keeps_what_the_campaign_put_in_the_place_of_a_launcher_and_a_link() {
+    let long = "a".repeat(300);
+    for odd in [
+        "nothing",
+        "a directory",
+        "a closed program",
+        "a program of the same length",
+        "a socket",
+        "tool",
+        &long,
+    ] {
+        let host = empty();
+        host.top(&["join", &host.path("made.json")], 0);
+        let [tool, link] = ["work/tool", "work/kit"].map(|name| host.dir.join(name));
+        let mut launcher = fs::read(&tool).unwrap();
+        *launcher.last_mut().unwrap() = b'#';
+        fs::remove_file(&tool).unwrap();
+        match odd {
+            "nothing" => {}
+            "a program of the same length" => fs::write(&tool, &launcher).unwrap(),
+            "a directory" => fs::create_dir(&tool).unwrap(),
+            "a closed program" => {
+                script(&tool, "echo mine");
+                fs::set_permissions(&tool, Permissions::from_mode(0o111)).unwrap();
+            }
+            "a socket" => {
+                // `sun_path` holds at most 108 bytes.
+                let dir = fs::File::open(host.dir.join("work")).unwrap();
+                let short = format!("/proc/self/fd/{}/tool", dir.as_raw_fd());
+                drop(std::os::unix::net::UnixListener::bind(short).unwrap());
+            }
+            to => symlink(to, &tool).unwrap(),
+        }
+        let stands = || {
+            let seen = tool.symlink_metadata().ok()?;
+            Some((seen.ino(), fs::read_link(&tool).ok()))
+        };
+        let before = stands();
+        fs::remove_file(&link).unwrap();
+        fs::write(&link, "mine").unwrap();
+        let said = host.top(&LEAVE, 0);
+        assert_eq!(stands(), before, "{odd}");
+        let why = "the program it had ahead of the store is ";
+        assert!(said.contains(why), "{odd}: {said}");
+        assert_eq!(fs::read(&link).unwrap(), b"mine", "{odd}");
+        assert!(!host.dir.join("store/joins/made.tool.json").exists());
+    }
+}
+
+#[test]
+fn a_program_whose_place_lies_below_a_link_starts_behind_a_leave() {
+    for (body, moved) in [
+        ("echo release one \"$@\"", false),
+        ("echo own \"$@\"", false),
+        ("echo own \"$@\"", true),
+    ] {
+        let host = empty();
+        let (file, link) = (host.path("made.json"), host.dir.join("work/kit"));
+        let own = host.dir.join("work/mine/bin/tool");
+        script(&own, body);
+        let before = fs::read(&own).unwrap();
+        change(Path::new(&file), |join| {
+            join["programs"] = json!({host.path("work/kit/bin/tool"): "bin/tool"})
+        });
+        host.top(&["join", &file], 0);
+        assert!(fs::read_link(&link).unwrap().starts_with(&host.dir));
+        if moved {
+            fs::remove_file(&own).unwrap();
+            symlink("tool.own", &own).unwrap();
+        }
+        let said = host.top(&LEAVE, 0);
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("mine"));
+        let kept = own.with_file_name("tool.own");
+        assert_eq!(fs::read(kept).unwrap(), before, "{said}");
+        let word = if body.contains("one") {
+            "release one x"
+        } else {
+            "own x"
+        };
+        assert_eq!(starts(&link.join("bin/tool")), word, "{said}");
+    }
+}
+
+#[test]
+fn a_join_that_fails_takes_its_launcher_back_where_its_link_does_not_read() {
+    for renewed in [false, true] {
+        for turn in 1.. {
+            let host = empty();
+            let file = host.path("made.json");
+            if renewed {
+                host.top(&["join", &file], 0);
+            }
+            let names = ["side/tool", "side/kit", "side/notes"];
+            let [new, link, note] = names.map(|name| host.path(name));
+            script(Path::new(&new), "echo own \"$@\"");
+            symlink("mine", &link).unwrap();
+            fs::write(&note, "mine").unwrap();
+            change(Path::new(&file), |join| {
+                join["programs"][&new] = "bin/tool".into();
+                let links = join["links"].as_array_mut().unwrap();
+                links.extend([json!(link), json!(note)]);
+            });
+            let fault = [format!("LINK={link}"), nth(5, turn)];
+            let out = faulty(&fault, &host, &["join", &file]);
+            assert_eq!(out.status.code(), Some(1), "{out:?}");
+            assert_eq!(starts(Path::new(&new)), "own x", "{turn}: {out:?}");
+            assert!(!Path::new(&format!("{new}.own")).exists());
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("mine"));
+            if !met(&out) {
+                assert!(turn > 1);
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn a_link_that_a_join_could_not_look_at_has_its_earlier_target_behind_the_leave() {
     let host = empty();
@@ -768,12 +1231,12 @@ fn a_link_that_a_join_could_not_look_at_has_its_earlier_target_behind_the_leave(
     let why = format!("{link}: Input/output error");
     assert!(text(&out.stderr).contains(&why), "{out:?}");
     host.top(&["join", &file], 0);
-    host.top(&["leave", "made", "tool"], 0);
+    host.top(&LEAVE, 0);
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("mine"));
 }
 
 #[test]
-fn a_link_that_no_place_can_hold_joins_nothing() {
+fn a_link_that_no_place_can_hold_joins_nothing_and_holds_up_no_leave() {
     for (name, why) in [
         (&*"a".repeat(256), "File name too long"),
         ("plain/kit", "Not a directory"),
@@ -783,12 +1246,19 @@ fn a_link_that_no_place_can_hold_joins_nothing() {
         fs::write(host.dir.join("work/plain"), "mine").unwrap();
         let link = host.path(&format!("work/{name}"));
         let file = host.path("made.json");
-        change(Path::new(&file), |join| join["links"] = json!([link]));
+        let links = |links: Value| change(Path::new(&file), |join| join["links"] = links.clone());
+        links(json!([link]));
         let said = host.top(&["join", &file], 1);
         assert!(said.contains(why), "{said}");
         assert!(said.contains("nothing of this campaign changed"), "{said}");
         assert_eq!(host.start(), "own x");
-        assert!(!host.dir.join("store/joins/made.tool.json").exists());
+        links(json!([]));
+        host.top(&["join", &file], 0);
+        let record = host.dir.join("store/joins/made.tool.json");
+        change(&record, |laid| laid["links"][&link] = Value::Null);
+        host.top(&LEAVE, 0);
+        assert_eq!(host.start(), "own x");
+        assert!(!record.exists());
     }
 }
 
@@ -830,7 +1300,7 @@ fn a_left_store_that_does_not_read_holds_up_no_other() {
         script(&host.dir.join("next"), "echo own");
         host.top(&["join", &host.path("made.json")], 0);
         let mut second = Command::new(host.dir.join("next"));
-        let second = second.arg("wait").spawn().unwrap();
+        let second = Job(second.arg("wait").spawn().unwrap());
         let uses = "store/store/next.tool/subscriptions/next/tool/uses.jsonl";
         let begun = std::time::Instant::now();
         while !host.dir.join(uses).exists() && begun.elapsed() < Duration::from_secs(60) {
@@ -839,8 +1309,8 @@ fn a_left_store_that_does_not_read_holds_up_no_other() {
         for name in ["made", "next"] {
             host.top(&["leave", name, "tool"], 0);
         }
-        halt(job);
-        halt(second);
+        drop(job);
+        drop(second);
         let stores = host.dir.join("store/store");
         let [first, other] = ["made.tool", "next.tool"].map(|name| stores.join(name));
         assert!(first.exists() && other.exists());
@@ -872,7 +1342,7 @@ fn a_join_ends_well_beside_a_left_store_that_does_not_read() {
         let out = faulty(&faults, &host, &["join", &host.path("other.json")]);
         assert!(met(&out) && out.status.success(), "{faults:?}: {out:?}");
         assert!(program.exists(), "{faults:?}: {out:?}");
-        halt(job);
+        drop(job);
         host.top(&["remove"], 0);
         assert!(!host.dir.join("store").exists());
     }
@@ -908,7 +1378,7 @@ fn a_removal_keeps_a_store_that_does_not_read_and_names_it() {
             "{place}: {out:?}"
         );
         assert!(host.dir.join("state/store").exists(), "{place}: {out:?}");
-        halt(job);
+        drop(job);
         host.top(&["remove"], 0);
         assert!(!host.dir.join("store").exists());
         assert!(!host.dir.join("state/store").exists());
@@ -933,7 +1403,7 @@ fn a_removal_names_a_running_job_beside_a_store_that_does_not_read() {
     let look = format!("LOOK={}", next.join("subscriptions/next/tool").display());
     let out = faulty(&[look], &host, &["remove"]);
     let stand = program.exists() && next.exists();
-    halt(job);
+    drop(job);
     assert!(met(&out) && stand, "{out:?}");
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let said = text(&out.stderr);
@@ -1435,4 +1905,60 @@ fn count() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Rejects a `leave` that removes the program to which the campaign's own link leads, in its first call and in the one behind a late error.
+#[test]
+fn a_leave_keeps_the_program_that_a_link_of_the_campaign_starts() {
+    for words in [&LEAVE[..], &["remove"]] {
+        let host = three_ways_in();
+        let tool = host.dir.join("work/tool");
+        fs::remove_file(&tool).unwrap();
+        symlink("tool.own", &tool).unwrap();
+        let said = host.top(words, 0);
+        assert_eq!(starts(&tool), "own x", "{words:?}: {said}");
+        let place = format!("ahead of the store is {}", host.path("work/tool.own"));
+        assert!(said.contains(&place), "{words:?}: {said}");
+
+        let host = empty();
+        let [link, own, closed] =
+            ["work/kit", "work/mine/bin/tool", "work/mine/private"].map(|name| host.dir.join(name));
+        script(&own, "echo own \"$@\"");
+        directory(&closed).unwrap();
+        symlink("mine", closed.join("link")).unwrap();
+        let file = host.path("made.json");
+        change(Path::new(&file), |join| {
+            join["programs"] = json!({host.path("work/kit/bin/tool"): "bin/tool"});
+            join["links"] = json!([link.join("private/link"), link]);
+        });
+        host.top(&["join", &file], 0);
+        fs::remove_file(&own).unwrap();
+        symlink("tool.own", &own).unwrap();
+        let mode = |mode| fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
+        mode(0o0);
+        let said = host.top(words, 1);
+        mode(0o755);
+        assert!(said.contains("private/link: Permission denied"), "{said}");
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("mine"));
+        let said = host.top(words, 0);
+        assert_eq!(starts(&own), "own x", "{words:?}: {said}");
+    }
+}
+
+/// Rejects a cleanup that makes this directory anew, which ends a `leave` with 1 on a full disk once its join is gone.
+#[test]
+fn a_leave_and_a_pass_keep_the_directory_of_the_subscriptions() {
+    let (host, job, program) = at_work();
+    let place = host.dir.join("store/store/made.tool/subscriptions");
+    // An open directory keeps its number from a new one.
+    let held = fs::File::open(&place).unwrap();
+    let before = held.metadata().unwrap().ino();
+    for words in [&LEAVE[..], &["pass"]] {
+        host.top(words, 0);
+        assert_eq!(place.metadata().unwrap().ino(), before, "{words:?}");
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 0, "{words:?}");
+    }
+    assert!(program.exists());
+    drop(job);
+    host.top(&["remove"], 0);
 }
