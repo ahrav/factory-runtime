@@ -794,8 +794,9 @@ kit-store effective CAMPAIGN KIT --json --pid PID
 - **A fact that nobody saw is `"unknown"`, and none is taken from another one.** Work that nobody has seen end is unknown, and so is a kit of files
   whose join has no `used`.
 - **Status 0:** the active release is selected, each launcher is the one that the store laid, and PID runs it. **1:** one of these is false, and
-  `why` says which. **2:** one of them is not known here: no head for 20 minutes, a head that was read ahead of the clock, an ended head, a kit that
-  is no component, or a process without a start and a receipt. Whoever hands out work gives none at 1 or 2.
+  `why` says which. **2:** no deciding check is known to be false and at least one fact needed for the answer is unknown, such as no head for 20
+  minutes, a head that was read ahead of the clock, an ended head, a kit that is no component, a `policy.json` that does not read, or a process
+  without a start and a receipt. Whoever hands out work gives none at 1 or 2.
 - **It answers where the store is read-only,** as in a sandbox, once one pass was there. Looks at one moment go one behind the other, and one that has
   waited five seconds says that the leases do not read, at status 2 with `loaded` `"unknown"`.
 - **`beside` has what is named and changes no answer:** a file that somebody changed, which each lay carries along, a job that failed, a `used` that prints
@@ -1312,7 +1313,9 @@ stops. `why` beside `verdict` has the reasons of that verdict. Where several cam
 that host has each of their reasons once, in the order of its report, and the wait is of the campaign that needs attention most. The list
 `late` also has the lays of a release that is on trial no more.
 
-A trial has the verdict `lapsed` where each campaign that has the release let the offer lapse and `advance` is about to send it to one more host.
+A `lapsed` verdict means the offers at this stage have lapsed and a host in this channel has been chosen to try the release next. `advance` sends
+the release there if the kit is free. If the only freeze covering the kit came from a `stop` with no way back, `advance` frees the kit and sends
+the cure there. Any other freeze covering the kit keeps the release at this stage.
 
 Each host puts the kind and its start into its report, as `kind` and `begun` of a trial, the last new use as `moved`, and the end that a
 hold or a `ready` names as `until`. For a report by
@@ -1353,7 +1356,10 @@ prints the digest of a tree.
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |
 
-The state says who acts. `owed` waits for the publisher, `failed` and `not enrolled` for the agent that holds the campaign, and the others for time.
+`owed` waits for the publisher; `failed` and `not enrolled` wait for the agent that holds the campaign.
+For `unknown`, read `why`: a fresh report may settle the question, while a contract refusal may need a changed join or a compatible release. When
+`owed` says that the campaign runs a later release than the approved one, it appends the text of the first matching host line if that text is
+nonempty. The state remains `unknown`.
 
 A campaign leaves the list by its last field alone. A `-` there counts as empty. `--before EARLIER` takes an earlier
 `EXPECTED`: a line that is in it and gone from the present file stays in the list as `unknown`. A line of the same campaign and

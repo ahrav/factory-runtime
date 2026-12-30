@@ -21,9 +21,6 @@ use std::time::{Duration, SystemTime};
 /// How far the clock of another machine can be ahead.
 const AHEAD: Duration = Duration::from_secs(300);
 
-/// What a row says where the file does not tell which of two trees comes next.
-pub const RIVAL: &str = "approves another tree of this kit, and not at an earlier time";
-
 /// The contract and the checks of a tree come from the last release. The first tree gets them from its helper.
 pub const FIRST: &str = "no release of this kit was shipped, so nothing here says its contract and its checks. Its helper knows them and \
                          hands this first tree in with `hand-in`, which needs no key";
@@ -124,6 +121,8 @@ pub struct Owed {
     pub faults: Vec<String>,
     pub rows: Vec<Line>,
     pub ended: usize,
+    #[serde(skip)]
+    pub tied: BTreeSet<String>,
 }
 
 impl Owed {
@@ -407,6 +406,7 @@ struct Look<'a> {
     read: BTreeMap<(usize, String), Trees>,
     still: BTreeMap<(usize, String), Trees>,
     faults: BTreeSet<String>,
+    tied: BTreeSet<String>,
 }
 
 impl Look<'_> {
@@ -604,7 +604,7 @@ impl Look<'_> {
     }
 
     /// Another row of the file that approves a tree of KIT which can be the later one.
-    fn rival(&self, row: &Expected, kit: &str) -> Option<String> {
+    fn rival(&mut self, row: &Expected, kit: &str) -> Option<String> {
         let Approved::Tree { digest, .. } = &row.approved else {
             return None;
         };
@@ -614,8 +614,9 @@ impl Look<'_> {
             let earlier = other.approved_at.is_some() && other.approved_at < row.approved_at;
             other.kit.as_deref() == Some(kit) && !same && !none && !earlier
         })?;
+        self.tied.insert(kit.to_owned());
         Some(format!(
-            "the row of {} at {} {RIVAL}",
+            "the row of {} at {} approves another tree of this kit, and not at an earlier time",
             other.campaign, other.host
         ))
     }
@@ -662,19 +663,21 @@ impl Look<'_> {
             .as_ref()
             .ok()
             .and_then(|seen| seen.head.as_ref());
-        let doubt = hidden
-            .or_else(|| head.and_then(Head::unread))
-            .or_else(|| self.rival(row, kit));
+        let mut doubt = hidden.or_else(|| head.and_then(Head::unread));
         // The way back is signed as a release of its own, later than the stopped one.
         let newest = self.parcel(at, kit, last.max(signed)).ok().flatten();
         let last = last.max(signed);
         let shipped = newest.map(|parcel| parcel.release.ready_at);
         let approved = row.approved_at.map(rfc3339);
+        let later = shipped.is_some() && approved > shipped;
+        if later && doubt.is_none() {
+            doubt = self.rival(row, kit);
+        }
         let (state, since, why) = match (&approved, &shipped) {
-            (Some(approved), Some(shipped)) if approved > shipped && doubt.is_some() => {
+            (Some(approved), Some(_)) if later && doubt.is_some() => {
                 (State::Unknown, Some(approved), doubt.unwrap_or_default())
             }
-            (Some(approved), Some(shipped)) if approved > shipped => {
+            (Some(approved), Some(shipped)) if later => {
                 let why = format!(
                     "the approved tree is not shipped. Release {last} of {shipped} is the last one"
                 );
@@ -802,8 +805,10 @@ impl Look<'_> {
             .map(|parcel| parcel.release.ready_at);
         let shipped = shipped.as_deref();
         if let Some((later, _)) = holds.filter(|(release, _)| *release > n) {
+            let said = join.line.filter(|line| !line.is_empty());
+            let said = said.map_or_else(String::new, |line| format!(". Its host says: {line}"));
             let why = format!(
-                "the campaign runs release {later}, which was shipped behind the approved release {n}"
+                "the campaign runs release {later}, which was shipped behind the approved release {n}{said}"
             );
             return word(State::Unknown, shipped, why);
         }
@@ -989,6 +994,7 @@ pub fn owed(
         read: BTreeMap::new(),
         still: BTreeMap::new(),
         faults: BTreeSet::new(),
+        tied: BTreeSet::new(),
     };
     let line = |row: Expected, (word, release): (Word, Option<u64>)| {
         let (state, since, why) = word;
@@ -1047,5 +1053,6 @@ pub fn owed(
         faults,
         rows: lines,
         ended,
+        tied: look.tied,
     }
 }

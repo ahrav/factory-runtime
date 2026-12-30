@@ -537,12 +537,7 @@ impl Gate<'_> {
                 faults.push(why);
             }
         }
-        let tied = owed
-            .rows
-            .iter()
-            .filter(|line| line.why.contains(owed::RIVAL));
-        let tied: BTreeSet<_> = tied.filter_map(|line| line.kit.as_ref()).collect();
-        faults.extend(tied.into_iter().map(|kit| {
+        faults.extend(owed.tied.iter().map(|kit| {
             format!(
                 "{kit}: two lines approve two trees, and none is the later one, so neither ships"
             )

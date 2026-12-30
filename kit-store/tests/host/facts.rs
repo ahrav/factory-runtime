@@ -227,6 +227,37 @@ fn a_host_that_does_not_know_says_so_and_one_that_lags_says_why() {
     end(job);
 }
 
+#[test]
+fn a_component_that_waits_for_its_first_lay_names_a_policy_that_does_not_read() {
+    let fleet = Fleet::new();
+    fleet.takes("tool", &edge::said(edge::BOTH, edge::FIRST));
+    let dir = &fleet.host.dir;
+    let words = dir.join("said/c9");
+    directory(&words).unwrap();
+    fs::write(words.join("KIT-STORE-HOLD"), "a long run\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("said"), dir.join("store-1/words")).unwrap();
+    directory(dir.join("files")).unwrap();
+    let join = json!({"campaign": "c9", "kit": "tool", "contract": "v1", "checks": {"says": "says"},
+        "tree": fleet.host.path("files/tool")});
+    let file = fleet.host.path("c9.json");
+    fs::write(&file, join.to_string()).unwrap();
+    let out = fleet.on(1, &["join", &file]);
+    assert!(out.status.success(), "{out:?}");
+    let answers = |status: i32, why: &str| {
+        let out = fleet.on(1, &["effective", "c9", "tool"]);
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        assert!(text(&out.stdout).contains(why), "{out:?}");
+    };
+    answers(1, "no release is selected, and release 2 is active");
+    let policy = "store-1/store/c9.tool/subscriptions/c9/tool/policy.json";
+    fs::write(dir.join(policy), "{").unwrap();
+    let both = "no release is selected, and release 2 is active. policy.json: ";
+    answers(1, both);
+    let passed = fleet.on(1, &["pass"]);
+    assert!(passed.status.success(), "{passed:?}");
+    answers(1, both);
+}
+
 /// The guard is laid as files, so its processes leave receipts. Rejects a receipt whose process has ended and whose number another one has now,
 /// and a build that the manifest of no release here names.
 #[test]
