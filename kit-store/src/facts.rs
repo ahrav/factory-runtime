@@ -424,7 +424,7 @@ fn selected(top: &Top, join: &Join) -> Res<Option<Selected>> {
     };
     let release = pass::base_of(top, &key, generation)?;
     // If a pass selects a release between the two reads, `at` can reflect that release's `exercised_at`.
-    let at = pass::observed(top, &key)?.and_then(|seen| seen.exercised_at);
+    let at = pass::listed(top, &key)?.and_then(|seen| seen.exercised_at);
     Ok(Some(Selected {
         release,
         generation,
