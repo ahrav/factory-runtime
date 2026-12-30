@@ -1214,7 +1214,8 @@ campaign puts the earlier file back by its own hand.
 ## See what runs, and why
 
 `kit-store status` prints one sentence for each campaign, and `kit-store fleet CHANNEL.json` prints
-the last report of every host. `status --json` gives the same as data. `release` is the number of the release there. A
+the last report of every host. `status --json` gives the same as data. `release` is the number of the release there, and
+`refuses` the number of the next one where that does not fit the join or failed its checks. A
 generation is the host's own count, which goes upward alone: a host that went back holds an earlier release under a later one.
 The campaign's programs get `GENERATION` as 1,000 times the release, plus the number of the campaign's own revision.
 
@@ -1347,7 +1348,7 @@ prints the digest of a tree.
 | `current` | the campaign runs the approved tree. The reason names a later release that was stopped |
 | `on its way` | its release is shipped, and a stage or the next pass brings it |
 | `waiting` | the campaign holds the lay for now, a freeze holds the kit, or files were left out as the campaign went to a new directory |
-| `failed` | it failed here, was stopped, or meets a file that the campaign changed too |
+| `failed` | it failed here, does not fit the join of the campaign, was stopped, or meets a file that the campaign changed too |
 | `owed` | the approved tree is later than the last release, no other row approves a later one, and no release in the channel can have it already. The first tree of a kit needs a `hand-in` by its helper |
 | `not enrolled` | the store of the host has no join of it, or that store was removed |
 | `unknown` | the last report is 20 minutes old or absent, the head has ended or a host has seen a later one, or the approved tree is not known to be the next one: it has no date, an earlier date than the last release, or a rival in another row |

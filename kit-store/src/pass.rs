@@ -2238,6 +2238,17 @@ fn unlaid(top: &Top, join: &Join) -> Option<String> {
     })
 }
 
+/// A misfit alone establishes refusal. A check failure counts only for `seen.desired` at or after `join.since`. A first timeout and
+/// an interrupted check leave the release eligible for retry.
+fn refuses(join: Option<&Join>, seen: &Observation) -> bool {
+    let failed = seen.failure.as_ref().is_some_and(|failure| {
+        let own = failure.generation == seen.desired;
+        let present = join.is_some_and(|join| failure.at >= join.since);
+        own && present && !failure.interrupted && failure.slow != 1
+    });
+    seen.misfit.is_some() || failed
+}
+
 /// The host's state as data, with one sentence for each campaign and each fault.
 pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     let config = top.config()?;
@@ -2300,6 +2311,10 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
                 let mut row = serde_json::json!(seen);
                 // `exercised` counts for this host alone.
                 row["release"] = release.into();
+                let mut joins = joins.iter().flat_map(|laid| &laid.join);
+                if refuses(joins.find(|join| key_of(join) == key), &seen) {
+                    row["refuses"] = base_of(top, &key, seen.desired).ok().into();
+                }
                 rows.push(row);
             }
             Err(_) if key.campaign == HOST && program.is_none() => lines.push(

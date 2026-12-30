@@ -597,12 +597,140 @@ fn a_campaign_is_current_only_where_it_runs_the_approved_files() {
     };
     let later = "release 2 failed once since then: it is red";
     is(&seen(&own(2, later)), "current", "release 1 stands");
+    let stays = |refuses: u64, misfit: Option<&str>, said: &str| {
+        seen(&|report: &mut Value| {
+            let row = &mut report["campaigns"][0];
+            row["release"] = 2.into();
+            row["exercised_digest"] = "0".repeat(64).into();
+            row["refuses"] = Some(refuses).filter(|n| *n > 0).into();
+            row["misfit"] = misfit.into();
+            row["failure"] = json!({"since": ago(30), "why": "it is red\nat line 2"});
+            report["lines"] = line(said);
+        })
+    };
+    let other = Some("it is made for contract v1, and the campaign has v2");
+    let misfit = "runs release 2. release 1 does not fit: it is made for contract v1";
+    let failed = "runs release 2. release 1 failed: it is red | at line 2";
+    is(&stays(1, other, "runs release 2"), "failed", misfit);
+    is(&stays(1, None, "runs release 2"), "failed", failed);
+    let output = "runs release 2. release 1 failed once since then: it is red | at line 2. It has passed its checks";
+    let row = stays(1, None, output);
+    is(&row, "failed", output);
+    assert_eq!(row["why"], output);
+    for refuses in [0, 3] {
+        let row = stays(refuses, other, output);
+        is(&row, "unknown", "the campaign runs release 2");
+    }
+    let note = "runs release 1, the newest. Release 1 came by the urgent road: it has passed its checks at h4";
+    let row = seen(&|report| report["lines"] = line(note));
+    is(&row, "current", "release 1 stands");
+    let row = seen(&|report| {
+        let row = &mut report["campaigns"][0];
+        (row["release"], row["refuses"], row["misfit"]) = (0.into(), 1.into(), other.into());
+        report["lines"] = line("release 1 in this campaign's own revision 1 does not fit");
+    });
+    is(&row, "failed", "own revision 1 does not fit");
     let mine = "release 1 in this campaign's own revision 1 failed once since then: it is red";
     is(
         &seen(&own(1, mine)),
         "failed",
         "the campaign's own revision of it failed",
     );
+}
+
+#[test]
+fn a_campaign_on_a_stopped_release_names_what_keeps_the_approved_one_out() {
+    let fleet = Fleet::new();
+    let first = body(&fleet.host.dir.join("channel/tool/releases/1.json"));
+    let first = first["release"]["digest"].as_str().unwrap();
+    let file = fleet.host.dir.join("c1.json");
+    change(&file, |join| join["contract"] = "v2".into());
+    let tree = fleet.host.made("two", "echo release 2 \"$@\"");
+    let note = "release 1 failed at h4; restore its worker";
+    let words = ["tool", "v2", &tree, "says", "--urgent", note];
+    fleet.publish("ship", &words);
+    let joined = fleet.on(1, &["join", file.to_str().unwrap()]);
+    assert!(joined.status.success(), "{joined:?}");
+    assert_eq!(fleet.work(1, 5), "release 2 x");
+    fleet.reports(1);
+    fleet.expect(&[["h1", "c1", DAY, "tool", first, DAY]]);
+    let row = fleet.owed(true)["c1"].clone();
+    is(&row, "unknown", "the campaign runs release 2");
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    fleet.reports(1);
+    let row = fleet.owed(true)["c1"].clone();
+    is(&row, "failed", "release 1 does not fit: ");
+    assert_eq!(fleet.work(1, 1), "release 2 x");
+}
+
+#[test]
+fn a_failure_ahead_of_the_present_join_refuses_nothing() {
+    let fleet = Fleet::new();
+    let host = &fleet.host;
+    let first = body(&host.dir.join("channel/tool/releases/1.json"));
+    let first = first["release"]["digest"].as_str().unwrap();
+    fleet.ship(2, "*");
+    fleet.pass(1);
+    assert_eq!(fleet.work(1, 5), "release 2 x");
+    let later = "\"$TREE/bin/tool\" probe | grep '^release 2'";
+    script(&host.dir.join("later"), later);
+    let file = host.dir.join("c1.json");
+    let joins = |check: &str| {
+        change(&file, |join| join["checks"]["says"] = check.into());
+        let out = fleet.on(1, &["join", file.to_str().unwrap()]);
+        assert!(out.status.success(), "{out:?}");
+    };
+    joins("later");
+    fleet.publish("stop", &["tool", "2", "it loses rows"]);
+    fleet.reports(1);
+    fleet.expect(&[["h1", "c1", DAY, "tool", first, DAY]]);
+    is(&fleet.owed(true)["c1"], "failed", "release 1 failed once");
+    let words = host.dir.join("said/c1");
+    directory(&words).unwrap();
+    std::os::unix::fs::symlink(host.dir.join("said"), host.dir.join("store-1/words")).unwrap();
+    let hold = words.join("KIT-STORE-HOLD");
+    fs::write(&hold, "").unwrap();
+    joins("says");
+    fleet.reports(1);
+    let row = fleet.owed(true)["c1"].clone();
+    is(&row, "unknown", "the campaign runs release 2");
+    fs::remove_file(&hold).unwrap();
+    fleet.reports(1);
+    is(&fleet.owed(true)["c1"], "current", "release 1 stands");
+}
+
+#[test]
+fn a_host_gives_the_number_of_the_release_that_it_refuses() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    host.ship("echo broken");
+    host.pass();
+    let refuses = || {
+        let data = host.ok(&["status", "--json", &host.path("store")]);
+        let data: Value = serde_json::from_str(&data).unwrap();
+        data["campaigns"][0]["refuses"].as_u64()
+    };
+    assert_eq!(refuses(), Some(2));
+    let selection = "store/store/made.tool/subscriptions/made/tool/selection.json";
+    let selection = host.dir.join(selection);
+    let whole = json_at(&selection);
+    for (name, value, seen) in [
+        ("slow", json!(1), None),
+        ("slow", json!(2), Some(2)),
+        ("interrupted", json!(true), None),
+        ("generation", json!(1000), None),
+        ("at", json!("2026-01-01T00:00:00.000Z"), None),
+    ] {
+        let mut own = whole.clone();
+        own["failure"][name] = value;
+        fs::write(&selection, own.to_string()).unwrap();
+        assert_eq!(refuses(), seen, "{name}");
+    }
+    let file = host.dir.join("made.json");
+    change(&file, |join| join["contract"] = "v2".into());
+    host.top(&["join", file.to_str().unwrap()], 0);
+    assert_eq!(refuses(), Some(2));
 }
 
 /// Rejects a list that takes `-` for an end, one where a single new row stands for two lost ones, and one that lets a word of an
@@ -714,6 +842,16 @@ fn a_store_that_runs_the_program_of_its_setup_runs_no_release() {
         &fleet.owed(true)["this-host"],
         "unknown",
         "runs the program that setup laid",
+    );
+    change(&report, |report| {
+        let row = &mut report["campaigns"][0];
+        (row["release"], row["exercised_digest"]) = (3.into(), "0".repeat(64).into());
+        (row["refuses"], row["misfit"]) = (1.into(), "it lacks the checks more".into());
+    });
+    is(
+        &fleet.owed(true)["this-host"],
+        "failed",
+        "a later one takes its place. release 1 does not fit: it lacks the checks more",
     );
     // The join is there from setup on, and its line names the store alone.
     change(&report, |report| {

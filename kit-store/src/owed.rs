@@ -734,7 +734,9 @@ impl Look<'_> {
                 || digest_of(release).as_ref() == Some(&target.digest)
         };
         let since = join.campaign.and_then(|row| row["exercised_at"].as_str());
-        if join.directory.is_none() && join.says(" has passed its checks") {
+        let runs = join.line.and_then(|line| line.split(". ").next());
+        let passed = runs.is_some_and(|runs| runs.contains(" has passed its checks"));
+        if join.directory.is_none() && passed {
             let why = "the record of its files does not read there";
             return word(State::Unknown, since, why);
         }
@@ -801,13 +803,30 @@ impl Look<'_> {
             .flatten()
             .map(|parcel| parcel.release.ready_at);
         let shipped = shipped.as_deref();
+        let line = join.line.unwrap_or_default();
+        if let Some(row) = join.campaign.filter(|row| row["refuses"] == n) {
+            let failure = &row["failure"];
+            let (since, what, why) = match row["misfit"].as_str() {
+                Some(why) => (shipped, "does not fit", why),
+                None => {
+                    let why = failure["why"].as_str().unwrap_or_default();
+                    (failure["since"].as_str(), "failed", why)
+                }
+            };
+            let why = why.replace('\n', " | ");
+            // A host report can announce a refusal in `line` and give the reason only in the campaign row.
+            let why = match line.contains(&why) {
+                true => line.to_owned(),
+                false => format!("{line}. release {n} {what}: {why}"),
+            };
+            return word(State::Failed, since, why);
+        }
         if let Some((later, _)) = holds.filter(|(release, _)| *release > n) {
             let why = format!(
                 "the campaign runs release {later}, which was shipped behind the approved release {n}"
             );
             return word(State::Unknown, shipped, why);
         }
-        let line = join.line.unwrap_or_default();
         if join.fails(n) {
             let since = join
                 .campaign
