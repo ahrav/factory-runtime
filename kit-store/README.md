@@ -220,6 +220,11 @@ Where the directory is new or was lost, a host that does not read then holds up 
 came later and was never read holds up no stage that does not name it, so a kit that it joined can stand without its word.
 Where a campaign changed a file that the release changes as well, the stage waits and `fleet` names it: the release
 has no fault, and the other campaigns keep it.
+`both CHANNEL.json KIT TREE [REVISION ...]` tells ahead of a ship what TREE would meet: each campaign that changed a file in its revision to another
+form than TREE has, by the comparison that the host makes, and each one that changed such a file behind its revision. The last report of a host
+has the names of those, and it reads the laid files every ten minutes. It ends at 3 where a report, a release or a revision does not read, and says
+which. It refuses nothing. It does not know a file that the campaign alone has and that TREE brings, nor one that the campaign had ahead of the kit
+and that a lay lets go: the host says that at the lay.
 
 ### Several releases on trial
 

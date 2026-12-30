@@ -3,6 +3,7 @@
 mod ahead;
 mod attach;
 mod back;
+mod both;
 mod channel;
 mod check;
 mod deployment;
@@ -141,6 +142,9 @@ At the publisher:
                                                  force, and `setup` brings each host the new key
   kit-store fleet CHANNEL.json [--json]          what is in force, the urgent releases and the checks by two roles
                                                  of the last 30 days, and the last report of every host
+  kit-store both CHANNEL.json KIT TREE [REVISION ...]
+                                                 what TREE would meet at each campaign that changed files of KIT, ahead
+                                                 of a ship. TREE holds the changes of each REVISION. It refuses nothing
   kit-store digest TREE                          the digest of TREE, as an approval and a release name it
   kit-store owed EXPECTED CHANNEL.json [--before EARLIER] [--json]
                                                  one state for each campaign and kit of the file EXPECTED; a row that
@@ -1048,6 +1052,15 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             return Ok(ExitCode::from(u8::from(!faults.is_empty())));
         }
         ["owed", rest @ ..] => return owed(rest),
+        ["both", file, kit, tree, holds @ ..] => {
+            let channel = Channel::given(Path::new(file))?;
+            channel.check()?;
+            let holds = holds.iter().copied().collect();
+            let met = |scratch: &Path| both::met(&channel, kit, Path::new(tree), &holds, scratch);
+            let (said, whole) = within(met)?;
+            tell(&said);
+            return Ok(ExitCode::from(if whole { 0 } else { SHORT }));
+        }
         ["digest", tree] => {
             let tree = std::fs::canonicalize(tree).at(tree)?;
             say(&deployment::bundle::digest(&tree).at(tree.display())?);

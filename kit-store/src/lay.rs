@@ -2036,6 +2036,48 @@ pub fn complete(top: &Top, join: &Join, release: &Path, joined: bool, tree: &Pat
     files::save(&places.record, &held)
 }
 
+/// What OWN, a campaign's tree, and NEW, a release, made of BASE: the files that the campaign alone changed, with what it has there, and the names that
+/// both changed. PASSED are names that no lay asks about, and each lay writes a RENEWED one anew.
+pub fn apart<'a>(
+    own: &'a Tree,
+    base: &'a Tree,
+    new: &Tree,
+    passed: impl Fn(&str) -> bool,
+    renewed: &BTreeSet<String>,
+) -> (Vec<(&'a String, Option<&'a Entry>)>, Vec<String>) {
+    let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
+    let (mut mine, mut both) = (Vec::new(), Vec::new());
+    for path in paths {
+        let (now, was, to) = (own.get(path), base.get(path), new.get(path));
+        if now == was || now == to || passed(path) {
+            continue;
+        }
+        if to == was {
+            mine.push((path, now));
+        } else if !renewed.contains(path) {
+            both.push(path.clone());
+        }
+    }
+    let mut joined: BTreeSet<_> = new.keys().map(String::as_str).collect();
+    for (path, entry) in &mine {
+        match entry {
+            None => joined.remove(path.as_str()),
+            Some(_) => joined.insert(path),
+        };
+    }
+    // One of the two has a file where the other has files below that name.
+    let above = joined
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1));
+    let files = above
+        .filter_map(Path::to_str)
+        .filter(|name| joined.contains(name));
+    both.extend(files.map(str::to_owned));
+    both.sort();
+    both.dedup();
+    (mine, both)
+}
+
 /// Joins into TREE, a release, the changes of the campaign's own revision that stands at NOW and that
 /// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
 /// does. Path by path, a file that the campaign changed and the release left as it was stays the
@@ -2069,41 +2111,13 @@ pub fn carry(
         // It names none, so it was made from the release that the revision is of.
         None => origin(own.clone(), held.own.clone()),
     };
-    let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
-    let (mut mine, mut both) = (Vec::new(), Vec::new());
-    for path in paths {
-        let (now, was, to) = (own.get(path), base.get(path), new.get(path));
-        if now == was || now == to || shut(path) {
-            continue;
-        }
-        // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
+    // The lay lets go what stood in the campaign ahead of the kit, with the campaign's change in it.
+    let lets_go = |path: &str| {
         let laid = join.tree.is_some() && held.files.contains_key(path);
-        if laid && to.is_none() && was.is_some() && !held.made.contains(path) {
-            continue;
-        }
-        if to == was {
-            mine.push((path, now));
-        } else if !join.renewed.contains(path) {
-            both.push(path.clone());
-        }
-    }
-    let mut joined: BTreeSet<_> = new.keys().map(String::as_str).collect();
-    for (path, entry) in &mine {
-        match entry {
-            None => joined.remove(path.as_str()),
-            Some(_) => joined.insert(path),
-        };
-    }
-    // One of the two has a file where the other has files below that name.
-    let above = joined
-        .iter()
-        .flat_map(|path| Path::new(path).ancestors().skip(1));
-    let files = above
-        .filter_map(Path::to_str)
-        .filter(|name| joined.contains(name));
-    both.extend(files.map(str::to_owned));
-    both.sort();
-    both.dedup();
+        laid && !new.contains_key(path) && base.contains_key(path) && !held.made.contains(path)
+    };
+    let passed = |path: &str| shut(path) || lets_go(path);
+    let (mut mine, both) = apart(&own, &base, &new, passed, &join.renewed);
     if !both.is_empty() {
         return Ok(Err(both));
     }
@@ -2605,6 +2619,7 @@ pub fn row(top: &Top, join: &Join) -> Option<serde_json::Value> {
     Some(
         serde_json::json!({"campaign": join.campaign, "kit": join.kit,
         "generation": held.generation, "release": release, "digest": held.digest, "changed": changed,
+        "renewed": join.renewed,
         "refusal": held.refusal, "left": left, "open": open,
         "opens": opens, "let_go": held.let_go,
         "left_out": held.left_out.keys().collect::<Vec<_>>()}),

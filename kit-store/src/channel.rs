@@ -1311,6 +1311,28 @@ impl Channel {
         sent.map(|_| ())
     }
 
+    /// Unpacks a revision that `send_revision` laid, and returns its directory below SCRATCH.
+    pub fn revision(&self, host: &str, name: &str, digest: &str, scratch: &Path) -> Res<PathBuf> {
+        /// More than any revision has. A longer object is no whole archive.
+        const MOST: u64 = 4 << 30;
+        let object = format!("revisions/{host}.{name}/{digest}.tar.zst");
+        let (archive, tree) = (scratch.join("revision.archive"), scratch.join("revision"));
+        (self.get(&object, &archive, MOST)?)
+            .ok_or_else(|| format!("{object}: the channel lacks it"))?;
+        files::remove(&tree)?;
+        files::directory(&tree)?;
+        run(Command::new("tar")
+            .args(["--zstd", "--no-same-owner", "--preserve-permissions", "-xf"])
+            .arg(&archive)
+            .arg("-C")
+            .arg(&tree))?;
+        files::remove(&archive)?;
+        match bundle::digest(&tree).at(&object)? {
+            sum if sum == digest => Ok(tree),
+            sum => Err(format!("{object}: it holds another tree, {sum}")),
+        }
+    }
+
     /// What a withdrawal of RELEASE takes out of this channel. It writes nothing. None: the channel has no such release.
     pub fn withdrawal(
         &self,
