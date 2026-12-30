@@ -91,6 +91,8 @@ pub struct Wait {
     #[serde(skip)]
     pub said: String,
     #[serde(skip)]
+    pub timed: bool,
+    #[serde(skip)]
     pub later: Vec<(usize, u64)>,
     /// The campaign let the offer lapse, and no host that could prove the release is left.
     #[serde(skip)]
@@ -103,6 +105,7 @@ impl Wait {
             host: None,
             kind,
             said: why.clone(),
+            timed: false,
             why,
             since: None,
             later: Vec::new(),
