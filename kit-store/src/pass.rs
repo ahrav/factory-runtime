@@ -924,11 +924,25 @@ fn recalled(
 pub fn left(top: &Top, campaign: &str, kit: &str) -> Res<()> {
     let (mut state, part) = (State::of(top), format!("{campaign}/{kit}"));
     let recall = state.recalls.remove(&part).is_some();
-    let asked = state.asked.remove(&part).is_some();
-    match recall || asked {
-        true => files::save(&top.at("state.json"), &state),
-        false => Ok(()),
+    let asked = state.asked.remove(&part);
+    let asked = asked.is_some_and(|asked| !asked.is_empty());
+    // Clearing rollback history keeps a rejoin of the same campaign and kit before the next pass from inheriting the previous join's
+    // rollback target.
+    let history = [
+        state.before.remove(&part).is_some(),
+        state.before_of.remove(&part).is_some(),
+        state.tried.remove(&part).is_some(),
+        state.ran.remove(&part).is_some(),
+        state.left.remove(&part).is_some(),
+    ];
+    let save = || files::save(&top.at("state.json"), &state);
+    if recall || asked {
+        return save();
     }
+    if history.contains(&true) {
+        let _ = save();
+    }
+    Ok(())
 }
 
 /// Takes the campaign of JOIN back to RELEASE by a hand at the host. The next pass does it.
