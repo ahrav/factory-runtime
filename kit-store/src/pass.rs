@@ -1397,16 +1397,30 @@ fn revise_with(
         kit: join.kit.clone(),
         contract: join.contract.clone(),
         generation,
-        digest,
+        digest: digest.clone(),
         ready_at: rfc3339(SystemTime::now()),
         checks,
         more: BTreeMap::new(),
     };
     lay::revised(top, join, &base, tree, &description.digest)?;
+    let over = match copied {
+        true => Vec::new(),
+        false => lay::outvoted(top, join, &base.tree, tree)?,
+    };
     enter(top, join, tree, &description)?;
     files::remove(&made)?;
-    let generation = told(top, &key, generation);
-    Ok(format!("{} takes its checks now", named(generation)))
+    let mut said = format!(
+        "{} takes its checks now",
+        named(told(top, &key, generation))
+    );
+    if !over.is_empty() {
+        said += &format!(
+            ". It has the campaign's own {} and not what release {release} changed there. The publisher joins the two in the next \
+             release, which names this revision: {digest}",
+            lay::list(&over)
+        );
+    }
+    Ok(said)
 }
 
 // The copy is the caller's to change, so its files and directories are writable again.

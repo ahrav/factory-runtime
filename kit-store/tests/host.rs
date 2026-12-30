@@ -11999,12 +11999,41 @@ fn a_revision_of_a_refused_release_waits_where_the_campaign_changed_its_file_aga
     whole.ship(&[lead, tick, ("a", "2"), ("b", "2")]);
     assert!(whole.host.pass().contains("both changed b"));
     fs::write(&later, "mine again").unwrap();
-    whole.host.top(&["revise", "whole", "camp"], 0);
+    let said = whole.host.top(&["revise", "whole", "camp"], 0);
+    let words = "It has the campaign's own b and not what release 2 changed there";
+    assert!(said.contains(words), "{said}");
     let said = whole.host.pass();
     let waits = "release 2 in this campaign's own revision 1 were not laid";
     assert!(said.contains(waits), "{said}");
     assert!(said.contains("camp holds release 1, "), "{said}");
     assert_eq!([whole.read("a"), whole.read("b")], ["1", "mine again"]);
+}
+
+/// Rejects a `revise` that leaves a change of the waiting release out and does not say so, and one that says it of a file that only one of the two changed.
+#[test]
+fn a_revision_of_a_waiting_release_names_each_file_that_it_leaves_as_the_campaign_has_it() {
+    for joined in [false, true] {
+        let whole = Whole::new();
+        let (lead, tick) = (("LEAD.md", "read this\n"), ("ops/tick", TICK));
+        whole.ship(&[lead, tick, ("a", "1"), ("b", "1"), ("c", "1"), ("d", "1")]);
+        whole.host.pass();
+        let revise = || whole.host.top(&["revise", "whole", "camp"], 0);
+        fs::write(whole.at("d"), "mine").unwrap();
+        if joined {
+            assert!(!revise().contains("the campaign's own"));
+            whole.host.pass();
+        }
+        fs::write(whole.at("b"), "mine").unwrap();
+        whole.ship(&[lead, tick, ("a", "2"), ("b", "2"), ("c", "1"), ("d", "1")]);
+        assert!(whole.host.pass().contains("both changed b"));
+        let said = revise();
+        let words = "the campaign's own b and not what release 2 changed there";
+        assert!(said.contains(words), "{joined}: {said}");
+        let after = whole.host.pass();
+        let all = ["a", "b", "c", "d"].map(|path| whole.read(path));
+        assert_eq!(all, ["2", "mine", "1", "mine"], "{after}");
+        assert!(said.contains(&whole.revision()), "{said}");
+    }
 }
 
 /// A tree that was given by hand brings files that the campaign does not have, so its refusal is a word to its giver.

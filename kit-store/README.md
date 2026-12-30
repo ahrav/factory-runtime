@@ -1208,6 +1208,11 @@ own first revision of the new release, and it passes the same checks as any othe
 file, or one has a file where the other has a directory, the release waits, and `status` names the file. A
 file in `renewed` is written anew in place of that.
 
+**`revise` while a release waits by `both changed` is the campaign's word that its own files win.** It takes the release that waits, puts the
+campaign's changed files over it, whole, and the release is then laid. What the release had changed in those same files is left out, and the
+call names each of them with the digest of the revision. A later release that does not name that revision leaves them out too. So the
+publisher joins the two texts and ships them with that digest right behind the call.
+
 **A release that waits for files of `renewed` alone has a call that ends the wait.** The campaign wrote its list anew in the directory and made no
 revision since, so nothing joins the two. `status` names the call: `kit-store revise CAMPAIGN KIT`, by the campaign, once its files are at rest. The
 release then comes with the campaign's own list. A check that reads the list reads that one.

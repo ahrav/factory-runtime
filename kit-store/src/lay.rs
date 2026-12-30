@@ -1985,6 +1985,22 @@ fn origin(mut tree: Tree, own: BTreeMap<String, Option<Entry>>) -> Tree {
     tree
 }
 
+/// The files in which MADE, the campaign's revision of the tree BASE, has no change that BASE brought. BASE can be a release
+/// whose files wait for the campaign, and what lies in the directory says what it changed.
+pub fn outvoted(top: &Top, join: &Join, base: &Path, made: &Path) -> Res<Vec<String>> {
+    let held = record(top, join)?.unwrap_or_default();
+    if held.files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (brought, made) = (whole(base)?, whole(made)?);
+    let was = origin(held.files, held.own);
+    let paths = brought.iter().filter(|(path, entry)| {
+        let laid = !path.starts_with(META) && !join.renewed.contains(*path);
+        laid && was.get(*path) != Some(*entry) && made.get(*path) != Some(*entry)
+    });
+    Ok(paths.map(|(path, _)| path.clone()).collect())
+}
+
 /// Notes what of TREE, a revision that the campaign made of the tree BASE, is its own. The number of the revision does
 /// not say what it was made of: a newer release can have been refused in between.
 pub fn revised(top: &Top, join: &Join, base: &PinnedRelease, tree: &Path, digest: &str) -> Res<()> {
