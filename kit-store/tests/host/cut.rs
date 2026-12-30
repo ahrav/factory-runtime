@@ -186,7 +186,7 @@ fn at_work() -> (Host, Child, PathBuf) {
     change(&host.dir.join("made.json"), |join| {
         join["links"] = json!([])
     });
-    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release one \"$@\"");
     host.top(&["join", &host.path("made.json")], 0);
     let mut job = Command::new(host.dir.join("work/tool"));
     let job = job.arg("wait").spawn().unwrap();

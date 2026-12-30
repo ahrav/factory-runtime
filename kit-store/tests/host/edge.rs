@@ -487,7 +487,7 @@ fn the_release_ahead_of_the_first_direct_one_has_a_build_and_versions_as_long_as
     let place = fleet.host.dir.join("running/v1");
     directory(&place).unwrap();
     let receipt = |build: &str| {
-        let job = Command::new("sleep").arg("120").spawn().unwrap();
+        let job = Command::new("sleep").arg("600").spawn().unwrap();
         facts::receipt(&place.join(format!("{}.json", job.id())), &job, build);
         job
     };
@@ -910,7 +910,7 @@ fn a_process_is_known_by_its_start_for_as_long_as_it_lives() {
     write_program(
         &tool,
         ">",
-        b"#!/bin/sh\n[ \"$1\" != wait ] || exec sleep 60\necho release 2 \"$@\"\n",
+        b"#!/bin/sh\n[ \"$1\" != wait ] || exec sleep 600\necho release 2 \"$@\"\n",
     );
     fleet.checked("channel", &made.words());
     fleet.round();
@@ -972,7 +972,7 @@ fn the_receipts_of_processes_that_are_gone_hide_none_that_lives() {
         fs::write(&file, text).unwrap();
         fs::File::open(&file).unwrap().set_modified(day).unwrap();
     };
-    let mut job = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut job = Command::new("sleep").arg("600").spawn().unwrap();
     let live = place.join("live.json");
     facts::receipt(&live, &job, "build 2");
     let gone = json!({"pid": 4_000_001, "start_ticks": 7, "guard": "build 2"}).to_string();
