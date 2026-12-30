@@ -5,7 +5,9 @@
 use crate::ahead::{self, Installed};
 use crate::attach::{self, obstacles, Laid};
 use crate::channel::{Miss, Parcel, Release, MAX_REPORT};
-use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
+use crate::deployment::{
+    self, bundle, Begun, Exercise, Keep, Observation, PinnedRelease, Step, Subscription,
+};
 use crate::diff::{self, Side};
 use crate::direct;
 use crate::durable::sha256;
@@ -22,11 +24,15 @@ use crate::trial::{Look, Trial, Verdict};
 use crate::units;
 use crate::words;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
+use std::{fs, mem, thread};
 
+/// At most `CHECKERS` campaigns run checks concurrently.
+const CHECKERS: usize = 4;
+const LOOK: Duration = Duration::from_millis(20);
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 const LAST_RETRY: Duration = Duration::from_secs(3600);
 const REPORT_EVERY: Duration = Duration::from_secs(600);
@@ -1590,55 +1596,185 @@ pub fn older(at: &str, than: Duration) -> bool {
 
 // Brings one campaign to its target. What `after` built behind the lay has its checks in the same pass, so no later release is
 // joined with the programs of before. They run once: a revision that does not end here waits for the next pass.
-fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<()> {
-    if bring(top, config, join, read, bar)? {
-        bring(top, config, join, false, bar)?;
+fn advance(top: &Top, config: &Config, join: &Join, read: bool, turn: Turn) -> Res<()> {
+    let brought = match turn.brought {
+        Some(brought) => brought,
+        None => bring(top, config, join, read, turn.bar, turn.seen),
+    };
+    if brought? {
+        let seen = look(top, join, false);
+        bring(top, config, join, false, turn.bar, seen)?;
     }
     Ok(())
 }
 
-// One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
-// its checks.
-fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<bool> {
+struct Turn {
+    at: usize,
+    own: Option<Force>,
+    bar: Bar,
+    seen: Res<Option<Seen>>,
+    /// The result of `bring` where `together` called it.
+    brought: Option<Res<bool>>,
+}
+
+struct Seen {
+    now: Observation,
+    damaged: Option<String>,
+}
+
+fn look(top: &Top, join: &Join, read: bool) -> Res<Option<Seen>> {
     let key = &key_of(join);
-    let Some(seen) = observed(top, key)? else {
-        return Ok(false);
+    let Some(now) = observed(top, key)? else {
+        return Ok(None);
     };
     let store = top.store(&key.campaign, &key.kit);
     let fell = deployment::last_start(&store, key)
         .is_ok_and(|last| last.is_some_and(|start| start.fallback.is_some()));
-    let damaged = if seen.exercised.is_some() && (read || fell) {
+    let damaged = if now.exercised.is_some() && (read || fell) {
         deployment::repair(&store, key)
             .at("the release in use")
             .err()
     } else {
         None
     };
+    Ok(Some(Seen { now, damaged }))
+}
+
+fn is_due(seen: &Observation) -> bool {
     let current = seen.exercised == Some(seen.desired);
     // A newest release that does not fit is never taken. An exercise that a kill cut is still repeated
     // under it, behind the waits of its own tries.
     let cut =
         (seen.active).filter(|active| seen.misfit.is_some() && Some(*active) != seen.exercised);
-    let due = !current && (seen.misfit.is_none() || cut.is_some());
+    !current && (seen.misfit.is_none() || cut.is_some())
+}
+
+fn together(top: &Top, config: &Config, joins: &[Laid], turns: &mut [Turn], read: bool) {
+    let join_of = |turn: &Turn| joins[turn.at].join.as_ref();
+    let (mut due, mut ready, mut busy) = (VecDeque::new(), VecDeque::new(), BTreeSet::new());
+    for (n, turn) in turns.iter().enumerate() {
+        let Some(join) = join_of(turn) else { continue };
+        match &turn.seen {
+            // The kits of one campaign can share its files, so one of them alone has its checks here.
+            Ok(Some(Seen { now, .. })) if is_due(now) => {
+                let failed = now.failure.as_ref();
+                let failed = failed.is_some_and(|last| last.generation == now.desired);
+                let first = !failed && now.active == now.exercised;
+                if busy.insert(&*join.campaign) && first {
+                    due.push_back(n);
+                }
+            }
+            _ => ready.push_back(n),
+        }
+    }
+    ready.retain(|n| join_of(&turns[*n]).is_some_and(|join| !busy.contains(&*join.campaign)));
+    // `together` schedules concurrent first checks only when at least two campaigns are due.
+    if due.len() < 2 {
+        due.clear();
+    }
+    let mut running = Vec::new();
+    loop {
+        while running.len() < CHECKERS {
+            let Some(n) = due.pop_front() else { break };
+            let (Some(join), Ok(Some(seen))) = (join_of(&turns[n]), &turns[n].seen) else {
+                continue;
+            };
+            let (give, given) = mpsc::channel::<Box<Begun>>();
+            let waits = move || given.recv().is_ok_and(|begun| begun.end().is_ok());
+            let Ok(waits) = thread::Builder::new().spawn(waits) else {
+                due.clear();
+                break;
+            };
+            let checks = check(top, join, turns[n].bar, Exercise::Beside, &seen.now);
+            if let Ok(Checks::Run(begun)) = checks {
+                let _ = give.send(begun);
+                running.push((n, waits));
+            }
+        }
+        let over = running.iter().position(|(_, waits)| waits.is_finished());
+        if let Some(over) = over {
+            let (n, waits) = running.swap_remove(over);
+            if waits.join().unwrap_or(false) {
+                ready.push_back(n);
+            }
+        } else if let Some(n) = ready.pop_front() {
+            let Some(join) = join_of(&turns[n]) else {
+                continue;
+            };
+            let turn = &mut turns[n];
+            let seen = mem::replace(&mut turn.seen, Ok(None));
+            turn.brought = Some(bring(top, config, join, read, turn.bar, seen));
+        } else if running.is_empty() {
+            return;
+        } else {
+            thread::sleep(LOOK);
+        }
+    }
+}
+
+enum Checks {
+    Held(String),
+    Run(Box<Begun>),
+    Done,
+}
+
+fn check(top: &Top, join: &Join, bar: Bar, how: Exercise, seen: &Observation) -> Res<Checks> {
+    let key = &key_of(join);
+    let due = is_due(seen);
     // The word of the campaign comes ahead of the checks too, which can take their time and its host's.
     let base = base_of(top, key, seen.desired)?;
     let back = files::optional(&back_file(top, key)) == Ok(Some(seen.desired));
-    let word = words::holds(top, join, base, back).filter(|_| due);
-    if due && word.is_none() {
-        let verifier = top.verifier(&key.campaign, &key.kit);
-        let from = in_use(top, join)?.map(|(generation, _)| generation);
-        let may = |to| goes(top, key, bar, from, to) && !waits(join, &seen, to);
-        // The record holds the reason of a failed attempt. Any other error is the pass's to say.
-        let limit = join
-            .check_seconds
-            .map_or(deployment::PROBE, Duration::from_secs);
-        let word = (&*join.since, limit);
-        if let Err(error) = deployment::reconcile(&store, &verifier, key, word, may) {
-            if observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
-                return Err(error.to_string());
-            }
-        }
+    if let Some(word) = words::holds(top, join, base, back).filter(|_| due) {
+        return Ok(Checks::Held(word));
     }
+    if !due {
+        return Ok(Checks::Done);
+    }
+    let store = top.store(&key.campaign, &key.kit);
+    let verifier = top.verifier(&key.campaign, &key.kit);
+    let from = in_use(top, join)?.map(|(generation, _)| generation);
+    let may = |to| goes(top, key, bar, from, to) && !waits(join, seen, to);
+    let limit = join
+        .check_seconds
+        .map_or(deployment::PROBE, Duration::from_secs);
+    let since = (&*join.since, limit);
+    let step = match how {
+        Exercise::Alone => {
+            let seen = deployment::reconcile(&store, &verifier, key, since, may);
+            seen.map(|seen| Step::Still(Box::new(seen)))
+        }
+        Exercise::Beside => deployment::begin(&store, &verifier, key, since, how, may),
+    };
+    match step {
+        Ok(Step::Runs(begun)) => Ok(Checks::Run(begun)),
+        Ok(Step::Still(_)) => Ok(Checks::Done),
+        // The record holds the reason of a failed attempt. Any other error is the pass's to say.
+        Err(error) => match observed(top, key)?.is_none_or(|now| now.failure == seen.failure) {
+            true => Err(error.to_string()),
+            false => Ok(Checks::Done),
+        },
+    }
+}
+
+// One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
+// its checks.
+fn bring(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    read: bool,
+    bar: Bar,
+    seen: Res<Option<Seen>>,
+) -> Res<bool> {
+    let Some(Seen { now: seen, damaged }) = seen? else {
+        return Ok(false);
+    };
+    let key = &key_of(join);
+    let store = top.store(&key.campaign, &key.kit);
+    let word = match check(top, join, bar, Exercise::Alone, &seen)? {
+        Checks::Held(word) => Some(word),
+        _ => None,
+    };
     if let Some(why) = damaged {
         return Err(why);
     }
@@ -1961,7 +2097,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
     if read {
         state.read_at = rfc3339(SystemTime::now());
     }
-    for laid in &mut joins {
+    let mut turns = Vec::new();
+    for (at, laid) in joins.iter_mut().enumerate() {
         let Some(part) = laid.join.as_ref().map(part_of) else {
             continue;
         };
@@ -1984,7 +2121,21 @@ fn one(top: &Top, anew: bool) -> Res<()> {
             kit: force.holds(&join.kit) || unkept.contains(&part),
             harm: force.harm(&join.kit),
         };
-        state.note(&part, advance(top, &config, join, read, bar));
+        turns.push(Turn {
+            at,
+            own,
+            bar,
+            seen: look(top, join, read),
+            brought: None,
+        });
+    }
+    together(top, &config, &joins, &mut turns, read);
+    for mut turn in turns {
+        let laid = &mut joins[turn.at];
+        let Some(join) = &laid.join else { continue };
+        let (part, bar, own) = (part_of(join), turn.bar, turn.own.take());
+        let force = own.as_ref().unwrap_or(&force);
+        state.note(&part, advance(top, &config, join, read, turn));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
         let closed = force.is_closed(&join.kit);

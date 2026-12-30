@@ -832,31 +832,32 @@ fn attempts(checks: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     Ok(found)
 }
 
-fn run_adapter<T: DeserializeOwned>(
-    dir: &Path,
-    tree: &Path,
-    verify: &Path,
-    key: &Subscription,
-    release: &Release,
-    purpose: &str,
-    limit: Duration,
-) -> io::Result<T> {
+fn request(tree: &Path, key: &Subscription, release: &Release) -> String {
     let request = serde_json::json!({
         "subscription": key,
         "generation": release.generation,
         "tree": tree,
         "checks": release.checks,
-        "purpose": purpose,
+        "purpose": "exercise",
     });
-    let evidence = probe::run(verify, &request.to_string(), &dir.join("checks"), limit);
+    request.to_string()
+}
+
+fn passed(
+    dir: &Path,
+    tree: &Path,
+    key: &Subscription,
+    release: &Release,
+    evidence: Result<PathBuf, probe::Failed>,
+) -> io::Result<()> {
     let evidence = evidence.map_err(|failed| {
         let kind = match failed.slow {
             true => ErrorKind::TimedOut,
             false => ErrorKind::Other,
         };
-        Error::new(kind, format!("kit {purpose} failed: {}", failed.why))
+        Error::new(kind, format!("kit exercise failed: {}", failed.why))
     })?;
-    let proof = read(&evidence)?;
+    let proof: Proof = read(&evidence)?;
     bundle::verify(tree, &release.digest)?;
     sync(Durable::File {
         path: &evidence,
@@ -868,7 +869,13 @@ fn run_adapter<T: DeserializeOwned>(
         upto: dir,
     })
     .map_err(Error::other)?;
-    Ok(proof)
+    require(
+        proof.subscription == *key
+            && proof.generation == release.generation
+            && proof.loaded == release.digest
+            && proof.passed == release.checks,
+        "kit exercise did not cover this selection",
+    )
 }
 
 /// The publisher's tree of the release that this subscription takes next, also ahead of its checks.
@@ -888,14 +895,9 @@ fn exercise(
     release: &Release,
     limit: Duration,
 ) -> io::Result<()> {
-    let proof: Proof = run_adapter(dir, tree, verify, key, release, "exercise", limit)?;
-    require(
-        proof.subscription == *key
-            && proof.generation == release.generation
-            && proof.loaded == release.digest
-            && proof.passed == release.checks,
-        "kit exercise did not cover this selection",
-    )
+    let request = request(tree, key, release);
+    let evidence = probe::run(verify, &request, &dir.join("checks"), limit);
+    passed(dir, tree, key, release, evidence)
 }
 
 /// Keeps a verified copy of TREE in CACHE under the name DIGEST. A damaged one there gives way.
@@ -934,12 +936,53 @@ pub fn reconcile(
     root: &Path,
     verify: &Path,
     key: &Subscription,
-    (since, limit): (&str, Duration),
+    word: (&str, Duration),
     may: impl Fn(u64) -> bool,
 ) -> io::Result<Observation> {
+    match begin(root, verify, key, word, Exercise::Alone, may)? {
+        Step::Still(seen) => Ok(*seen),
+        Step::Runs(begun) => begun.end(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Exercise {
+    Beside,
+    Alone,
+}
+
+pub enum Step {
+    Still(Box<Observation>),
+    Runs(Box<Begun>),
+}
+
+pub struct Begun {
+    root: PathBuf,
+    dir: PathBuf,
+    tree: PathBuf,
+    key: Subscription,
+    release: Release,
+    run: Result<probe::Run, probe::Failed>,
+    how: Exercise,
+    before: Selection,
+    local: Selection,
+    _writer: File,
+}
+
+/// `begin` returns `Step::Still` with the observation or `Step::Runs` after attempting to start the verifier. Call `Begun::end` on the latter to
+/// finish reconciliation.
+pub fn begin(
+    root: &Path,
+    verify: &Path,
+    key: &Subscription,
+    (since, limit): (&str, Duration),
+    how: Exercise,
+    may: impl Fn(u64) -> bool,
+) -> io::Result<Step> {
     validate_worker(root, verify)?;
     let dir = key.dir(root)?;
-    let _writer = lock(&dir.join("installation.lock"))?;
+    let writer = lock(&dir.join("installation.lock"))?;
+    let still = |seen| Ok(Step::Still(Box::new(seen)));
     let path = dir.join("selection.json");
     let mut local = selection(&dir)?;
     local.failure = local.failure.filter(|f| f.at.as_str() >= since);
@@ -986,20 +1029,20 @@ pub fn reconcile(
     }
     if !resumed {
         if target.incompatible == Some(target.release.generation) {
-            return report(key, &policy, &target, &local);
+            return still(report(key, &policy, &target, &local)?);
         }
         release.validate(key, &policy)?;
     }
     let settled = local.exercised.as_ref() == Some(&release);
     if !settled && !may(release.generation) {
-        return report(key, &policy, &target, &local);
+        return still(report(key, &policy, &target, &local)?);
     }
 
     let cache = root.join("releases");
     // An idle pass comes every scan for each subscription. Each pin hashes the tree
     // ahead of a job, so the idle pass looks only for its presence.
     if settled && cache.join(&release.digest).is_dir() {
-        return report(key, &policy, &target, &local);
+        return still(report(key, &policy, &target, &local)?);
     }
     let source = root.join("registry").join(&key.kit).join(&release.digest);
     if !settled {
@@ -1010,7 +1053,7 @@ pub fn reconcile(
     let tree = match prepared {
         Ok(tree) => tree,
         // Each pin checks the tree of a settled release itself, and its record holds.
-        Err(error) if settled => return Err(error),
+        Err(error) if settled || how == Exercise::Beside => return Err(error),
         Err(error) => {
             local.fail(release.generation, &error.to_string());
             if resumed {
@@ -1022,8 +1065,9 @@ pub fn reconcile(
         }
     };
     if settled {
-        return report(key, &policy, &target, &local);
+        return still(report(key, &policy, &target, &local)?);
     }
+    let before = local.clone();
     if !resumed {
         local.installed = Some(release.clone());
         save(&path, &local)?;
@@ -1034,7 +1078,6 @@ pub fn reconcile(
     // A crash while the probe runs leaves an unconfirmed selection. The
     // next pass retries it first if policy still permits it. The record counts the attempt ahead
     // of it, so an exercise that ends its own caller is no free retry.
-    let before = local.failure.clone();
     local.fail(
         release.generation,
         "its exercise has begun and has not ended",
@@ -1043,30 +1086,57 @@ pub fn reconcile(
         failure.interrupted = true;
     }
     save(&path, &local)?;
-    if let Err(error) = exercise(&dir, &tree, verify, key, &release, limit) {
-        local.active.clone_from(&local.exercised);
-        local.activated_at = None;
-        let slow = before
-            .as_ref()
-            .filter(|f| f.generation == release.generation);
-        let slow = slow.map_or(0, |failure| failure.slow);
-        local.failure = before;
-        local.fail(release.generation, &error.to_string());
-        if let (Some(failure), ErrorKind::TimedOut) = (&mut local.failure, error.kind()) {
-            failure.slow = slow.saturating_add(1);
+    let request = request(&tree, key, &release);
+    let run = probe::start(verify, &request, &dir.join("checks"), limit);
+    Ok(Step::Runs(Box::new(Begun {
+        root: root.to_owned(),
+        dir,
+        tree,
+        key: key.clone(),
+        release,
+        run,
+        how,
+        before,
+        local,
+        _writer: writer,
+    })))
+}
+
+impl Begun {
+    pub fn end(self) -> io::Result<Observation> {
+        let (path, key, release) = (self.dir.join("selection.json"), &self.key, self.release);
+        let (before, mut local) = (self.before, self.local);
+        let evidence = self.run.and_then(probe::end);
+        if let Err(error) = passed(&self.dir, &self.tree, key, &release, evidence) {
+            if self.how == Exercise::Beside {
+                save(&path, &before)?;
+                return Err(error);
+            }
+            local.active.clone_from(&local.exercised);
+            local.activated_at = None;
+            let before = before.failure;
+            let slow = before
+                .as_ref()
+                .filter(|f| f.generation == release.generation);
+            let slow = slow.map_or(0, |failure| failure.slow);
+            local.failure = before;
+            local.fail(release.generation, &error.to_string());
+            if let (Some(failure), ErrorKind::TimedOut) = (&mut local.failure, error.kind()) {
+                failure.slow = slow.saturating_add(1);
+            }
+            save(&path, &local)?;
+            return Err(error);
         }
+        if local.exercised.as_ref() != Some(&release) {
+            local.previous = local.exercised.take();
+        }
+        local.exercised = Some(release);
+        local.exercised_at = Some(rfc3339(SystemTime::now()));
+        local.failed = None;
+        local.failure = None;
         save(&path, &local)?;
-        return Err(error);
+        inspect(&self.root, key)
     }
-    if local.exercised.as_ref() != Some(&release) {
-        local.previous = local.exercised.take();
-    }
-    local.exercised = Some(release);
-    local.exercised_at = Some(rfc3339(SystemTime::now()));
-    local.failed = None;
-    local.failure = None;
-    save(&path, &local)?;
-    inspect(root, key)
 }
 
 #[cfg(test)]

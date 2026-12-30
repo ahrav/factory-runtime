@@ -49,6 +49,17 @@ pub struct Failed {
 /// The program leads a process group of its own. The group gets a SIGKILL at the end of its time, at an output
 /// past its bound, and at the program's own end, so no child of a verifier outlives it.
 pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result<PathBuf, Failed> {
+    end(start(program, request, dir, limit)?)
+}
+
+pub struct Run {
+    child: Child,
+    output: File,
+    evidence: PathBuf,
+    limit: Duration,
+}
+
+pub fn start(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result<Run, Failed> {
     let other = |why: String| Failed { why, slow: false };
     let (attempt, output) = prepare(request, dir).map_err(|error| other(error.to_string()))?;
     let evidence = attempt.join("evidence.md");
@@ -62,10 +73,25 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
             .process_group(0)
             .spawn()
     });
-    let mut child = started.map_err(|error| {
+    let child = started.map_err(|error| {
         unmake(&attempt);
         other(named(program, error).to_string())
     })?;
+    Ok(Run {
+        child,
+        output,
+        evidence,
+        limit,
+    })
+}
+
+pub fn end(run: Run) -> Result<PathBuf, Failed> {
+    let Run {
+        mut child,
+        output,
+        evidence,
+        limit,
+    } = run;
     let mut slow = false;
     let why = match wait(&mut child, limit, &output) {
         Err(error) => format!("the verifier was lost: {error}"),

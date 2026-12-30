@@ -112,6 +112,11 @@ have 45 seconds together. `ready`, `after` and `used` run in the campaign's dire
 set, for at most 30, 120 and 30 seconds. `used` runs at each pass while a release is on trial, also ahead of the
 first use, and prints 0 then.
 
+**The first checks of a release run at up to four campaigns of a host at once,** each time at one kit of a campaign. A campaign without checks due
+gets its lay meanwhile. Checks that fail beside those of another campaign run once more by themselves in the same pass, and that run alone counts. So
+a test that takes something of which the host has one, such as a port, can cost a second run. Checks that failed or were cut off in an earlier pass
+run by themselves.
+
 `ready` gets three more words. `KIT_STORE` is the program of the store. `CHANGES` is a file with each path that the release changes, one a
 line. `REST` is the campaign's file that lets this release by, where one does.
 
