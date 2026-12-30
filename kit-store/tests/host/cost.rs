@@ -812,3 +812,146 @@ fn an_old_record_that_is_shut_holds_up_no_cure_where_a_word_names_its_tree() {
     let out = asks(Some("next"));
     assert!(text(&out.stdout).contains("ship --direct tool"), "{out:?}");
 }
+
+/// Campaigns joined through `Camp` share one host and subscribe to the `camp` kit.
+struct Camp {
+    bucket: Bucket,
+}
+
+impl Camp {
+    fn new() -> Camp {
+        let (fleet, root) = limits::bucket(1000);
+        let bin = fleet.host.dir.join("bin");
+        fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+        hook(&fleet, "");
+        let camp = Camp {
+            bucket: Bucket { fleet, root },
+        };
+        camp.bucket.on(&["setup", &camp.path("channel.json")]);
+        camp
+    }
+
+    fn begins(&self, signed: bool) {
+        self.ship("1", &[]);
+        if signed {
+            self.publish(&["sign", "camp"]);
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.bucket.fleet.host.path(name)
+    }
+
+    fn publish(&self, words: &[&str]) {
+        let [channel, key] = ["channel.json", "key"].map(|name| self.path(name));
+        self.bucket
+            .ok(&[&[words[0], &channel, &key][..], &words[1..]].concat());
+    }
+
+    fn ship(&self, page: &str, more: &[&str]) {
+        let tree = PathBuf::from(self.path(&format!("release-{page}")));
+        script(&tree.join(".kit/checks/reads"), "test -s \"$TREE/page\"");
+        fs::write(tree.join("page"), page).unwrap();
+        fs::write(tree.join("lead"), "theirs").unwrap();
+        open_all(&tree);
+        let words = ["ship", "camp", "v1", tree.to_str().unwrap(), "reads"];
+        self.publish(&[&words[..], more].concat());
+    }
+
+    fn joins(&self, name: &str) {
+        directory(self.path(name)).unwrap();
+        let join = json!({"campaign": name, "kit": "camp", "contract": "v1", "checks": {"reads": null},
+            "tree": self.path(name)});
+        let file = self.path(&format!("{name}.json"));
+        fs::write(&file, join.to_string()).unwrap();
+        self.bucket.on(&["join", &file]);
+    }
+
+    fn has(&self, name: &str) -> [String; 2] {
+        let dir = PathBuf::from(self.path(name));
+        ["page", "lead"].map(|file| fs::read_to_string(dir.join(file)).unwrap_or_default())
+    }
+
+    /// Each `camp/archives/` match in the S3 call log during `act` counts as one archive read.
+    fn reads(&self, act: impl FnOnce()) -> usize {
+        let calls = self.path("s3/calls");
+        fs::write(&calls, "").unwrap();
+        act();
+        let calls = fs::read_to_string(calls).unwrap();
+        calls.matches("camp/archives/").count()
+    }
+}
+
+#[test]
+fn campaigns_of_a_kit_take_a_release_from_each_other() {
+    for (signed, changed, reads) in [(false, "c", 1), (true, "c", 1), (true, "a", 2)] {
+        let camp = Camp::new();
+        camp.begins(signed);
+        let first = camp.reads(|| ["a", "b", "c"].iter().for_each(|name| camp.joins(name)));
+        assert_eq!(first, 1, "{signed}");
+        fs::write(camp.path(&format!("{changed}/lead")), "mine").unwrap();
+        camp.bucket.on(&["revise", changed, "camp"]);
+        camp.ship("2", if signed { &["--stages", "*"] } else { &[] });
+        let next = camp.reads(|| camp.bucket.on(&["pass"]));
+        assert_eq!(next, reads, "{signed}, {changed}");
+        let sent = camp.bucket.root.join("made/channel/camp/releases/2.json");
+        let sent = &body(&sent)["release"]["digest"];
+        for name in ["a", "b", "c"] {
+            let own = name == changed;
+            let lead = ["theirs", "mine"][usize::from(own)];
+            assert_eq!(camp.has(name), ["2", lead], "{signed}, {changed}: {name}");
+            let lay = camp.path(&format!("store-1/lays/{name}.camp.json"));
+            let lay = json_at(Path::new(&lay));
+            assert_eq!(lay["digest"] == *sent, !own, "{signed}, {changed}: {name}");
+        }
+    }
+}
+
+#[test]
+fn a_campaign_takes_no_changed_copy_and_no_withdrawn_release_from_another_one() {
+    let camp = Camp::new();
+    camp.begins(true);
+    camp.joins("a");
+    let store = PathBuf::from(camp.path("store-1/store/a.camp"));
+    let mut find = Command::new("find");
+    let pages = find.arg(&store).args(["-name", "page"]).output().unwrap();
+    let pages = text(&pages.stdout);
+    assert_eq!(pages.lines().count(), 2, "{pages}");
+    for page in pages.lines() {
+        fs::set_permissions(page, Permissions::from_mode(0o600)).unwrap();
+        fs::write(page, "other").unwrap();
+        fs::set_permissions(page, Permissions::from_mode(0o444)).unwrap();
+    }
+    assert_eq!(camp.reads(|| camp.joins("b")), 1);
+    assert_eq!(camp.has("b"), ["1", "theirs"]);
+    camp.publish(&["withdraw", "camp", "1", "a closed file"]);
+    assert_eq!(camp.reads(|| camp.joins("c")), 0);
+    assert_eq!(camp.has("c"), ["", ""]);
+}
+
+#[test]
+fn a_release_withdrawn_between_two_campaigns_of_a_pass_reaches_the_first_alone() {
+    for signed in [false, true] {
+        let camp = Camp::new();
+        camp.joins("a");
+        camp.joins("b");
+        camp.begins(signed);
+        let [kit, was, next] =
+            ["s3/made/channel/camp", "s3/was", "s3/next"].map(|at| camp.path(at));
+        let copied = Command::new("cp").args(["-a", &kit, &was]).status();
+        assert!(copied.unwrap().success());
+        camp.publish(&["withdraw", "camp", "1", "a closed file"]);
+        fs::rename(&kit, &next).unwrap();
+        fs::rename(&was, &kit).unwrap();
+        // On the first `aws` call after an archive read, the hook replaces `kit` with `next` if `next` exists.
+        let act = format!(
+            "last=$(tail -n 2 \"$MADE_S3/calls\" | head -n 1)\n\
+             case $last in *camp/archives/*) [ ! -e {next} ] || {{ rm -r {kit}; mv {next} {kit}; }} ;; esac"
+        );
+        hook(&camp.bucket.fleet, &act);
+        assert!(camp.reads(|| camp.bucket.on(&["pass"])) > 0, "{signed}");
+        assert!(!Path::new(&next).exists(), "{signed}");
+        assert_eq!(camp.has("a"), ["1", "theirs"], "{signed}");
+        assert_eq!(camp.has("b"), ["", ""], "{signed}");
+    }
+}

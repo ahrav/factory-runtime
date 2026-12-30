@@ -1237,7 +1237,8 @@ fn complete(top: &Top, config: &Config, join: &Join) -> Res<()> {
 /// that release no more.
 pub fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Result<PathBuf, Miss> {
     let store = top.store(&join.campaign, &join.kit);
-    let Some(tree) = kept(&store, &join.kit, &parcel.release.digest) else {
+    let own = kept(&store, &join.kit, &parcel.release.digest);
+    let Some(tree) = own.or_else(|| elsewhere(top, config, parcel)) else {
         return config.channel.unpack(parcel, &top.scratch());
     };
     let own = top.scratch().join("arrived");
@@ -1245,6 +1246,17 @@ pub fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Resu
     files::remove(&own)?;
     copy(&tree, &own)?;
     Ok(own)
+}
+
+/// `elsewhere` returns the tree of PARCEL from any store of this host if the channel's record of that release has no withdrawal.
+fn elsewhere(top: &Top, config: &Config, parcel: &Parcel) -> Option<PathBuf> {
+    let (kit, release) = (&parcel.release.kit, Named::of(&parcel.release));
+    let stores = files::entries(&top.at("store")).ok()??;
+    let tree = stores
+        .iter()
+        .find_map(|store| kept(store, kit, &release.digest))?;
+    let now = config.channel.numbered(kit, &release, &top.scratch());
+    now.is_ok_and(|now| now.withdrawn.is_none()).then_some(tree)
 }
 
 fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
