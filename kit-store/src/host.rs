@@ -17,7 +17,6 @@ use rustix::fs::CWD;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -470,7 +469,14 @@ impl Top {
 
     /// Makes the place anew and removes what ended passes left. The caller holds the turn.
     pub fn sweep(&self) -> Res<()> {
-        for entry in fs::read_dir(self.at("tmp")).at("tmp")?.flatten() {
+        let tmp = self.at("tmp");
+        if tmp.is_symlink() {
+            files::remove(&tmp)?;
+        }
+        if !tmp.is_dir() {
+            files::directory(&tmp)?;
+        }
+        for entry in fs::read_dir(&tmp).at("tmp")?.flatten() {
             let _ = files::remove(&entry.path());
         }
         self.clear();
@@ -509,21 +515,49 @@ impl Top {
     /// Every join of the store, and the reason of each record that does not read.
     pub fn joins(&self) -> Res<(Vec<Laid>, Vec<String>)> {
         let dir = self.at("joins");
-        let mut paths: Vec<_> = fs::read_dir(&dir)
-            .at(dir.display())?
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
-            .collect();
-        paths.sort();
+        let lacks = || format!("{}: No such file or directory", dir.display());
+        let mut paths = files::entries(&dir)?.ok_or_else(lacks)?;
+        paths.retain(|p| p.extension().is_some_and(|e| e == "json"));
         let (mut good, mut bad) = (Vec::new(), Vec::new());
         for path in paths {
+            // A read of a pipe waits for its writer.
+            if path.metadata().is_ok_and(|seen| !seen.is_file()) {
+                bad.push(format!("{}: it is no file", path.display()));
+                continue;
+            }
             match files::read::<Laid>(&path) {
                 Ok(laid) => good.push(laid),
                 Err(why) => bad.push(why),
             }
         }
         Ok((good, bad))
+    }
+
+    /// `lost` reports retained releases for each subscribed `(campaign, kit)` pair whose laid record is missing.
+    pub fn lost(&self) -> Res<Vec<String>> {
+        let all = self.unrecorded()?.into_iter();
+        let lost = all.filter(|(campaign, kit)| self.subscription(campaign, kit).is_dir());
+        let lost = lost.map(|(campaign, kit)| {
+            let by = match (&*campaign, &*kit) == (HOST, SELF) {
+                true => "`setup`",
+                false => "A `join` with that campaign's file",
+            };
+            format!(
+                "{} is gone, so the releases of {campaign}/{kit} stay. {by} lays it again",
+                self.laid(&campaign, &kit).display()
+            )
+        });
+        Ok(lost.collect())
+    }
+
+    fn unrecorded(&self) -> Res<Vec<(String, String)>> {
+        let all = files::entries(&self.at("store"))?.unwrap_or_default();
+        let all = all.into_iter().filter_map(|path| {
+            let (campaign, kit) = path.file_name()?.to_str()?.split_once('.')?;
+            let lacks = !files::stands(&self.laid(campaign, kit));
+            lacks.then(|| (campaign.to_owned(), kit.to_owned()))
+        });
+        Ok(all.collect())
     }
 
     /// One pass, one setup or one removal works on the store at a time.
@@ -886,16 +920,7 @@ const OWNER: &str = "of";
 /// answer names what stays: what is the campaigns', which is the former text of a file of theirs or a program that changed by hand,
 /// and the records of an earlier build, which name no store.
 fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
-    let entries = |dir: &Path| -> Res<Vec<PathBuf>> {
-        let all = match fs::read_dir(dir) {
-            Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            all => all.at(dir.display())?,
-        };
-        let all = all.map(|entry| Ok(entry.at(dir.display())?.path()));
-        let mut all = all.collect::<Res<Vec<_>>>()?;
-        all.sort();
-        Ok(all)
-    };
+    let entries = |dir: &Path| files::entries(dir).map(Option::unwrap_or_default);
     let me = top.path().display().to_string();
     let (mut stays, mut unknown) = (Vec::new(), 0);
     for left in entries(dir)?.into_iter().filter(|left| left.is_dir()) {
@@ -942,13 +967,9 @@ fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
 /// is the time for a join that had links.
 pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
     let mut kept = BTreeMap::new();
-    for entry in fs::read_dir(top.at("store")).at("store")?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((campaign, kit)) = name.split_once('.') else {
-            continue;
-        };
-        if !files::stands(&top.laid(campaign, kit)) {
-            let left = retire(top, campaign, kit, linked)?.into_iter();
+    for (campaign, kit) in top.unrecorded()? {
+        if !top.subscription(&campaign, &kit).is_dir() {
+            let left = retire(top, &campaign, &kit, linked)?.into_iter();
             kept.extend(left.map(|(tree, why)| (format!("{campaign}/{kit} {tree}"), why)));
         }
     }
@@ -1021,7 +1042,7 @@ pub fn setup(
         config.host = name;
     }
     let config = &config;
-    let (cut, (others, listed)) = (unfinished(top), others());
+    let (cut, (others, listed)) = (unfinished(top)?, others());
     let mark = cut || standing.is_none() && listed;
     let copy = |name: &str| files::is_unfinished_copy(&top.at(name), UNFINISHED);
     let other = others.into_iter().find(|name| !copy(name));
@@ -1054,7 +1075,7 @@ pub fn setup(
         }
         files::save(&top.at(UNFINISHED), config)?;
     }
-    for name in ["store", "joins", "tmp", "bin", "checks", "lays"] {
+    for name in ["store", "joins", "bin", "checks", "lays"] {
         files::directory(&top.at(name))?;
     }
     top.sweep()?;
@@ -1146,9 +1167,9 @@ fn part(top: &Top, config: &Config) -> Res<()> {
 /// A release that a job still runs from keeps the directory, and the same call later ends it. The answer is what the call
 /// did and left, and what holds it up.
 pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
-    if unfinished(top) {
+    if unfinished(top)? {
         let _turn = top.turn()?;
-        if unfinished(top) {
+        if unfinished(top)? {
             return Ok((vec![delete(top)?], None));
         }
     }
@@ -1174,7 +1195,15 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     }
     // One campaign that cannot leave holds back no other.
     let (joins, mut faults) = top.joins()?;
-    for join in joins.iter().flat_map(|laid| &laid.join) {
+    faults.extend(top.lost()?);
+    let own = |join: &Join| (&*join.campaign, &*join.kit) == (HOST, SELF);
+    let mut joins: Vec<_> = joins.iter().flat_map(|laid| &laid.join).collect();
+    // A store that stays needs its own join.
+    joins.sort_by_key(|join| own(join));
+    for join in joins {
+        if own(join) && !faults.is_empty() {
+            break;
+        }
         match leave(top, &join.campaign, &join.kit) {
             Ok(lines) => said.extend(lines),
             Err(why) => faults.push(format!("{}/{}: {why}", join.campaign, join.kit)),
@@ -1198,7 +1227,10 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
             "its report stays in the channel, where `forget` takes it out: {why}"
         ));
     }
-    let kept = retired(top, NOTHING)?;
+    let kept = match retired(top, NOTHING) {
+        Err(why) => return Ok((said, Some(why))),
+        Ok(kept) => kept,
+    };
     if !kept.is_empty() {
         let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
         let why = format!(
@@ -1220,18 +1252,16 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
 }
 
 /// `unfinished` recognizes a store left midway through `setup` or `delete`. A recorded join disqualifies the store.
-fn unfinished(top: &Top) -> bool {
+fn unfinished(top: &Top) -> Res<bool> {
     let marked = !files::stands(&top.at("config.json"))
         && top.at("pass.lock").is_file()
         && top.at(UNFINISHED).is_file()
         && files::read::<Config>(&top.at(UNFINISHED)).is_ok();
-    marked
-        && match top.joins() {
-            Ok((joins, unread)) => {
-                unread.is_empty() && joins.iter().all(|laid| laid.join.is_none())
-            }
-            Err(_) => !files::stands(&top.at("joins")),
-        }
+    if !marked || !files::stands(&top.at("joins")) {
+        return Ok(marked);
+    }
+    let (joins, unread) = top.joins()?;
+    Ok(unread.is_empty() && joins.iter().all(|laid| laid.join.is_none()))
 }
 
 fn empty(top: &Top) -> Res<()> {

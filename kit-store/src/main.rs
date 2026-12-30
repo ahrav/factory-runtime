@@ -755,6 +755,11 @@ fn run(args: &[&str]) -> Res<ExitCode> {
                 "{name} is enrolled. The next pass of this store's timer looks for its release, and this call took none that waits here"
             ));
         }
+        ["leave", host::HOST, host::SELF] => {
+            return Err(
+                "the store's own program stays for as long as the store. `remove` ends both".into(),
+            );
+        }
         ["leave", campaign, kit] => {
             let top = given(top)?;
             let _turn = top.turn()?;

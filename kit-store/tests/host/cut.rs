@@ -36,6 +36,66 @@ fn limited(limits: &str, call: &Command) -> Output {
     under(&[&ahead[..], &[&run, "sh"]].concat(), call)
 }
 
+const FAULTS: &str = r##"
+use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::{env, fs};
+extern "C" {
+    fn dlsym(from: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn dirfd(dir: *mut c_void) -> c_int;
+    fn __errno_location() -> *mut c_int;
+}
+fn fails(call: &str, at: &[u8]) -> bool {
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    let turn = || env::var("TURN").unwrap() == (SEEN.fetch_add(1, Relaxed) + 1).to_string();
+    let named = env::var_os(call).is_some_and(|name| name.as_encoded_bytes() == at);
+    named && (env::var_os("TURN").is_none() || turn())
+}
+#[no_mangle]
+pub unsafe extern "C" fn readdir64(dir: *mut c_void) -> *mut c_void {
+    let at = fs::read_link(format!("/proc/self/fd/{}", dirfd(dir)));
+    let fails = at.is_ok_and(|at| fails("LISTING", at.as_os_str().as_encoded_bytes()));
+    *__errno_location() = if fails { 5 } else { 0 };
+    if fails {
+        return std::ptr::null_mut();
+    }
+    let next = dlsym(-1isize as *mut c_void, c"readdir64".as_ptr());
+    std::mem::transmute::<_, extern "C" fn(*mut c_void) -> *mut c_void>(next)(dir)
+}
+type Look = extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut c_void) -> c_int;
+#[no_mangle]
+pub unsafe extern "C" fn statx(
+    dir: c_int, path: *const c_char, flags: c_int, mask: c_uint, to: *mut c_void,
+) -> c_int {
+    if !path.is_null() && fails("LOOK", CStr::from_ptr(path).to_bytes()) {
+        *__errno_location() = 5;
+        return -1;
+    }
+    let next = dlsym(-1isize as *mut c_void, c"statx".as_ptr());
+    std::mem::transmute::<_, Look>(next)(dir, path, flags, mask, to)
+}
+"##;
+
+/// `LISTING=DIR` in `faults` makes the command's `readdir64` calls on directory `DIR` fail with `EIO`, and `LOOK=PATH` its `statx`
+/// calls on `PATH`. With `TURN=N`, only the N-th of these calls fails.
+fn faulty(faults: &[String], host: &Host, words: &[&str]) -> Output {
+    let [source, library] = ["faults.rs", "faults.so"].map(|name| host.path(name));
+    fs::write(&source, FAULTS).unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let mut rustc = Command::new(rustc);
+    rustc.args(["--edition", "2021", "--crate-type", "cdylib", "-o"]);
+    let made = rustc.args([&library, &source]).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let library = format!("LD_PRELOAD={library}");
+    let faults = faults.iter().map(String::as_str);
+    let ahead: Vec<_> = ["env", &library].into_iter().chain(faults).collect();
+    under(&ahead, &call(host, words))
+}
+
+fn unlisted(dir: &Path, host: &Host, words: &[&str]) -> Output {
+    faulty(&[format!("LISTING={}", dir.display())], host, words)
+}
+
 fn listing(dir: &Path) -> BTreeSet<String> {
     let mut find = Command::new("find");
     let out = find
@@ -61,6 +121,14 @@ fn bare() -> Host {
 fn empty() -> Host {
     let host = bare();
     host.top(&["setup", &host.path("channel.json")], 0);
+    host
+}
+
+fn without_own_join() -> Host {
+    let host = empty();
+    let store = host.dir.join("store");
+    fs::remove_file(store.join("joins/this-host.kit-store.json")).unwrap();
+    fs::remove_dir_all(store.join("store/this-host.kit-store")).unwrap();
     host
 }
 
@@ -240,9 +308,8 @@ fn a_directory_of_another_hand_is_neither_taken_nor_emptied() {
 
 #[test]
 fn an_unfinished_file_with_the_process_number_of_the_call_keeps_no_directory() {
-    let host = empty();
+    let host = without_own_join();
     let store = host.dir.join("store");
-    host.top(&["leave", "this-host", "kit-store"], 0);
     fs::rename(store.join("config.json"), store.join(UNFINISHED)).unwrap();
     let file = format!("{}/.program.new-", store.display());
     let files = format!(": > '{file}'$$; : > '{file}+'$$");
@@ -257,14 +324,155 @@ fn an_unfinished_file_with_the_process_number_of_the_call_keeps_no_directory() {
 
 #[test]
 fn a_file_of_another_hand_in_a_directory_that_cannot_be_listed_stays() {
-    let host = Host::bare();
-    let store = host.dir.join("store");
-    directory(&store).unwrap();
-    fs::write(store.join("store"), "mine").unwrap();
+    for mode in [0o300, 0o700] {
+        let host = Host::bare();
+        let store = host.dir.join("store");
+        directory(&store).unwrap();
+        fs::write(store.join("store"), "mine").unwrap();
+        fs::set_permissions(&store, Permissions::from_mode(mode)).unwrap();
+        let out = unlisted(&store, &host, &["setup", &host.path("channel.json")]);
+        assert_eq!(out.status.code(), Some(1), "{mode:o}: {out:?}");
+        let said = text(&out.stderr);
+        assert!(said.contains("File exists"), "{mode:o}: {said}");
+        assert!(!store.join(UNFINISHED).exists(), "{mode:o}");
+        host.top(&["remove"], 1);
+        assert_eq!(fs::read_to_string(store.join("store")).unwrap(), "mine");
+    }
+}
+
+#[test]
+fn a_removal_that_cannot_list_a_directory_of_the_store_keeps_the_store() {
+    for place in ["joins", "store"] {
+        let host = whole();
+        let store = host.dir.join("store");
+        let out = unlisted(&store.join(place), &host, &["remove"]);
+        assert_eq!(out.status.code(), Some(1), "{place}: {out:?}");
+        let said = text(&out.stderr);
+        assert!(said.contains("Input/output error"), "{place}: {said}");
+        assert!(store.join("config.json").exists(), "{place}: {said}");
+        assert_eq!(host.start(), "release one x", "{place}");
+        host.top(&["remove"], 0);
+        assert!(!store.exists());
+        assert_eq!(host.start(), "own x");
+    }
+    let host = cut_removal("store");
+    let out = unlisted(&host.dir.join("store/joins"), &host, &["remove"]);
+    let said = text(&out.stderr);
+    assert!(said.contains("Input/output error"), "{said}");
+    host.top(&["remove"], 0);
+}
+
+#[test]
+fn a_pass_that_cannot_list_the_stores_of_the_campaigns_brings_them_the_next_release() {
+    let host = whole();
+    host.ship("echo release two \"$@\"");
+    let store = host.dir.join("store/store");
     fs::set_permissions(&store, Permissions::from_mode(0o300)).unwrap();
-    host.top(&["setup", &host.path("channel.json")], 1);
-    host.top(&["remove"], 1);
-    assert_eq!(fs::read_to_string(store.join("store")).unwrap(), "mine");
+    host.pass();
+    assert_eq!(host.start(), "release two x");
+    let faults = told(&host)["faults"].clone();
+    let fault = faults["cleanup"][1].to_string();
+    assert!(fault.contains("Permission denied"), "{faults}");
+    assert!(faults["joins"].is_null(), "{faults}");
+}
+
+#[test]
+fn a_go_that_was_used_leaves_its_name_to_the_next_one_in_a_store_that_lost_a_record() {
+    for lists in [true, false] {
+        let whole = Whole::new();
+        let host = &whole.host;
+        let ship = |a: &str| {
+            let lead = ("LEAD.md", "read this\n");
+            whole.ship(&[lead, ("ops/tick", TICK), ("a", a)]);
+            host.pass();
+        };
+        ship("1");
+        let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
+        let store = host.dir.join("store");
+        fs::remove_file(store.join("joins/this-host.kit-store.json")).unwrap();
+        if !lists {
+            fs::set_permissions(store.join("store"), Permissions::from_mode(0o300)).unwrap();
+        }
+        for a in ["2", "3"] {
+            ship(a);
+            assert!(!go.exists(), "{lists}, {a}");
+            says(&go, format!("release {a}\n")).unwrap();
+            let said = host.pass();
+            assert_eq!(whole.read("a"), a, "{said}");
+            let faults = told(host)["faults"].clone();
+            let parts: Vec<_> = faults.as_object().unwrap().keys().collect();
+            assert_eq!(parts, ["cleanup"], "{faults}");
+        }
+    }
+}
+
+#[test]
+fn a_pass_goes_on_where_one_look_at_its_working_directory_fails() {
+    for turn in ["TURN=1", "TURN=2"] {
+        let host = whole();
+        host.ship("echo release two \"$@\"");
+        let look = format!("LOOK={}", host.path("store/tmp"));
+        let out = faulty(&[look, turn.into()], &host, &["pass"]);
+        assert!(out.status.success(), "{turn}: {out:?}");
+        assert_eq!(host.start(), "release two x", "{turn}");
+        assert_eq!(told(&host)["campaigns"][0]["release"], 2, "{turn}");
+    }
+}
+
+#[test]
+fn a_removal_that_fails_at_its_second_look_at_a_store_leaves_the_job_its_release() {
+    let host = empty();
+    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.top(&["join", &host.path("made.json")], 0);
+    let mut job = Command::new(host.dir.join("work/tool"));
+    let mut job = job.arg("wait").spawn().unwrap();
+    let begun = std::time::Instant::now();
+    while host.uses().is_empty() && begun.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(host.uses().len(), 1);
+    host.top(&["leave", "made", "tool"], 0);
+    let look = format!("LOOK={}", host.path("store/store/made.tool"));
+    let out = faulty(&[look, "TURN=2".into()], &host, &["remove"]);
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said.contains("Input/output error"), "{said}");
+    assert_eq!(host.releases(), 1);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    host.top(&["remove"], 0);
+    assert!(!host.dir.join("store").exists());
+}
+
+#[test]
+fn a_removal_keeps_a_store_in_the_layout_of_the_first_build() {
+    let host = empty();
+    let at = |name: &str| host.dir.join("store/store").join(name);
+    fs::write(at("publication-tool.lock"), "").unwrap();
+    directory(at("releases")).unwrap();
+    let said = host.top(&["remove"], 1);
+    assert!(said.contains("publication-tool.lock"), "{said}");
+    assert!(at("releases").exists());
+}
+
+#[test]
+fn a_pipe_in_the_place_of_a_record_holds_up_no_removal() {
+    for marked in [false, true] {
+        let host = whole();
+        let at = |name: &str| host.dir.join("store").join(name);
+        let pipe = at("joins/a.b.json");
+        assert!(Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        if marked {
+            fs::rename(at("config.json"), at(UNFINISHED)).unwrap();
+        }
+        let out = under(&["timeout", "60"], &call(&host, &["remove"]));
+        assert_eq!(out.status.code(), Some(1), "{marked}: {out:?}");
+        assert!(pipe.exists());
+    }
 }
 
 #[test]
@@ -285,11 +493,10 @@ fn a_store_that_cannot_be_listed_is_renewed_and_removed() {
 
 #[test]
 fn a_removal_keeps_a_directory_of_words_and_tells_the_channel() {
-    let host = empty();
+    let host = without_own_join();
     let store = host.dir.join("store");
     let words = store.join("words/made");
     directory(&words).unwrap();
-    host.top(&["leave", "this-host", "kit-store"], 0);
     fs::copy(store.join("config.json"), store.join(UNFINISHED)).unwrap();
     let said = host.top(&["remove"], 0);
     assert!(
@@ -342,6 +549,85 @@ fn a_store_that_lost_its_records_is_not_removed() {
         host.top(&["remove"], 0);
         assert_eq!(host.start(), "own x");
     }
+}
+
+#[test]
+fn a_join_whose_record_is_gone_keeps_its_releases_until_it_joins_again() {
+    for lost in ["joins/made.tool.json", "joins"] {
+        let host = whole();
+        let away = host.dir.join("away");
+        fs::rename(host.dir.join("store").join(lost), away).unwrap();
+        fs::write(host.dir.join("store/store/publication-page.json"), "{}").unwrap();
+        host.top(&["setup", &host.path("channel.json")], 1);
+        let records = host.ok(&["records", &host.path("store")]);
+        assert_eq!(records, "this-host kit-store: no release", "{lost}");
+        let said = host.pass();
+        assert!(said.contains("made.tool.json is gone"), "{lost}: {said}");
+        assert!(said.contains("publication-page.json"), "{lost}: {said}");
+        assert!(!said.contains("publication-page/json"), "{lost}: {said}");
+        fs::remove_file(host.dir.join("store/store/publication-page.json")).unwrap();
+        host.top(&["remove"], 1);
+        assert_eq!(host.start(), "release one x", "{lost}");
+        assert!(host.dir.join("work/kit/bin/tool").exists(), "{lost}");
+        assert!(!told(&host)["removed"].is_string());
+        host.top(&["join", &host.path("made.json")], 0);
+        assert!(!host.pass().contains("fault since"), "{lost}");
+        host.top(&["remove"], 0);
+        assert_eq!(host.start(), "own x", "{lost}");
+        assert!(!host.dir.join("store").exists());
+    }
+}
+
+#[test]
+fn a_store_that_lost_the_record_of_its_own_join_asks_for_a_setup() {
+    let host = empty();
+    fs::remove_file(host.dir.join("store/joins/this-host.kit-store.json")).unwrap();
+    let said = host.pass();
+    assert!(said.contains("`setup` lays it again"), "{said}");
+    host.top(&["setup", &host.path("channel.json")], 0);
+    assert!(!host.pass().contains("fault since"));
+}
+
+#[test]
+fn a_pass_deletes_nothing_behind_a_link_in_the_place_of_its_working_directory() {
+    let host = empty();
+    let (tmp, aside) = (host.dir.join("store/tmp"), host.dir.join("aside"));
+    directory(&aside).unwrap();
+    fs::write(aside.join("notes"), "mine").unwrap();
+    let setup = ["setup", &host.path("channel.json")];
+    for (call, to) in [(&["pass"][..], &aside), (&setup, &aside), (&setup, &tmp)] {
+        fs::remove_dir_all(&tmp).unwrap();
+        symlink(to, &tmp).unwrap();
+        host.top(call, 0);
+        assert!(tmp.is_dir() && !tmp.is_symlink(), "{call:?}");
+    }
+    assert_eq!(fs::read_to_string(aside.join("notes")).unwrap(), "mine");
+}
+
+#[test]
+fn a_kit_of_the_whole_host_leaves_in_a_removal_that_one_campaign_holds_up() {
+    let host = whole();
+    script(&host.dir.join("there/tool"), "echo there \"$@\"");
+    let file = host.dir.join("there.json");
+    let join = json!({"campaign": "this-host", "kit": "tool", "contract": "v1",
+        "checks": {"says": "says"}, "programs": {host.path("there/tool"): "bin/tool"}});
+    fs::write(&file, join.to_string()).unwrap();
+    host.top(&["join", file.to_str().unwrap()], 0);
+    let work = host.dir.join("work");
+    fs::set_permissions(&work, Permissions::from_mode(0o500)).unwrap();
+    host.top(&["remove"], 1);
+    fs::set_permissions(&work, Permissions::from_mode(0o700)).unwrap();
+    assert!(!host.dir.join("there/tool.own").exists());
+    assert!(!host.pass().contains("fault since"));
+}
+
+#[test]
+fn the_stores_own_program_does_not_leave() {
+    let host = empty();
+    let said = host.top(&["leave", "this-host", "kit-store"], 1);
+    assert!(said.contains("`remove` ends both"), "{said}");
+    let record = "store/joins/this-host.kit-store.json";
+    assert!(host.dir.join(record).exists());
 }
 
 #[test]
@@ -401,6 +687,8 @@ fn a_leave_and_a_removal_that_could_not_give_a_program_back_can_be_called_again(
         mode(0o700);
         assert!(said.contains("Permission denied"), "{said}");
         assert_eq!(host.start(), "release one x");
+        let said = host.pass();
+        assert!(!said.contains("fault since"), "{words:?}: {said}");
         host.top(words, 0);
         assert_eq!(host.start(), "own x");
         assert!(!work.join("tool.own").exists());
