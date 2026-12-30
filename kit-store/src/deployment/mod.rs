@@ -6,6 +6,7 @@ mod probe;
 mod start;
 
 use crate::durable::{replace, sync, Durable};
+use crate::files;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +237,19 @@ pub struct Failure {
     /// How many attempts in a row ran out of time. The first one is no word on the release, and the next pass tries it again.
     #[serde(default, skip_serializing_if = "none")]
     pub slow: u32,
+    /// A true `disk` flag attributes the failure to the host's disk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk: bool,
+    /// How many of `attempts` ended with `disk`.
+    #[serde(default, skip_serializing_if = "none")]
+    pub on_disk: u32,
+}
+
+impl Failure {
+    /// Attempts with `disk == false` count toward `INTERRUPTED_TRIES`.
+    pub fn cuts(&self) -> u32 {
+        self.attempts.saturating_sub(self.on_disk)
+    }
 }
 
 fn none(count: &u32) -> bool {
@@ -252,7 +266,9 @@ impl Selection {
     fn fail(&mut self, generation: u64, why: &str) {
         let now = rfc3339(SystemTime::now());
         let earlier = self.failure.take().filter(|f| f.generation == generation);
-        let (since, attempts) = earlier.map_or((now.clone(), 0), |f| (f.since, f.attempts));
+        let (since, attempts, on_disk) =
+            earlier.map_or((now.clone(), 0, 0), |f| (f.since, f.attempts, f.on_disk));
+        let disk = files::of_disk(why);
         self.failed = Some(generation);
         self.failure = Some(Failure {
             generation,
@@ -262,6 +278,8 @@ impl Selection {
             why: end_of(why),
             interrupted: false,
             slow: 0,
+            disk,
+            on_disk: on_disk.saturating_add(disk.into()),
         });
     }
 }
@@ -989,7 +1007,7 @@ pub fn reconcile(
     )?;
     let policy = policy(&dir)?;
     let interrupted = local.failure.as_ref().is_some_and(|f| {
-        f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
+        f.interrupted && f.generation == release.generation && f.cuts() >= INTERRUPTED_TRIES
     });
     let spent = resumed
         && release.generation < target.release.generation

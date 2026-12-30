@@ -1130,11 +1130,15 @@ fn main() -> ExitCode {
                 .ok_or_else(|| "an argument is not UTF-8".to_owned())
         })
         .collect();
+    let checks = words.as_ref().is_ok_and(|w| w.first() == Some(&"check"));
     words.and_then(|w| run(&w)).unwrap_or_else(|why| {
         if let Some(act) = looked::asked() {
             say(act);
         }
         let _ = writeln!(io::stderr(), "{}", shown(&format!("kit-store: {why}")));
-        ExitCode::FAILURE
+        let own = files::disk_error(&why).filter(|_| checks);
+        own.map_or(ExitCode::FAILURE, |error| {
+            ExitCode::from(error.raw_os_error() as u8)
+        })
     })
 }

@@ -325,18 +325,19 @@ impl Look<'_> {
             .failure
             .filter(|f| mine(f.generation) && f.at >= join.since)
         {
-            if !failure.interrupted || failure.attempts >= INTERRUPTED_TRIES {
+            if !failure.interrupted || failure.cuts() >= INTERRUPTED_TRIES {
                 // Its last words name the check and its error.
                 let long = failure.why.chars().count().saturating_sub(400);
                 let why = failure.why.chars().skip(long).collect::<String>();
                 return Err(match failure.slow {
+                    _ if failure.disk => waits(Kind::Host, why).since(&failure.since),
                     // Its host ended each pass in the middle of the checks, so nobody has their answer. A release that ends the pass by itself
                     // does so at its first host too, and more slow hosts than passed ones stop it.
                     0 if failure.interrupted => Short::of(
                         Verdict::Slow,
                         format!(
                             "its checks were cut {} times in a row: {why}",
-                            failure.attempts
+                            failure.cuts()
                         ),
                     ),
                     0 => failed(why),
@@ -360,7 +361,11 @@ impl Look<'_> {
                 return Err(failed(format!("its files were not laid: {why}")));
             }
             if !refusal.waits && !refusal.both {
-                return Err(failed(format!("its files were not laid: {}", refusal.why)));
+                let why = format!("its files were not laid: {}", refusal.why);
+                return Err(match refusal.disk {
+                    true => waits(Kind::Host, why).since(&refusal.since),
+                    false => failed(why),
+                });
             }
             if let Some(at) = refusal.lapsed() {
                 let why = format!("its offer lapsed at {at}, since no word of the campaign came");

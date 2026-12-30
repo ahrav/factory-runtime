@@ -76,7 +76,7 @@ impl Fleet {
     }
 
     /// What host N says of the direct release of its campaign.
-    fn installed(&self, n: u32) -> Value {
+    pub fn installed(&self, n: u32) -> Value {
         let report = json_at(&self.host.dir.join(format!("channel/hosts/h{n}.json")));
         assert_eq!(report["communication"], 1);
         report["installed"][0].clone()
@@ -87,7 +87,7 @@ impl Fleet {
     }
 
     /// Release 2 of the component, which both roles passed.
-    fn direct(&self) -> Made {
+    pub fn direct(&self) -> Made {
         let made = self.component("tool", "2", &said(2));
         self.checked("channel", &made.words());
         made

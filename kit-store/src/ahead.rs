@@ -161,10 +161,11 @@ fn install(top: &Top, config: &Config, join: &Join, sealed: &Sealed) -> Result<(
     let verifier = top.verifier(&join.campaign, kit);
     let limit = join.check_seconds.map_or(PROBE, Duration::from_secs);
     let tried = deployment::try_out(&store, &verifier, &key, &file, &tree, limit);
-    tried.map_err(|why| match why.kind() {
-        ErrorKind::Other | ErrorKind::TimedOut => Miss::Checks(why.to_string()),
+    tried.map_err(|why| match (why.kind(), why.to_string()) {
         // A host without room or with another contract says nothing on the release.
-        _ => Miss::Road(why.to_string()),
+        (_, why) if files::of_disk(&why) => Miss::Road(why),
+        (ErrorKind::Other | ErrorKind::TimedOut, why) => Miss::Checks(why),
+        (_, why) => Miss::Road(why),
     })
 }
 

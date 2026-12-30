@@ -11,6 +11,7 @@ use crate::pass::{pass, told, State, STEP};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -90,7 +91,7 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
         }
         for test in tests {
             // A check that is stopped leaves its name here as the last line.
-            println!("check {name}: {} begins", test.display());
+            let _ = writeln!(io::stdout(), "check {name}: {} begins", test.display());
             files::remove(&scratch)?;
             files::directory(&scratch)?;
             let status = Command::new(&test)

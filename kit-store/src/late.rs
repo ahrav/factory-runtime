@@ -115,8 +115,9 @@ fn lay(report: &Value, row: &Value) -> Option<Lay> {
     let end = row["refusal"]["owes"]["lapses"].as_str();
     let lapsed = owed.is_some() && end.is_some_and(lapse::past);
     // The campaign's own word names its own end.
-    if timed(why) || why.starts_with("keeps the campaign's word: ") || lapsed || !older(since, long)
-    {
+    let own = why.starts_with("keeps the campaign's word: ");
+    let timed = timed(why) && row["refusal"]["disk"] != true;
+    if timed || own || lapsed || !older(since, long) {
         return None;
     }
     Some(Lay {
@@ -149,6 +150,7 @@ fn kind(report: &Value, row: &Value, lay: &Lay, frozen: bool) -> Kind {
     let asks = refusal["asks"].is_object() && refusal["asks"]["given"] != true;
     let why = refusal["why"].as_str().unwrap_or_default();
     let kind = match () {
+        () if refusal["disk"] == true => Kind::Host,
         () if both || !waits => Kind::Hand,
         () if asks && shut_go(report, &lay.kit, lay.release) => Kind::Hand,
         () if asks => Kind::Campaign,

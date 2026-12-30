@@ -2,6 +2,7 @@
 //! the evidence comes out as one.
 
 use super::attempts;
+use crate::files;
 use crate::text::named;
 use rustix::fs::{statx, AtFlags, StatxFlags};
 use rustix::io::Errno;
@@ -44,7 +45,9 @@ pub struct Failed {
 /// clock it is stopped where it has used as much of the processors, or stands still. Where it does neither, its host gives it little, and
 /// it goes on. Each run has a new directory
 /// `dir/attempt-<n>`, one past the highest that stands, which holds the request, the evidence and
-/// `output.log`. The error of a failed run ends with the last of that output.
+/// `output.log`.
+///
+/// An exit status that is the number of an error in `files::OF_DISK` attributes the failure to the host's disk.
 ///
 /// The program leads a process group of its own. The group gets a SIGKILL at the end of its time, at an output
 /// past its bound, and at the program's own end, so no child of a verifier outlives it.
@@ -66,7 +69,7 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
         unmake(&attempt);
         other(named(program, error).to_string())
     })?;
-    let mut slow = false;
+    let (mut slow, mut own) = (false, None);
     let why = match wait(&mut child, limit, &output) {
         Err(error) => format!("the verifier was lost: {error}"),
         // A kill that came behind the program's own end stopped nothing.
@@ -78,7 +81,11 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
         Ok((status, Some(Stop::Output))) if killed(status) => {
             format!("the verifier's output passed {OUTPUT_BYTES} bytes and it was stopped")
         }
-        Ok((status, _)) if !status.success() => format!("the verifier ended with {status}"),
+        Ok((status, _)) if !status.success() => {
+            let mut errors = files::OF_DISK.into_iter();
+            own = errors.find(|error| status.code() == Some(error.raw_os_error()));
+            format!("the verifier ended with {status}")
+        }
         Ok(_) if evidence.symlink_metadata().is_ok_and(|e| e.is_file()) => return Ok(evidence),
         Ok(_) => "the verifier wrote no evidence".to_owned(),
     };
@@ -88,6 +95,12 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
         why
     } else {
         format!("{why}; its last output:\n{said}")
+    };
+    let why = match own {
+        Some(error) if why.ends_with(&error.to_string()) => why,
+        // `output.log` can lack the error, since it can lie on the same disk.
+        Some(error) => format!("{why}. {error}"),
+        None => files::of_program(why),
     };
     Err(Failed { why, slow })
 }
