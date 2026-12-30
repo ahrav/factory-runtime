@@ -744,6 +744,18 @@ fn a_record_that_does_not_read_is_asked_once_by_a_call() {
     assert_eq!((whole, asks()), (1, 1));
 }
 
+/// The word on the release that stands is shut for good. The call that needs it names it, since the keeper of the channel has to open it.
+#[test]
+fn a_word_that_is_shut_is_named() {
+    let bucket = Bucket::new();
+    hook(
+        &bucket.fleet,
+        "case \"$*\" in *tool/stood/1.json*) echo 'AccessDenied: a made one' >&2; exit 254 ;; esac",
+    );
+    let out = bucket.fleet.cloud(&bucket.component("two").words());
+    lacks(&out, "s3://made/channel/tool/stood/1.json: ");
+}
+
 /// The record of a release that a `stop` ended is shut for good. Its cure goes out once the word on a later release names the tree of that `stop`. Ahead of that the
 /// call names the record and who repairs it.
 #[test]

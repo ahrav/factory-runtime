@@ -117,7 +117,15 @@ fn object(kit: &str, release: u64) -> String {
 /// The word on RELEASE, and how a write replaces what lies there. Text by another key, or on another release, is no word.
 fn word(channel: &Channel, kit: &str, release: u64, scratch: &Path) -> Res<(Option<Ahead>, When)> {
     let name = object(kit, release);
-    let Some((ahead, version)) = channel.seen::<Ahead>(&name, &name, scratch)? else {
+    // The keeper of the channel repairs the object, so a road that says no names it.
+    let named = |why: String| match why.contains(&name) {
+        true => why,
+        false => format!("{}/{name}: {why}", channel.source),
+    };
+    let read = channel
+        .seen::<Ahead>(&name, &name, scratch)
+        .map_err(named)?;
+    let Some((ahead, version)) = read else {
         return Ok((None, When::Absent));
     };
     let own = |ahead: &Ahead| {
