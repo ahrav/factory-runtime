@@ -277,6 +277,9 @@ A fault can show at real work alone, once the release has passed its last stage.
 stood ahead of it is in force again in the same head, and each host goes back at its next pass, with what its campaign changed since. A new
 host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
 
+**A second `stop` behind the first can lose a campaign's repair of the earlier release,** if the host no longer has that revision as its rollback
+target. A host that still has it as its target restores the repaired tree.
+
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
 changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
 last reports say so already, and `advance` and `fleet` name each one that still has the release, with the reason that its host gives, until
@@ -1009,7 +1012,8 @@ kit's: a file that an earlier release has byte for byte, as a program or not, gi
 judged by itself. This holds for the first lay alone; behind it such a file is the campaign's change.
 
 - The record of a release holds one digest for its whole tree, so the store reads the archives of the earlier releases, the
-  newest first, and only where a file differs from the newest release. Each archive is read once for a host and a kit.
+  newest first, and only where a file differs from the newest release. Each campaign and kit caches the file
+  list for each earlier release number. Two release numbers can refer to the same archive.
 - A stopped release counts, since its files are the publisher's too. One whose archive was taken out of the channel counts
   as none, and so does a later release that is on trial elsewhere.
 - A file that equals none stays the campaign's, nothing is laid, and `status` names the way out: move the file away, or
