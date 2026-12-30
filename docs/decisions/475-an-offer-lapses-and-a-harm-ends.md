@@ -10,6 +10,7 @@ pinned file or one whose old sum a program holds. A file `KIT-STORE-HARM` ends a
   at once. With no other host left the trial stays open and calls nobody, so the campaign's late line still opens the release.
 - **A host of another channel with the same shipment on trial holds that one host up until it has spoken,** or until three days of silence or of no
   new use. A report or a record that does not read is no silence and has no end by time, since it can stand for a word that the release failed.
+  A report that reads ends that wait, and so does `forget` of the host or `stop` of the release.
 - **An urgent release never lapses.** The publisher sent it for a reason that three days of silence do not end.
 - **`fleet` names what a campaign owes from its second day on, and not as a fault of ours.** Before, a wait for a go was a fault of the
   publisher behind an hour, and a wait for a pin was named nowhere.

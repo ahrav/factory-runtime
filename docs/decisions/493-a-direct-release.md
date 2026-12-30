@@ -59,7 +59,7 @@ out in each channel, and then the one that sends the later version. From that fo
   out of the count of the trials, and an activation without a word on it would leave it deaf unseen. The mark keeps its joins, so it counts for the kits
   that it had. The words are those on a silent host, so a `forget` between the looks and the call voids no result. The line of `advance` has the
   reason of the `forget` and no hour, since only the next report ends it. `--gone` is for a host that comes back no more: a second word of its keeper,
-  which both roles read.
+  which both roles read. A release that names such a host in `targets` still waits for it, so its `activate` names the host in `--behind`.
 - **`advance` goes by the same list,** also behind a `stop`: what `activate` would refuse on is what it names, with a time and a role, for as long as it
   stands. It names a party of another channel and of another component too. Two rounds of review had found one case after the other that a list of
   known faults had left out, and this list has none.
