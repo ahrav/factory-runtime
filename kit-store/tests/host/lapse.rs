@@ -1087,6 +1087,30 @@ fn a_lapse_waits_for_a_fresh_report_with_a_part_that_does_not_read() {
     }
 }
 
+/// h2 says that the release is good there, and its store was removed or reads no head. That word counts for nobody: a removed store holds no lapse, and the other one holds it.
+#[test]
+fn a_lapse_takes_no_word_of_a_store_that_was_removed_or_reads_no_head() {
+    for (removed, hosts) in [(true, json!(["h1", "h3"])), (false, json!(["h1"]))] {
+        let (fleet, both) = lapsed_beside_another_channel();
+        let host = &fleet.host;
+        change(&host.dir.join("other/hosts/h2.json"), |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+            own.unwrap()["verdict"] = "passed".into();
+            match removed {
+                true => report["removed"] = ago(1).trim().into(),
+                false => drop(report.as_object_mut().unwrap().remove("head")),
+            }
+        });
+        let said = host.ok(&["advance", &both, &host.path("key")]);
+        let head = body(&host.dir.join("channel/head.json"));
+        assert_eq!(
+            head["kits"]["tool"]["staged"]["hosts"], hosts,
+            "removed: {removed}: {said}"
+        );
+    }
+}
+
 /// The trial of the other channel is at each host with the kit, and h5 there reports that it has another kit alone. One of its trials does not read. It holds the lapse only where
 /// its report does not say which kits it has.
 #[test]
