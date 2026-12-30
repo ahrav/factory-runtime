@@ -1740,13 +1740,15 @@ pub struct Seen {
     pub reports: Vec<Res<Value>>,
     /// Each host whose report does not read, with the reason.
     pub lost: BTreeMap<String, String>,
+    /// Each host under whose name something else lies, with the reason. That is no word of the host and no silence.
+    strange: BTreeMap<String, String>,
     /// The last whole report of each host whose present one does not read, or has a join whose record does not. `unknown` stands for it
     /// where nothing says which kits the host has.
     pub last: BTreeMap<String, Value>,
     /// The whole reports of this look, each under the name of its object. `keep` lays them.
     whole: BTreeMap<String, Value>,
-    /// `judge` uses these parcels to match releases across channels.
-    parcels: BTreeMap<(String, u64), Parcel>,
+    /// `judge` uses these parcels to match releases across channels. The error says why a record does not read.
+    parcels: BTreeMap<(String, u64), Res<Parcel>>,
     pub removed: BTreeMap<String, Value>,
 }
 
@@ -1778,6 +1780,11 @@ impl Seen {
         let marks = self.removed.values();
         let marks = marks.filter(|mark| mark["forgotten"].is_string());
         marks.filter(move |mark| (mark["gone"] == true) == gone)
+    }
+
+    /// Why what lies there as the report of HOST says nothing of it.
+    fn torn(&self, host: &str) -> Option<&String> {
+        self.lost.get(host).or_else(|| self.strange.get(host))
     }
 
     /// The last whole report of each host whose present one does not read. A store that was removed has none.
@@ -1865,9 +1872,19 @@ pub fn keep(channel: &Channel, seen: &Seen) -> Vec<String> {
 
 pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     let (mut lost, mut last, mut whole) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-    let mut reports = Vec::new();
+    let (mut reports, mut strange) = (Vec::new(), BTreeMap::new());
     let new = !channel.has_all();
     for (host, report) in channel.reports(scratch)? {
+        let own = report.as_ref().ok();
+        let own = own.filter(|own| {
+            host_of(own) != host || own["at"].as_str().and_then(parse_rfc3339).is_none()
+        });
+        strange.extend(own.map(|_| {
+            (
+                host.clone(),
+                format!("hosts/{host}.json is no report of {host}"),
+            )
+        }));
         match &report {
             // A report under the name of another host is the word of neither.
             Ok(report) if !report["faults"]["joins"].is_array() => {
@@ -1900,6 +1917,7 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
         head,
         reports,
         lost,
+        strange,
         last,
         whole,
         parcels: BTreeMap::new(),
@@ -1928,9 +1946,12 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
             let staged = row.trials().map(|staged| staged.release.generation);
             for n in stands.chain(staged).chain(row.halts().map(|back| back.of)) {
                 let object = format!("releases/{n}");
-                if let Ok(Some((parcel, _))) = channel.parcel(kit, &object, scratch) {
-                    seen.parcels.insert((kit.clone(), n), parcel);
-                }
+                let read = channel.parcel(kit, &object, scratch);
+                let read = read.and_then(|read| {
+                    let (parcel, _) = read.ok_or("it is gone")?;
+                    Ok(parcel)
+                });
+                seen.parcels.insert((kit.clone(), n), read);
             }
         }
     }
@@ -2164,7 +2185,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
     let own = staged.release.generation;
     let parcel = |n: usize, release: u64| {
         let seen = all[n].as_ref().ok()?;
-        seen.parcels.get(&(kit.to_owned(), release))
+        seen.parcels.get(&(kit.to_owned(), release))?.as_ref().ok()
     };
     for (n, seen) in all.iter().enumerate() {
         let Ok(seen) = seen else { continue };
@@ -2177,6 +2198,17 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             (Some(mine), Some(other)) => mine.release.same_shipment(&other.release),
             _ => false,
         };
+        // Where the record of a trial does not read, nobody knows whether two channels have one shipment there, so nothing goes on.
+        for trial in row.iter().flat_map(|row| row.trials()) {
+            let of = trial.release.generation;
+            let read = seen.parcels.get(&(kit.to_owned(), of));
+            let why = read.and_then(|read| read.as_ref().err());
+            if let Some(why) = why.filter(|_| n != at || of == own) {
+                let source = seen.head.as_ref().map_or("", |head| &head.source);
+                let why = format!("the record of release {of} in {source} does not read: {why}");
+                waits.push(Wait::of(Kind::Channel, why));
+            }
+        }
         let mut trials = row.iter().flat_map(|row| row.trials());
         let here = trials.find(|here| same(here.release.generation));
         // A killed call can leave the trial ended in this channel and open in the others.
@@ -2359,7 +2391,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         let tries = |host: &&str| {
             let quiet = said.get(host) == Some(&Some(Verdict::Lapsed));
             let seen = all[*n].as_ref();
-            let holds = seen.is_ok_and(|seen| holds(seen, host, (kit, number), &trial.since));
+            let holds =
+                seen.is_ok_and(|seen| holds(seen, host, (kit, number), &trial.since).is_some());
             !quiet && !staged.lists(host) && !gone(host) && holds
         };
         // `*` lists each host of that channel with the kit.
@@ -2368,29 +2401,27 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let reports = seen.reports.iter().flatten().chain(seen.before());
             reports.filter(|report| seen.has(report, kit) != Some(false))
         });
-        let hosts = with.map(host_of).filter(|_| trial.hosts.contains(ALL));
+        let strange = all[*n].iter().flat_map(|seen| seen.strange.keys());
+        let hosts = with.map(host_of).chain(strange.map(String::as_str));
+        let hosts = hosts.filter(|_| trial.hosts.contains(ALL));
         let named = trial.hosts.iter().filter(|host| *host != ALL);
         let holds: Vec<_> = hosts
             .chain(named.map(String::as_str))
             .filter(tries)
             .collect();
-        let lost = |host: &str| all[*n].as_ref().ok()?.lost.get(host);
-        let torn = holds.iter().find(|host| lost(host).is_some());
-        if let Some(host) = torn.or(holds.first()) {
-            let source = all[*n].as_ref().ok().and_then(|seen| seen.head.as_ref());
-            let source = source.map_or("another channel", |head| &head.source);
-            if let Some(why) = lost(host) {
-                let more = format!(
-                    "it goes on to no other host here until the report of {host} of {source} reads again: {why}. The keeper of the channel repairs what writes it there, \
-                     or ends the wait by `forget` or by `stop`"
-                );
-                return quiet(Some(Wait::of(Kind::Host, more)));
-            }
-            let more = format!(
-                "it goes on to no other host here until {host} of {source} has said whether release {number} there is good, has been silent for three days, or has \
-                 gone three days with no new use of it"
-            );
-            return quiet(Some(Wait::of(Kind::Campaign, more).lapsed()));
+        let seen = all[*n].as_ref().ok();
+        let torn = |host: &&&str| seen.is_some_and(|seen| seen.torn(host).is_some());
+        let first = holds.iter().find(torn).or(holds.first());
+        let first = seen.zip(first);
+        let first =
+            first.and_then(|(seen, host)| self::holds(seen, host, (kit, number), &trial.since));
+        if let Some((kind, end)) = first {
+            let more = format!("it goes on to no other host here until {end}");
+            let wait = Wait::of(kind, more);
+            return quiet(Some(match kind {
+                Kind::Host => wait,
+                _ => wait.lapsed(),
+            }));
         }
     }
     // Each channel asks this of the same reports, so they all name the same one: the first channel with a host that can go on.
@@ -2418,7 +2449,7 @@ fn trial_of<'a>(
 ) -> Option<&'a Staged> {
     let parcel = |n: usize, release: u64| {
         let seen = all[n].as_ref().ok()?;
-        seen.parcels.get(&(kit.to_owned(), release))
+        seen.parcels.get(&(kit.to_owned(), release))?.as_ref().ok()
     };
     let mine = parcel(at, own)?;
     let head = all[n].as_ref().ok()?.head.as_ref()?;
@@ -2436,33 +2467,54 @@ fn trials_in(report: &Value, (kit, n): (&str, u64)) -> Vec<Trial> {
     mine.filter(|of| of.kit == kit && of.release == n).collect()
 }
 
-/// Whether HOST holds the lapse of RELEASE up in another channel. SINCE is the time of the `ship` in its own one. `lapse::LASTS` of silence end that, and so does
-/// that time with no new use of the release.
-fn holds(seen: &Seen, host: &str, release: (&str, u64), since: &str) -> bool {
+/// What ends the hold of HOST on the lapse of RELEASE in another channel. None: it holds nothing. SINCE is the time of the `ship` in its own channel.
+/// `lapse::LASTS` of silence end the hold, and so does that time with no new use of the release.
+fn holds(seen: &Seen, host: &str, release: (&str, u64), since: &str) -> Option<(Kind, String)> {
+    let source = seen.head.as_ref();
+    let source = source.map_or("another channel", |head| &head.source);
+    let who = format!("{host} of {source}");
     // A time ahead of this clock is no age.
-    let idle = |at: &str| {
-        let age = parse_rfc3339(at).and_then(|at| at.elapsed().ok());
-        age.is_some_and(|age| age >= lapse::LASTS)
+    let left = |at: &str| {
+        let end = parse_rfc3339(at)? + lapse::LASTS;
+        (end > SystemTime::now()).then(|| rfc3339(end))
     };
-    // A report that lies there and does not read can say that the release failed.
-    if seen.lost.contains_key(host) {
-        return true;
+    // What lies there and is no report of the host can stand for a word that the release failed.
+    if let Some(why) = seen.torn(host) {
+        let text = format!(
+            "the report of {who} reads again: {why}. The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`"
+        );
+        return Some((Kind::Host, text));
     }
     let mut reports = seen.reports.iter().flatten();
     let Some(report) = reports.find(|report| host_of(report) == host) else {
-        return !idle(since);
+        let end = left(since)?;
+        return Some((
+            Kind::Campaign,
+            format!("{who} has reported, or until {end}"),
+        ));
     };
     let trials = trials_in(report, release);
-    // Its own channel judges such a word in this very call, and a stop there ends the release here too.
-    let bad = |of: &Trial| matches!(of.verdict, Verdict::Failed | Verdict::Slow);
-    if trials.iter().any(bad) {
-        return true;
+    let says = |word: Verdict| trials.iter().any(|of| of.verdict == word);
+    // Its own channel ends the release by that word in this very call, and this one by the stop there.
+    if says(Verdict::Failed) {
+        let text = format!("the `stop` of the release that failed at {who} ends it here too");
+        return Some((Kind::Campaign, text));
     }
-    if report["at"].as_str().is_some_and(idle) {
-        return false;
-    }
-    let uses = trials.iter().filter_map(|of| of.moved().or(of.begun()));
-    report["faults"]["joins"][1].is_string() || !idle(uses.max().unwrap_or(since))
+    let silent = left(report["at"].as_str()?)?;
+    let end = match report["faults"]["joins"][1].is_string() {
+        _ if says(Verdict::Slow) => "has said more than that its checks ran out of time".to_owned(),
+        true => "reads the record of each join again".into(),
+        false => {
+            let uses = trials.iter().filter_map(|of| of.moved().or(of.begun()));
+            let used = left(uses.max().unwrap_or(since))?;
+            let n = release.1;
+            format!(
+                "has said whether release {n} there is good, or until {used} with no new use of it"
+            )
+        }
+    };
+    let text = format!("{who} {end}, or until {silent} with no new report");
+    Some((Kind::Campaign, text))
 }
 
 /// What each host of channel N says of TRIAL: that it is good, that each of its campaigns let the offer lapse, or nothing yet.

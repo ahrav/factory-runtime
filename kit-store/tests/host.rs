@@ -44,6 +44,8 @@ mod limits;
 mod looked;
 #[path = "host/lost.rs"]
 mod lost;
+#[path = "host/once.rs"]
+mod once;
 #[path = "host/owed.rs"]
 mod owed;
 #[path = "host/party.rs"]

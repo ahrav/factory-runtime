@@ -1436,10 +1436,17 @@ fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
 }
 
 /// Release 2 is a harm in the first channel, and its cure is active there. The second channel has a sound release under that number. One record of the first
-/// channel is shut as the `stop` of release 2 comes again with the files of both.
+/// channel is shut, or the word on the cure is gone, half written or by another key, as the `stop` of release 2 comes again with the files of both.
 #[test]
 fn a_stop_made_again_behind_a_cure_ends_no_release_of_the_other_channel() {
-    for shut in ["releases/2.json", "stood/3.json"] {
+    let cases = [
+        ("releases/2.json", "shut"),
+        ("stood/3.json", "shut"),
+        ("stood/3.json", "gone"),
+        ("stood/3.json", "half"),
+        ("stood/3.json", "another key"),
+    ];
+    for (shut, how) in cases {
         let pair = Pair::new();
         for (at, name) in [(0, "2"), (1, "sound")] {
             pair.ship(at, (One(name, 1, [1, 2]), FIRST), None, 9);
@@ -1453,10 +1460,23 @@ fn a_stop_made_again_behind_a_cure_ends_no_release_of_the_other_channel() {
         let stood = pair.row(0)["stands"]["generation"].to_string();
         let shut = shut.replace("3", &stood);
         let file = pair.fleet.host.dir.join("channel/tool").join(shut);
-        fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        match how {
+            "shut" => fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap(),
+            "gone" => fs::remove_file(&file).unwrap(),
+            "half" => fs::write(&file, &text[..text.len() / 2]).unwrap(),
+            _ => {
+                let word = text.replace("signature\":\"", "signature\":\"00");
+                assert_ne!(word, text);
+                fs::write(&file, word).unwrap();
+            }
+        }
         let out = pair.stop();
-        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
-        assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
+        assert_eq!(
+            (pair.now(1), &far[1]),
+            (far.clone(), &json!(2)),
+            "{how}: {out:?}"
+        );
         lacks(&out, "one channel at a time");
     }
 }

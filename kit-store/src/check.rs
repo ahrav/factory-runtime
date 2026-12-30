@@ -143,7 +143,7 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         key: make_key(&key)?,
         least: None,
         file: None,
-        trees: Arc::default(),
+        records: Arc::default(),
     };
     let top = Top::new(&dir.join("made"))?;
     let config = Config {

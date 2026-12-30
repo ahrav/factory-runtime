@@ -715,7 +715,7 @@ fn lapsed_beside_another_channel() -> (Fleet, String) {
 /// The trial at h2 failed or ran out of time, and its last new use was four days ago. The first channel sends the release to no other host, and both take it back.
 #[test]
 fn a_lapse_goes_past_no_host_of_the_other_channel_where_the_trial_failed() {
-    for verdict in ["failed", "slow"] {
+    for (verdict, days) in [("failed", 0), ("failed", 4), ("slow", 0)] {
         let (fleet, both) = lapsed_beside_another_channel();
         let host = &fleet.host;
         change(&host.dir.join("other/hosts/h2.json"), |report| {
@@ -724,6 +724,7 @@ fn a_lapse_goes_past_no_host_of_the_other_channel_where_the_trial_failed() {
             let own = own.unwrap();
             (own["verdict"], own["why"]) = (verdict.into(), "a made fault".into());
             own["moved"] = json!([0, ago(4 * 24 * 60).trim()]);
+            report["at"] = ago(days * 24 * 60).trim().into();
         });
         let advance = || host.ok(&["advance", &both, &host.path("key")]);
         let said = [advance(), advance()].concat();
@@ -799,42 +800,105 @@ fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
         });
         let said = host.ok(&["advance", &both, &host.path("key")]);
         let on = "release 2 goes on to h3 alone";
-        let waits = format!("until h2 of {} has said", host.path("other"));
+        let waits = format!("until h2 of {} ", host.path("other"));
+        let end = [
+            " has said whether release 2 there is good, or until ",
+            " reads the record of each join again, or until ",
+        ][usize::from(torn)];
         assert_eq!(
-            (said.contains(on), said.contains(&waits)),
+            (
+                said.contains(on),
+                said.contains(&waits) && said.contains(end)
+            ),
             (goes_on, !goes_on),
             "{case}: {said}"
         );
     }
 }
 
-/// The report of h2 lies there and does not read, and the last whole one is two and then four days old. The shipment is four days old. The release goes on to no host,
-/// and the line has the acts that end the wait.
+/// Something lies in the place of the report of h2 that is no report of it. The last whole one is two and then four days old, and the shipment is four days old. The
+/// release goes on to no host, and the line has the acts that end the wait.
 #[test]
 fn a_lapse_waits_for_a_report_that_does_not_read_at_any_age() {
+    let another = json!({"host": "h9", "at": ago(1).trim(), "head": 1}).to_string();
+    let alone: &[&str] = &["h2"];
+    let torn = ["{", "", "{}", "null", "[]", "{\"host\": \"h2\"}", &another];
+    let each = torn.map(|torn| (torn, alone, 4));
+    // The trial there can list each host with the kit, or a host ahead of it that has not reported yet.
+    let more: [(_, &[&str], _); 2] = [("{}", &["*"], 4), ("{}", &["a1", "h2"], 2)];
+    for (torn, hosts, since) in each.into_iter().chain(more) {
+        let (fleet, both) = lapsed_beside_another_channel();
+        let host = &fleet.host;
+        let advance = || host.ok(&["advance", &both, &host.path("key")]);
+        for (name, since) in [("channel/head.json", 4), ("other/head.json", since)] {
+            let mut head = body(&host.dir.join(name));
+            head["kits"]["tool"]["staged"]["since"] = ago(since * 24 * 60).trim().into();
+            if name == "other/head.json" {
+                head["kits"]["tool"]["staged"]["hosts"] = json!(hosts);
+            }
+            head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+            sign_at(host, name, &head);
+        }
+        advance();
+        fs::write(host.dir.join("other/hosts/h2.json"), torn).unwrap();
+        for days in [2, 4] {
+            change(&host.dir.join("other.json.reports/h2.json"), |last| {
+                last["at"] = ago(days * 24 * 60).trim().into();
+            });
+            let said = advance();
+            let line_of = format!(
+                "until the report of h2 of {} reads again: ",
+                host.path("other")
+            );
+            let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
+            assert!(
+                said.contains(&line_of) && said.contains(ends),
+                "{torn}, {days}: {said}"
+            );
+            assert!(!said.contains("goes on to h3"), "{torn}, {days}: {said}");
+            let fleet = host.command().args(["fleet", &both]).output().unwrap();
+            let fleet = text(&fleet.stdout);
+            let mut faults = fleet
+                .lines()
+                .filter(|line| line.contains("FAULT of ours: "));
+            assert!(
+                faults.any(|line| line.contains(&line_of)),
+                "{torn}, {days}: {fleet}"
+            );
+        }
+    }
+}
+
+/// The checks at h2 ran out of time, and it has been silent for four days since. Its channel ends nothing by the word of a silent host, so the lapse goes on past it.
+#[test]
+fn a_lapse_goes_past_a_slow_host_of_the_other_channel_that_went_silent() {
     let (fleet, both) = lapsed_beside_another_channel();
     let host = &fleet.host;
-    let advance = || host.ok(&["advance", &both, &host.path("key")]);
-    let mut head = body(&host.dir.join("other/head.json"));
-    head["kits"]["tool"]["staged"]["since"] = ago(4 * 24 * 60).trim().into();
-    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
-    sign_at(host, "other/head.json", &head);
-    advance();
-    fs::write(host.dir.join("other/hosts/h2.json"), "{").unwrap();
-    for days in [2, 4] {
-        change(&host.dir.join("other.json.reports/h2.json"), |last| {
-            last["at"] = ago(days * 24 * 60).trim().into();
-        });
-        let said = advance();
-        let line = format!(
-            "until the report of h2 of {} reads again: ",
-            host.path("other")
-        );
-        let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
-        assert!(
-            said.contains(&line) && said.contains(ends),
-            "{days}: {said}"
-        );
-        assert!(!said.contains("goes on to h3"), "{days}: {said}");
-    }
+    change(&host.dir.join("other/hosts/h2.json"), |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+        own.unwrap()["verdict"] = "slow".into();
+        report["at"] = ago(4 * 24 * 60).trim().into();
+    });
+    let said = host.ok(&["advance", &both, &host.path("key")]);
+    assert!(said.contains("release 2 goes on to h3 alone"), "{said}");
+}
+
+/// The record of the other channel's trial is shut, and h2 says there that the release failed. No channel goes on, and the line names the record.
+#[test]
+fn a_lapse_waits_for_the_record_of_a_trial_of_the_other_channel() {
+    let (fleet, both) = lapsed_beside_another_channel();
+    let host = &fleet.host;
+    let record = host.dir.join("other/tool/releases/2.json");
+    fs::set_permissions(&record, Permissions::from_mode(0o000)).unwrap();
+    let said = host.ok(&["advance", &both, &host.path("key")]);
+    fs::set_permissions(&record, Permissions::from_mode(0o644)).unwrap();
+    let line = format!(
+        "the record of release 2 in {} does not read: ",
+        host.path("other")
+    );
+    assert!(
+        said.contains(&line) && !said.contains("goes on to"),
+        "{said}"
+    );
 }

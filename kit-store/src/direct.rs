@@ -821,6 +821,9 @@ fn stops_on(key: &Path, kit: &str, digest: &str) -> Vec<(String, Back)> {
     all
 }
 
+/// The numbers of the row at the last look, and what `back::stops_on` gave there.
+type Looked = (Vec<u64>, Vec<(Back, bool)>);
+
 /// `Stops` searches `channel` first, then the sources returned by `stops_on(key, kit, digest)`.
 struct Stops<'a> {
     channel: &'a Channel,
@@ -828,13 +831,13 @@ struct Stops<'a> {
     kit: &'a str,
     digest: &'a str,
     scratch: &'a Path,
-    own: RefCell<Option<(Vec<u64>, Vec<Back>)>>,
+    own: RefCell<Option<Looked>>,
 }
 
 impl Stops<'_> {
     /// `from` returns the first `stop` whose parsed `at` is at or after `from`. It calls `back::stops_on` on the first lookup and whenever
     /// the standing release or the sequence of stopped releases changes.
-    fn from(&self, row: &Row, from: SystemTime) -> Res<Option<(String, Back)>> {
+    fn from(&self, row: &Row, from: SystemTime) -> Res<Option<(String, Back, bool)>> {
         let (channel, kit, digest) = (self.channel, self.kit, self.digest);
         let now: Vec<_> = [row.stands_at()]
             .into_iter()
@@ -846,9 +849,10 @@ impl Stops<'_> {
             *own = Some((now, read));
         }
         let own = own.iter().flat_map(|(_, stops)| stops);
-        let own = own.map(|stop| (channel.source.clone(), stop.clone()));
-        let mut all = own.chain(stops_on(self.key, kit, digest));
-        Ok(all.find(|(_, stop)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from)))
+        let own = own.map(|(stop, known)| (channel.source.clone(), stop.clone(), *known));
+        let copies = stops_on(self.key, kit, digest).into_iter();
+        let mut all = own.chain(copies.map(|(source, stop)| (source, stop, true)));
+        Ok(all.find(|(_, stop, _)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from)))
     }
 
     /// A matching `stop` ends the parcel when its parsed `at` is at or after `parcel.release.ready_at`. If `ready_at` fails to parse, `has_ended`
@@ -862,11 +866,15 @@ impl Stops<'_> {
 /// A matching `stop` blocks shipment when its parsed `at` timestamp is at or after the shipping machine's current time.
 fn early(stops: &Stops, row: &Row) -> Res<Option<String>> {
     let now = SystemTime::now();
-    let Some((source, stop)) = stops.from(row, now)? else {
+    let Some((source, stop, known)) = stops.from(row, now)? else {
         return Ok(None);
     };
+    let what = match known {
+        true => "this very tree".to_owned(),
+        false => format!("release {}, whose tree nothing names any more,", stop.of),
+    };
     Ok(Some(format!(
-        "the `stop` of this very tree in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
+        "the `stop` of {what} in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
          clocks of the machines that sign, and ship it behind that time",
         stop.at,
         rfc3339(now)
