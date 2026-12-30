@@ -689,79 +689,152 @@ fn an_offer_lapses_where_the_directory_of_the_go_is_gone() {
     lapses(&fleet);
 }
 
-/// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 is
-/// three days old, or until the last new use at h2 is, and then sends the release to h3. A report of h2 that does not read holds h3 back at any age.
+/// One shipment is on trial at h1 of the first channel, where the offer has lapsed, and at h2 of the other one. h3 is the next host of the first channel. The answer
+/// has the files of both channels too.
+fn lapsed_beside_another_channel() -> (Fleet, String) {
+    let (fleet, both) = gate::two_channels();
+    let host = &fleet.host;
+    fleet.add(3, "channel.json");
+    fleet.pass(3);
+    let [first, other, key] = ["channel.json", "other.json", "key"].map(|name| host.path(name));
+    let tree = fleet.draft_of("two");
+    for (file, stages) in [(&first, "h1 / *"), (&other, "h2 / *")] {
+        let words = ["ship", file, &key, "tool", "v1", &tree, "says"];
+        host.ok(&[&words[..], &["--stages", stages, "--uses", "1"]].concat());
+    }
+    (1..=2).for_each(|n| drop(fleet.pass(n)));
+    change(&host.dir.join("channel/hosts/h1.json"), |report| {
+        let trials = report["trials"].as_array_mut().unwrap();
+        for trial in trials.iter_mut().filter(|trial| trial["release"] == 2) {
+            (trial["verdict"], trial["why"]) = ("lapsed".into(), "its offer lapsed".into());
+        }
+    });
+    (fleet, both)
+}
+
+/// The trial at h2 failed or ran out of time, and its last new use was four days ago. The first channel sends the release to no other host, and both take it back.
+#[test]
+fn a_lapse_goes_past_no_host_of_the_other_channel_where_the_trial_failed() {
+    for verdict in ["failed", "slow"] {
+        let (fleet, both) = lapsed_beside_another_channel();
+        let host = &fleet.host;
+        change(&host.dir.join("other/hosts/h2.json"), |report| {
+            let trials = report["trials"].as_array_mut().unwrap();
+            let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+            let own = own.unwrap();
+            (own["verdict"], own["why"]) = (verdict.into(), "a made fault".into());
+            own["moved"] = json!([0, ago(4 * 24 * 60).trim()]);
+        });
+        let advance = || host.ok(&["advance", &both, &host.path("key")]);
+        let said = [advance(), advance()].concat();
+        assert!(!said.contains("goes on to h3"), "{verdict}: {said}");
+        for channel in ["channel", "other"] {
+            let row = &body(&host.dir.join(channel).join("head.json"))["kits"]["tool"];
+            assert_eq!(row["back"]["of"], 2, "{verdict}, {channel}: {said}");
+        }
+    }
+}
+
+/// The offer lapses at h1 while h2 has the same shipment on trial in the other channel. `advance` names h2 and its channel, or sends the release to h3. The first column
+/// changes the report of h2, and the ages are minutes.
 #[test]
 fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
-    for (silent, torn, idle, works) in [
-        (false, false, false, false),
-        (true, false, false, false),
-        (false, true, false, false),
-        (false, false, true, false),
-        (false, false, true, true),
-    ] {
-        let (fleet, both) = gate::two_channels();
+    const DAY: i64 = 24 * 60;
+    let at = |age: i64| json!(ago(age).trim());
+    let cases = [
+        (
+            "the last report is two days old",
+            at(2 * DAY),
+            at(0),
+            false,
+            false,
+        ),
+        (
+            "the last report is three days old",
+            at(3 * DAY + 5),
+            at(0),
+            false,
+            true,
+        ),
+        (
+            "the last use is two days old",
+            at(0),
+            at(2 * DAY),
+            false,
+            false,
+        ),
+        (
+            "the last use is three days old",
+            at(0),
+            at(3 * DAY + 5),
+            false,
+            true,
+        ),
+        (
+            "the clock of h2 is a day ahead",
+            at(0),
+            at(-DAY),
+            false,
+            false,
+        ),
+        (
+            "the record of a join does not read",
+            at(0),
+            at(3 * DAY + 5),
+            true,
+            false,
+        ),
+    ];
+    for (case, report_at, used, torn, goes_on) in cases {
+        let (fleet, both) = lapsed_beside_another_channel();
         let host = &fleet.host;
-        fleet.add(3, "channel.json");
-        fleet.pass(3);
-        let [first, other, key] = ["channel.json", "other.json", "key"].map(|name| host.path(name));
-        let tree = fleet.draft_of("two");
-        for (file, stages) in [(&first, "h1 / *"), (&other, "h2 / *")] {
-            let words = ["ship", file, &key, "tool", "v1", &tree, "says"];
-            host.ok(&[&words[..], &["--stages", stages, "--uses", "1"]].concat());
-        }
-        (1..=2).for_each(|n| drop(fleet.pass(n)));
-        change(&host.dir.join("channel/hosts/h1.json"), |report| {
-            let trials = report["trials"].as_array_mut().unwrap();
-            for trial in trials.iter_mut().filter(|trial| trial["release"] == 2) {
-                (trial["verdict"], trial["why"]) = ("lapsed".into(), "its offer lapsed".into());
-            }
-        });
-        let days = if silent { 3 } else { 2 };
         change(&host.dir.join("other/hosts/h2.json"), |report| {
-            if idle {
-                let trials = report["trials"].as_array_mut().unwrap();
-                let own = trials.iter_mut().find(|trial| trial["release"] == 2);
-                let own = own.unwrap();
-                let age = if works { 2 } else { 3 };
-                own["begun"] = ago(3 * 24 * 60 + 9).trim().into();
-                own["moved"] = json!([0, ago(age * 24 * 60 + 5).trim()]);
-            } else {
-                report["at"] = ago(days * 24 * 60 + 5).trim().into();
+            report["at"] = report_at.clone();
+            if torn {
+                report["faults"]["joins"] = json!([ago(5).trim(), "c2.tool.json: a half line"]);
             }
+            let trials = report["trials"].as_array_mut().unwrap();
+            let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+            own.unwrap()["moved"] = json!([0, used]);
         });
-        for age in [2, 4].into_iter().filter(|_| torn) {
-            let mut head = body(&host.dir.join("other/head.json"));
-            head["kits"]["tool"]["staged"]["since"] = ago(4 * 24 * 60).trim().into();
-            head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
-            sign_at(host, "other/head.json", &head);
-            let report = host.dir.join("other/hosts/h2.json");
-            if age == 2 {
-                host.ok(&["advance", &both, &key]);
-                fs::write(report, "{").unwrap();
-            }
-            change(&host.dir.join("other.json.reports/h2.json"), |last| {
-                last["at"] = ago(age * 24 * 60 + 5).trim().into();
-            });
-            let said = host.ok(&["advance", &both, &key]);
-            let line = format!(
-                "until the report of h2 of {} reads again: ",
-                host.path("other")
-            );
-            let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
-            assert!(said.contains(&line) && said.contains(ends), "{age}: {said}");
-            assert!(!said.contains("goes on to h3"), "{age}: {said}");
-        }
-        if torn {
-            continue;
-        }
-        let said = host.ok(&["advance", &both, &key]);
+        let said = host.ok(&["advance", &both, &host.path("key")]);
         let on = "release 2 goes on to h3 alone";
         let waits = format!("until h2 of {} has said", host.path("other"));
         assert_eq!(
             (said.contains(on), said.contains(&waits)),
-            (silent || idle && !works, !silent && (!idle || works)),
-            "{said}"
+            (goes_on, !goes_on),
+            "{case}: {said}"
         );
+    }
+}
+
+/// The report of h2 lies there and does not read, and the last whole one is two and then four days old. The shipment is four days old. The release goes on to no host,
+/// and the line has the acts that end the wait.
+#[test]
+fn a_lapse_waits_for_a_report_that_does_not_read_at_any_age() {
+    let (fleet, both) = lapsed_beside_another_channel();
+    let host = &fleet.host;
+    let advance = || host.ok(&["advance", &both, &host.path("key")]);
+    let mut head = body(&host.dir.join("other/head.json"));
+    head["kits"]["tool"]["staged"]["since"] = ago(4 * 24 * 60).trim().into();
+    head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
+    sign_at(host, "other/head.json", &head);
+    advance();
+    fs::write(host.dir.join("other/hosts/h2.json"), "{").unwrap();
+    for days in [2, 4] {
+        change(&host.dir.join("other.json.reports/h2.json"), |last| {
+            last["at"] = ago(days * 24 * 60).trim().into();
+        });
+        let said = advance();
+        let line = format!(
+            "until the report of h2 of {} reads again: ",
+            host.path("other")
+        );
+        let ends = "The keeper of the channel repairs what writes it there, or ends the wait by `forget` or by `stop`";
+        assert!(
+            said.contains(&line) && said.contains(ends),
+            "{days}: {said}"
+        );
+        assert!(!said.contains("goes on to h3"), "{days}: {said}");
     }
 }

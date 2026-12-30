@@ -2355,25 +2355,12 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         if said.values().any(|said| *said == Some(Verdict::Passed)) {
             return Stage::Passed(slow.into_iter().chain(why).collect());
         }
-        let lost = |host: &str| all[*n].as_ref().ok()?.lost.get(host);
-        // Once a host's silence reaches `lapse::LASTS`, the channel can advance past that host. Silence runs from the matching report, or from
-        // `trial.since` if no report matches. A report that lies there and does not read can say that the release failed.
-        let silent = |host: &str| {
-            let Ok(seen) = &all[*n] else { return false };
-            let mut reports = seen.reports.iter().flatten();
-            let report = reports.find(|report| host_of(report) == host);
-            let quiet = match report {
-                Some(report) => age(report).is_some_and(|age| age >= lapse::LASTS),
-                None => older(&trial.since, lapse::LASTS),
-            };
-            quiet && lost(host).is_none()
-        };
         let number = trial.release.generation;
-        let moved = |host: &str| moved(all[*n].as_ref().ok()?, host, (kit, number), &trial.since);
         let tries = |host: &&str| {
             let quiet = said.get(host) == Some(&Some(Verdict::Lapsed));
-            let waits = moved(host).is_none_or(|since| !older(&since, lapse::LASTS));
-            !quiet && !staged.lists(host) && !gone(host) && !silent(host) && waits
+            let seen = all[*n].as_ref();
+            let holds = seen.is_ok_and(|seen| holds(seen, host, (kit, number), &trial.since));
+            !quiet && !staged.lists(host) && !gone(host) && holds
         };
         // `*` lists each host of that channel with the kit.
         let seen = all[*n].iter();
@@ -2387,6 +2374,7 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             .chain(named.map(String::as_str))
             .filter(tries)
             .collect();
+        let lost = |host: &str| all[*n].as_ref().ok()?.lost.get(host);
         let torn = holds.iter().find(|host| lost(host).is_some());
         if let Some(host) = torn.or(holds.first()) {
             let source = all[*n].as_ref().ok().and_then(|seen| seen.head.as_ref());
@@ -2441,15 +2429,40 @@ fn trial_of<'a>(
     })
 }
 
-/// The time of the last new use of release N of KIT at HOST. Ahead of the first one it is that of the install, and ahead of this SINCE, the time of the `ship`. None: its
-/// report does not read now.
-fn moved(seen: &Seen, host: &str, (kit, n): (&str, u64), since: &str) -> Option<String> {
+fn trials_in(report: &Value, (kit, n): (&str, u64)) -> Vec<Trial> {
+    let trials = serde_json::from_value(report["trials"].clone());
+    let trials: Vec<Trial> = trials.unwrap_or_default();
+    let mine = trials.into_iter();
+    mine.filter(|of| of.kit == kit && of.release == n).collect()
+}
+
+/// Whether HOST holds the lapse of RELEASE up in another channel. SINCE is the time of the `ship` in its own one. `lapse::LASTS` of silence end that, and so does
+/// that time with no new use of the release.
+fn holds(seen: &Seen, host: &str, release: (&str, u64), since: &str) -> bool {
+    // A time ahead of this clock is no age.
+    let idle = |at: &str| {
+        let age = parse_rfc3339(at).and_then(|at| at.elapsed().ok());
+        age.is_some_and(|age| age >= lapse::LASTS)
+    };
+    // A report that lies there and does not read can say that the release failed.
+    if seen.lost.contains_key(host) {
+        return true;
+    }
     let mut reports = seen.reports.iter().flatten();
-    let report = reports.find(|report| host_of(report) == host)?;
-    let trials: Vec<Trial> = serde_json::from_value(report["trials"].clone()).ok()?;
-    let mine = trials.iter().filter(|of| of.kit == kit && of.release == n);
-    let last = mine.filter_map(|of| of.moved().or(of.begun())).max();
-    Some(last.unwrap_or(since).to_owned())
+    let Some(report) = reports.find(|report| host_of(report) == host) else {
+        return !idle(since);
+    };
+    let trials = trials_in(report, release);
+    // Its own channel judges such a word in this very call, and a stop there ends the release here too.
+    let bad = |of: &Trial| matches!(of.verdict, Verdict::Failed | Verdict::Slow);
+    if trials.iter().any(bad) {
+        return true;
+    }
+    if report["at"].as_str().is_some_and(idle) {
+        return false;
+    }
+    let uses = trials.iter().filter_map(|of| of.moved().or(of.begun()));
+    report["faults"]["joins"][1].is_string() || !idle(uses.max().unwrap_or(since))
 }
 
 /// What each host of channel N says of TRIAL: that it is good, that each of its campaigns let the offer lapse, or nothing yet.
@@ -2469,11 +2482,8 @@ fn words_on<'a>(
         if !counts(report) {
             return None;
         }
-        let trials = serde_json::from_value(report["trials"].clone());
-        let trials: Vec<Trial> = trials.unwrap_or_default();
-        let mine = trials.into_iter();
-        let mine = mine.filter(|of| of.kit == kit && of.release == trial.release.generation);
-        let mine: Vec<_> = mine.map(|of| of.verdict).collect();
+        let mine = trials_in(report, (kit, trial.release.generation));
+        let mine: Vec<_> = mine.iter().map(|of| of.verdict).collect();
         let only = |good: &[Verdict]| mine.iter().all(|of| good.contains(of));
         if mine.contains(&Verdict::Passed) && only(&[Verdict::Passed, Verdict::Lapsed]) {
             return Some(Verdict::Passed);
