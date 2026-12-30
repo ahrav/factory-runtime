@@ -539,7 +539,7 @@ impl Gate<'_> {
         }
         faults.extend(owed.tied.iter().map(|kit| {
             format!(
-                "{kit}: two lines approve two trees, and none is the later one, so neither ships"
+                "{kit}: at least one row cannot establish that its tree is next because of another row. See the reasons in `owed`"
             )
         }));
         // A candidate that waits with the same tree is the one that ships it.

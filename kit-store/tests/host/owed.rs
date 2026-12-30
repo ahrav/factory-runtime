@@ -437,6 +437,15 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
         );
     }
     let now = ago(-2);
+    for (tree, at, good) in [(&*third, "-", true), ("/no/tree", &*now, false)] {
+        fleet.expect(&[
+            ["h1", "one", DAY, "page", &second, &now],
+            ["h2", "two", DAY, "page", tree, at],
+        ]);
+        let why =
+            "the row of two at h2 can approve another tree of this kit at the same or a later time";
+        is(&fleet.owed(good)["one"], "unknown", why);
+    }
     unknown(
         &second,
         "2099-12-25T00:00Z",
@@ -456,9 +465,24 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
     fs::write(&record, "{").unwrap();
     unknown(&first, &now, "the channel does not show release 1", false);
     fs::write(&record, kept).unwrap();
+    // `since` uses the last release's `ready_at` unless the approval is later, in which case `since` uses the approval time.
+    let dated = |last: u32, why: &str, good: bool| {
+        let release = body(&channel.join(format!("page/releases/{last}.json")));
+        let shipped = release["release"]["ready_at"].as_str().unwrap();
+        for (at, since) in [
+            (&*now, &*now),
+            (DAY, shipped),
+            (shipped, shipped),
+            ("-", shipped),
+        ] {
+            unknown(&second, at, why, good);
+            let (row, _) = one(&row(&second, at));
+            assert_eq!(row["since"], since, "{at}: {row}");
+        }
+    };
     let next = channel.join("page/releases/4.json");
     fs::write(&next, "{").unwrap();
-    unknown(&second, &now, "page.releases.4", false);
+    dated(3, "page.releases.4", false);
     fs::remove_file(next).unwrap();
     // A release was laid under a number that the head does not name yet.
     let mut own = good.clone();
@@ -466,12 +490,8 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
     page.remove("staged");
     page.remove("earlier");
     sign_head(&fleet.host, &own);
-    unknown(
-        &second,
-        &now,
-        "release 2 lies in the channel, and the head does not name it",
-        true,
-    );
+    let why = "release 2 lies in the channel, and the head does not name it";
+    dated(1, why, true);
     let mut own = good.clone();
     own["expires"] = ago(5).into();
     sign_head(&fleet.host, &own);
@@ -482,15 +502,14 @@ fn a_tree_is_owed_only_where_nothing_speaks_for_a_later_one() {
     change(&report, |report| report["head"] = 900.into());
     unknown(&second, &now, "h2 has seen 900", false);
     fs::write(&report, kept).unwrap();
-    let mut own = good.clone();
-    own["needs"] = 2.into();
-    sign_head(&fleet.host, &own);
-    unknown(
-        &second,
-        &now,
-        "a later build of this program signed the channel's head",
-        false,
-    );
+    let why = "a later build of this program signed the channel's head";
+    for (field, value) in [("needs", json!(2)), ("a later field", json!(true))] {
+        let mut own = good.clone();
+        own[field] = value;
+        sign_head(&fleet.host, &own);
+        unknown(&second, &now, why, false);
+    }
+    dated(3, why, false);
     let mut own = good.clone();
     own["kits"].as_object_mut().unwrap().remove("page");
     sign_head(&fleet.host, &own);
@@ -695,7 +714,11 @@ fn an_approval_from_before_the_way_back_owes_nothing() {
         fleet.expect(&[["h2", "two", DAY, "page", &third, at]]);
         fleet.owed(true)["two"].clone()
     };
-    is(&owed(&between), "unknown", "release 3 was shipped later");
+    let why = "no later than the shipment of release 3 at ";
+    is(&owed(&between), "unknown", why);
+    let back = body(&fleet.host.dir.join("channel/page/releases/3.json"));
+    let back = back["release"]["ready_at"].as_str().unwrap();
+    is(&owed(back), "unknown", why);
     is(&owed(&ago(-1)), "owed", "Release 3 of");
     fleet.expect(&[["h1", "one", DAY, "page", "-", "-"]]);
     let why = "release 1 stands. Release 2 was stopped at";

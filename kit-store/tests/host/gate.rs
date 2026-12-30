@@ -605,10 +605,8 @@ fn an_owed_tree_is_handed_in_by_the_timer() {
     rows([&second, &second, &second, &second, &third]);
     // The file does not tell which of the two is the later one.
     let (good, said) = gate();
-    assert!(
-        !good && said.contains("page: two lines approve two trees"),
-        "{said}"
-    );
+    let why = "page: at least one row cannot establish that its tree is next because of another row. See the reasons in `owed`";
+    assert!(!good && said.contains(why), "{said}");
     rows([&second; 5]);
     let (_, said) = gate();
     assert!(said.contains(": shipped as release 2"), "{said}");
@@ -619,6 +617,14 @@ fn an_owed_tree_is_handed_in_by_the_timer() {
         (&json!(["h5"]), &json!([["*"]]))
     );
     assert_eq!(gate(), (true, String::new()));
+    let fourth = fleet.draft("fourth", "fourth");
+    fleet.expect(&[
+        ["h1", "one", old, "page", &third, &just_now()],
+        ["h2", "two", old, "page", &fourth, &just_now()],
+    ]);
+    let (good, said) = gate();
+    assert!(!good && said.contains(why), "{said}");
+    assert!(said.contains(": shipped as release 3"), "{said}");
     fs::write(&expected, "h1 one\n").unwrap();
     let (good, said) = gate();
     assert!(!good && said.contains("expected the fields"), "{said}");

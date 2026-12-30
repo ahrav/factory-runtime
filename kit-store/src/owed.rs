@@ -615,8 +615,13 @@ impl Look<'_> {
             other.kit.as_deref() == Some(kit) && !same && !none && !earlier
         })?;
         self.tied.insert(kit.to_owned());
+        let known = matches!(other.approved, Approved::Tree { .. }) && other.approved_at.is_some();
+        let what = match known {
+            true => "approves another tree of this kit, and not at an earlier time",
+            false => "can approve another tree of this kit at the same or a later time",
+        };
         Some(format!(
-            "the row of {} at {} approves another tree of this kit, and not at an earlier time",
+            "the row of {} at {} {what}",
             other.campaign, other.host
         ))
     }
@@ -674,8 +679,13 @@ impl Look<'_> {
             doubt = self.rival(row, kit);
         }
         let (state, since, why) = match (&approved, &shipped) {
-            (Some(approved), Some(_)) if later && doubt.is_some() => {
-                (State::Unknown, Some(approved), doubt.unwrap_or_default())
+            (_, Some(shipped)) if doubt.is_some() => {
+                let since = approved.as_ref().filter(|_| later);
+                (
+                    State::Unknown,
+                    since.or(Some(shipped)),
+                    doubt.unwrap_or_default(),
+                )
             }
             (Some(approved), Some(shipped)) if later => {
                 let why = format!(
@@ -685,7 +695,7 @@ impl Look<'_> {
             }
             (Some(approved), Some(shipped)) => {
                 let why = format!(
-                    "no release has the approved tree. The file dates it {approved}, and release {last} was shipped later, at \
+                    "no release has the approved tree. The file dates it {approved}, no later than the shipment of release {last} at \
                      {shipped}"
                 );
                 (State::Unknown, Some(shipped), why)
