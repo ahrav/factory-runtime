@@ -628,7 +628,8 @@ impl Look<'_> {
             other.kit.as_deref() == Some(kit) && !same && !none && !earlier
         })?;
         self.tied.insert(kit.to_owned());
-        let known = matches!(other.approved, Approved::Tree { .. }) && other.approved_at.is_some();
+        let dated = row.approved_at.is_some() && other.approved_at.is_some();
+        let known = dated && matches!(other.approved, Approved::Tree { .. });
         let what = match known {
             true => "approves another tree of this kit, and not at an earlier time",
             false => "can approve another tree of this kit at the same or a later time",

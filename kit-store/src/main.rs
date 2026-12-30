@@ -1130,7 +1130,11 @@ fn main() -> ExitCode {
                 .ok_or_else(|| "an argument is not UTF-8".to_owned())
         })
         .collect();
-    let checks = words.as_ref().is_ok_and(|w| w.first() == Some(&"check"));
+    let checks = words.as_ref().is_ok_and(|words| {
+        let words = words.strip_prefix(&["--no-units"]).unwrap_or(words);
+        let mut words = words.chunks(2).map(|pair| pair[0]);
+        words.find(|word| !["--top", "--host"].contains(word)) == Some("check")
+    });
     words.and_then(|w| run(&w)).unwrap_or_else(|why| {
         if let Some(act) = looked::asked() {
             say(act);

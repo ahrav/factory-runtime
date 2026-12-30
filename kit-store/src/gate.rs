@@ -301,9 +301,12 @@ impl Approvals {
         let mut others = self.trees.iter().filter(|(of, tree, when)| {
             of == kit && tree != digest && (when.is_empty() || when >= at)
         });
-        let (_, tree, _) = others.next()?;
+        let (_, tree, when) = others.next()?;
         Some(match tree.as_str() {
             "" => waits("another line approves a tree of this kit that does not read"),
+            _ if when.is_empty() => {
+                refused("another line approves another tree of this kit, and has no date")
+            }
             _ => refused(
                 "another line approves another tree of this kit, and not at an earlier time",
             ),
@@ -826,7 +829,7 @@ impl Gate<'_> {
             return Err(refused("a file of its tree is the private key"));
         }
         for place in &left {
-            tested(&tree, candidate, place.last.as_deref()).map_err(refused)?;
+            tested(&tree, candidate, place.last.as_deref())?;
         }
         opened(&seen, kit, &tree)?;
         // A word in any channel counts for all of them, so each is asked ahead of the first release.
@@ -1184,22 +1187,22 @@ fn partly(releases: &BTreeMap<String, u64>, why: String) -> String {
 }
 
 /// Refuses a tree that lacks a program for one of its checks. A check that the LAST release has too can be the campaign's own.
-fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Res<()> {
+fn tested(tree: &Path, candidate: &Candidate, last: Option<&Parcel>) -> Result<(), (Word, String)> {
     let before = last.map(|last| &last.release.checks);
     if let Some(lost) = before.and_then(|b| b.difference(&candidate.checks).next()) {
-        return Err(format!(
+        return Err(refused(format!(
             "it leaves out the check {lost}, which each later release must keep, also behind a stopped one. Where \
              nothing is to be asked by that name any more, keep {lost} among the checks and give the tree a program \
              .kit/checks/{lost} that ends at 0"
-        ));
+        )));
     }
-    for check in &candidate.checks {
-        let program = tree.join(".kit/checks").join(check).metadata();
-        let program = program.is_ok_and(|p| p.is_file() && p.permissions().mode() & 0o100 != 0);
-        if !program && before.is_none_or(|before| !before.contains(check)) {
-            return Err(format!(
+    let new = |check: &&String| before.is_none_or(|before| !before.contains(*check));
+    for check in candidate.checks.iter().filter(new) {
+        let program = files::seen(&tree.join(".kit/checks").join(check)).map_err(waits)?;
+        if !program.is_some_and(|p| p.is_file() && p.permissions().mode() & 0o100 != 0) {
+            return Err(refused(format!(
                 "it has no program .kit/checks/{check}, and no earlier release has this check"
-            ));
+            )));
         }
     }
     Ok(())

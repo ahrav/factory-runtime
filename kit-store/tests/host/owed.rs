@@ -864,6 +864,14 @@ fn an_undated_tree_of_a_kit_without_a_release_is_not_owed() {
     };
     is(&owed("-"), "unknown", "does not date the approved tree");
     is(&owed(&ago(1)), "owed", "no release of this kit was shipped");
+    let other = fleet.draft("other", "other");
+    fleet.expect(&[
+        ["h1", "one", DAY, "page", &tree, "-"],
+        ["h2", "two", DAY, "page", &other, &ago(1)],
+    ]);
+    let why =
+        "the row of two at h2 can approve another tree of this kit at the same or a later time";
+    is(&fleet.owed(true)["one"], "unknown", why);
 }
 
 /// Rejects a list that reads the tree at the path of an approved digest, one that cuts a path at its colon, and one that takes an

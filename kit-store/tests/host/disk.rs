@@ -214,10 +214,44 @@ fn a_passed_check_whose_record_the_disk_does_not_take_waits_for_whoever_keeps_th
     }
     fleet.meets("WRITE", &format!("{CHECKS}/attempt-6/output.log"), 28);
     assert_eq!(fleet.work(1, 1), "release 2 x");
+    let [request, evidence] = ["instruction.md", "evidence.md"]
+        .map(|name| fleet.host.path(&format!("{CHECKS}/attempt-6/{name}")));
+    let faults = [format!("WRITE={evidence}"), nth(28, 1)];
+    let store = fleet.host.path("store-1");
+    let words = ["check", &*store, &request, &evidence];
+    let out = behind(&faults, &fleet.host, &fleet.at(1, &words));
+    assert_eq!(out.status.code(), Some(28), "{out:?}");
     // `pass` reports disk error 28 as exit status 1.
     let faults = [format!("MAKE={}", fleet.host.path("store-1")), nth(28, 1)];
     let out = behind(&faults, &fleet.host, &fleet.at(1, &["pass"]));
     assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
+
+#[test]
+fn a_look_of_the_checks_that_fails_waits_for_whoever_keeps_the_host() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    let releases = fleet.host.dir.join("store-1/store/c1.tool/releases");
+    let trees = || -> Vec<_> {
+        let all = fs::read_dir(&releases).unwrap();
+        all.map(|tree| tree.unwrap().path()).collect()
+    };
+    let first = trees();
+    fleet.meets("MAKE", CHECKS, 28);
+    fleet.due(SELECTION, "failure");
+    let tree = trees().into_iter().find(|tree| !first.contains(tree));
+    let program = tree.unwrap().join("bin/tool");
+    for (attempt, path) in (2..).zip([Path::new(OWN), &program, Path::new("evidence.md")]) {
+        let path = match path.ends_with("evidence.md") {
+            true => format!("{CHECKS}/attempt-{attempt}/evidence.md"),
+            false => path.to_str().unwrap().to_owned(),
+        };
+        let said = fleet.meets("LOOK", &path, 5);
+        fleet.waits_for_its_host(5, &said);
+        fleet.due(SELECTION, "failure");
+    }
+    let said = fleet.pass(1);
+    assert_eq!(fleet.work(1, 1), "release 2 x", "{said}");
 }
 
 /// `ERRORS=0,28,28` lets the verifier write the first log line, then injects error 28 when the verifier writes its record and again when it logs
