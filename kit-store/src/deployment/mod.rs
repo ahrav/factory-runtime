@@ -197,6 +197,12 @@ struct Desired {
 }
 
 impl Desired {
+    /// `refused` returns the generation in `incompatible`, or `None` once `local` has exercised `self.release`.
+    fn refused(&self, local: &Selection) -> Option<u64> {
+        let passed = local.exercised.as_ref() == Some(&self.release);
+        self.incompatible.filter(|_| !passed)
+    }
+
     // A later policy may require checks absent from an older generation.
     // Validate history structurally, then judge its successor by today's policy.
     fn validate(&self, key: &Subscription) -> io::Result<()> {
@@ -404,6 +410,7 @@ fn desired(root: &Path, dir: &Path, key: &Subscription, local: &Selection) -> io
         }
     }
     let mut target = current.ok_or_else(|| Error::new(ErrorKind::NotFound, "no release"))?;
+    target.incompatible = target.refused(local);
     if !target.release.compatible(key, &policy(dir)?)? {
         target.incompatible = Some(target.release.generation);
     }
@@ -542,7 +549,7 @@ fn publish(
         previous.validate(key)?;
         release.follows(&previous.release)?;
         if release == previous.release {
-            return Ok(compatible && previous.incompatible != Some(release.generation));
+            return Ok(compatible && previous.refused(&local) != Some(release.generation));
         }
     } else {
         require(
@@ -927,7 +934,8 @@ pub fn try_out(
 }
 
 /// One serialized pass. Publications use a different lock, so the current activation can finish
-/// while newer generations arrive. The pass exercises and activates a release only if `may(release.generation)` returns true. The count of
+/// while newer generations arrive. The pass exercises and activates a release only if `may(generation, refused)` returns true.
+/// `refused` carries the digest of a release that `desired.json` marks as `incompatible`. The count of
 /// failed attempts begins anew behind `since`, the time at which the caller last changed what a release has to pass.
 /// `limit` holds for all checks of one release together.
 pub fn reconcile(
@@ -935,7 +943,7 @@ pub fn reconcile(
     verify: &Path,
     key: &Subscription,
     (since, limit): (&str, Duration),
-    may: impl Fn(u64) -> bool,
+    may: impl Fn(u64, Option<&str>) -> bool,
 ) -> io::Result<Observation> {
     validate_worker(root, verify)?;
     let dir = key.dir(root)?;
@@ -963,14 +971,19 @@ pub fn reconcile(
         "selection and target do not agree",
     )?;
     let policy = policy(&dir)?;
+    let fits = target.release.compatible(key, &policy)?;
+    let may = |release: &Release| {
+        let marked = target.incompatible == Some(release.generation);
+        may(release.generation, marked.then_some(&*release.digest))
+    };
     let interrupted = local.failure.as_ref().is_some_and(|f| {
         f.interrupted && f.generation == release.generation && f.attempts >= INTERRUPTED_TRIES
     });
     let spent = resumed
         && release.generation < target.release.generation
-        && target.incompatible != Some(target.release.generation)
-        && may(target.release.generation)
-        && (interrupted || !may(release.generation));
+        && fits
+        && may(&target.release)
+        && (interrupted || !may(&release));
     let forbidden = resumed && !release.compatible(key, &policy)?;
     if forbidden || spent {
         // Policy changed while the exercise was interrupted, or the exercise has ended its caller
@@ -985,13 +998,13 @@ pub fn reconcile(
         release.clone_from(&target.release);
     }
     if !resumed {
-        if target.incompatible == Some(target.release.generation) {
+        if !fits {
             return report(key, &policy, &target, &local);
         }
         release.validate(key, &policy)?;
     }
     let settled = local.exercised.as_ref() == Some(&release);
-    if !settled && !may(release.generation) {
+    if !settled && !may(&release) {
         return report(key, &policy, &target, &local);
     }
 
@@ -1026,10 +1039,8 @@ pub fn reconcile(
     }
     if !resumed {
         local.installed = Some(release.clone());
-        save(&path, &local)?;
         local.active = Some(release.clone());
         local.activated_at = Some(rfc3339(SystemTime::now()));
-        save(&path, &local)?;
     }
     // A crash while the probe runs leaves an unconfirmed selection. The
     // next pass retries it first if policy still permits it. The record counts the attempt ahead

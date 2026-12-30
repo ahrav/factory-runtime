@@ -1588,18 +1588,52 @@ pub fn older(at: &str, than: Duration) -> bool {
     since.is_none_or(|since| since >= than)
 }
 
+fn on_offer(config: &Config, join: &Join, force: &Force, newest: &Newest) -> Vec<Named> {
+    match &force.head {
+        Err(_) => Vec::new(),
+        Ok(None) => {
+            let seen = newest.get(&join.kit);
+            let parcel = seen.and_then(|seen| seen.as_ref().ok()?.as_ref());
+            let named = parcel.map(|parcel| Named::of(&parcel.release));
+            named.into_iter().collect()
+        }
+        Ok(Some(head)) => {
+            let Some(row) = head.kits.get(&join.kit) else {
+                return Vec::new();
+            };
+            let staged = row.trials().filter(|staged| staged.lists(&config.host));
+            let staged = staged.map(|staged| &staged.release);
+            staged.chain(&row.stands).cloned().collect()
+        }
+    }
+}
+
 // Brings one campaign to its target. What `after` built behind the lay has its checks in the same pass, so no later release is
 // joined with the programs of before. They run once: a revision that does not end here waits for the next pass.
-fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<()> {
-    if bring(top, config, join, read, bar)? {
-        bring(top, config, join, false, bar)?;
+fn advance(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    read: bool,
+    bar: Bar,
+    offer: &[Named],
+) -> Res<()> {
+    if bring(top, config, join, read, bar, offer)? {
+        bring(top, config, join, false, bar, offer)?;
     }
     Ok(())
 }
 
 // One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
 // its checks.
-fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<bool> {
+fn bring(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    read: bool,
+    bar: Bar,
+    offer: &[Named],
+) -> Res<bool> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
         return Ok(false);
@@ -1627,7 +1661,22 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
     if due && word.is_none() {
         let verifier = top.verifier(&key.campaign, &key.kit);
         let from = in_use(top, join)?.map(|(generation, _)| generation);
-        let may = |to| goes(top, key, bar, from, to) && !waits(join, &seen, to);
+        let led = files::optional::<u64>(&back_file(top, key));
+        let offered = |to: u64, digest: &str| {
+            let base = base_of(top, key, to);
+            let same = |named: &Named| !to.is_multiple_of(STEP) || named.digest == digest;
+            let mut offer = offer.iter().filter(|named| same(named));
+            offer.any(|named| base == Ok(named.generation))
+        };
+        let again = |to: u64, digest: &str| match led == Ok(Some(to)) {
+            true => !bar.kit && !is_stopped(top, key, to),
+            false => offered(to, digest),
+        };
+        let may = |to, refused: Option<&str>| {
+            goes(top, key, bar, from, to)
+                && !waits(join, &seen, to)
+                && refused.is_none_or(|digest| again(to, digest))
+        };
         // The record holds the reason of a failed attempt. Any other error is the pass's to say.
         let limit = join
             .check_seconds
@@ -1977,7 +2026,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
             kit: force.holds(&join.kit) || unkept.contains(&part),
             harm: force.harm(&join.kit),
         };
-        state.note(&part, advance(top, &config, join, read, bar));
+        let offer = on_offer(&config, join, force, &newest);
+        state.note(&part, advance(top, &config, join, read, bar, &offer));
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
         let closed = force.is_closed(&join.kit);
@@ -2210,6 +2260,14 @@ fn line(
             failure.since,
             failure.why.replace('\n', " | ")
         )
+    } else if seen.incompatible == Some(seen.desired) {
+        let led = files::optional(&back_file(top, key)) == Ok(Some(seen.desired));
+        let tried = match led {
+            true => "once no freeze holds the kit and no stop covers it",
+            false => "while the channel offers it to this host",
+        };
+        let release = named(seen.desired);
+        format!("{release} did not fit the join as it was. It is tried {tried}")
     } else {
         format!("{} has arrived and takes its turn", named(seen.desired))
     };

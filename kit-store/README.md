@@ -20,7 +20,9 @@ Setup lays the store, enrolls the campaigns, takes the newest releases and start
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
 use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
 file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
-under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
+under it begins anew, with no failure counted. A release that did not fit the earlier form is tried while the channel
+offers it to this host. A way back that did not fit is tried once no freeze holds the kit and no stop covers its
+release. A setup or a join that fails leaves the campaign's files as they
 were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
 campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and

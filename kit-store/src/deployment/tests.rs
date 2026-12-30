@@ -2,7 +2,7 @@
 //! selected release, whose output names the checks that it supports.
 
 use super::*;
-use crate::durable::staging;
+use crate::durable::{recorder, staging};
 use serde_json::{json, Value};
 use std::fs::{DirBuilder, Permissions};
 use std::io::Write;
@@ -111,7 +111,9 @@ impl Campaign {
     fn pass(&self, campaign: &str) -> io::Result<Observation> {
         let verify = self.dir.join("verify");
         let key = self.key(campaign);
-        reconcile(&self.root, &verify, &key, ("", PROBE), |_| true)
+        reconcile(&self.root, &verify, &key, ("", PROBE), |_, refused| {
+            refused.is_none()
+        })
     }
 
     /// One pass of `sample`, and whether it ends on the target.
@@ -298,6 +300,114 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
     fs::set_permissions(&active, Permissions::from_mode(0o700)).unwrap();
     assert!(c.pin().is_err());
     assert!(inspect(&c.root, &c.key("sample")).is_err());
+}
+
+#[test]
+fn a_refused_release_is_exercised_where_the_caller_lets_it_under_a_policy_that_fits() {
+    let c = Campaign::new();
+    assert!(c.publish(&c.release(1, READ)));
+    assert!(c.reconcile());
+    let mut next = c.release(2, BOTH);
+    next["contract"] = json!("v2");
+    assert!(!c.publish(&next));
+    let [verify, away] = ["verify", "away"].map(|name| c.dir.join(name));
+    let key = c.key("sample");
+    let lets = || reconcile(&c.root, &verify, &key, ("", PROBE), |_, _| true);
+    assert!(!on_target(&lets().unwrap()));
+    let policy = c.root.join("subscriptions/sample/editor/policy.json");
+    fs::write(policy, r#"{"contract":"v2","checks":["read"]}"#).unwrap();
+    assert!(!c.reconcile());
+    for lost in [&verify, &c.root.join("registry/editor")] {
+        fs::rename(lost, &away).unwrap();
+        assert!(lets().is_err());
+        fs::rename(&away, lost).unwrap();
+        assert!(!c.reconcile());
+    }
+    assert_eq!(c.inspect().incompatible, Some(2));
+    assert!(on_target(&lets().unwrap()));
+    assert!(c.publish(&next));
+    next["generation"] = json!(3);
+    assert!(c.publish(&next));
+    assert_eq!(c.inspect().incompatible, None);
+}
+
+#[test]
+fn an_exercise_that_was_cut_goes_on_ahead_of_a_refused_release_that_may_not_go() {
+    for (lets, runs) in [(false, (Some(2), Some(3))), (true, (Some(3), None))] {
+        let c = Campaign::new();
+        let mut release = c.release(1, READ);
+        assert!(c.publish(&release));
+        assert!(c.reconcile());
+        let dir = c.root.join("subscriptions/sample/editor");
+        let [selection, policy] = ["selection.json", "policy.json"].map(|name| dir.join(name));
+        let cut = format!("#!/bin/sh\ncp {0} {0}.cut\nexit 1\n", selection.display());
+        let verify = c.dir.join("verify");
+        executable(&verify, &cut);
+        release["generation"] = json!(2);
+        assert!(c.publish(&release));
+        assert!(!c.reconcile());
+        let mut cut: Value = read(&dir.join("selection.json.cut")).unwrap();
+        cut["failure"]["attempts"] = INTERRUPTED_TRIES.into();
+        fs::write(&selection, cut.to_string()).unwrap();
+        c.verifier(".");
+        let first = fs::read(&policy).unwrap();
+        fs::write(&policy, r#"{"contract":"v2","checks":["read"]}"#).unwrap();
+        assert!(!c.publish(&c.release(3, BOTH)));
+        fs::write(&policy, first).unwrap();
+        let may = |_: u64, refused: Option<&str>| lets || refused.is_none();
+        let seen = reconcile(&c.root, &verify, &c.key("sample"), ("", PROBE), may).unwrap();
+        assert_eq!((seen.exercised, seen.incompatible), runs);
+    }
+}
+
+fn a_sync_fails_ahead_of_an_exercise(at: usize, next: &str) -> bool {
+    let c = Campaign::new();
+    let first = c.release(1, READ);
+    assert!(c.publish(&first));
+    assert!(c.reconcile());
+    let of = |generation: u64, contract: &str| {
+        let mut release = first.clone();
+        release["generation"] = json!(generation);
+        release["contract"] = json!(contract);
+        release
+    };
+    assert!(!c.publish(&of(2, "v2")));
+    let policy = c.root.join("subscriptions/sample/editor/policy.json");
+    fs::write(policy, r#"{"contract":"v2","checks":["read"]}"#).unwrap();
+    let calls = || {
+        let calls = fs::read_to_string(c.dir.join("calls")).unwrap();
+        calls.lines().count()
+    };
+    let (verify, key, begun) = (c.dir.join("verify"), c.key("sample"), calls());
+    recorder::start(Some(at), None);
+    let failed = reconcile(&c.root, &verify, &key, ("", PROBE), |_, _| true);
+    recorder::take();
+    if calls() > begun {
+        return false;
+    }
+    assert!(failed.is_err(), "{at}, {next}");
+    assert!(!c.reconcile(), "{at}, {next}");
+    let seen = c.inspect();
+    let counted = seen.failure.is_some_and(|failure| failure.interrupted);
+    assert_eq!(c.publish(&of(3, next)), next == "v2");
+    let may = |_: u64, refused: Option<&str>| refused.is_none();
+    let seen = reconcile(&c.root, &verify, &key, ("", PROBE), may).unwrap();
+    let runs = match (next, counted) {
+        ("v2", _) => 3,
+        (_, true) => 2,
+        _ => 1,
+    };
+    assert_eq!(seen.exercised, Some(runs), "{at}, {next}");
+    assert_eq!(calls() - begun, usize::from(runs > 1), "{at}, {next}");
+    true
+}
+
+#[test]
+fn a_disk_error_ahead_of_an_exercise_leaves_a_refused_release_refused() {
+    for next in ["v2", "v3"] {
+        let failed = (0..).take_while(|at| a_sync_fails_ahead_of_an_exercise(*at, next));
+        assert!(failed.count() > 0, "no write ahead of the exercise");
+    }
 }
 
 #[test]
