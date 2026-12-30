@@ -2244,10 +2244,27 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
         }
         let mut trials = row.iter().flat_map(|row| row.trials());
         let here = trials.find(|here| same(here.release.generation));
+        // A host of the other channel's own stage that says the shipment failed ends it here in the same call, and not behind the stop there.
+        if let Some(here) = here.filter(|_| n != at) {
+            let of = (kit, here.release.generation);
+            for report in seen.reports.iter().flatten() {
+                let host = host_of(report);
+                let trials = trials_in(report, of);
+                let mut fails = trials.iter().filter(|_| here.lists(host));
+                let failed = fails
+                    .find(|trial| trial.verdict == Verdict::Failed && !too_slow(report, trial));
+                if let Some(trial) = failed {
+                    return Stage::Failed(format!("{host}: {}", trial.why));
+                }
+            }
+        }
         // A killed call can leave the trial ended in this channel and open in the others.
         if let Some(row) = row.filter(|_| here.is_none()) {
-            // A stop without its milliseconds sorts behind each time of its own second.
-            let mut stopped = row.halts().filter(|back| back.at >= staged.since);
+            // A stop behind the shipment counts, also where the trial here has gone on to a later stage since. One without its milliseconds sorts behind each time of its
+            // own second.
+            let shipped = parcel(at, own).map(|own| &*own.release.ready_at);
+            let shipped = shipped.unwrap_or(&staged.since).min(&staged.since);
+            let mut stopped = row.halts().filter(|back| &*back.at >= shipped);
             if let Some(back) = stopped.clone().find(|back| same(back.of)) {
                 return Stage::Failed(back.why.clone());
             }
