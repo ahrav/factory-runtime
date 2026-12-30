@@ -10,6 +10,9 @@ the tag `temporal-part`.
 - A merge queue lands such a head every five minutes by `.github/merge.sh`. A pull request that should wait is a
   draft. [A hold on a merge](463-a-hold-on-a-merge.md) says how another session holds one, and what ends it. A
   change of `.github/` is landed by its author with the same command, since it can change what a green check means.
+- Every other change is landed by the queue. A hand lands one with `merge.sh` in three cases alone: a `STOP` file
+  holds the queue, `main` is red and this change makes it green, or the queue made no pass for an hour. A comment on
+  the pull request says which of the three it was, and how the session saw it.
 - `merge.sh` reads every check of the exact head and the review threads right ahead of the merge, and hands the code
   host that commit. An open thread holds the pull request.
   A failure at a head holds that head. Behind the merge it reads once more and reports on the pull request.
@@ -24,5 +27,10 @@ and for no approval of his.
 
 **The price:** a fault that amd64 alone shows is found on `main`, behind the merge. The queue then takes the
 landings back that stand behind the last green commit.
+
+**Added on 30 December 2026:** the line on every other change. Four changes of `kit-store` had landed by hand in seven
+hours, three of them four seconds behind their ready mark, so no hold of the queue and no review could come in
+between. `merge.sh` cannot refuse this by itself: the queue runs the same file, and it runs the one version that a
+session has read, so a change of the file ends the landings until the queue has joined again.
 
 **What would change it:** branch protection on `main`, which would refuse a red head for every caller.
