@@ -1740,7 +1740,7 @@ pub struct Seen {
     pub reports: Vec<Res<Value>>,
     /// Each host whose report does not read, with the reason.
     pub lost: BTreeMap<String, String>,
-    /// Each host under whose name something else lies, with the reason. That is no word of the host and no silence.
+    /// Each host under whose name something else lies than a whole report of it, with the reason. That is no word of the host and no silence.
     strange: BTreeMap<String, String>,
     /// The last whole report of each host whose present one does not read, or has a join whose record does not. `unknown` stands for it
     /// where nothing says which kits the host has.
@@ -1876,13 +1876,11 @@ pub fn look(channel: &Channel, scratch: &Path) -> Res<Seen> {
     let new = !channel.has_all();
     for (host, report) in channel.reports(scratch)? {
         let own = report.as_ref().ok();
-        let own = own.filter(|own| {
-            host_of(own) != host || own["at"].as_str().and_then(parse_rfc3339).is_none()
-        });
+        let own = own.filter(|own| !is_word(own, &host));
         strange.extend(own.map(|_| {
             (
                 host.clone(),
-                format!("hosts/{host}.json is no report of {host}"),
+                format!("hosts/{host}.json is no whole report of {host}"),
             )
         }));
         match &report {
@@ -1956,6 +1954,31 @@ fn look_at_all(channels: &[Channel], scratch: &Path) -> Vec<Res<Seen>> {
         }
     }
     all
+}
+
+/// Whether REPORT is a whole word of HOST on its releases on trial. `holds` ends a wait by it, so each part that it goes by has to read: the name, the time, each trial with a
+/// verdict that this build knows and with its times, and the fault in `joins`. A trial that waits has its start, which a report at its limit leaves out.
+fn is_word(report: &Value, host: &str) -> bool {
+    let timed = |at: Option<&str>| at.is_none_or(|at| parse_rfc3339(at).is_some());
+    let whole = |own: &Value| {
+        let Ok(trial) = serde_json::from_value::<Trial>(own.clone()) else {
+            return false;
+        };
+        let known = serde_json::to_value(trial.verdict).is_ok_and(|word| word == own["verdict"]);
+        let starts = trial.verdict != Verdict::Waits || own["begun"].is_string();
+        known && starts && timed(trial.begun()) && timed(trial.moved())
+    };
+    // A report of an early build has no list of trials.
+    let trials = report.get("trials").is_none_or(|all| {
+        let all = all.as_array();
+        all.is_some_and(|all| all.iter().all(whole))
+    });
+    let joins = report["faults"].as_object().is_some_and(|faults| {
+        let fault = faults.get("joins");
+        fault.is_none_or(|fault| fault[0].is_string() && fault[1].is_string())
+    });
+    let at = report["at"].as_str().and_then(parse_rfc3339);
+    host_of(report) == host && at.is_some() && trials && joins
 }
 
 pub fn host_of(report: &Value) -> &str {
@@ -2203,7 +2226,9 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let of = trial.release.generation;
             let read = seen.parcels.get(&(kit.to_owned(), of));
             let why = read.and_then(|read| read.as_ref().err());
-            if let Some(why) = why.filter(|_| n != at || of == own) {
+            // The head names the tree of each trial, and another tree is another shipment.
+            let can = trial.release.digest == staged.release.digest;
+            if let Some(why) = why.filter(|_| if n == at { of == own } else { can }) {
                 let source = seen.head.as_ref().map_or("", |head| &head.source);
                 let why = format!("the record of release {of} in {source} does not read: {why}");
                 waits.push(Wait::of(Kind::Channel, why));

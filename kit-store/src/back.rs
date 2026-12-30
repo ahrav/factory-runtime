@@ -460,17 +460,23 @@ fn look<'a>(channel: &'a Channel, kit: &str, row: &Row, release: u64, scratch: &
     let stands = row.stands_at();
     let own = word(channel, kit, stands, scratch).map(|(word, _)| word);
     let later = kept(channel, kit, row.halts(), scratch);
-    let lost = own.as_ref().err().or(later.as_ref().err()).cloned();
+    let mut lost = own.as_ref().err().or(later.as_ref().err()).cloned();
     let none = matches!(own, Ok(None));
     let stops = joined(own.ok().flatten(), later.unwrap_or_default(), row);
     let stop = stops.get(&release);
     let tree = channel.tree_of(kit, release, scratch);
-    let waits = |stop: &Back| {
-        let direct = || channel.version(&direct::object(kit, release), scratch);
-        !stop.stood() && direct().is_ok_and(|at| at != When::Absent)
+    // Only a direct release has a manifest. A read of it that is lost leaves open whether the number was one.
+    let direct = stop.filter(|stop| !stop.stood());
+    let direct = direct.map(|_| channel.version(&direct::object(kit, release), scratch));
+    let waits = match direct.transpose() {
+        Ok(at) => at.is_some_and(|at| at != When::Absent),
+        Err(why) => {
+            lost.get_or_insert(why);
+            false
+        }
     };
     let past = stop.and_then(|stop| {
-        let (stands, waits) = (stop.stood(), waits(stop));
+        let stands = stop.stood();
         let digest = tree.as_ref().ok()?.clone()?;
         (waits || stands).then(|| Place {
             stands,
@@ -630,13 +636,26 @@ pub fn meant(
     }
     let first = mine.iter().filter_map(|place| place.ended).min();
     // One that goes on under this number and came behind an earlier stop of the tree is what the call means, with each other shipment that lives.
-    let shipped = |look: &Look| {
-        look.place.as_ref().filter(|place| place.ended.is_none())?;
-        let own = look.channel.record(kit, release, scratch).ok()??;
-        parse_rfc3339(&own.ready_at)
-    };
-    let mut anew = all.iter().filter_map(shipped);
-    let anew = anew.any(|at| first.is_some_and(|first| at > first));
+    let mut anew = false;
+    for look in all.iter().filter(|_| first.is_some()) {
+        if look
+            .place
+            .as_ref()
+            .is_none_or(|place| place.ended.is_some())
+        {
+            continue;
+        }
+        let source = &look.channel.source;
+        let own = look.channel.record(kit, release, scratch).map_err(|why| {
+            format!(
+                "{kit}: the record of release {release} in {source} does not read: {}. So nothing says whether it went out behind the `stop` in the other channel, and nothing is ended. \
+                 Run this call again, or `stop` it with the file of {source} alone",
+                String::from(why)
+            )
+        })?;
+        let at = own.and_then(|own| parse_rfc3339(&own.ready_at));
+        anew |= at.is_some_and(|at| first.is_some_and(|first| at > first));
+    }
     let first = first.filter(|_| !anew);
     Ok(Meant {
         release,

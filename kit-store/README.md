@@ -1227,9 +1227,11 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
   trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
   something, has been silent for three days, or has gone three days with no new use of the release. The line has the time at which each of
   these ends the wait. A report that lies there and does not read is no silence, however old the last whole one is, and neither is a file
-  that is no report of that host. The wait ends with a report that reads, by `forget` or by `stop`, and the line says so to the keeper of
-  the channel. The same holds for the record of a trial that does not read, since nothing says then whether two channels have the same
-  shipment. Where no other host is left, the trial stays open and is nobody's fault.
+  that is no whole report of that host. The wait ends with a report that reads, by `forget` or by `stop`, and the line says so to the keeper of
+  the channel. A stray file under `hosts/` counts as such a report, and `forget` of its name ends the wait. The same holds for the record of a
+  trial of the same tree that does not read, since nothing says then whether two channels have the same shipment. Where that record is gone
+  for good, `advance` with the file of this channel alone ends the wait: it goes by the hosts of this channel, so read the word of the other
+  channel's hosts first. Where no other host is left, the trial stays open and is nobody's fault.
 
 `refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
 it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It

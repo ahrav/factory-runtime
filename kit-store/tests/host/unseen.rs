@@ -1481,6 +1481,39 @@ fn a_stop_made_again_behind_a_cure_ends_no_release_of_the_other_channel() {
     }
 }
 
+/// Release 2 of the first channel waited for its `activate` until a `stop`, and a cure can be active there behind that. Its manifest is shut as that `stop` comes again with the files of
+/// both. A sound release 2 of the other channel goes on, and 0 is no answer while the same harm is active there.
+#[test]
+fn a_stop_that_cannot_read_a_manifest_says_so_and_ends_no_sound_release() {
+    for (same, cured) in [(false, false), (false, true), (true, false)] {
+        let pair = Pair::new();
+        let harm = pair.ship(0, (One("2", 1, [1, 2]), FIRST), None, 9);
+        let name = if same { "2" } else { "sound" };
+        let tree = same.then_some(&*harm);
+        pair.ship(1, (One(name, 1, [1, 2]), FIRST), tree, 9);
+        pair.activate(1);
+        assert!(pair.stops(&pair.own[0], "2").status.success());
+        pair.round();
+        if cured {
+            pair.ship(0, (One("cure", 1, [1, 2]), FIRST), None, 9);
+            pair.activate(0);
+        }
+        let far = pair.now(1);
+        let file = pair
+            .fleet
+            .host
+            .dir
+            .join("channel/communication/tool/2.json");
+        fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+        let out = pair.stop();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        let case = format!("same: {same}, cured: {cured}: {out:?}");
+        assert_eq!(far[1], 2, "{case}");
+        assert!(same || pair.now(1) == far, "{case}");
+        assert!(!out.status.success() || pair.now(1)[1] != 2, "{case}");
+    }
+}
+
 /// One tree is release 2 in both channels. In the first one it waited until release 3 took its place, and a `stop` ended that one. Release 2 does harm in the second
 /// channel, and the `stop` with the files of both ends it at the first try.
 #[test]

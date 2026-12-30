@@ -202,6 +202,23 @@ fn a_stop_that_says_it_is_done_has_ended_the_harm_where_one_read_is_lost() {
     });
 }
 
+/// The harm was stopped as release 2 of the first channel, and the same tree went out as release 2 of the other one behind that. The `stop` with both files says 0 only where
+/// it ended there too, whichever read is lost.
+#[test]
+fn a_stop_that_says_it_is_done_has_ended_a_harm_that_went_out_behind_the_first_stop() {
+    let two = Two::new();
+    let key = two.path("key");
+    two.ships("channel.json", "harm", "h1 / *");
+    two.bucket.stops("2");
+    std::thread::sleep(Duration::from_millis(20));
+    two.ships("other.json", "harm", "h2 / *");
+    let words = ["stop", &two.both, &key, "tool", "2", "it loses rows"];
+    two.each_lost(&words, |n, out| {
+        assert!(!out.status.success() || !two.lives(), "start {n}: {out:?}");
+        assert!(n > 0 || out.status.success(), "{out:?}");
+    });
+}
+
 /// The offer lapsed at h1 of the first channel, and h2 of the other one has the same shipment on trial: it has no word yet, or it failed. The release goes to no other
 /// host whichever read of `advance` is lost.
 #[test]
