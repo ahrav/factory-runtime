@@ -301,6 +301,50 @@ fn one_publication_reaches_compatible_campaigns_and_reports_each_refusal() {
 }
 
 #[test]
+fn a_mark_goes_from_the_same_release_alone_and_under_a_policy_that_fits() {
+    let c = Campaign::new();
+    assert!(c.publish(&c.release(1, READ)));
+    assert!(c.reconcile());
+    let mut next = c.release(2, BOTH);
+    next["contract"] = json!("v2");
+    next["ready_at"] = json!("2026-12-20T10:00:00.000Z");
+    assert!(!c.publish(&next));
+    let unmarks = |release: &Value| unmark(&c.root, &c.key("sample"), release.clone());
+    unmarks(&next).unwrap();
+    assert!(!c.reconcile());
+    let subscription = c.root.join("subscriptions/sample/editor");
+    let policy = subscription.join("policy.json");
+    fs::write(policy, r#"{"contract":"v2","checks":["read"]}"#).unwrap();
+    for (name, value) in [
+        ("generation", json!(3)),
+        ("digest", json!("0".repeat(64))),
+        ("checks", json!(["read"])),
+        ("checks", json!(["read", "other"])),
+        ("ready_at", json!("2026-12-20T10:00:00.001Z")),
+    ] {
+        let mut other = next.clone();
+        other[name] = value;
+        unmarks(&other).unwrap();
+        assert!(!c.reconcile(), "{name}");
+    }
+    let registry = c.root.join("registry/editor");
+    let tree = registry.join(next["digest"].as_str().unwrap());
+    fs::rename(&tree, registry.join("aside")).unwrap();
+    unmarks(&next).unwrap_err();
+    assert!(!c.reconcile());
+    fs::rename(registry.join("aside"), tree).unwrap();
+    let desired = subscription.join("desired.json");
+    let held = || -> Value { serde_json::from_slice(&fs::read(&desired).unwrap()).unwrap() };
+    let mut before = held();
+    before["oldest"] = json!("2026-12-19T10:00:00.000Z");
+    fs::write(&desired, before.to_string()).unwrap();
+    unmarks(&next).unwrap();
+    before.as_object_mut().unwrap().remove("incompatible");
+    assert_eq!(held(), before);
+    assert!(c.reconcile());
+}
+
+#[test]
 fn a_refused_release_leaves_new_calls_on_the_last_one_that_passed() {
     let c = Campaign::new();
     let first = c.release(2, READ);

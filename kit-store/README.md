@@ -18,10 +18,13 @@ kit-store/on-host.sh HOST remove                                  # and the way 
 
 Setup lays the store, enrolls the campaigns, takes the newest releases and starts the timer. The
 same call again renews what stands. The tests of a renewed join judge each later release. The release in
-use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Where the join's
-file or one of its scripts changed, what the earlier form refused is tried again at once, and a trial that failed
-under it begins anew, with no failure counted. A setup or a join that fails leaves the campaign's files as they
-were. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
+use stays, and where it lacks a program that the join now names, the campaign's own copy starts. Changing the join
+or one of its scripts resets the wait for checks that failed under the old join. Eligible checks can run in the next pass. A trial
+failure recorded under the old join does not count against the new one. A release that the old join refused is taken by the next pass once the
+new join fits it, where the channel then offers that same release to this host as a later one and no word or revision of the campaign keeps it
+out. A way back from a stop, and a release that was joined to the campaign's own changes, stay out until a later release comes. Enrollment errors
+trigger an attempt to undo the enrollment. If enrollment succeeds and the following pass reports a fault, the new policy and launchers can remain
+installed even though the command exits with an error. Remove gives each campaign its own programs back first and then deletes the store. It names what stays with a
 campaign: the files that `tree` laid, with their release, and the go files that were used. The records that each `leave` kept in
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
 `remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
