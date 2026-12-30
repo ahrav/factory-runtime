@@ -385,7 +385,8 @@ pub fn attach(top: &Top, config: &Config, join: &Join, laid: &mut Laid, alone: b
                 return Err(format!("{}: expected a link or nothing", link.display()))
             }
             Ok(_) => Some(fs::read_link(link).at(link.display())?),
-            Err(_) => None,
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
+            Err(why) => return Err(format!("{}: {why}", link.display())),
         };
         laid.links.insert(link.clone(), earlier);
         files::save(&record, laid)?;
