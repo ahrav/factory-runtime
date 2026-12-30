@@ -47,7 +47,9 @@ the check. Until then the way over such a head is `sign --over-head-of`.
 - **`rotate --stolen`.** A thief signs until it is done, and every host needs `setup` behind it, the silent ones too.
 - **A campaign's own hold.** The campaign alone opens a file that it closed. Reading it cannot be undone, and until it is open it holds.
 
-**The holds stay.** A hold that the owner set ends by its own end or his word, and one whose owner nobody knows counts as his. The check stands
+**The holds stay.** A hold ends by its own end, as [A campaign's hold ends by itself](475-a-hold-ends-by-itself.md) says. One that has no end, or
+whose owner nobody knows, is decided by the sessions, as [A hold on a merge](463-a-hold-on-a-merge.md) says. A campaign that the owner ended stays
+ended. The check stands
 beside the open review thread, the red check, the reviewer who wrote none of the code and each signature. The keeper of the live
 channel still holds the key and makes each call there. No role widens its own rights, takes out a check, or edits the record of what it did.
 

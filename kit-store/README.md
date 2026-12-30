@@ -32,6 +32,12 @@ the timer and says which job it is. The same call behind that job's end takes th
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 
+**A `setup` or a `remove` that was cut off is finished by the same call.** A `setup` on a new host keeps its settings in `.config.json` until
+the store's program stands, and `remove` keeps them there while it deletes the store. A pass or a `join` fails in such a directory, since it has no
+`config.json`. The next `setup` takes away what the store has there and starts anew, and the next `remove` deletes it. A `setup` that
+was cut off ahead of that file, and a `remove` that was cut off behind its deletion, leave at most `pass.lock` and unfinished copies of the
+settings. `setup` takes such a directory, and `remove` says that `config.json` is missing.
+
 **`setup` and `join` run a pass,** which takes each release that waits on the host, for every campaign, and `setup` starts a timer that somebody
 stopped. `enroll JOIN.json` does neither. It adds the join, or renews the one that stands, and the timer's next pass looks for its release. So it
 ends no hold and brings no other campaign a release. It takes no join with a unit, since that needs `daemon-reload`.
@@ -54,6 +60,18 @@ days from the last need of it, however many there are, also behind a `leave`. En
 ```json
 {"source": "s3://BUCKET/PREFIX", "aws": ["--profile", "NAME"], "key": "PUBLIC KEY"}
 ```
+
+**A store stays with its channel.** Each channel numbers its releases by itself, and the store keeps by number what it ran, tried and stopped. So
+`setup` refuses a file with another `source` where a store stands. It compares that text alone. It takes a new `key` and other `aws` words, and it
+does not see that a channel was begun anew, or lies at another endpoint, under the same `source`. To move a host to another channel, `remove` its
+store and set the host up anew. The new store knows nothing of the former one:
+
+- Give it the host's name again where `--host` set one.
+- Take away each go file of its campaigns first, also one that was used, since no line there names a channel.
+- Where campaigns hold releases through `words`, set the store up without a join, make that link, and `join` the campaigns then.
+- Files that a `tree` join laid stay in the campaign's directory. Where the new channel's release has such a file too, and neither that release nor
+  an earlier one there has it as it reads now, nothing of the release is laid until the file is moved away. `status` says so, and "A host that
+  joins late" has the rule.
 
 `JOIN.json` states what one campaign runs of one kit:
 

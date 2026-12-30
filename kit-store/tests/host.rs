@@ -22,6 +22,8 @@ mod answers;
 mod closed;
 #[path = "host/cost.rs"]
 mod cost;
+#[path = "host/cut.rs"]
+mod cut;
 #[path = "host/direct.rs"]
 mod direct;
 #[path = "host/edge.rs"]
