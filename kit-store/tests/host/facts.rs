@@ -329,6 +329,7 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
         report["components"][0]["loaded"].clone()
     };
     fs::remove_file(&pipe).unwrap();
+    fs::remove_file(place.join("half.json")).unwrap();
     // The build of the second session is of no release.
     fs::remove_file(place.join(format!("{two}.json"))).unwrap();
     for n in 3..=7 {
