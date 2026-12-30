@@ -27,6 +27,8 @@ const LIMITS: u32 = 4;
 const MOST: Duration = Duration::from_secs(900);
 /// The time between two looks at the work of a verifier.
 const WORK: Duration = Duration::from_millis(250);
+/// `run` sets this variable to the path of the request while it holds a lock on it. The kernel releases the lock when `run` drops the file or its process ends.
+pub const HELD: &str = "KIT_STORE_REQUEST_HELD";
 /// How far back from its end a failure quotes the output. The record of a failure keeps the last 2,048 characters
 /// of its text, so the cause ahead of the quotation stays.
 const QUOTED_BYTES: u64 = 1536;
@@ -47,18 +49,22 @@ pub struct Failed {
 /// `output.log`. The error of a failed run ends with the last of that output.
 ///
 /// The program leads a process group of its own. The group gets a SIGKILL at the end of its time, at an output
-/// past its bound, and at the program's own end, so no child of a verifier outlives it.
+/// past its bound, and when the program exits. `kit-store check` also sends SIGKILL to the group if the request lock confirms that `run` has released the file.
 pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result<PathBuf, Failed> {
     let other = |why: String| Failed { why, slow: false };
     let (attempt, output) = prepare(request, dir).map_err(|error| other(error.to_string()))?;
     let evidence = attempt.join("evidence.md");
+    let asked = attempt.join("instruction.md");
+    let held = OpenOptions::new().append(true).open(&asked).ok();
+    let held = held.filter(|file| file.try_lock().is_ok());
     let started = output.try_clone().and_then(|stdout| {
         Command::new(program)
-            .arg(attempt.join("instruction.md"))
+            .arg(&asked)
             .arg(&evidence)
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(output.try_clone()?)
+            .envs(held.as_ref().map(|_| (HELD, &asked)))
             .process_group(0)
             .spawn()
     });

@@ -48,6 +48,8 @@ mod looked;
 mod lost;
 #[path = "host/once.rs"]
 mod once;
+#[path = "host/outlived.rs"]
+mod outlived;
 #[path = "host/owed.rs"]
 mod owed;
 #[path = "host/party.rs"]
@@ -1066,10 +1068,30 @@ fn gated(host: &Host) {
         &host.dir.join("store/checks/made/tool/own/says"),
         &format!(
             "echo $GENERATION >>{judged}\n\
-             [ ! -e {gate} ] || {{ while [ -e {gate} ]; do : >{held}; sleep 0.01; done; rm {held}; exit 1; }}\n\
+             [ ! -e {gate} ] || {{ echo $$ >{held}.new; mv {held}.new {held}; while [ -e {gate} ]; do sleep 0.01; done; rm {held}; exit 1; }}\n\
              \"$TREE/bin/tool\" probe >out && grep -q '^release ' out"
         ),
     );
+}
+
+fn runs(pid: &str) -> bool {
+    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
+    let state = stat
+        .rsplit_once(") ")
+        .and_then(|(_, rest)| rest.chars().next());
+    !matches!(state, None | Some('Z' | 'X'))
+}
+
+/// A check killed while `gate` exists leaves `held` behind for `check_ends` to remove.
+fn check_ends(host: &Host) {
+    let held = host.dir.join("held");
+    let pid = fs::read_to_string(&held).unwrap();
+    let begun = std::time::Instant::now();
+    while runs(&pid) {
+        assert!(begun.elapsed() < Duration::from_secs(60), "{pid} runs on");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fs::remove_file(held).unwrap();
 }
 
 /// One pass with the gate standing: true where it was killed inside the checks, and false where it
@@ -1089,14 +1111,11 @@ fn cut(host: &Host) -> bool {
     }
     if reached {
         pass.kill().unwrap();
+        check_ends(host);
     }
     // A pass that the check held ends by the kill, and any other by itself.
     assert_eq!(pass.wait().unwrap().signal(), reached.then_some(9));
-    // The check that a killed pass left behind ends once the gate is gone.
     fs::remove_file(&gate).unwrap();
-    while held.exists() {
-        std::thread::yield_now();
-    }
     reached
 }
 
@@ -9627,10 +9646,8 @@ fn cut_revision(host: &Host, tree: &str) {
     }
     call.kill().unwrap();
     call.wait().unwrap();
+    check_ends(host);
     fs::remove_file(&gate).unwrap();
-    while held.exists() {
-        std::thread::yield_now();
-    }
     assert!(cut(host) && cut(host));
 }
 

@@ -8,6 +8,7 @@ use crate::files::{self, At, Res};
 use crate::head::Plan;
 use crate::host::{remove, setup, Config, Top, HOST};
 use crate::pass::{pass, told, State, STEP};
+use rustix::process::{kill_current_process_group, Signal};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -15,6 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::thread;
 
 #[derive(Deserialize)]
 struct Instruction {
@@ -25,10 +27,29 @@ struct Instruction {
     purpose: String,
 }
 
+/// `probe::run` names the locked `instruction` path in `HELD`. When the paths match, a thread waits for a shared lock on `instruction`. Acquiring that lock
+/// triggers `SIGKILL` for the checks' process group, including the verifier.
+fn end_with_the_pass(instruction: &Path) {
+    let held = std::env::var_os(deployment::HELD);
+    if held.as_deref() != Some(instruction.as_os_str()) {
+        return;
+    }
+    let Ok(request) = fs::File::open(instruction) else {
+        return;
+    };
+    let waits = move || {
+        if request.lock_shared().is_ok() {
+            let _ = kill_current_process_group(Signal::KILL);
+        }
+    };
+    let _ = thread::Builder::new().spawn(waits);
+}
+
 /// Runs each check of the release in INSTRUCTION and writes the evidence. A check has the
 /// campaign's test, the release's test or both, and one that has neither fails. Each test runs
 /// in an empty directory with a cleared environment and gets the tree as TREE.
 pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
+    end_with_the_pass(instruction);
     let asked: Instruction = files::read(instruction)?;
     if asked.purpose != "exercise" {
         return Err(format!("{}: expected an exercise", asked.purpose));

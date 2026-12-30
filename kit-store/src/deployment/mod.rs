@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub use clean::{clean, Keep, ASLEEP};
+pub use probe::HELD;
 pub use start::{fell, last_start, leased, start, starts, BrokenPipe, Start};
 
 const DEADLINE: Duration = Duration::from_secs(600);

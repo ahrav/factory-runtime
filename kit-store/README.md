@@ -134,6 +134,9 @@ the trial of the release is `slow` at that host. The publisher then sends the re
 the host goes on trying at growing intervals. A release that is slow at more hosts than it passed at is stopped, so one that runs out of time at its first
 host reaches no other. A store ahead of 0.3.20 calls the first such end a failure, and the publisher reads that word as `slow` too.
 
+**A killed pass takes the process group of its checks along,** as the end of their time does. That does not reach a program in a group of its own, such as one
+below `timeout` or `setsid`. `timeout --foreground` leaves its program in the group. The next pass waits for none of them.
+
 ## Ship a release
 
 ```sh
