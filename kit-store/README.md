@@ -234,7 +234,10 @@ ends with 0.
 shipment, and the call names it. Where the number of the call is itself such a shipment and lives, the call means it with each other one that lives,
 under any number. Where the number is one tree that was stopped in one channel and another tree in the other one, nothing is ended, and the call asks
 for one channel at a time. It asks for that too where the channel with the stop names no tree of that number: its record does not read, or later stops
-have taken its place.
+have taken its place. The text names the channel where the release goes on, with its file. **Then make that second call at once, since nothing is ended yet.**
+
+**Name one channel at a time for each kit that is in both.** The number of a trial that was stopped in one channel says nothing any more once a later release stands
+there. The same call with both files then ends the release that has that number in the other channel, whatever its tree is.
 
 **So a tree that a `stop` ended goes out again behind the time of that `stop`.** Where the machine that stopped it has a clock ahead of the one that
 ships, `ship --direct` refuses that tree until its own clock is past that time, and says both times. A cure with another tree goes out at once.
@@ -1219,7 +1222,7 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
   none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
   trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
-  something or has been silent for three days. Where no other host is left, the trial stays open and is nobody's fault.
+  something, has been silent for three days, or has gone three days with no new use of the release. Where no other host is left, the trial stays open and is nobody's fault.
 
 `refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
 it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It

@@ -1427,7 +1427,56 @@ fn a_stop_made_again_ends_no_release_beside_one_whose_tree_nobody_can_name() {
         mode(0o644);
         assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
         lacks(&out, "one channel at a time");
+        lacks(
+            &out,
+            &format!("the channel alone where it goes on, {},", pair.own[1]),
+        );
     }
+}
+
+/// Release 2 is a harm in the first channel, and its cure is active there. The second channel has a sound release under that number. One record of the first
+/// channel is shut as the `stop` of release 2 comes again with the files of both.
+#[test]
+fn a_stop_made_again_behind_a_cure_ends_no_release_of_the_other_channel() {
+    for shut in ["releases/2.json", "stood/3.json"] {
+        let pair = Pair::new();
+        for (at, name) in [(0, "2"), (1, "sound")] {
+            pair.ship(at, (One(name, 1, [1, 2]), FIRST), None, 9);
+        }
+        (0..2).for_each(|at| pair.activate(at));
+        assert!(pair.stops(&pair.own[0], "2").status.success());
+        pair.round();
+        pair.ship(0, (One("cure", 1, [1, 2]), FIRST), None, 9);
+        pair.activate(0);
+        let far = pair.now(1);
+        let stood = pair.row(0)["stands"]["generation"].to_string();
+        let shut = shut.replace("3", &stood);
+        let file = pair.fleet.host.dir.join("channel/tool").join(shut);
+        fs::set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+        let out = pair.stop();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        assert_eq!((pair.now(1), &far[1]), (far.clone(), &json!(2)), "{out:?}");
+        lacks(&out, "one channel at a time");
+    }
+}
+
+/// One tree is release 2 in both channels. In the first one it waited until release 3 took its place, and a `stop` ended that one. Release 2 does harm in the second
+/// channel, and the `stop` with the files of both ends it at the first try.
+#[test]
+fn a_stop_ends_a_harm_whose_number_gave_way_in_the_other_channel() {
+    let pair = Pair::new();
+    let tree = pair.ship(0, (BOTH, FIRST), None, 9);
+    pair.ship(1, (BOTH, FIRST), Some(&tree), 9);
+    pair.activate(1);
+    pair.ship(0, (One("next", 1, [1, 2]), FIRST), None, 9);
+    pair.activate(0);
+    let third = pair.now(0)[1].to_string();
+    assert!(pair.stops(&pair.own[0], &third).status.success());
+    pair.round();
+    assert_eq!(pair.now(1)[1], 2);
+    let out = pair.stop();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(pair.now(1), [json!(1), Value::Null, Value::Null], "{out:?}");
 }
 
 #[test]

@@ -690,10 +690,16 @@ fn an_offer_lapses_where_the_directory_of_the_go_is_gone() {
 }
 
 /// The offer lapses at h1 while h2 tries the same shipment in the other channel. `advance` names h2 and its channel until the last report of h2 that
-/// read is three days old, and then sends the release to h3.
+/// read is three days old, or until the last new use at h2 is, and then sends the release to h3.
 #[test]
 fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
-    for (silent, torn) in [(false, false), (true, false), (false, true)] {
+    for (silent, torn, idle, works) in [
+        (false, false, false, false),
+        (true, false, false, false),
+        (false, true, false, false),
+        (false, false, true, false),
+        (false, false, true, true),
+    ] {
         let (fleet, both) = gate::two_channels();
         let host = &fleet.host;
         fleet.add(3, "channel.json");
@@ -713,7 +719,16 @@ fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
         });
         let days = if silent { 3 } else { 2 };
         change(&host.dir.join("other/hosts/h2.json"), |report| {
-            report["at"] = ago(days * 24 * 60 + 5).trim().into();
+            if idle {
+                let trials = report["trials"].as_array_mut().unwrap();
+                let own = trials.iter_mut().find(|trial| trial["release"] == 2);
+                let own = own.unwrap();
+                let age = if works { 2 } else { 3 };
+                own["begun"] = ago(3 * 24 * 60 + 9).trim().into();
+                own["moved"] = json!([0, ago(age * 24 * 60 + 5).trim()]);
+            } else {
+                report["at"] = ago(days * 24 * 60 + 5).trim().into();
+            }
         });
         if torn {
             let mut head = body(&host.dir.join("other/head.json"));
@@ -728,7 +743,7 @@ fn a_lapse_names_the_host_of_the_other_channel_that_it_waits_for() {
         let waits = format!("until h2 of {} has said", host.path("other"));
         assert_eq!(
             (said.contains(on), said.contains(&waits)),
-            (silent, !silent),
+            (silent || idle && !works, !silent && (!idle || works)),
             "{said}"
         );
     }

@@ -3185,7 +3185,7 @@ if [ "$verb" = get-object ]; then
 fi
 body=$root/body-$$; cp "$f" "$body"
 late=; case $k in *"$MADE_HOLD") late=1; : > "$root/held"; until [ -e "$root/gate" ]; do sleep 0.02; done ;; esac
-end=0
+end=0; exec 9>>"$root/turn"; flock 9
 if { [ -n "$none" ] && [ -e "$o" ]; } || { [ -n "$if_match" ] && [ "$(version)" != "$if_match" ]; }; then
   end=254
 else

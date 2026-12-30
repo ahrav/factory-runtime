@@ -2365,9 +2365,12 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
                 None => !seen.lost.contains_key(host) && older(&trial.since, lapse::LASTS),
             }
         };
+        let number = trial.release.generation;
+        let moved = |host: &str| moved(all[*n].as_ref().ok()?, host, (kit, number), &trial.since);
         let tries = |host: &&str| {
             let quiet = said.get(host) == Some(&Some(Verdict::Lapsed));
-            !quiet && !staged.lists(host) && !gone(host) && !silent(host)
+            let waits = moved(host).is_none_or(|since| !older(&since, lapse::LASTS));
+            !quiet && !staged.lists(host) && !gone(host) && !silent(host) && waits
         };
         // `*` lists each host of that channel with the kit.
         let seen = all[*n].iter();
@@ -2381,8 +2384,8 @@ fn judge(all: &[Res<Seen>], at: usize, kit: &str, staged: &Staged) -> Stage {
             let source = all[*n].as_ref().ok().and_then(|seen| seen.head.as_ref());
             let source = source.map_or("another channel", |head| &head.source);
             let more = format!(
-                "it goes on to no other host here until {host} of {source} has said whether release {} there is good, or has been silent for three days",
-                trial.release.generation
+                "it goes on to no other host here until {host} of {source} has said whether release {number} there is good, has been silent for three days, or has \
+                 gone three days with no new use of it"
             );
             return quiet(Some(Wait::of(Kind::Campaign, more).lapsed()));
         }
@@ -2421,6 +2424,17 @@ fn trial_of<'a>(
         let other = parcel(n, trial.release.generation);
         other.is_some_and(|other| mine.release.same_shipment(&other.release))
     })
+}
+
+/// The time of the last new use of release N of KIT at HOST. Ahead of the first one it is that of the install, and ahead of this SINCE, the time of the `ship`. None: its
+/// report does not read now.
+fn moved(seen: &Seen, host: &str, (kit, n): (&str, u64), since: &str) -> Option<String> {
+    let mut reports = seen.reports.iter().flatten();
+    let report = reports.find(|report| host_of(report) == host)?;
+    let trials: Vec<Trial> = serde_json::from_value(report["trials"].clone()).ok()?;
+    let mine = trials.iter().filter(|of| of.kit == kit && of.release == n);
+    let last = mine.filter_map(|of| of.moved().or(of.begun())).max();
+    Some(last.unwrap_or(since).to_owned())
 }
 
 /// What each host of channel N says of TRIAL: that it is good, that each of its campaigns let the offer lapse, or nothing yet.

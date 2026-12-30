@@ -661,8 +661,8 @@ fn a_direct_release_reads_the_record_of_each_stopped_one_once_for_its_tree() {
     }
 }
 
-/// The clock of the machine that stopped release 2 is ten minutes ahead, and the bucket gives no answer to the first read of its record. Rejects a text for both
-/// roles by a list of the stops that lacks this one.
+/// The clock of the machine that stopped release 2 is ten minutes ahead, and the bucket gives no answer to one read of what names that stop. Rejects a text for
+/// both roles by a list of the stops that lacks this one.
 #[test]
 fn a_stop_whose_record_the_channel_did_not_give_is_no_missing_stop() {
     let bucket = Bucket::new();
@@ -679,12 +679,14 @@ fn a_stop_whose_record_the_channel_did_not_give_is_no_missing_stop() {
     row.as_object_mut().unwrap().remove("back");
     head["serial"] = (head["serial"].as_u64().unwrap() + 1).into();
     lay(fleet, "channel", "head", &head);
-    let once = fleet.host.path("once");
-    let read = format!("*releases/{n}.json*) [ -e '{once}' ] || {{ : > '{once}'; echo 'made fault' >&2; exit 1; }}");
-    hook(fleet, &format!("case \"$*\" in {read} ;; esac"));
     let again = bucket.component("two");
-    let out = fleet.cloud(&again.words());
-    assert!(Path::new(&once).exists(), "{out:?}");
-    lacks(&out, "made fault");
-    lacks(&fleet.cloud(&again.words()), "has the time");
+    for record in [format!("releases/{n}"), "stood/1".into()] {
+        let once = fleet.host.path(&record.replace('/', "-"));
+        let read = format!("*{record}.json*) [ -e '{once}' ] || {{ : > '{once}'; echo 'made fault' >&2; exit 1; }}");
+        hook(fleet, &format!("case \"$*\" in {read} ;; esac"));
+        let out = fleet.cloud(&again.words());
+        assert!(Path::new(&once).exists(), "{out:?}");
+        lacks(&out, "made fault");
+        lacks(&fleet.cloud(&again.words()), "has the time");
+    }
 }
