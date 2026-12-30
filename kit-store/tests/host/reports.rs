@@ -428,7 +428,40 @@ fn the_kept_report_is_renewed_each_hour_and_with_each_new_kit() {
 }
 
 #[test]
-fn a_setup_with_another_channel_or_name_reports_there_at_once() {
+fn a_setup_with_an_emptied_channel_or_another_name_reports_there_at_once() {
+    let host = Host::new();
+    let [channel, made] = ["channel.json", "made.json"].map(|name| host.path(name));
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let own = host.made("own", "echo release one repaired \"$@\"");
+    host.top(&["revise", "made", "tool", &own], 0);
+    assert_eq!(host.start(), "release one repaired x");
+    let revision = host.uses().last().unwrap()["digest"].clone();
+    let revision = revision.as_str().unwrap();
+    let here = host.dir.join("channel");
+    let report = |name: &str| {
+        let sent = format!("revisions/{name}.made.tool/{revision}.tar.zst");
+        let report = here.join(format!("hosts/{name}.json"));
+        assert_eq!(json_at(&report)["host"], name);
+        // Each write replaces the file.
+        [here.join(sent), report].map(|file| fs::metadata(file).unwrap().ino())
+    };
+    for place in ["hosts", "revisions"] {
+        fs::remove_dir_all(here.join(place)).unwrap();
+    }
+    host.top(&["setup", &channel, &made], 0);
+    let first = report("made-host");
+    host.top(&["pass"], 0);
+    assert_eq!(report("made-host"), first);
+    host.top(&["setup", &channel, &made], 0);
+    let again = report("made-host");
+    assert!(first[0] != again[0] && first[1] != again[1]);
+    host.top(&["--host", "new-name", "setup", &channel], 0);
+    report("new-name");
+}
+
+#[test]
+fn a_store_takes_another_channel_only_once_it_is_removed() {
     let host = Host::new();
     let [first, second, key, made] =
         ["channel.json", "second.json", "key", "made.json"].map(|name| host.path(name));
@@ -436,34 +469,35 @@ fn a_setup_with_another_channel_or_name_reports_there_at_once() {
     channel["source"] = host.path("second").into();
     fs::write(&second, channel.to_string()).unwrap();
     directory(host.dir.join("second")).unwrap();
-    let tree = host.made("next", "echo release one \"$@\"");
-    host.mark(Path::new(&tree));
-    for channel in [&first, &second] {
-        host.ok(&["ship", channel, &key, "tool", "v1", &tree, "says"]);
+    for word in ["three", "four"] {
+        let tree = host.made("next", &format!("echo release {word} \"$@\""));
+        host.mark(Path::new(&tree));
+        host.ok(&["ship", &second, &key, "tool", "v1", &tree, "says"]);
     }
+    host.ship("echo release one \"$@\"");
     host.pass();
-    let own = host.made("own", "echo release one repaired \"$@\"");
-    host.top(&["revise", "made", "tool", &own], 0);
-    assert_eq!(host.start(), "release one repaired x");
-    let revision = host.uses().last().unwrap()["digest"].clone();
-    let revision = revision.as_str().unwrap();
-    let report = |name: &str| {
-        let here = host.dir.join("second");
-        let sent = format!("revisions/{name}.made.tool/{revision}.tar.zst");
-        let report = here.join(format!("hosts/{name}.json"));
-        assert_eq!(json_at(&report)["host"], name);
-        // Each write replaces the file.
-        [here.join(sent), report].map(|file| fs::metadata(file).unwrap().ino())
-    };
+    host.ship("echo broken \"$@\"");
+    let said = host.pass();
+    assert!(said.contains("release 2 failed once"), "{said}");
+    let settings = host.dir.join("store/config.json");
+    let stands = fs::read(&settings).unwrap();
+    let said = host.top(&["setup", &second, &made], 1);
+    let [now, next] = ["channel", "second"].map(|name| host.path(name));
+    for word in [&*now, &*next, "remove it first"] {
+        assert!(said.contains(word), "{said}");
+    }
+    assert_eq!(fs::read(&settings).unwrap(), stands);
+    host.pass();
+    assert_eq!(host.start(), "release one x");
+    let report = host.dir.join("second/hosts/made-host.json");
+    assert!(!report.exists());
+    host.top(&["remove"], 0);
+    let left = json_at(&host.dir.join("channel/hosts/made-host.json"));
+    assert!(left["removed"].is_string(), "{left}");
     host.top(&["setup", &second, &made], 0);
-    let first = report("made-host");
-    host.top(&["pass"], 0);
-    assert_eq!(report("made-host"), first);
-    host.top(&["setup", &second, &made], 0);
-    let again = report("made-host");
-    assert!(first[0] != again[0] && first[1] != again[1]);
-    host.top(&["--host", "new-name", "setup", &second], 0);
-    report("new-name");
+    assert_eq!(host.start(), "release four x");
+    let line = json_at(&report)["lines"][0].clone();
+    assert_eq!(line, "made tool: runs release 2, the newest");
 }
 
 #[test]

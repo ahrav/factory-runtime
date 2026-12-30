@@ -60,6 +60,18 @@ days from the last need of it, however many there are, also behind a `leave`. En
 {"source": "s3://BUCKET/PREFIX", "aws": ["--profile", "NAME"], "key": "PUBLIC KEY"}
 ```
 
+**A store stays with its channel.** Each channel numbers its releases by itself, and the store keeps by number what it ran, tried and stopped. So
+`setup` refuses a file with another `source` where a store stands. It compares that text alone. It takes a new `key` and other `aws` words, and it
+does not see that a channel was begun anew, or lies at another endpoint, under the same `source`. To move a host to another channel, `remove` its
+store and set the host up anew. The new store knows nothing of the former one:
+
+- Give it the host's name again where `--host` set one.
+- Take away each go file of its campaigns first, also one that was used, since no line there names a channel.
+- Where campaigns hold releases through `words`, set the store up without a join, make that link, and `join` the campaigns then.
+- Files that a `tree` join laid stay in the campaign's directory. Where the new channel's release has such a file too, and neither that release nor
+  an earlier one there has it as it reads now, nothing of the release is laid until the file is moved away. `status` says so, and "A host that
+  joins late" has the rule.
+
 `JOIN.json` states what one campaign runs of one kit:
 
 ```json
