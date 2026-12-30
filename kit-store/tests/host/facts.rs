@@ -49,7 +49,7 @@ impl Fleet {
         write_program(
             &tool,
             ">",
-            format!("#!/bin/sh\n[ \"$1\" != wait ] || exec sleep 60\necho release {n} \"$@\"\n")
+            format!("#!/bin/sh\n[ \"$1\" != wait ] || exec sleep 600\necho release {n} \"$@\"\n")
                 .as_bytes(),
         );
         self.checked("channel", &made.words());
@@ -197,7 +197,7 @@ fn a_host_that_does_not_know_says_so_and_one_that_lags_says_why() {
     // A campaign that started its own program runs no release at all.
     let store = fleet.host.dir.join("store-5/store/c5.tool");
     let uses = store.join("subscriptions/c5/tool/uses.jsonl");
-    let job = Command::new("sleep").arg("60").spawn().unwrap();
+    let job = Command::new("sleep").arg("600").spawn().unwrap();
     let note = |at: String| {
         let start = json!({"at": at, "pid": job.id(), "program": "bin/tool", "generation": null, "digest": null, "fallback": "no such release"});
         let mut file = fs::OpenOptions::new()
@@ -272,7 +272,7 @@ fn a_component_that_is_laid_as_files_is_loaded_by_its_receipts() {
     fleet.round();
     let place = fleet.host.dir.join("running/v1");
     directory(&place).unwrap();
-    let jobs = [0; 3].map(|_| Command::new("sleep").arg("60").spawn().unwrap());
+    let jobs = [0; 3].map(|_| Command::new("sleep").arg("600").spawn().unwrap());
     for (job, (build, less)) in jobs
         .iter()
         .zip([("build 2", 0), ("build 7", 0), ("build 2", 1)])

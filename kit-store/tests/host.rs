@@ -597,7 +597,7 @@ fn the_cleanup_spares_what_a_record_a_job_or_a_process_needs() {
     let host = Host::new();
     host.config(0, 0);
     let job = "[ \"$1\" != x ] || { echo release job; exit; }\n\
-               [ \"$1\" != wait ] || { sleep 60 & echo $! > \"$2\"; wait; exit; }\necho release job";
+               [ \"$1\" != wait ] || { sleep 600 & echo $! > \"$2\"; wait; exit; }\necho release job";
     host.ship(job);
     host.pass();
     // A job that ended its first process and left a child, and a reader that only names the path.
@@ -642,7 +642,7 @@ fn a_process_that_only_refers_to_a_release_keeps_it_and_one_unread_record_keeps_
     host.pass();
     let tree = fs::read_link(host.dir.join("work/kit")).unwrap();
     let mut reader = Command::new("sleep")
-        .arg("60")
+        .arg("600")
         .env("KIT", &tree)
         .spawn()
         .unwrap();
@@ -734,7 +734,7 @@ fn leaving_gives_the_campaign_its_program_back_and_removal_leaves_nothing() {
 #[test]
 fn a_removal_waits_for_the_jobs_that_run_and_the_campaign_starts_its_own_from_then_on() {
     let host = Host::new();
-    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release one \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
         .arg("wait")
@@ -2758,7 +2758,7 @@ fn a_wrong_key_changes_nothing_and_a_named_revision_ships_the_same_tree_again() 
 fn a_damaged_tree_stays_while_a_job_reads_it() {
     let host = Host::new();
     host.config(0, 0);
-    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+    host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release one \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
         .arg("wait")
@@ -3478,7 +3478,7 @@ fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first
     host.most(3);
     // The bound is for a join without links.
     without_links(&host);
-    host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release 1 \"$@\"");
+    host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release 1 \"$@\"");
     host.pass();
     let mut job = Command::new(host.dir.join("work/tool"))
         .arg("wait")
@@ -3544,7 +3544,7 @@ fn the_self_test_ends_well_beside_a_job_of_another_stores_self_test() {
     ]);
     let digest = said.rsplit(' ').next().unwrap();
     let mut job = Command::new("sleep")
-        .arg("60")
+        .arg("600")
         .env("TREE", format!("/elsewhere/releases/{digest}"))
         .spawn()
         .unwrap();
@@ -14402,7 +14402,7 @@ fn a_second_remove_ends_what_a_job_held_up_and_the_first_one_names_what_stays() 
     for earlier in [false, true] {
         let host = Host::new();
         ship_self(&host, |p| File::append(p, b"one"));
-        host.ship("[ \"$1\" != wait ] || exec sleep 60\necho release one \"$@\"");
+        host.ship("[ \"$1\" != wait ] || exec sleep 600\necho release one \"$@\"");
         host.pass();
         assert!(fs::read_link(host.dir.join("store/program"))
             .unwrap()

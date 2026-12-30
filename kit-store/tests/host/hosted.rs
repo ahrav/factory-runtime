@@ -177,7 +177,7 @@ fn a_look_that_ends_ahead_of_the_last_receipt_says_so() {
     let fleet = Fleet::new();
     fleet.takes("tool", &with_receipts(BOTH, FIRST));
     let place = fleet.receipts();
-    let job = Command::new("sleep").arg("60").spawn().unwrap();
+    let job = Command::new("sleep").arg("600").spawn().unwrap();
     let own = place.join("own.json");
     facts::receipt(&own, &job, "build 2");
     let at = std::time::SystemTime::now() - Duration::from_secs(300);
@@ -222,7 +222,7 @@ fn a_receipt_names_the_active_one_of_two_releases_with_one_tree() {
     fleet.round();
     let n = fleet.row_of("tool")["stands"]["generation"].clone();
     assert!(n.as_u64() > Some(2), "{n}");
-    let mut job = Command::new("sleep").arg("60").spawn().unwrap();
+    let mut job = Command::new("sleep").arg("600").spawn().unwrap();
     facts::receipt(&fleet.receipts().join("a.json"), &job, "build 2");
     let (status, seen) = fleet.effective(1, &["--pid", &job.id().to_string()]);
     assert_eq!((status, &seen["loaded"][0]["release"]), (0, &n), "{seen}");
