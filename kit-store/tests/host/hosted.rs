@@ -54,6 +54,12 @@ fn effective_says_no_where_the_launcher_gets_no_release() {
             own["selected"].is_null() && own["installed"][0]["ready"] == false,
             "{own}"
         );
+        (1..=5).for_each(|n| fleet.reports(n));
+        let said = fleet.says();
+        assert!(
+            said.contains("The next start gets it at h2, h3, h4, h5.") != damaged,
+            "{damaged}: {said}"
+        );
     }
 }
 
@@ -118,6 +124,51 @@ fn a_start_whose_program_did_not_start_is_no_start_of_the_release() {
     ];
     fs::write(&uses, both.join("\n") + "\n").unwrap();
     assert!(fleet.effective(1, &[]).1["ended"].is_null());
+}
+
+/// The program of release 2 could not start under its unit, and the unit ended with an error. Rejects a report that has this as failed work on release 2.
+#[test]
+fn a_unit_whose_program_did_not_start_did_no_work_on_the_release() {
+    let fleet = Fleet::new();
+    fleet.with_unit();
+    fleet.desk_stands();
+    let pass = || {
+        change(&fleet.host.dir.join("store-1/state.json"), |state| {
+            state["reported"] = Value::Null
+        });
+        fleet.under_units(&["pass"]);
+    };
+    pass();
+    let mut own = said(BOTH, FIRST);
+    own["targets"]["hosts"] = json!({"h1": ["c1"]});
+    fleet.checked("channel", &fleet.component("desk", "2", &own).words());
+    pass();
+    fleet.checked("channel", &words(&fleet.act("desk", &[])));
+    pass();
+    let mut job = fleet.unit_starts().stdout(Stdio::null()).spawn().unwrap();
+    job.wait().unwrap();
+    let ended = format!("ExecMainPID={}\nResult=exit-code\n", job.id());
+    fs::write(fleet.host.dir.join("ended"), ended).unwrap();
+    let noted = || {
+        let state = json_at(&fleet.host.dir.join("store-1/state.json"));
+        state["known"]["c1/desk"]["jobs"]["made.service"].clone()
+    };
+    pass();
+    assert_eq!(noted()["result"], "exit-code");
+    let uses = "store-1/store/c1.desk/subscriptions/c1/desk/uses.jsonl";
+    let uses = fleet.host.dir.join(uses);
+    let mut text = fs::read_to_string(&uses).unwrap();
+    let mut fell: Value = serde_json::from_str(text.lines().next_back().unwrap()).unwrap();
+    assert!(fell["digest"].is_string(), "{fell}");
+    (fell["digest"], fell["generation"]) = (Value::Null, Value::Null);
+    fell["fallback"] = "nothing started: bin/tool: no such file".into();
+    text += &format!("{fell}\n");
+    fs::write(&uses, text).unwrap();
+    change(&fleet.host.dir.join("store-1/state.json"), |state| {
+        state["known"]["c1/desk"]["jobs"] = json!({});
+    });
+    pass();
+    assert!(noted().is_null(), "{}", noted());
 }
 
 /// Ten thousand files are newer than the receipt of a process that lives. Rejects a report that has no process there and says nothing of it.

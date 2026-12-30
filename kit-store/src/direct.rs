@@ -15,6 +15,7 @@ use crate::owed::Join;
 use crate::text::{parse_rfc3339, rfc3339, shown};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -582,13 +583,13 @@ pub struct Asked<'a> {
 }
 
 /// The number for the tree DIGEST of ASKED: the next free one, or the one that a call of the same tree took which was cut off.
-fn number(
-    (channel, key): (&Channel, &Path),
-    row: &Row,
-    asked: &Asked,
-    digest: &str,
-    scratch: &Path,
-) -> Res<u64> {
+fn number(stops: &Stops, row: &Row, asked: &Asked) -> Res<u64> {
+    let Stops {
+        channel,
+        digest,
+        scratch,
+        ..
+    } = *stops;
     let last = row.last().0.unwrap_or(0);
     let past = channel.beyond(asked.kit, last, scratch)?;
     for n in &past {
@@ -598,23 +599,25 @@ fn number(
             same && parcel.withdrawn.is_none() && parcel.from == asked.from
         };
         let parcel = parcel.map(|(parcel, _)| parcel).filter(own);
-        let all = ((channel, key), (asked.kit, row));
-        if parcel.is_some_and(|parcel| !is_ended(all, &parcel, scratch)) {
-            return Ok(*n);
+        if let Some(parcel) = parcel {
+            if !stops.has_ended(row, &parcel)? {
+                return Ok(*n);
+            }
         }
     }
     Ok(past.last().unwrap_or(&last) + 1)
 }
 
 /// The manifest of ASKED with the tree DIGEST under HEAD, once nothing that this call reads speaks against it.
-fn drawn(
-    (channel, key): (&Channel, &Path),
-    head: &Head,
-    asked: &Asked,
-    (digest, release): (&str, Option<u64>),
-    scratch: &Path,
-) -> Res<Manifest> {
-    let kit = asked.kit;
+fn drawn(stops: &Stops, head: &Head, asked: &Asked, release: Option<u64>) -> Res<Manifest> {
+    let Stops {
+        channel,
+        key,
+        kit,
+        digest,
+        scratch,
+        ..
+    } = *stops;
     if let Some(why) = head.refusal(kit, "ship") {
         return Err(why);
     }
@@ -631,11 +634,10 @@ fn drawn(
     }
     let release = match release {
         Some(release) => release,
-        None => number((channel, key), row, asked, digest, scratch)?,
+        None => number(stops, row, asked)?,
     };
     let was = channel.numbered(kit, stands, scratch)?;
-    let early = early((channel, key), (kit, row), digest, scratch);
-    if let Some(why) = early.or(back::bars(channel, kit, row, digest, scratch)?) {
+    if let Some(why) = early(stops, row)?.or(back::bars(channel, kit, row, digest, scratch)?) {
         return Err(why);
     }
     if was.release.contract != asked.contract {
@@ -819,40 +821,64 @@ fn stops_on(key: &Path, kit: &str, digest: &str) -> Vec<(String, Back)> {
     all
 }
 
-/// Finds a `stop` of the tree `digest` with a time of at least `from`, in this channel or in the publisher's copies of the others.
-fn stop_from(
-    ((channel, key), (kit, row)): ((&Channel, &Path), (&str, &Row)),
-    digest: &str,
-    from: SystemTime,
-    scratch: &Path,
-) -> Option<(String, Back)> {
-    let own = back::stops_on(channel, kit, row, digest, scratch);
-    let own = own.into_iter().map(|stop| (channel.source.clone(), stop));
-    let mut all = own.chain(stops_on(key, kit, digest));
-    all.find(|(_, stop)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from))
+/// The numbers of the row at the last look, and what `back::stops_on` gave there.
+type Looked = (Vec<u64>, Vec<(Back, bool)>);
+
+/// `Stops` searches `channel` first, then the sources returned by `stops_on(key, kit, digest)`.
+struct Stops<'a> {
+    channel: &'a Channel,
+    key: &'a Path,
+    kit: &'a str,
+    digest: &'a str,
+    scratch: &'a Path,
+    own: RefCell<Option<Looked>>,
 }
 
-/// Whether a `stop` of its tree came behind the `ready_at` of `parcel`. `Meant::is` ends such a parcel.
-fn is_ended(at: ((&Channel, &Path), (&str, &Row)), parcel: &Parcel, scratch: &Path) -> bool {
-    let from = parse_rfc3339(&parcel.release.ready_at).unwrap_or(SystemTime::UNIX_EPOCH);
-    stop_from(at, &parcel.release.digest, from, scratch).is_some()
+impl Stops<'_> {
+    /// `from` returns the first `stop` whose parsed `at` is at or after `from`. It calls `back::stops_on` on the first lookup and whenever
+    /// the standing release or the sequence of stopped releases changes.
+    fn from(&self, row: &Row, from: SystemTime) -> Res<Option<(String, Back, bool)>> {
+        let (channel, kit, digest) = (self.channel, self.kit, self.digest);
+        let now: Vec<_> = [row.stands_at()]
+            .into_iter()
+            .chain(row.halts().map(|stop| stop.of))
+            .collect();
+        let mut own = self.own.borrow_mut();
+        if own.as_ref().is_none_or(|(then, _)| *then != now) {
+            let read = back::stops_on(channel, kit, row, digest, self.scratch)?;
+            *own = Some((now, read));
+        }
+        let own = own.iter().flat_map(|(_, stops)| stops);
+        let own = own.map(|(stop, known)| (channel.source.clone(), stop.clone(), *known));
+        let copies = stops_on(self.key, kit, digest).into_iter();
+        let mut all = own.chain(copies.map(|(source, stop)| (source, stop, true)));
+        Ok(all.find(|(_, stop, _)| parse_rfc3339(&stop.at).is_some_and(|at| at >= from)))
+    }
+
+    /// A matching `stop` ends the parcel when its parsed `at` is at or after `parcel.release.ready_at`. If `ready_at` fails to parse, `has_ended`
+    /// uses `SystemTime::UNIX_EPOCH` as the cutoff.
+    fn has_ended(&self, row: &Row, parcel: &Parcel) -> Res<bool> {
+        let from = parse_rfc3339(&parcel.release.ready_at).unwrap_or(SystemTime::UNIX_EPOCH);
+        Ok(self.from(row, from)?.is_some())
+    }
 }
 
 /// A matching `stop` blocks shipment when its parsed `at` timestamp is at or after the shipping machine's current time.
-fn early(
-    (channel, key): (&Channel, &Path),
-    (kit, row): (&str, &Row),
-    digest: &str,
-    scratch: &Path,
-) -> Option<String> {
+fn early(stops: &Stops, row: &Row) -> Res<Option<String>> {
     let now = SystemTime::now();
-    let (source, stop) = stop_from(((channel, key), (kit, row)), digest, now, scratch)?;
-    Some(format!(
-        "the `stop` of this very tree in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
+    let Some((source, stop, known)) = stops.from(row, now)? else {
+        return Ok(None);
+    };
+    let what = match known {
+        true => "this very tree".to_owned(),
+        false => format!("release {}, whose tree nothing names any more,", stop.of),
+    };
+    Ok(Some(format!(
+        "the `stop` of {what} in {source} has the time {}, and the clock of this machine is at {}. So that `stop` would end this release too. Compare the \
          clocks of the machines that sign, and ship it behind that time",
         stop.at,
         rfc3339(now)
-    ))
+    )))
 }
 
 /// The channels of KEY that have KIT and that a call over CHANNELS leaves out, by the publisher's copies of their heads, each with the end of its head.
@@ -953,10 +979,18 @@ pub fn ship(
     };
     let head = head::current(channel, key, scratch)?.0;
     let head = head.ok_or("the channel has no head yet, and `sign` makes it")?;
+    let stops = &Stops {
+        channel,
+        key,
+        kit,
+        digest,
+        scratch,
+        own: RefCell::default(),
+    };
     // The same call again finds its work done.
     if let Some((sealed, until)) = own(&head) {
         let again = Some(sealed.release.generation);
-        let manifest = drawn((channel, key), &head, &asked, (digest, again), scratch).at(kit)?;
+        let manifest = drawn(stops, &head, &asked, again).at(kit)?;
         if sum(&manifest.text()?)? == sealed.manifest {
             return Ok(Done {
                 said: told(&manifest, &asked.fenced, &until),
@@ -964,7 +998,7 @@ pub fn ship(
             });
         }
     }
-    let manifest = drawn((channel, key), &head, &asked, (digest, None), scratch).at(kit)?;
+    let manifest = drawn(stops, &head, &asked, None).at(kit)?;
     named_alone((channel, key), &manifest, scratch).at(kit)?;
     let known = hosts(&manifest, &seen);
     let below = known
@@ -1016,7 +1050,7 @@ pub fn ship(
         looked::takes(passed, &act, &[state(&head).unwrap_or_default()])?;
         let again = Some(manifest.release);
         if may_ship(tree, key, asked.open)? != digest
-            || drawn((channel, key), &head, &asked, (digest, again), scratch)? != manifest
+            || drawn(stops, &head, &asked, again)? != manifest
         {
             return Err("its tree or its channel changed behind the check by two roles".into());
         }
@@ -1070,8 +1104,7 @@ pub fn ship(
         let same = (there.release).carries(digest, asked.contract, &asked.checks);
         let same = same && there.archive == packed && there.from == asked.from;
         let row = head.kits.get(kit).cloned().unwrap_or_default();
-        let ended = is_ended(((channel, key), (kit, &row)), &there, scratch);
-        if !same || ended || there.withdrawn.is_some() {
+        if !same || stops.has_ended(&row, &there)? || there.withdrawn.is_some() {
             return Err(format!(
                 "another call took the number {} meanwhile. Run this one again",
                 manifest.release
@@ -2607,7 +2640,7 @@ fn watched(
             let join = Join::of(report, campaign, kit);
             let release = join.holds().map(|(release, _)| release);
             let row = component(report, campaign, kit);
-            if release == Some(n) && quiet.is_none() {
+            if release == Some(n) && quiet.is_none() && !row["refused"].is_string() {
                 has.insert(host);
             }
             if lives(row).is_ok_and(|lives| lives.contains(&Some(n))) {

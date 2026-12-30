@@ -8,6 +8,8 @@ pinned file or one whose old sum a program holds. A file `KIT-STORE-HARM` ends a
   its three days from the first pass of this build.
 - **A lapse is no word on the release.** Where no host has shown that it is good, `advance` sends it to one more host alone and never to all
   at once. With no other host left the trial stays open and calls nobody, so the campaign's late line still opens the release.
+- **A host of another channel with the same shipment on trial holds that one host up until it has spoken,** or until three days of silence or of no
+  new use. A report or a record that does not read is no silence and has no end by time, since it can stand for a word that the release failed.
 - **An urgent release never lapses.** The publisher sent it for a reason that three days of silence do not end.
 - **`fleet` names what a campaign owes from its second day on, and not as a fault of ours.** Before, a wait for a go was a fault of the
   publisher behind an hour, and a wait for a pin was named nowhere.

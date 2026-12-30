@@ -23,6 +23,7 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
@@ -57,6 +58,8 @@ pub struct Channel {
     /// The file that names this channel at the publisher. The last whole report of each host lies beside it.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    #[serde(skip)]
+    pub records: Arc<Mutex<Records>>,
 }
 
 const FIELDS: [&str; 4] = ["source", "aws", "key", "least"];
@@ -278,7 +281,18 @@ fn broken(file: &Path, scratch: &Path) -> bool {
     made.is_ok() && lists(&archive) && !lists(file)
 }
 
+/// Each record that a call has read, by its kit and number.
+type Records = BTreeMap<(String, u64), Result<Stood, Miss>>;
+
+/// What the record of a release says for good.
+#[derive(Clone, Debug)]
+pub struct Stood {
+    pub digest: String,
+    pub ready_at: String,
+}
+
 /// Why a release or its tree did not arrive.
+#[derive(Clone, Debug)]
 pub enum Miss {
     /// The channel gave the object, and it is not what it has to be: a release that this key did not sign, or an archive with another
     /// tree than the release names. Every later read gives the same.
@@ -597,6 +611,35 @@ impl Channel {
 
     pub fn parcel(&self, kit: &str, object: &str, scratch: &Path) -> Res<Option<(Parcel, String)>> {
         Ok(self.told(kit, object, scratch)?)
+    }
+
+    /// The record of release N of KIT, read once by a call. A read that failed fails for each later question of the same call, so two of them get one answer.
+    pub fn record(&self, kit: &str, n: u64, scratch: &Path) -> Result<Option<Stood>, Miss> {
+        let at = (kit.to_owned(), n);
+        let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = records().get(&at).cloned();
+        if let Some(known) = known {
+            return known.map(Some);
+        }
+        let name = format!("{kit}/releases/{n}.json");
+        let read = match self.told(kit, &format!("releases/{n}"), scratch) {
+            Ok(None) => return Ok(None),
+            Ok(Some((parcel, _))) => Ok(Stood {
+                digest: parcel.release.digest,
+                ready_at: parcel.release.ready_at,
+            }),
+            Err(Miss::Road(why)) if !why.contains(&name) => {
+                Err(Miss::Road(format!("{}/{name}: {why}", self.source)))
+            }
+            Err(why) => Err(why),
+        };
+        records().insert(at, read.clone());
+        read.map(Some)
+    }
+
+    pub fn tree_of(&self, kit: &str, n: u64, scratch: &Path) -> Result<Option<String>, Miss> {
+        let own = self.record(kit, n, scratch)?;
+        Ok(own.map(|own| own.digest))
     }
 
     /// OBJECT of KIT, as `parcel` gives it. The error tells a wrong object from a channel that did not answer.

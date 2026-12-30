@@ -47,7 +47,8 @@ mark with the reason in the place of its report. It refuses a host whose last re
 whose next report arrives during the call. The next report of a host that comes back takes the place of the mark, and the
 host counts again. The mark keeps the joins that the host had. What runs there can go on, so an `activate` of a component that it had
 [names the host all the same](#a-release-of-a-communication-component). `forget CHANNEL.json KEY HOST WHY --gone` says that a host is gone for good,
-also behind an earlier `forget`. No `activate` asks for that host then, and the text for both roles has the word on it.
+also behind an earlier `forget`. No `activate` asks for that host then, unless the release names it in its `targets`, and the text for both
+roles has the word on it.
 
 One job is out of the store's sight: an interpreter that a unit of the campaign starts on a path below one
 of the join's `links`. It holds no lease and names no release. So each tree of such a join stays for seven
@@ -250,10 +251,17 @@ ends with 0.
 **The time says which shipment of a tree a `stop` means, and no number does.** What was shipped behind the first `stop` of the tree is another
 shipment, and the call names it. Where the number of the call is itself such a shipment and lives, the call means it with each other one that lives,
 under any number. Where the number is one tree that was stopped in one channel and another tree in the other one, nothing is ended, and the call asks
-for one channel at a time.
+for one channel at a time. It asks for that too where the channel with the stop names no tree of that number: its record does not read, or later stops
+have taken its place. The text names the channel where the release goes on, with its file. **Then make that second call at once, since nothing is ended yet.**
+
+**Name one channel at a time for each kit that is in both.** The number of a trial that was stopped in one channel says nothing any more once a later release stands
+there. The same call with both files then ends the release that has that number in the other channel, whatever its tree is.
 
 **So a tree that a `stop` ended goes out again behind the time of that `stop`.** Where the machine that stopped it has a clock ahead of the one that
 ships, `ship --direct` refuses that tree until its own clock is past that time, and says both times. A cure with another tree goes out at once.
+The call asks which tree each earlier `stop` ended. A word on a later release names it, and so does the record of the stopped release. Where that
+record does not read and no word names the tree, no tree goes out until the keeper of the channel has repaired the record, and the call names it.
+Where the record is gone or broken for good, a `stop` whose time is still ahead holds each tree until that time, since it can be a `stop` of it.
 
 ### Stop a release that stands
 
@@ -1194,6 +1202,10 @@ own first revision of the new release, and it passes the same checks as any othe
 file, or one has a file where the other has a directory, the release waits, and `status` names the file. A
 file in `renewed` is written anew in place of that.
 
+**A release that waits for files of `renewed` alone has a call that ends the wait.** The campaign wrote its list anew in the directory and made no
+revision since, so nothing joins the two. `status` names the call: `kit-store revise CAMPAIGN KIT`, by the campaign, once its files are at rest. The
+release then comes with the campaign's own list. A check that reads the list reads that one.
+
 For a kit that `tree` lays, the store tests the plain error alone: where a file of the release is as it
 was ahead of the campaign's change, no file is laid and `status` names it. It cannot judge a joined text. A
 wrong word there costs the campaign that change; the channel keeps the revision. To drop a change on purpose, the
@@ -1230,13 +1242,19 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
 - **The same line still opens the release,** and `offers` goes on showing it. The next release of the kit asks for its own three days.
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
   none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
-  trial, that is one host for both of them. Where no other host is left, the trial stays
-  open and is nobody's fault.
+  trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
+  something, has been silent for three days, or has gone three days with no new use of the release. The line has the time at which each of
+  these ends the wait. A report that lies there and does not read is no silence, however old the last whole one is, and neither is a file
+  that is no whole report of that host. The wait ends with a report that reads, by `forget` or by `stop`, and the line says so to the keeper of
+  the channel. A stray file under `hosts/` counts as such a report, and `forget` of its name ends the wait. The same holds for the record of a
+  trial of the same tree that does not read, since nothing says then whether two channels have the same shipment. Where that record is gone
+  for good, `advance` with the file of this channel alone ends the wait: it goes by the hosts of this channel, so read the word of the other
+  channel's hosts first. Where no other host is left, the trial stays open and is nobody's fault.
 
 `refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
 it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It
 is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
-the campaign can have written its word there. A wait that stood
+the campaign can have written its word there. A directory of the go that is absent holds no word, so the wait lapses. A wait that stood
 before the host had build 0.3.34 gets its three days from the first pass of that build.
 
 ### What a release waits for

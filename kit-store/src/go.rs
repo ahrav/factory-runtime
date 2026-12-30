@@ -119,6 +119,8 @@ fn standing(go: &Path) -> (Vec<Seen>, Vec<String>) {
     };
     let all = match fs::read_dir(dir) {
         Ok(all) => all.flatten().map(|entry| entry.path()),
+        // A directory that is not there holds no word of the campaign.
+        Err(why) if why.kind() == ErrorKind::NotFound => return (Vec::new(), Vec::new()),
         Err(why) => return (Vec::new(), vec![unread(dir, why)]),
     };
     let (mut seen, mut lost) = (Vec::new(), Vec::new());

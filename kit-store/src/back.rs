@@ -34,13 +34,13 @@ struct Ended {
 impl Ended {
     /// STOP as the head has it, which names no tree.
     fn by(channel: &Channel, kit: &str, stop: &Back, scratch: &Path) -> Res<Ended> {
-        let parcel = match channel.told(kit, &format!("releases/{}", stop.of), scratch) {
+        let digest = match channel.tree_of(kit, stop.of, scratch) {
             Err(Miss::Road(why)) => return Err(why),
-            parcel => parcel.ok().flatten(),
+            digest => digest.ok().flatten(),
         };
         Ok(Ended {
             stop: stop.clone(),
-            digest: parcel.map(|(parcel, _)| parcel.release.digest),
+            digest,
         })
     }
 
@@ -117,7 +117,15 @@ fn object(kit: &str, release: u64) -> String {
 /// The word on RELEASE, and how a write replaces what lies there. Text by another key, or on another release, is no word.
 fn word(channel: &Channel, kit: &str, release: u64, scratch: &Path) -> Res<(Option<Ahead>, When)> {
     let name = object(kit, release);
-    let Some((ahead, version)) = channel.seen::<Ahead>(&name, &name, scratch)? else {
+    // The keeper of the channel repairs the object, so a road that says no names it.
+    let named = |why: String| match why.contains(&name) {
+        true => why,
+        false => format!("{}/{name}: {why}", channel.source),
+    };
+    let read = channel
+        .seen::<Ahead>(&name, &name, scratch)
+        .map_err(named)?;
+    let Some((ahead, version)) = read else {
         return Ok((None, When::Absent));
     };
     let own = |ahead: &Ahead| {
@@ -368,6 +376,7 @@ pub fn rekey(
 }
 
 /// What a number is in one channel.
+#[derive(Clone)]
 struct Place {
     /// It stands, or stood until a `stop` with its number. Otherwise it is on trial or was.
     stands: bool,
@@ -402,8 +411,8 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     }
     let stop = row.halts().find(|stop| stop.of == release);
     // The head names a stopped release by its number alone.
-    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
-    let parcel = parcel.ok().flatten().filter(|_| stop.is_some());
+    let digest = channel.tree_of(kit, release, scratch).ok().flatten();
+    let digest = digest.filter(|_| stop.is_some());
     let at = stop.map(|stop| &*stop.at).or(row.stopped_at(release));
     let stood = stop.is_some_and(Back::stood);
     // A trial has no manifest. So a call that was cut off behind this channel ends the active release of another one the next time.
@@ -411,7 +420,7 @@ fn place(channel: &Channel, kit: &str, row: &Row, release: u64, scratch: &Path) 
     Some(Place {
         stands: stood,
         waits: !stood && direct().is_ok_and(|at| at != When::Absent),
-        digest: parcel.map(|(parcel, _)| parcel.release.digest),
+        digest,
         ended: Some(at.and_then(parse_rfc3339).unwrap_or(SystemTime::UNIX_EPOCH)),
     })
 }
@@ -425,17 +434,96 @@ fn forgotten(
     release: u64,
     scratch: &Path,
 ) -> Option<Place> {
-    let stop = past(channel, kit, row, scratch).remove(&release)?;
-    let direct = || channel.version(&direct::object(kit, release), scratch);
-    let waits = !stop.stood() && direct().is_ok_and(|at| at != When::Absent);
-    let parcel = channel.parcel(kit, &format!("releases/{release}"), scratch);
-    let (parcel, _) = parcel.ok()??;
-    (waits || stop.stood()).then(|| Place {
-        stands: stop.stood(),
-        waits,
-        digest: Some(parcel.release.digest),
-        ended: Some(parse_rfc3339(&stop.at).unwrap_or(SystemTime::UNIX_EPOCH)),
-    })
+    look(channel, kit, row, release, scratch).past
+}
+
+/// What CHANNEL says of RELEASE of KIT, in one look. Each answer of a call goes by it, so a read that is lost counts as lost in all of them.
+struct Look<'a> {
+    channel: &'a Channel,
+    place: Option<Place>,
+    /// Its place by the words on later releases, which keep the stops that the head has let go.
+    past: Option<Place>,
+    /// Why it is open whether the channel had one of the trees that go on elsewhere under this number. None: the words say that no `stop` ended it.
+    open: Option<Open>,
+}
+
+/// What leaves a number open where the channel has no place with a tree for it.
+enum Open {
+    /// A word or the record does not read.
+    Lost(String),
+    /// The record names this tree, or there is none. The text says what no word says of it.
+    Tree(Option<String>, String),
+}
+
+fn look<'a>(channel: &'a Channel, kit: &str, row: &Row, release: u64, scratch: &Path) -> Look<'a> {
+    let place = place(channel, kit, row, release, scratch);
+    let stands = row.stands_at();
+    let own = word(channel, kit, stands, scratch).map(|(word, _)| word);
+    let later = kept(channel, kit, row.halts(), scratch);
+    let mut lost = own.as_ref().err().or(later.as_ref().err()).cloned();
+    let none = matches!(own, Ok(None));
+    let stops = joined(own.ok().flatten(), later.unwrap_or_default(), row);
+    let stop = stops.get(&release);
+    let tree = channel.tree_of(kit, release, scratch);
+    // Only a direct release has a manifest. A read of it that is lost leaves open whether the number was one.
+    let direct = stop.filter(|stop| !stop.stood());
+    let direct = direct.map(|_| channel.version(&direct::object(kit, release), scratch));
+    let waits = match direct.transpose() {
+        Ok(at) => at.is_some_and(|at| at != When::Absent),
+        Err(why) => {
+            lost.get_or_insert(why);
+            false
+        }
+    };
+    let past = stop.and_then(|stop| {
+        let stands = stop.stood();
+        let digest = tree.as_ref().ok()?.clone()?;
+        (waits || stands).then(|| Place {
+            stands,
+            waits,
+            digest: Some(digest),
+            ended: Some(parse_rfc3339(&stop.at).unwrap_or(SystemTime::UNIX_EPOCH)),
+        })
+    });
+    let what = match (&place, stop) {
+        (Some(place), _) if place.digest.is_some() => None,
+        (Some(_), _) => Some("it had another tree there".to_owned()),
+        // A word that was not given can keep a stop of the number.
+        (None, _) if lost.is_some() => Some(String::new()),
+        // The channel never had the number.
+        (None, _) if stands < release => None,
+        (None, _) if none => Some(format!(
+            "it had another tree there, and no word says what was stopped ahead of release {stands}"
+        )),
+        // `past` says the rest, and a trial that a word keeps says nothing on other channels.
+        (None, Some(_)) => Some(String::new()),
+        (None, None) => None,
+    };
+    let open = what.and_then(|what| match (lost, tree) {
+        (Some(why), _) if place.is_none() => Some(Open::Lost(why)),
+        (_, Err(why)) => Some(Open::Lost(why.into())),
+        (_, Ok(None)) => Some(Open::Tree(
+            None,
+            "it has no record of that one any more".into(),
+        )),
+        (_, Ok(tree)) => (!what.is_empty()).then_some(Open::Tree(tree, what)),
+    });
+    Look {
+        channel,
+        place,
+        past,
+        open,
+    }
+}
+
+impl Look<'_> {
+    /// Why nothing says that the channel had one of TREES under the number.
+    fn another(&self, trees: &BTreeSet<&str>) -> Option<&str> {
+        match self.open.as_ref()? {
+            Open::Lost(why) | Open::Tree(None, why) => Some(why),
+            Open::Tree(Some(tree), why) => (!trees.contains(&**tree)).then_some(why),
+        }
+    }
 }
 
 /// What the number of a `stop` means in all channels of the call. Each channel counts by itself, so the others find the release by its tree.
@@ -457,20 +545,44 @@ pub fn meant(
     (kit, release): (&str, u64),
     scratch: &Path,
 ) -> Res<Meant> {
-    let rows = channels.iter().zip(heads).filter_map(|(channel, head)| {
+    let all = channels.iter().zip(heads).filter_map(|(channel, head)| {
         let row = head.as_ref().ok()?.kits.get(kit)?;
+        Some(look(channel, kit, row, release, scratch))
+    });
+    let all: Vec<_> = all.collect();
+    let rows = all.iter().filter_map(|look| {
         // The head names a release that it forgot by its number alone, once a later one was stopped too.
-        let place = place(channel, kit, row, release, scratch)?;
-        let named = place.digest.is_some();
-        (named || forgotten(channel, kit, row, release, scratch).is_none()).then_some(place)
+        let place = look.place.as_ref()?;
+        (place.digest.is_some() || look.past.is_none()).then(|| place.clone())
     });
     let mut rows: Vec<_> = rows.collect();
+    let live = all.iter().filter_map(|look| {
+        let goes_on = look.place.as_ref().filter(|place| place.ended.is_none())?;
+        Some((look.channel, goes_on.digest.as_deref()?))
+    });
+    let live: Vec<_> = live.collect();
+    let trees: BTreeSet<_> = live.iter().map(|(_, tree)| *tree).collect();
+    let mut open = all
+        .iter()
+        .filter_map(|look| Some((look.channel, look.another(&trees)?)));
+    if let (Some((on, _)), Some((channel, why))) = (live.first(), open.next()) {
+        let file = on
+            .file
+            .as_ref()
+            .map_or_else(String::new, |file| format!(", {},", file.display()));
+        return Err(format!(
+            "{kit}: release {release} goes on in {}, and nothing says that {} had the same one under this number: {why}. So nothing is ended. Stop it in one channel at a time: \
+             `stop` with the file of the channel alone where it goes on{file} ends it there",
+            on.source, channel.source
+        ));
+    }
     // A stop that a head has forgotten says when its tree ended, and names that tree where no head has the number any more.
-    let more = channels.iter().zip(heads).filter_map(|(channel, head)| {
-        let row = head.as_ref().ok()?.kits.get(kit)?;
-        let knows =
-            place(channel, kit, row, release, scratch).is_some_and(|place| place.digest.is_some());
-        (!knows).then(|| forgotten(channel, kit, row, release, scratch))?
+    let more = all.iter().filter_map(|look| {
+        let knows = look
+            .place
+            .as_ref()
+            .is_some_and(|place| place.digest.is_some());
+        look.past.clone().filter(|_| !knows)
     });
     let more: Vec<_> = more.collect();
     let of =
@@ -504,7 +616,13 @@ pub fn meant(
         .iter()
         .filter_map(|place| place.digest.clone())
         .collect();
-    if trees.len() > 1 {
+    let live = mine.iter().any(|place| place.ended.is_none());
+    // The head names a release that stood under this number until a `stop`, and the caller can mean that one.
+    let stood = rows
+        .iter()
+        .filter(|place| place.stands && place.ended.is_some());
+    let mut stood = stood.filter_map(|place| place.digest.as_ref());
+    if trees.len() > 1 || (live && stood.any(|tree| !trees.contains(tree))) {
         // One of them can be stopped already, and the caller can mean that one or the other.
         let heads = channels.iter().zip(heads);
         let ended = heads.filter_map(|(channel, head)| {
@@ -516,22 +634,28 @@ pub fn meant(
             ended.collect::<String>()
         ));
     }
-    let live = mine.iter().any(|place| place.ended.is_none());
     let first = mine.iter().filter_map(|place| place.ended).min();
     // One that goes on under this number and came behind an earlier stop of the tree is what the call means, with each other shipment that lives.
-    let shipped = |(channel, head): (&Channel, &Res<Head>)| {
-        let row = head.as_ref().ok()?.kits.get(kit)?;
-        let here = place(channel, kit, row, release, scratch)?.ended.is_none();
-        let (parcel, _) = channel
-            .parcel(kit, &format!("releases/{release}"), scratch)
-            .ok()??;
-        parse_rfc3339(&parcel.release.ready_at).filter(|_| here)
-    };
-    let anew = channels
-        .iter()
-        .zip(heads)
-        .filter_map(shipped)
-        .any(|at| first.is_some_and(|first| at > first));
+    let mut anew = false;
+    for look in all.iter().filter(|_| first.is_some()) {
+        if look
+            .place
+            .as_ref()
+            .is_none_or(|place| place.ended.is_some())
+        {
+            continue;
+        }
+        let source = &look.channel.source;
+        let own = look.channel.record(kit, release, scratch).map_err(|why| {
+            format!(
+                "{kit}: the record of release {release} in {source} does not read: {}. So nothing says whether it went out behind the `stop` in the other channel, and nothing is ended. \
+                 Run this call again, or `stop` it with the file of {source} alone",
+                String::from(why)
+            )
+        })?;
+        let at = own.and_then(|own| parse_rfc3339(&own.ready_at));
+        anew |= at.is_some_and(|at| first.is_some_and(|first| at > first));
+    }
     let first = first.filter(|_| !anew);
     Ok(Meant {
         release,
@@ -556,9 +680,8 @@ impl Meant {
         scratch: &Path,
     ) -> Option<SystemTime> {
         let first = self.first?;
-        let parcel = channel.parcel(kit, &format!("releases/{of}"), scratch);
-        let shipped = parcel.ok()??.0.release.ready_at;
-        (parse_rfc3339(&shipped)? <= first).then_some(first)
+        let own = channel.record(kit, of, scratch).ok()??;
+        (parse_rfc3339(&own.ready_at)? <= first).then_some(first)
     }
 
     fn is(&self, channel: &Channel, kit: &str, named: &Named, scratch: &Path) -> Res<bool> {
@@ -629,9 +752,8 @@ impl Meant {
         };
         // An earlier call can have ended the trial of that tree here.
         let ended = row.halts().any(|stop| {
-            let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
-            let parcel = parcel.ok().flatten();
-            parcel.is_some_and(|(parcel, _)| Some(&parcel.release.digest) == self.tree.as_ref())
+            let own = channel.tree_of(kit, stop.of, scratch).ok().flatten();
+            own.is_some() && own == self.tree
         });
         (!ended).then(|| {
             format!("release {m} stands here, {what}, so it goes on. `stop` with the file of this channel alone and the number {m} ends it")
@@ -860,8 +982,12 @@ pub fn reason(join: &Join, campaign: &str, kit: &str, stopped: &str) -> String {
 pub fn past(channel: &Channel, kit: &str, row: &Row, scratch: &Path) -> BTreeMap<u64, Back> {
     let own = word(channel, kit, row.stands_at(), scratch).ok();
     let own = own.and_then(|(word, _)| word);
-    let own = own.into_iter().flat_map(|word| word.stopped);
     let later = kept(channel, kit, row.halts(), scratch).unwrap_or_default();
+    joined(own, later, row)
+}
+
+fn joined(own: Option<Ahead>, later: Vec<Ended>, row: &Row) -> BTreeMap<u64, Back> {
+    let own = own.into_iter().flat_map(|word| word.stopped);
     let all = own.chain(later).map(|ended| ended.stop);
     // What the head still names reads there.
     let all = all.chain(row.halts().cloned());
@@ -895,20 +1021,43 @@ fn has_now(seen: &Seen, last: &Value, campaign: &str, kit: &str) -> bool {
     present.is_some_and(|report| campaigns(report, kit).contains(campaign))
 }
 
+/// Each stop that ended the tree DIGEST, and each one with a time ahead of this clock whose tree nothing names any more. The word says whether the tree is known.
 pub fn stops_on(
     channel: &Channel,
     kit: &str,
     row: &Row,
     digest: &str,
     scratch: &Path,
-) -> Vec<Back> {
-    let ended = |stop: &Back| {
-        let parcel = channel.parcel(kit, &format!("releases/{}", stop.of), scratch);
-        let parcel = parcel.ok().flatten();
-        parcel.is_some_and(|(parcel, _)| parcel.release.digest == digest)
-    };
-    let all = past(channel, kit, row, scratch).into_values();
-    all.filter(ended).collect()
+) -> Res<Vec<(Back, bool)>> {
+    let own = word(channel, kit, row.stands_at(), scratch)?.0;
+    let later = kept(channel, kit, row.halts(), scratch)?;
+    // A word names the tree of each stop that it keeps, so an old record that does not read holds up no later release.
+    let named = own.iter().flat_map(|word| &word.stopped).chain(&later);
+    let named = named.filter_map(|ended| Some((ended.stop.of, ended.digest.clone()?)));
+    let named: BTreeMap<_, _> = named.collect();
+    let now = SystemTime::now();
+    let mut all = Vec::new();
+    for stop in joined(own, later, row).into_values() {
+        let own = match named.get(&stop.of) {
+            Some(tree) => Some(tree.clone()),
+            None => match channel.tree_of(kit, stop.of, scratch) {
+                Err(Miss::Road(why)) => {
+                    return Err(format!(
+                        "{why}. Release {} of {kit} was stopped, and nothing else says which tree it had. So no tree goes out until the keeper of the channel has \
+                         repaired that record",
+                        stop.of
+                    ))
+                }
+                own => own.ok().flatten(),
+            },
+        };
+        // A stop whose tree nobody can name any more can be one of this tree, and by its time it would end what goes out now.
+        let ahead = || own.is_none() && parse_rfc3339(&stop.at).is_some_and(|at| at > now);
+        if own.as_deref() == Some(digest) || ahead() {
+            all.push((stop, own.is_some()));
+        }
+    }
+    Ok(all)
 }
 
 /// Each campaign that still has a stopped release, as the hosts of SEEN report.
