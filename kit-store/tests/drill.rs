@@ -327,12 +327,15 @@ fn the_rehearsal_of_a_loss_runs_the_commands_of_the_readme() {
     let part = readme.split_once("### A lost key, with the machine that held it\n");
     let steps = part.unwrap().1.split_once("\n[The decision]").unwrap().0;
     let commands = ["kit-store ", "kit-store/", "jq "];
+    // `rehearse-loss.sh` takes the program that `build.sh` makes as its argument.
+    let given = "kit-store/build.sh ";
     let steps: BTreeSet<_> = steps
         .split('`')
         .skip(1)
         .step_by(2)
         .map(|span| span.replace('\n', " "))
         .filter(|span| commands.iter().any(|start| span.starts_with(start)))
+        .filter(|span| !span.starts_with(given))
         .collect();
     let runs: BTreeSet<_> = text("rehearse-loss.sh")
         .lines()
