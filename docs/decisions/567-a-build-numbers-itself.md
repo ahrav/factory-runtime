@@ -7,8 +7,10 @@ first-parent line of `main` up to COMMIT. Each new merge raises N by one. The fi
 - **It takes a commit on that line alone.** A commit of a branch is refused, also behind its merge, since its count can be above that of the merge.
 - **It builds in a new clone with an empty target directory.** So no file of an earlier build gives its version to a later commit. A clone that lacks
   a part of its history is refused.
-- **The program names no place of the machine that built it.** The files of the standard library and of each crate have the same names in every
-  build. A toolchain with the component `rust-src` gave the standard library's files by their place, so one commit had two sums on one machine.
+- **Nothing of the caller reaches the compiler.** Cargo gets an empty environment, a home of its own, the toolchain that the commit names, and `/` as
+  its directory, where it finds no configuration of the caller. The paths of the build and of the toolchain have fixed names in the program. With the
+  settings of the caller one commit had two sums: a toolchain with `rust-src`, a debug profile and `CFLAGS` each changed the bytes. The C compiler and
+  the linker are those of the machine, so two machines with other ones can still differ.
 - **It asks the program for its version** ahead of writing it to OUT, and prints the version, the commit and the SHA-256. It fails where OUT stands
   already.
 - **A build with `KIT_STORE_VERSION` unset says 0.3.100,** as `cargo` alone makes it. No release has that version. It is above 0.3.49, so the tests and
@@ -18,7 +20,7 @@ first-parent line of `main` up to COMMIT. Each new merge raises N by one. The fi
 **Reason:** by the owner's word of 31 December 2026 no step of an ordinary release is made by hand. The edit of the version was one. A change
 that was merged without it had the version of the build ahead of it.
 
-**What it costs:** each build for a release fetches the repository and compiles everything.
+**What it costs:** each build for a release fetches the repository and its crates, and compiles everything.
 
 **Not taken:**
 

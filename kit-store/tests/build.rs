@@ -6,15 +6,24 @@ use std::process::{Command, Output};
 mod common;
 use common::{tree, TempDir};
 
+/// The toolchain of a build, in `sysroot/bin`. AT stands for the directory of the test, whose files `says` and `rival` change what `cargo` does.
 const CARGO: &str = r#"#!/bin/sh
 set -eu
-[ "$*" = 'build --quiet --release --locked -p kit-store' ]
-[ -z "${CARGO_BUILD_TARGET:-}" ]
+env | sort > AT/environment; pwd > AT/directory
+clone=$HOME/clone
+[ "$*" = "build --quiet --release --locked --manifest-path $clone/Cargo.toml -p kit-store" ]
 mkdir -p "$CARGO_TARGET_DIR/release"
-[ -z "${FLAGS:-}" ] || printf '%s' "$CARGO_ENCODED_RUSTFLAGS" > "$FLAGS"
-[ -z "${RIVAL:-}" ] || echo rival > "$RIVAL"
-printf '#!/bin/sh\necho %s\n# %s\n' "${SAYS:-$KIT_STORE_VERSION}" "$(git rev-parse HEAD)" > "$CARGO_TARGET_DIR/release/kit-store"
+[ ! -e AT/rival ] || echo rival > "$(cat AT/rival)"
+says=$KIT_STORE_VERSION; [ ! -e AT/says ] || says=$(cat AT/says)
+printf '#!/bin/sh\necho %s\n# %s\n' "$says" "$(git -C "$clone" rev-parse HEAD)" > "$CARGO_TARGET_DIR/release/kit-store"
 chmod 755 "$CARGO_TARGET_DIR/release/kit-store"
+"#;
+const RUSTC: &str = r#"#!/bin/sh
+case "$*" in
+'--print sysroot') echo AT/sysroot ;;
+-vV) printf 'rustc 1.0.0\nbinary: rustc\ncommit-hash: 0123abcd\nhost: here\n' ;;
+*) exit 1 ;;
+esac
 "#;
 
 struct World {
@@ -27,10 +36,19 @@ impl World {
         let world = World {
             dir: TempDir::new(),
         };
-        fs::create_dir(world.at("bin")).unwrap();
-        let cargo = world.at("bin/cargo");
-        fs::write(&cargo, CARGO).unwrap();
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in ["bin", "sysroot/bin"] {
+            fs::create_dir_all(world.at(dir)).unwrap();
+        }
+        let place = world.dir.path().to_str().unwrap();
+        for (name, text) in [
+            ("bin/rustc", RUSTC),
+            ("sysroot/bin/rustc", RUSTC),
+            ("sysroot/bin/cargo", CARGO),
+        ] {
+            let file = world.at(name);
+            fs::write(&file, text.replace("AT/", &format!("{place}/"))).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         world.git(".", &["init", "-q", "-b", "main", "work"]);
         for why in ["one", "two"] {
             world.commit(why);
@@ -77,7 +95,6 @@ impl World {
         build.arg("out/program").args(words);
         build.env("PATH", path);
         build.env("KIT_STORE_SOURCE", self.at(source));
-        build.env_remove("RIVAL").env_remove("SAYS");
         build.envs(more.iter().copied()).output().unwrap()
     }
 
@@ -121,9 +138,9 @@ fn each_merge_raises_the_version_by_one() {
 fn a_build_leaves_the_file_that_it_meets() {
     let world = World::new();
     let program = world.at("out/program");
-    let rival = [("RIVAL", program.to_str().unwrap())];
-    for (more, why) in [(&rival[..], "File exists"), (&[], "stands already")] {
-        let out = world.build("work", &[], more);
+    fs::write(world.at("rival"), program.to_str().unwrap()).unwrap();
+    for why in ["File exists", "stands already"] {
+        let out = world.build("work", &[], &[]);
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(!out.status.success() && said.contains(why), "{out:?}");
         assert_eq!(fs::read_to_string(&program).unwrap(), "rival\n");
@@ -151,7 +168,8 @@ fn a_repository_without_its_whole_history_builds_nothing() {
 #[test]
 fn a_program_with_another_version_is_not_written() {
     let world = World::new();
-    let out = world.build("work", &[], &[("SAYS", "0.3.100")]);
+    fs::write(world.at("says"), "0.3.100").unwrap();
+    let out = world.build("work", &[], &[]);
     world.refuses(&out, "says 0.3.100 where 0.3.3 was set");
 }
 
@@ -189,33 +207,48 @@ fn a_build_by_cargo_alone_is_later_than_the_last_edit() {
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), version);
 }
 
-/// Two machines build one commit to one sum only where the program holds no place of either of them.
+/// Two machines make one sum only where nothing of the caller reaches the compiler, and where the program names no place of the build.
 #[test]
-fn the_program_names_no_place_of_the_machine_that_built_it() {
-    let rustc = |words: &[&str]| {
-        let out = Command::new("rustc").args(words).output().unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let root = rustc(&["--print", "sysroot"]);
-    let about = rustc(&["-vV"]);
-    let hash = about.lines().find_map(|l| l.strip_prefix("commit-hash: "));
+fn a_build_sees_nothing_of_its_caller() {
     let world = World::new();
-    let (flags, home) = (world.at("flags"), world.at("crates"));
     let caller = [
-        ("FLAGS", flags.to_str().unwrap()),
-        ("CARGO_HOME", home.to_str().unwrap()),
+        ("HOME", "relative"),
+        ("CARGO_HOME", "../../cache"),
+        ("CARGO_BUILD_RUSTC", "/bin/false"),
+        ("RUSTC", "/bin/false"),
+        ("RUSTUP_TOOLCHAIN", "none"),
         ("RUSTFLAGS", "--cfg caller"),
+        ("CFLAGS", "-g"),
     ];
-    world.built(&[], &caller);
-    let library = format!(
-        "--remap-path-prefix={}/lib/rustlib/src/rust=/rustc/{}",
-        root.trim(),
-        hash.unwrap()
+    let program = world.at("out/program");
+    let seen = |more: &[(&str, &str)]| {
+        world.built(&[], more);
+        assert!(!program.exists());
+        let text = fs::read_to_string(world.at("environment")).unwrap();
+        let (_, name) = text.split_once("/.kit-store-build.").unwrap();
+        text.replace(&name[.."XXXXXX".len()], "NAME")
+    };
+    let text = seen(&caller);
+    assert_eq!(text, seen(&[]));
+    let place = world.dir.path().canonicalize().unwrap();
+    let work = format!("{}/out/.kit-store-build.NAME", place.display());
+    let root = world.at("sysroot");
+    let root = root.display();
+    let flags = format!(
+        "--remap-path-prefix={root}/lib/rustlib/src/rust=/rustc/0123abcd\x1f--remap-path-prefix={work}=/build"
     );
-    let crates = format!("--remap-path-prefix={}=/cargo", home.display());
-    let said = fs::read_to_string(&flags).unwrap();
-    assert_eq!(said.split('\x1f').collect::<Vec<_>>(), [library, crates]);
+    for (name, value) in [
+        ("HOME", work.clone()),
+        ("CARGO_HOME", format!("{work}/cargo")),
+        ("CARGO_ENCODED_RUSTFLAGS", flags),
+        ("KIT_STORE_VERSION", "0.3.3".into()),
+        ("RUSTC", format!("{root}/bin/rustc")),
+    ] {
+        let line = format!("{name}={value}");
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+    let directory = fs::read_to_string(world.at("directory")).unwrap();
+    assert_eq!(directory, "/\n");
 }
 
 #[test]
