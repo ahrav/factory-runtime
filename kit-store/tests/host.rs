@@ -38,6 +38,8 @@ mod facts;
 mod gate;
 #[path = "host/hosted.rs"]
 mod hosted;
+#[path = "host/hours.rs"]
+mod hours;
 #[path = "host/installs.rs"]
 mod installs;
 #[path = "host/lapse.rs"]
@@ -8008,7 +8010,8 @@ fn a_release_whose_file_the_campaign_changed_too_waits_with_a_patch_and_the_laid
     whole.renew(&[("diff", whole.host.path("notes").into())]);
     let said = whole.host.pass();
     assert!(
-        said.contains("both changed a. What it changes stands in"),
+        said.contains("both changed a. It lapses at 20")
+            && said.contains(". What it changes stands in"),
         "{said}"
     );
     let patch = whole.patch("release-4");

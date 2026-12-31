@@ -65,6 +65,9 @@ pub struct Lay {
     /// What the campaign owes, and the time at which that wait lapses. None: the wait is ours to end.
     #[serde(skip_serializing_if = "Option::is_none")]
     owed: Option<String>,
+    /// The host's recorded deadline for the wait.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<String>,
 }
 
 impl Lay {
@@ -77,10 +80,12 @@ impl Lay {
             release,
             why,
             owed,
+            until,
         } = self;
-        let (word, ends) = match owed {
-            Some(ends) => ("WAITS for the campaign's word", format!(", {ends}")),
-            None => ("FAULT of ours", String::new()),
+        let (word, ends) = match (owed, until) {
+            (Some(ends), _) => ("WAITS for the campaign's word", format!(", {ends}")),
+            (_, Some(end)) => ("FAULT of ours", format!(", until {end} at the latest")),
+            _ => ("FAULT of ours", String::new()),
         };
         format!("  {word}: {host}: {campaign}/{kit}: release {release} has waited since {since}{ends}: {why}")
     }
@@ -113,7 +118,10 @@ fn lay(report: &Value, row: &Value) -> Option<Lay> {
     let owed = owed(row);
     let long = owed.as_ref().map_or(LONG, |_| PATIENCE);
     let end = row["refusal"]["owes"]["lapses"].as_str();
-    let lapsed = owed.is_some() && end.is_some_and(lapse::past);
+    let at = row["refusal"]["at"].as_str().unwrap_or_default();
+    let lapsed = end.is_some_and(|end| lapse::over(end, at, owed.is_some()));
+    let until = end.filter(|end| owed.is_none() && !lapse::past(end));
+    let until = until.map(str::to_owned);
     // The campaign's own word names its own end.
     let own = why.starts_with("keeps the campaign's word: ");
     let timed = timed(why) && row["refusal"]["disk"] != true;
@@ -128,6 +136,7 @@ fn lay(report: &Value, row: &Value) -> Option<Lay> {
         release: release(report, row)?,
         why: why.replace('\n', " | "),
         owed,
+        until,
     })
 }
 

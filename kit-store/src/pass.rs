@@ -361,7 +361,7 @@ pub fn of_ready(why: &str) -> Option<&str> {
 
 /// `overdue` reports whether a lay waiting since `since` is at fault. It interprets the last line of `why` as a status from `ready`:
 /// `later DATE REASON` starts `PATIENCE` at `DATE`; `keeps REASON` and `never REASON` rule out the fault.
-fn overdue(since: &str, why: &str) -> bool {
+pub fn overdue(since: &str, why: &str) -> bool {
     let mut words = last_line(why).unwrap_or_default().split_whitespace();
     let from = match [words.next(), words.next(), words.next()] {
         [Some("keeps"), Some(_), _] => return false,
@@ -485,13 +485,6 @@ fn furnish(
         }
         _ => shown,
     }
-}
-
-/// Whether the release of GENERATION came to JOIN by `ship --urgent`.
-pub fn urgent(top: &Top, join: &Join, generation: u64) -> bool {
-    let release = base_of(top, &key_of(join), generation).unwrap_or(generation / STEP);
-    let known = State::of(top).urgent.remove(&part_of(join));
-    known.is_some_and(|known| known.contains_key(&release))
 }
 
 /// Tells whether `revise` made `generation` of the release that the directory holds as generation `laid`. A record that does

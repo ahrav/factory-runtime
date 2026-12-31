@@ -17,10 +17,11 @@ use crate::earlier::Earlier;
 use crate::files::{self, At, Res};
 use crate::go::{self, Asks};
 use crate::host::{Join, Top};
-use crate::lapse::Owes;
+use crate::lapse::{self, Owes};
 use crate::pass::{self, key_of, named, older, told, STEP};
 use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
+use crate::waits;
 use crate::words;
 use rustix::fs::{
     fchmod, fstat, fsync, mkdirat, openat, renameat, statat, syncfs, unlinkat, AtFlags, Dir,
@@ -99,7 +100,6 @@ pub struct Refusal {
     /// What the lay would end by the last look of the join's program `ends`: its time, and one line for each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<(String, Vec<String>)>,
-    /// Where nothing but the campaign's own word is lacking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owes: Option<Owes>,
     /// A true `disk` flag attributes the failed lay to the host's disk.
@@ -109,7 +109,12 @@ pub struct Refusal {
 
 impl Refusal {
     pub fn lapsed(&self) -> Option<&str> {
-        self.owes.as_ref()?.lapsed()
+        let end = self.owes.as_ref()?.lapses.as_deref()?;
+        lapse::over(end, &self.at, self.asks_for_a_word()).then_some(end)
+    }
+
+    pub fn asks_for_a_word(&self) -> bool {
+        self.asks_for_go().is_some() || waits::for_a_line(&self.why)
     }
 
     pub fn asks_for_go(&self) -> Option<&Asks> {
@@ -2248,15 +2253,19 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
             ..asks
         }),
     };
-    let last = earlier.as_ref().and_then(|refusal| refusal.owes.as_ref());
-    let owes = Owes::of(lay, last, pass::urgent(top, join, generation));
     let given = |asks: &Option<Asks>| asks.as_ref().is_some_and(|asks| asks.given);
+    let last = earlier.clone();
     let earlier = earlier.filter(|r| r.waits == waits && given(&r.asks) == given(&asks));
     // A new join is tried anew, and the first hour of the wait stays.
     let (since, attempts) = earlier.map_or((now.clone(), 0), |r| {
         let tried = if r.at >= join.since { r.attempts } else { 0 };
         (r.since, tried)
     });
+    let key = key_of(join);
+    let release = |generation| told(top, &key, generation) / STEP;
+    let own =
+        pass::leads_back(top, &key, generation) || release(held.generation) == release(generation);
+    let owes = Owes::of(lay, last.as_ref(), &since, own);
     held.refusal = Some(Refusal {
         generation,
         since,
@@ -2693,8 +2702,13 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
         .refusal
         .as_ref()
         .and_then(|refusal| refusal.owes.clone());
-    let lapsed = owes.as_ref().and_then(Owes::lapsed);
+    let lapsed = held.refusal.as_ref().and_then(Refusal::lapsed);
     if let (Some(at), Some(refusal)) = (lapsed, &held.refusal) {
+        let why = refusal.why.replace('\n', " | ");
+        let (nobody, end) = match refusal.asks_for_a_word() {
+            true => ("no word of the campaign came", "Its own word"),
+            false => ("nobody ended its wait", "The end of that wait"),
+        };
         let opens = match (refusal.asks_for_go(), &join.go) {
             (Some(asks), Some(go)) => format!(
                 "A line `{} release {}` in {} still opens it",
@@ -2702,13 +2716,10 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
                 asks.release,
                 go::written(go).display()
             ),
-            _ => format!(
-                "Its own word still opens it: {}",
-                refusal.why.replace('\n', " | ")
-            ),
+            _ => format!("{end} still opens it: {why}"),
         };
         said += &format!(
-            ". {} {} lapsed at {at}, since no word of the campaign came in three days. The campaign stays on what it \
+            ". {} {} lapsed at {at}, since {nobody} in three days. The campaign stays on what it \
              has, and the next release asks anew. {opens}",
             join.kit,
             named(told(top, &key_of(join), refusal.generation))
@@ -2760,7 +2771,10 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
             said += ". This way back comes ahead of each later release until `ready` lets it by or ends with `never REASON`";
         }
         if let Some(end) = owes.and_then(|owes| owes.lapses) {
-            said += &format!(". It lapses at {end}");
+            said += &match lapse::past(&end) {
+                true => format!(". It lapses with the next look, since its time ended at {end}"),
+                false => format!(". It lapses at {end}"),
+            };
         }
         if let Some(file) = refusal.diff {
             said += &format!(". What it changes stands in {file}");
