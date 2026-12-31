@@ -231,6 +231,7 @@ fn a_lapse_at_the_first_host_sends_the_trial_to_one_more_host_alone() {
 #[test]
 fn a_lapse_goes_on_to_no_host_whose_name_has_no_room_in_the_head() {
     let (fleet, _) = first_asks_for_a_go();
+    limits::earlier(&fleet);
     let second = fleet.draft("second", "second");
     fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
     fleet.pass(1);

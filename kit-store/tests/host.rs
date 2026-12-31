@@ -44,6 +44,8 @@ mod installs;
 mod lapse;
 #[path = "host/limits.rs"]
 mod limits;
+#[path = "host/longer.rs"]
+mod longer;
 #[path = "host/looked.rs"]
 mod looked;
 #[path = "host/lost.rs"]
@@ -3645,7 +3647,7 @@ fn a_file_takes_the_place_of_a_directory_that_an_earlier_release_left_empty() {
 /// A made `aws` over a directory. The version that it gives and takes is an ETag of S3, whose quotes are part
 /// of it. The write of an object whose name ends with MADE_HOLD waits for the gate, and one that ends with MADE_RACE
 /// changes behind each read.
-const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text
+const AWS: &str = r#"root=$MADE_S3; if_match=; none=; at=; form=text; most=9999999999
 while case $1 in --cli-*) true ;; *) false ;; esac; do shift 2; done
 if [ "$2" = list-object-versions ]; then
   cd "$root/versions/$4" 2>/dev/null || exit 0
@@ -3671,7 +3673,7 @@ if [ "$2" = list-objects-v2 ]; then
 fi
 if [ "$1 $2" = "s3 cp" ]; then f=$3; b=${4#s3://}; k=${b#*/}; b=${b%%/*}; shift 4; else verb=$2; shift 2; fi
 while [ $# -gt 0 ]; do case $1 in
-  --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) shift 2 ;; --output) form=$2; shift 2 ;;
+  --only-show-errors) shift ;; --bucket) b=$2; shift 2 ;; --key) k=$2; shift 2 ;; --body) f=$2; shift 2 ;; --range) most=${2#bytes=0-}; shift 2 ;; --output) form=$2; shift 2 ;;
   --if-none-match) none=1; shift 2 ;; --if-match) if_match=$2; shift 2 ;; --version-id) v=$2; shift 2 ;; *) at=$1; shift ;;
 esac; done
 all=$root/versions/$b/$k
@@ -3687,7 +3689,7 @@ if [ "$verb" = get-object ]; then
   [ -s "$o" ] || { echo InvalidRange >&2; exit 254; }
   [ ! -e "$root/away" ] || case $k in *"$(cat "$root/away")") echo Timeout >&2; exit 255 ;; esac
   case $k in *"$MADE_RACE") late=1 ;; *) late= ;; esac
-  cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version
+  head -c $((most + 1)) "$o" > "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version
   [ -z "$late" ] || echo >> "$o"; exit
 fi
 body=$root/body-$$; cp "$f" "$body"

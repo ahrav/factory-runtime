@@ -392,7 +392,8 @@ last head beside its key and goes on from that, in `KEY.head.*`. A change of the
 one replaced. Keep these files together. `KEY.trees.*` only saves reads, so leave it behind where the publisher moves. `fleet` says LATE
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
-**The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
+**The head has a limit.** A host reads up to 1,048,576 bytes of it, and its report says so in `longest`. A build without that word reads 65,536. So the head stays
+below that until the last report of each host has `longest`, and [a longer one](#a-head-above-65536-bytes) goes out from then on. `ship` refuses a release where the head would
 lack room for a stop of each release on trial and one freeze, each with 80 bytes of its reason. It says so ahead of its upload to that
 channel. The reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
 letter with an accent two. Where the head is full, each reason in it is cut to 80 bytes, those of the earlier stops first. A head
@@ -410,9 +411,9 @@ has `null` there.
 
 | Part of `room` | What it holds |
 |---|---|
-| `bytes` | the length of the signed head |
+| `bytes` | the length of the signed head without the name of its key, which takes 73 more where there is room |
 | `needs` | the length that it can come to with a stop of each release on trial and one freeze, each with 80 bytes of its reason. It can be below `bytes`, where long reasons stand in the head |
-| `limit` | the most bytes that a host reads. `ship` refuses a release where `needs` would pass it |
+| `limit` | the most bytes that each host reads, by its last report: 65536 or 1048576. `ship` refuses a release where `needs` would pass it |
 | `trials` | the number of releases on trial |
 
 A new release adds its own trial to `needs`: some 300 bytes, and the name of each host in its stages.
@@ -1578,8 +1579,26 @@ Hosts run different builds of the store for days, so each build meets files that
 - **A gate that goes back to a build without the wait for a join,** such as 0.3.21, looks at each waiting candidate anew. One without
   `--stages` goes to `*` where the call has one channel, so each host that joins takes it at once. With several channels it is refused. So take such
   candidates out of the inbox first. What that build refused stays refused under a later one, so hand it in again.
+- **A build without `longest` in its report reads no head above 65,536 bytes,** its own next release with it. [What the publisher does about
+  it](#a-head-above-65536-bytes) keeps such a head from each host that has reported.
 - **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
   until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
+
+#### A head above 65,536 bytes
+
+`ship`, `sign` with a new kit, `activate` and `advance` let the head grow past 65,536 bytes only while the last report of each host has `longest` at 1,048,576.
+A host that is away counts by its last report, however old that is. One whose report does not read counts by its last whole one. `forget` takes a host out of the
+count. The refusal of `ship` names the hosts that hold the head short, five of them and the number of the others.
+
+- **Such a head has the field `long`.** A publisher of an earlier build does not know it, so it signs nothing over that head. The next signature leaves the field out
+  once the head has its room in 65,536 bytes again, and then an earlier publisher signs as before.
+- **A host that comes later with an earlier build** cannot read a longer head. It runs on with what it has and hears of no release, no stop and no freeze.
+  `advance` and `fleet` name it with its build from its first report on, and `ship` refuses each release that needs the longer head. A `setup` by the present build at that host
+  ends it. A `stop` and a `freeze` go out all the same, since each other host reads them.
+- **A host under such a head takes no program that cannot read it.** So a `stop` of the store's own release leads no host to one. The program in use stays, and
+  `status` says so in `own program`. The host takes the earlier program once the head is short again.
+
+`kit-store longest` prints the most bytes of a head that a program reads.
 
 `kit-store version` prints the number that orders the builds. `kit-store/build.sh OUT [COMMIT]` makes each program that ships, from a
 commit on the first-parent line of `main`. It sets the version to `0.3.N`, where N counts the commits on that line up to and with that

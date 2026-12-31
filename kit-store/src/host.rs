@@ -2,7 +2,7 @@
 
 use crate::attach;
 pub use crate::attach::Laid;
-use crate::channel::Channel;
+use crate::channel::{Channel, MAX_ENVELOPE};
 use crate::deployment::{Keep, Subscription};
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
@@ -1030,6 +1030,15 @@ pub fn version(program: &Path) -> Option<[u64; 3]> {
     let out = asked.arg("version").stdin(Stdio::null()).output().ok()?;
     let said = String::from_utf8_lossy(&out.stdout);
     out.status.success().then(|| numbers(&said))
+}
+
+/// The most bytes of a head that PROGRAM reads. A build that reads `MAX_ENVELOPE` does not know the question.
+pub fn longest(program: &Path) -> u64 {
+    let mut asked = Command::new(program);
+    let out = asked.arg("longest").stdin(Stdio::null()).output();
+    let out = out.ok().filter(|out| out.status.success());
+    let most = out.and_then(|out| String::from_utf8(out.stdout).ok()?.trim().parse().ok());
+    most.unwrap_or(MAX_ENVELOPE)
 }
 
 /// `blind` returns `Ok(true)` when the installed program’s `serial` command exits with status 1 and `head::read` returns

@@ -4,7 +4,7 @@
 
 use crate::ahead::{self, Installed};
 use crate::attach::{self, obstacles, Laid};
-use crate::channel::{Miss, Parcel, Release, MAX_REPORT};
+use crate::channel::{Miss, Parcel, Release, MAX_ENVELOPE, MAX_HEAD, MAX_REPORT};
 use crate::deployment::{self, bundle, Keep, Observation, PinnedRelease, Subscription};
 use crate::diff::{self, Side};
 use crate::direct;
@@ -14,7 +14,7 @@ use crate::facts::{self, Known};
 use crate::files::{self, At, Res};
 use crate::go;
 use crate::head::{self, Force, Named, Recall, Row, Stopped};
-use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
+use crate::host::{longest, renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay, Own};
 use crate::rotate;
 use crate::text::{parse_rfc3339, rfc3339};
@@ -1570,7 +1570,7 @@ pub fn earlier(top: &Top, digest: &str) -> bool {
 
 // The program that runs this pass goes on to its end. The next pass runs the new one, and
 // `previous` stands ready for the unit that starts where that pass fails.
-fn renew(top: &Top, config: &Config, state: &mut State, bar: Bar) -> Res<()> {
+fn renew(top: &Top, config: &Config, state: &mut State, bar: Bar, long: bool) -> Res<()> {
     let key = Subscription {
         campaign: HOST.into(),
         kit: SELF.into(),
@@ -1606,6 +1606,13 @@ fn renew(top: &Top, config: &Config, state: &mut State, bar: Bar) -> Res<()> {
     let program = program_in(&tree);
     if !program.is_file() {
         return Err(format!("{}: absent", program.display()));
+    }
+    // A `stop` of the store's own release can lead to such a build, and the host would hear nothing of the channel then.
+    if long && longest(&program) < MAX_HEAD {
+        return Err(format!(
+            "release {} of the store reads no head above {MAX_ENVELOPE} bytes, and the channel's can be longer. The program in use stays",
+            base_of(top, &key, generation)?
+        ));
     }
     let now = fs::read_link(top.program()).at("program")?;
     if config.units && !units::renews(&program) {
@@ -2189,7 +2196,10 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         kit: force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}")),
         harm: force.harm(SELF),
     };
-    let own = renew(top, &config, &mut state, bar);
+    // Where no head reads, it can be one that an earlier build does not read either.
+    let long =
+        (force.head.as_ref()).map_or(true, |head| head.as_ref().is_some_and(|head| head.long));
+    let own = renew(top, &config, &mut state, bar, long);
     state.note("own program", own);
     let cleaned = tidy(top, &config, &joins, &mut state);
     state.note("cleanup", cleaned);
@@ -2577,6 +2587,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "key": config.channel.key,
         "version": VERSION,
         "form": head::FORM,
+        // The most bytes of a head that this build reads.
+        "longest": MAX_HEAD,
         "communication": direct::FORM,
         "installed": installed,
         "components": components,

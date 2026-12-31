@@ -125,6 +125,14 @@ fn a_status_names_every_file_that_a_way_back_left() {
     assert!(sent["directories"][0].get("let_go").is_none());
 }
 
+/// The report of one more host, which has no kit and an earlier build. While it stands, no head goes past 65,536 bytes.
+pub fn earlier(fleet: &Fleet) {
+    let report = json!({"host": "earlier", "at": ago(1), "version": "0.3.49", "head": 1, "form": 1, "frozen": null,
+        "lines": [], "faults": {}});
+    let file = fleet.host.dir.join("channel/hosts/earlier.json");
+    fs::write(file, report.to_string()).unwrap();
+}
+
 /// The present head with ROWS more kits, as an earlier build left them: each stands, or has a stop with the reason WHY behind
 /// it, or has one on trial at forty hosts as well.
 pub fn crowded(fleet: &Fleet, rows: usize, why: &str, trials: bool) -> Value {
@@ -163,6 +171,7 @@ fn length(fleet: &Fleet) -> u64 {
 #[test]
 fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     // Each quotation mark takes four bytes in the head, so 125 of them are the longest reason.
     let (long, whole) = ("\"".repeat(9000), "\"".repeat(125));
     fleet.ship(2, "h1 / *");
@@ -232,6 +241,7 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
 #[test]
 fn a_head_with_33_trials_takes_the_next_release() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let hosts: Vec<_> = (0..20).map(|n| format!("a-made-host-{n:03}")).collect();
     let mut own = body(&fleet.host.dir.join("channel/head.json"));
     for n in 0..100 {
@@ -309,6 +319,7 @@ fn taken(fleet: &Fleet) -> usize {
 #[test]
 fn each_trial_of_a_full_head_can_be_stopped_and_each_kit_frozen() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let digest =
         &body(&fleet.host.dir.join("channel/head.json"))["kits"]["tool"]["stands"]["digest"];
     let lay = |rows: usize, more: usize| {
@@ -388,6 +399,7 @@ fn each_trial_of_a_full_head_can_be_stopped_and_each_kit_frozen() {
 #[test]
 fn advance_says_that_the_room_of_the_head_ends_ahead_of_that() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let quiet = fleet.advance();
     assert!(!quiet.contains("head room"), "{quiet}");
     let mut seen = None;
@@ -421,6 +433,7 @@ fn advance_says_that_the_room_of_the_head_ends_ahead_of_that() {
 #[test]
 fn a_head_that_a_ship_filled_has_room_for_a_harm_in_every_kit() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let name = |n: usize| format!("kit-{n:03}-{}", "a".repeat(80));
     let ship = |n: usize| {
         let tree = fleet.host.dir.join("candidate");
@@ -508,6 +521,7 @@ fn fill(fleet: &Fleet, whole: &Value) {
 #[test]
 fn the_name_of_the_key_gives_way_where_the_head_is_full() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let head = fleet.host.dir.join("channel/head.json");
     assert_eq!(json_at(&head)["key"], fleet.old_key());
     let mut whole = crowded(&fleet, 600, "", false);
@@ -534,6 +548,7 @@ fn a_stop_and_a_freeze_go_through_where_the_standing_head_has_no_room() {
         ("x", true),
     ] {
         let fleet = Fleet::new();
+        earlier(&fleet);
         fleet.ship(2, "h1 / *");
         fill(&fleet, &crowded(&fleet, 600, why, trials));
         fleet.publish("freeze", &["a bad week"]);
@@ -695,6 +710,7 @@ fn a_release_moves_on_with_more_than_200_reports_and_stays_behind_a_broken_listi
 #[test]
 fn a_new_kit_enters_no_head_that_has_no_room_for_it() {
     let fleet = Fleet::new();
+    earlier(&fleet);
     let mut full = crowded(&fleet, 480, "", false);
     for row in full["kits"].as_object_mut().unwrap().values_mut() {
         row.as_object_mut()

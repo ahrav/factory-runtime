@@ -4,7 +4,7 @@
 //! it in ordinary work, and takes it back where one of them has not.
 
 use crate::back::{self, Meant, Way};
-use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE};
+use crate::channel::{turn, Channel, Parcel, Release, When, MAX_ENVELOPE, MAX_HEAD};
 use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
@@ -57,12 +57,20 @@ pub struct Head {
     pub frozen: Option<Frozen>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub needs: u64,
+    /// Whether this head can have up to `MAX_HEAD` bytes, since it needs more than `MAX_ENVELOPE`. A publisher of an earlier build does not know
+    /// the field, so it signs nothing over such a head.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub long: bool,
     #[serde(skip)]
     unknown: Option<String>,
 }
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_false(is: &bool) -> bool {
+    !is
 }
 
 fn parsed(mut value: Value) -> Res<Head> {
@@ -101,6 +109,14 @@ fn known(head: Option<Head>) -> Res<Option<Head>> {
 }
 
 impl Head {
+    /// The most bytes that it can have.
+    fn limit(&self) -> u64 {
+        match self.long {
+            true => MAX_HEAD,
+            false => MAX_ENVELOPE,
+        }
+    }
+
     /// `lets_go` returns stops removed between `self` and `later`, matching by kit, `of`, and `at`. Each returned stop has a release manifest in
     /// `manifests` for `self.source` and its kit.
     fn lets_go(&self, later: &Head, manifests: &Path) -> Vec<Dropped> {
@@ -1508,9 +1524,12 @@ fn sealed(channel: &Channel, key: &Path, head: &mut Head, scratch: &Path) -> Res
     head.expires = rfc3339(now + LASTS);
     head.source.clone_from(&channel.source);
     head.settle();
+    // Each host reads a head that has its room below `MAX_ENVELOPE`, and so does a publisher of an earlier build.
+    head.long &= filled(head, MAX_ENVELOPE)?.needs > MAX_ENVELOPE;
     fit(head)?;
     let file = scratch.join("head.new");
-    channel.seal(key, head, &file).at("head")?;
+    let most = head.limit();
+    channel.seal_within(key, head, &file, most).at("head")?;
     Ok(file)
 }
 
@@ -1562,7 +1581,7 @@ fn cut(head: &mut Head, most: usize, all: bool, short_times: bool) {
     }
 }
 
-/// Cuts `head` step by step while its sealed length exceeds `MAX_ENVELOPE`. The earlier stops go first. A head with the `room` of its last
+/// Cuts `head` step by step while its sealed length exceeds its limit. The earlier stops go first. A head with the `room` of its last
 /// `ship` fits by the second step at the latest.
 fn fit(head: &mut Head) -> Res<()> {
     for (most, all, short_times) in [
@@ -1572,7 +1591,7 @@ fn fit(head: &mut Head) -> Res<()> {
         (0, true, false),
         (0, true, true),
     ] {
-        if Channel::sealed_length(head)? <= MAX_ENVELOPE {
+        if Channel::sealed_length(head)? <= head.limit() {
             break;
         }
         cut(head, most, all, short_times);
@@ -1588,13 +1607,13 @@ pub struct Room {
     /// The longest one that a stop of each trial and one freeze can lead to once `fit` has cut each reason to `SHORT`, with `SPARE` for longer
     /// numbers.
     needs: u64,
-    /// The most bytes of a head that a host reads.
+    /// The most bytes of a head that each host reads, by its last report.
     limit: u64,
     /// The number of releases on trial.
     trials: usize,
 }
 
-fn filled(head: &Head) -> Res<Room> {
+fn filled(head: &Head, limit: u64) -> Res<Room> {
     // A stop takes the place of its trial and is no longer than that one, whose digest alone has 64 bytes. So a trial counts as it stands.
     let mut full = head.clone();
     cut(&mut full, SHORT, true, false);
@@ -1611,39 +1630,111 @@ fn filled(head: &Head) -> Res<Room> {
     Ok(Room {
         bytes: Channel::sealed_length(head)?,
         needs: Channel::sealed_length(&full)? + SPARE,
-        limit: MAX_ENVELOPE,
+        limit,
         trials,
     })
 }
 
-/// Refuses a head in which a stop of each trial and one freeze would have no room.
-pub fn room(head: &Head) -> Res<()> {
+/// Refuses a head in which a stop of each trial and one freeze would have no room. It can be a `long` one where READERS says that each host reads that.
+pub fn room(head: &mut Head, readers: &Readers) -> Res<()> {
     let Room {
         bytes,
         needs,
         limit,
         trials,
-    } = filled(head)?;
+    } = filled(head, readers.limit())?;
     if needs <= limit {
+        head.long = needs > MAX_ENVELOPE;
         return Ok(());
     }
+    let others = match limit < MAX_HEAD {
+        true => format!(", or once {}", readers.lacks()),
+        false => String::new(),
+    };
     Err(format!(
         "nothing is signed. The channel's head would have {bytes} bytes, and a host reads {limit}. With a stop of each of \
          the {trials} releases on trial and one freeze it can need {needs}, each reason cut to {SHORT} bytes. Try again once some \
-         of those trials have ended"
+         of those trials have ended{others}"
     ))
+}
+
+/// What the last reports of a channel say on a head above `MAX_ENVELOPE`. Without a look at them nobody is known to read one.
+#[derive(Clone, Debug, Default)]
+pub struct Readers {
+    /// Whether a host has reported and each one reads it.
+    all: bool,
+    /// Each host that is not known to read it, with the reason.
+    short: Vec<(String, String)>,
+}
+
+impl Readers {
+    /// A host that is away counts by its last report, however old that is. A mark of `forget` or of a removal is no report.
+    pub fn of(seen: &Seen) -> Readers {
+        let reads = |report: &Value| report["longest"].as_u64().is_some_and(|n| n >= MAX_HEAD);
+        let build = |report: &Value| {
+            let build = report["version"].as_str().unwrap_or("without a number");
+            format!("its store is the build {}", plain(build))
+        };
+        let there = seen.reports.iter().flatten();
+        let short = there.clone().filter(|report| !reads(report));
+        let short = short.map(|report| (plain(host_of(report)), build(report)));
+        // The last whole report of a host speaks for one that does not read.
+        let lost = seen.lost.keys();
+        let lost = lost.filter(|host| !seen.last.get(*host).is_some_and(reads));
+        let lost = lost.map(|host| (plain(host), "its report does not read".to_owned()));
+        let short: Vec<_> = short.chain(lost).collect();
+        Readers {
+            all: short.is_empty() && !seen.reports.is_empty(),
+            short,
+        }
+    }
+
+    fn limit(&self) -> u64 {
+        match self.all {
+            true => MAX_HEAD,
+            false => MAX_ENVELOPE,
+        }
+    }
+
+    /// What has to come for a longer head.
+    fn lacks(&self) -> String {
+        let named = self.short.iter().take(WAITED);
+        let named: Vec<_> = named.map(|(host, why)| format!("{host} ({why})")).collect();
+        let more = match self.short.len().saturating_sub(WAITED) {
+            0 => String::new(),
+            more => format!(" and {more} more hosts"),
+        };
+        let who = match named.is_empty() {
+            true => "each host".to_owned(),
+            false => named.join(", ") + &more,
+        };
+        format!("the report of {who} shows a build that reads {MAX_HEAD}")
+    }
+
+    /// Each host that takes nothing by HEAD, since that is longer than what its build reads.
+    fn shut_out(&self, head: &Head) -> Res<Vec<String>> {
+        let bytes = Channel::sealed_length(head)?;
+        let short = self.short.iter().filter(|_| bytes > MAX_ENVELOPE);
+        let line = |(host, why): &(String, String)| {
+            format!(
+                "{host} is not known to read the channel's head, which has {bytes} bytes: {why}, and no report of it says that this reads more than {MAX_ENVELOPE}. \
+                 Such a store takes no release, no stop and no freeze until a `setup` by the present build. `forget` takes a host that is gone out of the count"
+            )
+        };
+        Ok(short.map(line).collect())
+    }
 }
 
 const WAITED: usize = 5;
 
 /// `waiting` counts each trial release once per host, even when several waits name the same host.
-fn crowded(head: &Head, waiting: &BTreeMap<String, usize>) -> Option<String> {
+fn crowded(head: &Head, readers: &Readers, waiting: &BTreeMap<String, usize>) -> Option<String> {
     let Room {
         needs,
         limit,
         trials,
         ..
-    } = filled(head).ok()?;
+    } = filled(head, readers.limit()).ok()?;
     if needs < limit / 4 * 3 {
         return None;
     }
@@ -1661,10 +1752,14 @@ fn crowded(head: &Head, waiting: &BTreeMap<String, usize>) -> Option<String> {
         true => "no host".to_owned(),
         false => hosts.join(", ") + &more,
     };
+    let others = match limit < MAX_HEAD {
+        true => format!(". It has more room once {}", readers.lacks()),
+        false => String::new(),
+    };
     Some(format!(
         "head room: {needs} of the {limit} bytes that a host reads are taken, with a stop of each of the {trials} releases on trial and one freeze, each reason \
          cut to {SHORT} bytes. Past that no release goes out. The trials wait for {hosts}. The keeper of the channel makes room: `forget` for a host that reports no more, `stop` for a \
-         release that nobody waits for"
+         release that nobody waits for{others}"
     ))
 }
 
@@ -1677,6 +1772,10 @@ pub fn begin(
     passed: Option<&Passed>,
     scratch: &Path,
 ) -> Res<Vec<String>> {
+    // A `stop` waits for the turn of the key, so the reports are read ahead of it.
+    let looks = channels.iter().filter(|_| !kits.is_empty());
+    let looks = looks.map(|channel| look(channel, scratch).map(|seen| Readers::of(&seen)));
+    let looks: Vec<_> = looks.map(Result::unwrap_or_default).collect();
     let _turn = turn(key)?;
     let (mut heads, mut lines) = (Vec::new(), Vec::new());
     for channel in channels {
@@ -1699,7 +1798,8 @@ pub fn begin(
         )?;
     }
     let mut said = Vec::new();
-    for (channel, head, over, strange) in heads {
+    for (at, (channel, head, over, strange)) in heads.into_iter().enumerate() {
+        let readers = looks.get(at).cloned().unwrap_or_default();
         if let Some(passed) = passed.filter(|_| strange) {
             passed.lay(channel, key, scratch)?;
         }
@@ -1720,7 +1820,7 @@ pub fn begin(
                 ..Row::default()
             };
             head.kits.insert((*kit).to_owned(), row);
-            room(&head).at(kit)?;
+            room(&mut head, &readers).at(kit)?;
         }
         sign(channel, key, &mut head, over, scratch)?;
         said.push(format!(
@@ -1753,6 +1853,8 @@ pub struct Plan {
     pub urgent: Option<String>,
     /// What two roles passed of an urgent release.
     pub check: Option<Check>,
+    /// What the hosts of each channel read, by its source.
+    pub readers: BTreeMap<String, Readers>,
 }
 
 /// The act that two roles passed, and the tree in it.
@@ -1843,11 +1945,12 @@ impl Seen {
 
 /// What the publisher needs of a report once a later one does not read: the kits, the files that each campaign opened, and what the
 /// build of the host knows.
-fn known_by(report: &Value) -> (BTreeSet<&str>, Vec<[&Value; 3]>, [bool; 2], &Value) {
+fn known_by(report: &Value) -> (BTreeSet<&str>, Vec<[&Value; 3]>, [bool; 2], Value) {
     let rows = report["directories"].as_array().into_iter().flatten();
     let rows = rows.map(|row| ["campaign", "kit", "opens"].map(|name| &row[name]));
     let knows = ["head", "frozen"].map(|name| report.get(name).is_some());
-    (kits_of(report), rows.collect(), knows, &report["version"])
+    let build = serde_json::json!([report["version"], report["longest"]]);
+    (kits_of(report), rows.collect(), knows, build)
 }
 
 /// How long a kept report stays where that has not changed.
@@ -2160,12 +2263,16 @@ pub fn plan(
         ));
     }
     let uses = uses.unwrap_or(if kit == SELF { PASSES } else { USES });
+    let readers = channels.iter().zip(all);
+    let readers = readers.map(|(channel, seen)| (channel.source.clone(), Readers::of(seen)));
+    let readers = readers.collect();
     Ok(Plan {
         stages,
         uses,
         rest: rest.or(default),
         urgent,
         check: None,
+        readers,
     })
 }
 
@@ -2768,8 +2875,9 @@ fn step(
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
     let mut waiting = BTreeMap::new();
-    let Room { needs, limit, .. } = filled(&head)?;
-    let mut left = limit.saturating_sub(needs);
+    let readers = seen.map(Readers::of).unwrap_or_default();
+    let limit = head.limit().max(readers.limit());
+    let mut needs = filled(&head, limit)?.needs;
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
@@ -2822,13 +2930,13 @@ fn step(
                     }
                     // No `ship` counted this host, and its name takes nothing of the room for a stop.
                     let takes = encoded(&next) as u64 + 5;
-                    if takes > left {
+                    if needs + takes > limit {
                         said.push(format!(
                             "{name} waits: the channel's head has no room for the name of {next}, where it goes next"
                         ));
                         continue;
                     }
-                    left -= takes;
+                    needs += takes;
                     let trials = new.earlier.iter_mut().chain(&mut new.staged);
                     for staged in trials.filter(|staged| staged.release.generation == release) {
                         staged.hosts.insert(next.clone());
@@ -2867,13 +2975,16 @@ fn step(
     said.extend((freed.iter()).filter_map(|(kit, passed)| head.free(kit, *passed)));
     said.extend(ended.iter().filter_map(|kit| head.hold_again(kit)));
     let source = &channel.source;
-    let room = crowded(&head, &waiting);
+    head.long = needs > MAX_ENVELOPE && limit > MAX_ENVELOPE;
+    let room = crowded(&head, &readers, &waiting);
     said.extend(room.map(|line| format!("{source}: {line}")));
     let old = parse_rfc3339(&head.at).and_then(|at| at.elapsed().ok());
     if changed || !shows(channel, &head, scratch) || old.is_none_or(|old| old >= RENEW) {
         sign(channel, key, &mut head, over, scratch)?;
         said.push(format!("{source}: head {} is signed", head.serial));
     }
+    let shut = readers.shut_out(&head)?.into_iter();
+    said.extend(shut.map(|line| format!("{source}: {line}")));
     Ok(())
 }
 
@@ -3744,6 +3855,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
         let here = seen.reports.iter().flatten();
         let here = here.filter(|report| !report["removed"].is_string());
         let head = seen.head.as_ref();
+        let readers = Readers::of(seen);
         // The publisher ends what holds a release that does harm too, and no campaign.
         let frozen = |kit: &str, n: u64| {
             head.is_some_and(|head| {
@@ -3756,7 +3868,7 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
             "source": source,
             "head": seen.head,
             // `ship` refuses a release by the same numbers.
-            "room": head.and_then(|head| filled(head).ok()),
+            "room": head.and_then(|head| filled(head, readers.limit()).ok()),
             "trials": trials.collect::<Vec<_>>(),
             "late": late.collect::<Vec<_>>(),
             "stays": back::stays(channel, seen, scratch),
@@ -3819,6 +3931,9 @@ pub fn sentences(channels: &[Channel], scratch: &Path) -> Vec<String> {
             };
             said.push(format!("  {sentence}"));
         }
+        let readers = seen.as_ref().map(Readers::of).unwrap_or_default();
+        let shut = readers.shut_out(head).unwrap_or_default().into_iter();
+        said.extend(shut.map(|line| format!("  {line}")));
         let stays = seen
             .iter()
             .flat_map(|seen| back::stays(channel, seen, scratch));

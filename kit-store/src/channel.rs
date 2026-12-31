@@ -7,7 +7,7 @@ use crate::deployment::{self, bundle};
 use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
-use crate::head::{self, Head, Named, Plan, Row, Staged, ALL};
+use crate::head::{self, Head, Named, Plan, Readers, Row, Staged, ALL};
 use crate::looked::{self, Passed};
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
@@ -28,6 +28,8 @@ use std::time::SystemTime;
 
 /// A signed description is far below this, and everyone who writes to the channel can put more there.
 pub const MAX_ENVELOPE: u64 = 64 * 1024;
+/// The most bytes of a head that this build reads. A build whose report has no `longest` reads `MAX_ENVELOPE`.
+pub const MAX_HEAD: u64 = 1024 * 1024;
 /// The length of a host's report.
 pub const MAX_REPORT: u64 = 256 * 1024;
 /// How many objects of one place, and how many kits, a call reads. Everyone who writes to the channel can put more there.
@@ -485,8 +487,13 @@ impl Channel {
 
     /// Signs VALUE with the key in the file KEY and writes it to TO.
     pub fn seal(&self, key: &Path, value: &impl Serialize, to: &Path) -> Res<()> {
+        self.seal_within(key, value, to, MAX_ENVELOPE)
+    }
+
+    /// The same for a text of at most MOST bytes once it is signed.
+    pub fn seal_within(&self, key: &Path, value: &impl Serialize, to: &Path, most: u64) -> Res<()> {
         let body = serde_json::to_string(value).at("description")?;
-        self.seal_text(key, body, to)
+        self.seal_body(key, body, to, most)
     }
 
     /// Signs the text in the signed file AT again with the key in the file KEY, byte for byte.
@@ -497,18 +504,22 @@ impl Channel {
 
     /// Signs the text BODY as it is.
     pub fn seal_text(&self, key: &Path, body: String, to: &Path) -> Res<()> {
+        self.seal_body(key, body, to, MAX_ENVELOPE)
+    }
+
+    fn seal_body(&self, key: &Path, body: String, to: &Path, most: u64) -> Res<()> {
         let mut envelope = Envelope {
             signature: signature(&self.pair(key)?, &body),
             body,
             key: Some(self.key.clone()),
         };
         let mut sealed = serde_json::to_vec(&envelope).at("description")?;
-        if sealed.len() as u64 > MAX_ENVELOPE {
+        if sealed.len() as u64 > most {
             // The text has the room ahead of the name.
             envelope.key = None;
             sealed = serde_json::to_vec(&envelope).at("description")?;
         }
-        if sealed.len() as u64 > MAX_ENVELOPE {
+        if sealed.len() as u64 > most {
             return Err("its description is too long to ship; name fewer revisions".into());
         }
         files::write(to, &sealed, 0o600)
@@ -540,6 +551,14 @@ impl Channel {
         }
     }
 
+    /// The most bytes that a reader takes of the signed object NAME.
+    fn most_of(name: &str) -> u64 {
+        match name == head::HEAD {
+            true => MAX_HEAD,
+            false => MAX_ENVELOPE,
+        }
+    }
+
     /// The outer result reports retrieval errors. The inner result preserves the version even when `opened` fails.
     pub fn seen<T: DeserializeOwned>(
         &self,
@@ -548,8 +567,9 @@ impl Channel {
         scratch: &Path,
     ) -> Res<Option<(Res<T>, String)>> {
         let file = scratch.join(name.replace('/', "."));
-        let version = self.get(name, &file, MAX_ENVELOPE)?;
-        Ok(version.map(|version| (self.opened(&file, what), version)))
+        let most = Self::most_of(name);
+        let version = self.get(name, &file, most)?;
+        Ok(version.map(|version| (self.opened(&file, what, most), version)))
     }
 
     /// The signed text of the object NAME byte for byte, with its version, for a reader that knows its sum.
@@ -560,16 +580,17 @@ impl Channel {
         scratch: &Path,
     ) -> Res<Option<(Res<String>, String)>> {
         let file = scratch.join(name.replace('/', "."));
-        let version = self.get(name, &file, MAX_ENVELOPE)?;
-        Ok(version.map(|version| (self.signed_text(&file, what), version)))
+        let most = Self::most_of(name);
+        let version = self.get(name, &file, most)?;
+        Ok(version.map(|version| (self.signed_text(&file, what, most), version)))
     }
 
-    fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str) -> Res<T> {
-        serde_json::from_str(&self.signed_text(file, what)?).at(what)
+    fn opened<T: DeserializeOwned>(&self, file: &Path, what: &str, most: u64) -> Res<T> {
+        serde_json::from_str(&self.signed_text(file, what, most)?).at(what)
     }
 
-    fn signed_text(&self, file: &Path, what: &str) -> Res<String> {
-        if file.metadata().at(file.display())?.len() > MAX_ENVELOPE {
+    fn signed_text(&self, file: &Path, what: &str, most: u64) -> Res<String> {
+        if file.metadata().at(file.display())?.len() > most {
             return Err(format!("{what} is no signed release"));
         }
         let envelope: Envelope = files::read(file)?;
@@ -1079,6 +1100,8 @@ impl Channel {
     ) -> Res<Entered> {
         let (kit, contract, checks) = (wanted.kit, wanted.contract, &wanted.checks);
         let holds = &wanted.holds;
+        let nobody = Readers::default();
+        let readers = plan.readers.get(&self.source).unwrap_or(&nobody);
         let _turn = turn(key)?;
         let (mut head, over) = head::current(self, key, scratch)?;
         if let Some(why) = direct::refusal(self, head.as_ref(), kit, scratch)? {
@@ -1166,7 +1189,7 @@ impl Channel {
                 let shown = |head: &Head| named && head::shows(self, head, scratch);
                 if let Some(head) = head.as_mut().filter(|head| !shown(head)) {
                     if !named {
-                        head::room(head).at(kit)?;
+                        head::room(head, readers).at(kit)?;
                     }
                     head::sign(self, key, head, over, scratch)?;
                 }
@@ -1218,9 +1241,11 @@ impl Channel {
                 rest: plan.rest,
             })
         };
+        let mut long = false;
         if let (Some(mut full), Some(staged)) = (head.clone(), staged(&widest)) {
             full.kits.entry(kit.to_owned()).or_default().enter(staged);
-            head::room(&full).at(kit)?;
+            head::room(&mut full, readers).at(kit)?;
+            long = full.long;
         }
         let last = release.generation - 1;
         let Some(sent) = sent else {
@@ -1275,6 +1300,7 @@ impl Channel {
         if let (Some(head), Some(staged)) = (&mut head, staged(&release)) {
             let word = format!("on trial at {}{trap}", head::names(&staged.hosts));
             head.kits.entry(kit.to_owned()).or_default().enter(staged);
+            head.long = long;
             head::sign(self, key, head, over, scratch)?;
             return Ok(Entered::Done(release, word));
         }

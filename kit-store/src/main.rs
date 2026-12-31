@@ -891,6 +891,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["undo", at] => pass::undo(&given(Some(PathBuf::from(at)))?)?,
         ["own-units"] => {}
+        ["longest"] => say(&channel::MAX_HEAD.to_string()),
         ["records", at] => say(&pass::records(&given(Some(PathBuf::from(at)))?)?),
         ["back", at] => say(&pass::back(&given(Some(PathBuf::from(at)))?)?),
         ["check", at, instruction, evidence] => check::check(

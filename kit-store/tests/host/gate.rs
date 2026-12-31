@@ -298,6 +298,7 @@ fn a_kit_that_waits_holds_up_no_other_kit_and_goes_on_by_itself() {
 #[test]
 fn a_candidate_waits_for_room_in_the_head() {
     let fleet = Fleet::new();
+    limits::earlier(&fleet);
     let mut spare = fleet.head();
     let crowd = |rows| limits::crowded(&fleet, rows, &"w".repeat(80), false);
     // One freeze with the spare bytes takes more than what is left.

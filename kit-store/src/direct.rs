@@ -1078,7 +1078,7 @@ pub fn ship(
             fenced: asked.fenced.clone(),
             ..row.direct.take().unwrap_or_default()
         });
-        head::room(&head)?;
+        head::room(&mut head, &head::Readers::of(&seen))?;
         let file = scratch.join("manifest");
         channel.seal(key, &manifest, &file)?;
         let name = object(kit, manifest.release);
@@ -2300,7 +2300,7 @@ pub fn activate(
         until: rfc3339(now + WAITS),
         ..row.direct.take().unwrap_or_default()
     });
-    head::room(&head)?;
+    head::room(&mut head, &head::Readers::of(&place.seen[0]))?;
     let short = head::sign_there(channel, key, &mut head, over, scratch)?;
     let short = short.or_else(|| newest(channel, kit, &sealed.release, scratch).err());
     let mut said = vec![format!(
