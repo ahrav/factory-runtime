@@ -1,10 +1,11 @@
 //! The one issue that says why a release did not go out. Every reader of the code host sees its text, so the text has the version, the commit, the
 //! name of a step and how it ended. What a step printed stays at the publisher.
 
-use crate::commits::gh;
+use crate::commits::{gh, json};
 use crate::config::Config;
 use crate::state::{Letter, Place, State};
 use crate::Res;
+use serde_json::Value;
 
 const LABEL: &str = "kit-release";
 const END: &str = "\n\n<sub>Written by the program `kit-release` under the shared login.</sub>\n";
@@ -26,11 +27,7 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
         match gh(&[&words[..], &repository].concat(), None)?.as_str() {
             "OPEN" => {}
             "CLOSED" => {
-                state.issue = None;
-                // What the issue was not told yet gets one of its own.
-                if state.letters.is_empty() {
-                    state.failed.clear();
-                }
+                closed(state);
                 place.save(state)?;
             }
             other => return Err(format!("the issue {number} is {other}")),
@@ -42,11 +39,12 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
                 let words = ["issue", "close", &number, "--comment", &letter.text];
                 gh(&[&words[..], &repository].concat(), None)?;
             }
-            state.issue = None;
-            if state.letters.len() == 1 {
-                state.failed.clear();
-            }
-        } else {
+            state.letters.remove(0);
+            closed(state);
+            place.save(state)?;
+            continue;
+        }
+        {
             if state.issue.is_none() {
                 state.issue = found(config)?;
             }
@@ -61,21 +59,27 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
     Ok(())
 }
 
+/// The issue ended. A commit whose failure it was not told of still rests, since the next issue is about that one.
+fn closed(state: &mut State) {
+    let State {
+        letters, failed, ..
+    } = state;
+    failed.retain(|commit, _| letters.iter().any(|letter| letter.commit == *commit));
+    state.issue = None;
+}
+
 /// The issue that is open already. An answer that was lost can have left it there.
 fn found(config: &Config) -> Res<Option<u64>> {
     let words = ["issue", "list", "--state", "open", "--label", LABEL];
-    let more = ["--json", "number", "--jq", ".[0].number // empty"];
-    let said = gh(
-        &[&words[..], &more, &["-R", &config.repository]].concat(),
-        None,
-    )?;
-    match said.as_str() {
-        "" => Ok(None),
-        said => said
-            .parse()
-            .map(Some)
-            .map_err(|_| format!("the list of issues says {said}")),
-    }
+    let more = ["--json", "number", "-R", &config.repository];
+    let said: Vec<Value> = json(&gh(&[&words[..], &more].concat(), None)?)?;
+    let Some(issue) = said.first() else {
+        return Ok(None);
+    };
+    let number = issue["number"].as_u64();
+    number
+        .map(Some)
+        .ok_or("the list of issues has no number".into())
 }
 
 /// Adds LETTER to the issue NUMBER, unless it stands there.

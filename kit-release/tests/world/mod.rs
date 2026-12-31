@@ -18,11 +18,11 @@ const GH: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$GH/calls"
 case "$1 $2" in
 "api "*) eval "at=\${$#}"; sha=${at#*commits/}; case $at in
-    */status) cat "$GH/status/${sha%%/*}" 2>/dev/null || echo '{"total_count":0,"state":"pending"}' ;;
+    */status) cat "$GH/status/${sha%%/*}" 2>/dev/null || echo '{"total_count":0,"state":"pending","sha":"'"${sha%%/*}"'"}' ;;
     *) cat "$GH/checks/${sha%%/*}" 2>/dev/null || echo '[{"total_count":0,"check_runs":[]}]' ;; esac ;;
 "label create") ;;
 "issue view") case $5 in body,comments) cat "$GH/open/$3" ;; *) [ -e "$GH/open/$3" ] && echo OPEN || echo CLOSED ;; esac ;;
-"issue list") ls "$GH/open" | head -n 1 ;;
+"issue list") n=$(ls "$GH/open" | head -n 1); echo "[${n:+{\"number\":$n\}}]" ;;
 "issue create") cat > "$GH/open/7"; echo "$6" >> "$GH/titles"; echo https://github.com/some/where/issues/7; [ ! -e "$GH/lost" ] || exit 1 ;;
 "issue comment") cat >> "$GH/open/$3" ;;
 "issue close") mv "$GH/open/$3" "$GH/closed-$3" ;;
@@ -123,7 +123,8 @@ impl World {
     pub fn checks(&self, commit: &str, runs: &[(&str, &str)]) {
         let run = |(id, (name, end)): (usize, &(&str, &str))| {
             let end = Some(end).filter(|end| !end.is_empty());
-            json!({"id": id, "name": name, "conclusion": end, "head_sha": commit, "app": {"slug": "github-actions"}})
+            let status = end.map_or("in_progress", |_| "completed");
+            json!({"id": id, "name": name, "status": status, "conclusion": end, "head_sha": commit, "app": {"slug": "github-actions"}, "check_suite": {"id": 1}})
         };
         let all: Vec<_> = runs.iter().enumerate().map(run).collect();
         let text = json!([{"total_count": all.len(), "check_runs": all}]);
@@ -163,6 +164,11 @@ impl World {
 
     pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.at(name)).unwrap_or_default()
+    }
+
+    /// The file NAME in the directory of the release 0.3.NUMBER of COMMIT.
+    pub fn run_file(&self, number: u8, commit: &str, name: &str) -> String {
+        format!("state/runs/0.3.{number}-{commit}/{name}")
     }
 
     /// Returns the names in the log of steps and empties it.

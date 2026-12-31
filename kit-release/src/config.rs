@@ -50,6 +50,18 @@ impl Config {
         self.builds.iter().map(|b| b.processor.as_str()).collect()
     }
 
+    /// The directory of the state alone, so a file with an error in its steps can still be turned off.
+    pub fn state(path: &Path) -> Res<PathBuf> {
+        #[derive(Deserialize)]
+        struct Part {
+            state: PathBuf,
+        }
+        let at = |why: String| format!("{}: {why}", path.display());
+        let text = fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
+        let part: Part = serde_json::from_str(&text).map_err(|e| at(e.to_string()))?;
+        Ok(part.state)
+    }
+
     pub fn read(path: &Path) -> Res<Self> {
         let at = |why: String| format!("{}: {why}", path.display());
         let text = fs::read_to_string(path).map_err(|e| at(e.to_string()))?;

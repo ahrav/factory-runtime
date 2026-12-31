@@ -11,6 +11,10 @@ changes the program, has it built twice for each processor, compares the sums an
   tried again, since a third one would settle nothing.
 - **What was built is known by its sum.** It is taken as each build ends. The programs are held against it behind the trials, and again behind a
   pass that was cut off.
+- **The commands of the publisher are trusted as this program is.** They run under its login and could change its record too. The sums find a kit that a
+  trial or a disk spoiled. They do not hold against a trial that means harm.
+- **The answers of `git` and `gh` are taken as they are where these end well.** What is checked is what the code host can say: a cut list, another commit, a run
+  at work.
 - **A commit that fails rests.** It is tried once more behind six hours, since no hand should have to do that for a machine that was full. A later
   commit is tried at once, also where it leaves the program as it is: the cure can lie in a rehearsal.
 - **The issue has fixed sentences, the names of the steps, and those of failed tests that the commit has.** It is public, and what a step prints can name

@@ -7,7 +7,7 @@ use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,9 +38,9 @@ pub struct Candidate {
     /// The builds and the trials of the publisher's file as this commit began.
     #[serde(default)]
     pub plan: String,
-    /// How often the step at hand failed.
+    /// How often each step failed since it last ended well.
     #[serde(default)]
-    pub failures: u32,
+    pub failures: BTreeMap<String, u32>,
     /// How often a step was begun. A step that picks a machine by this number gets another one each time.
     #[serde(default)]
     pub tries: u32,
@@ -59,7 +59,7 @@ impl Candidate {
             done: BTreeSet::new(),
             sums: BTreeMap::new(),
             plan: String::new(),
-            failures: 0,
+            failures: BTreeMap::new(),
             tries: 0,
             waits: None,
             told: false,
@@ -69,6 +69,8 @@ impl Candidate {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
+    /// OWNER/NAME, whose commits and whose issue the rest is about.
+    pub repository: String,
     /// The release that every host has.
     pub live: Release,
     #[serde(default)]
@@ -95,6 +97,8 @@ pub struct Failed {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Letter {
+    /// The commit that it is about.
+    pub commit: String,
     pub title: String,
     pub text: String,
     /// The issue ends with this one. Where none is open, nobody gets it.
@@ -122,7 +126,9 @@ impl Place {
     pub fn turn(&self) -> Res<Option<File>> {
         let mut make = DirBuilder::new();
         let made = make.recursive(true).mode(0o700).create(&self.0);
-        made.map_err(|e| format!("{}: {e}", self.0.display()))?;
+        let private = fs::Permissions::from_mode(0o700);
+        made.and_then(|()| fs::set_permissions(&self.0, private))
+            .map_err(|e| format!("{}: {e}", self.0.display()))?;
         let path = self.at("pass.lock");
         let mut open = OpenOptions::new();
         let file = open.create(true).truncate(false).write(true).open(&path);

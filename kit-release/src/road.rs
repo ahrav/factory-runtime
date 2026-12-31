@@ -1,13 +1,15 @@
 //! The road of one commit: it is chosen, built and tried.
 
-use crate::commits::Commits;
+use crate::commits::{Commits, Health};
 use crate::config::{Config, Step};
 use crate::files::{self, clear};
 use crate::state::{Candidate, Failed, Letter, Place, Release, Stage, State};
 use crate::step::{self, End};
 use crate::{clock, issue, say, Res};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,6 +17,9 @@ use std::time::Duration;
 const PATIENCE: u64 = 3600;
 /// A commit that failed is tried once more behind this time.
 const REST: u64 = 6 * 3600;
+/// The last words of the trials, where the checks of the commit were begun anew meanwhile.
+const OPEN: &str =
+    "It passed each trial, and for an hour a check of its commit is at work on `main`. Each pass looks again";
 /// The tests that failed stand at the end of a log.
 const LAST: u64 = 1024 * 1024;
 /// The directories of the last commits stay, with what each step printed.
@@ -41,6 +46,12 @@ pub fn pass(config: &Config, place: &Place) -> Res<()> {
         return Ok(());
     };
     let state = place.load()?;
+    if state.repository != config.repository {
+        let (of, now) = (&state.repository, &config.repository);
+        return Err(format!(
+            "the state is that of {of}, and the file names {now}"
+        ));
+    }
     let mut road = Road {
         config,
         place,
@@ -63,6 +74,7 @@ impl Road<'_> {
             self.choose()?;
         }
         self.same_plan()?;
+        self.same_programs()?;
         if self.stage() == Some(Stage::Build) && self.build()? == Next::Rest {
             return Ok(());
         }
@@ -96,14 +108,28 @@ impl Road<'_> {
 
     /// Takes the newest green commit of `main` where the program differs there from the one that is live.
     fn choose(&mut self) -> Res<()> {
+        self.sweep();
+        let live = self.state.live.clone();
+        let of = files::processors(&self.place.programs(&live))?;
+        if of.iter().map(String::as_str).ne(self.config.processors()) {
+            return Err(format!(
+                "each host has a program for one of {of:?}, and the builds are for others"
+            ));
+        }
         let commits = Commits::new(self.config, self.place);
         commits.fetch()?;
-        let live = self.state.live.clone();
-        let Some(commit) = commits.newest_green(&live.commit)? else {
+        let line = commits.since(&live.commit)?;
+        let Some(tip) = line.first() else {
+            return self.settle("`main` is at the release again that every host has.");
+        };
+        let Some(commit) = commits.first_green(&line)? else {
             return Ok(());
         };
         if !commits.changes_program(&live.commit, &commit)? {
-            return self.settle("`main` has the program again that every host has.");
+            return match commit == *tip {
+                true => self.settle("`main` has the program again that every host has."),
+                false => Ok(()),
+            };
         }
         if let Some(failed) = self.state.failed.get(&commit) {
             if failed.times > 1 || clock().saturating_sub(failed.at) < REST {
@@ -111,8 +137,14 @@ impl Road<'_> {
             }
         }
         if let Some(passed) = &self.state.passed {
-            if !commits.changes_program(&passed.release.commit, &commit)? {
-                return Ok(());
+            if passed.plan == self.config.plan()
+                && !commits.changes_program(&passed.release.commit, &commit)?
+                && self.whole(passed)?
+            {
+                return match commit == *tip {
+                    true => self.settle("`main` has the program again that passed each trial."),
+                    false => Ok(()),
+                };
             }
         }
         let release = commits.release(&commit)?;
@@ -120,18 +152,23 @@ impl Road<'_> {
             let (new, live) = (&release.version, &live.version);
             return Err(format!("{commit} is {new}, and {live} is live"));
         }
+        say(&format!("{} is built from {commit}", release.version));
+        self.begin(release)
+    }
+
+    /// Nothing of an earlier run of this commit counts.
+    fn begin(&mut self, release: Release) -> Res<()> {
+        let passed = self.state.passed.as_ref();
+        if passed.is_some_and(|passed| passed.release == release) {
+            self.state.passed = None;
+        }
+        self.state.now = None;
+        self.save()?;
         let dir = self.dir(&release);
         clear(&dir)?;
         for part in ["build", "logs", "tree/bin"] {
-            fs::create_dir_all(dir.join(part)).map_err(|e| format!("{}: {e}", dir.display()))?;
+            files::make_dirs(&self.config.state, &dir.join(part))?;
         }
-        say(&format!("{} is built from {commit}", release.version));
-        self.begin(release)?;
-        self.sweep();
-        Ok(())
-    }
-
-    fn begin(&mut self, release: Release) -> Res<()> {
         let mut now = Candidate::new(release, Stage::Build);
         now.plan = self.config.plan();
         self.state.now = Some(now);
@@ -152,17 +189,40 @@ impl Road<'_> {
         self.begin(release)
     }
 
-    /// Nothing is wrong any more, so an open issue about a build or a trial ends.
-    fn settle(&mut self, why: &str) -> Res<()> {
-        if self.state.issue.is_some() && self.state.letters.is_empty() {
-            self.ends(why);
-            self.save()?;
+    /// The trials count for the programs that they ran with. Where those are lost or others, they are taken from the builds again, and each trial with them.
+    fn same_programs(&mut self) -> Res<()> {
+        if self.stage() != Some(Stage::Trial) {
+            return Ok(());
         }
-        Ok(())
+        let now = self.candidate().clone();
+        if self.whole(&now)? {
+            return Ok(());
+        }
+        say("the programs under trial are not whole, so each trial begins anew");
+        let trials: Vec<_> = self.config.trials.iter().map(|t| &t.name).collect();
+        let now = self.candidate();
+        now.stage = Stage::Build;
+        now.done.retain(|name| !trials.contains(&name));
+        self.save()
     }
 
+    /// Nothing is wrong any more, so an open issue about a build or a trial ends.
+    fn settle(&mut self, why: &str) -> Res<()> {
+        let last = self.state.letters.last();
+        if last.is_some_and(|letter| letter.ends) {
+            return Ok(());
+        }
+        self.ends(why);
+        self.save()
+    }
+
+    /// The issue ends with WHY, also where the letter that opens it still waits.
     fn ends(&mut self, why: &str) {
+        if self.state.issue.is_none() && self.state.letters.is_empty() {
+            return;
+        }
         self.state.letters.push(Letter {
+            commit: String::new(),
             title: String::new(),
             text: why.to_owned(),
             ends: true,
@@ -202,7 +262,7 @@ impl Road<'_> {
             let name = format!("{processor}-{count}");
             let out = dir.join("build").join(&name);
             let step = Step {
-                name: format!("build-{name}"),
+                name: format!("build of {name}"),
                 minutes: build.minutes,
                 command: build.command.clone(),
             };
@@ -212,6 +272,10 @@ impl Road<'_> {
             made.push(processor);
         }
         let sums = self.candidate().sums.clone();
+        // The kit has these programs and nothing else.
+        let bin = dir.join("tree/bin");
+        clear(&dir.join("tree"))?;
+        files::make_dirs(&config.state, &bin)?;
         for processor in config.processors() {
             let first = format!("{processor}-1");
             let mut others = sums
@@ -222,12 +286,11 @@ impl Road<'_> {
                     "Two builds for {processor} have two sums, so the program is not the work of its source alone"
                 ));
             }
-            let to = dir.join("tree/bin").join(format!("kit-store-{processor}"));
+            let to = bin.join(format!("kit-store-{processor}"));
             files::copy_program(&dir.join("build").join(&first), &to, &sums[&first])?;
         }
         let now = self.candidate();
         now.stage = Stage::Trial;
-        now.done.clear();
         self.save()?;
         Ok(Next::On)
     }
@@ -240,36 +303,55 @@ impl Road<'_> {
             }
         }
         let tried = self.candidate().clone();
-        if !self.whole(&tried) {
+        if !self.whole(&tried)? {
             return self
                 .fail("A trial changed the program that it tried")
                 .map(drop);
         }
         let release = self.candidate().release.clone();
         let commits = Commits::new(self.config, self.place);
-        if !commits.still_good(&self.state.live.commit, &release.commit)? {
-            return self
-                .fail("Its commit is not green on `main` any more")
-                .map(drop);
+        match commits.health_now(&self.state.live.commit, &release.commit)? {
+            Health::Green => {}
+            Health::Red => {
+                return self
+                    .fail("Its commit is not green on `main` any more")
+                    .map(drop)
+            }
+            Health::Open => return self.wait(PATIENCE, OPEN).map(drop),
         }
         say(&format!("{} passed each trial", release.version));
         let passed = self.candidate().clone();
         self.state.passed = Some(passed);
         self.state.now = None;
-        if self.state.issue.is_some() {
-            self.ends(&format!("Release {} passed each trial.", release.version));
-        }
+        self.ends(&format!("Release {} passed each trial.", release.version));
         self.save()?;
         Ok(())
     }
 
-    /// Whether the kit of a release has the programs that its builds made.
-    fn whole(&self, of: &Candidate) -> bool {
-        let tree = self.dir(&of.release).join("tree/bin");
-        self.config.processors().iter().all(|processor| {
-            let sum = files::sum(&tree.join(format!("kit-store-{processor}"))).ok();
-            sum.is_some() && sum.as_ref() == of.sums.get(&format!("{processor}-1"))
-        })
+    /// Whether the kit of a release has the programs that its builds made, and nothing else.
+    fn whole(&self, of: &Candidate) -> Res<bool> {
+        let tree = self.dir(&of.release).join("tree");
+        let names = |dir: &Path| -> BTreeSet<String> {
+            let all = fs::read_dir(dir).into_iter().flatten().flatten();
+            all.map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        };
+        let (bin, processors) = (tree.join("bin"), self.config.processors());
+        let programs = processors.iter().map(|p| format!("kit-store-{p}"));
+        if names(&tree) != ["bin".to_owned()].into() || names(&bin) != programs.collect() {
+            return Ok(false);
+        }
+        for processor in processors {
+            let program = bin.join(format!("kit-store-{processor}"));
+            let mode = fs::symlink_metadata(&program).map(|seen| seen.permissions().mode());
+            if !files::plain(&program) || !mode.is_ok_and(|mode| mode & 0o777 == 0o755) {
+                return Ok(false);
+            }
+            if of.sums.get(&format!("{processor}-1")) != Some(&files::sum(&program)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// What each command gets in its environment.
@@ -303,6 +385,10 @@ impl Road<'_> {
             }
         }
         loop {
+            // A pass can be killed between the second failure and its letter.
+            if self.failures(&step.name) > 1 {
+                return self.fail(&format!("The step `{}` failed twice", step.name));
+            }
             if off() {
                 say("turned off");
                 self.drop_candidate()?;
@@ -313,7 +399,10 @@ impl Road<'_> {
             let (release, tries) = (now.release.clone(), now.tries);
             self.save()?;
             let dir = self.dir(&release);
-            let log = dir.join("logs").join(format!("{}-{tries}.log", step.name));
+            files::make_dirs(&self.config.state, &dir.join("logs"))?;
+            let log = dir
+                .join("logs")
+                .join(format!("{}-{tries}.log", step.name.replace(' ', "-")));
             let mut more = self.words(&release);
             more.push(("KIT_RELEASE_TRY", tries.to_string()));
             if let Some(out) = out {
@@ -329,8 +418,9 @@ impl Road<'_> {
                 &off,
             )?;
             if end == End::Well
-                && out
-                    .is_some_and(|out| !fs::metadata(out).is_ok_and(|m| m.is_file() && m.len() > 0))
+                && out.is_some_and(|out| {
+                    !files::plain(out) || fs::metadata(out).map_or(0, |seen| seen.len()) == 0
+                })
             {
                 end = End::Empty;
             }
@@ -347,7 +437,8 @@ impl Road<'_> {
                 End::Well => {
                     now.sums.extend(sum);
                     now.done.insert(step.name.clone());
-                    (now.failures, now.waits, now.told) = (0, None, false);
+                    now.failures.remove(&step.name);
+                    (now.waits, now.told) = (None, false);
                     self.save()?;
                     return Ok(Next::On);
                 }
@@ -357,39 +448,55 @@ impl Road<'_> {
                     return Ok(Next::Rest);
                 }
                 End::Later => {
-                    let since = *now.waits.get_or_insert(clock());
-                    let late = clock().saturating_sub(since) >= PATIENCE && !now.told;
-                    now.told |= late;
                     say(&format!("{} could not run", step.name));
                     // The last such log stays, however many passes find no machine.
-                    let kept = dir.join("logs").join(format!("{}-later.log", step.name));
-                    let _ = fs::rename(&log, kept);
-                    if late {
-                        self.tell(&format!(
+                    let kept = dir
+                        .join("logs")
+                        .join(format!("{}-later.log", step.name.replace(' ', "-")));
+                    if let Err(why) = fs::rename(&log, &kept) {
+                        say(&format!("{}: {why}", kept.display()));
+                    }
+                    return self.wait(
+                        PATIENCE,
+                        &format!(
                             "The step `{}` could not run for an hour. It is tried again in each pass",
                             step.name
-                        ));
-                    }
-                    self.save()?;
-                    return Ok(Next::Rest);
+                        ),
+                    );
                 }
-                End::Status(_) | End::Signal | End::Late | End::Empty => {
+                End::Status(_) | End::Signal | End::Late | End::Loud | End::Empty => {
                     let why = end.why();
-                    now.failures += 1;
+                    *now.failures.entry(step.name.clone()).or_insert(0) += 1;
                     (now.waits, now.told) = (None, false);
-                    let failures = now.failures;
+                    self.save()?;
                     say(&format!("{} {why}", step.name));
-                    if failures >= 2 {
+                    if self.failures(&step.name) > 1 {
                         let tests = self.failed_tests(&release, &log);
                         let name = &step.name;
                         return self.fail(&format!(
                             "The step `{name}` {why}, at its second try{tests}"
                         ));
                     }
-                    self.save()?;
                 }
             }
         }
+    }
+
+    fn failures(&mut self, step: &str) -> u32 {
+        let failures = self.candidate().failures.get(step);
+        failures.copied().unwrap_or(0)
+    }
+
+    /// Ends this pass, and tells WHY once where it is so for longer than PATIENCE.
+    fn wait(&mut self, patience: u64, why: &str) -> Res<Next> {
+        let now = self.candidate();
+        let since = *now.waits.get_or_insert(clock());
+        if clock().saturating_sub(since) >= patience && !now.told {
+            now.told = true;
+            self.tell(why);
+        }
+        self.save()?;
+        Ok(Next::Rest)
     }
 
     /// The commit at hand goes no further.
@@ -403,16 +510,21 @@ impl Road<'_> {
         Ok(Next::Rest)
     }
 
-    /// The tests that LOG names as failed. A name gets into the text where the commit has a test of it, since that one is public already.
+    /// The tests that LOG names as failed. The last part of a name gets into the text where the commit has a test of it, since that one is public already.
     fn failed_tests(&self, release: &Release, log: &Path) -> String {
         let commits = Commits::new(self.config, self.place);
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b':';
-        let names: Vec<_> = tail(log)
+        let text = tail(log);
+        let names = text
             .lines()
             .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
             .filter(|name| name.len() <= 200 && name.bytes().all(word))
-            .take(10)
+            .filter_map(|name| name.rsplit("::").next());
+        let names: BTreeSet<_> = names.take(100).collect();
+        let names: Vec<_> = names
+            .into_iter()
             .filter(|name| commits.has_test(&release.commit, name))
+            .take(10)
             .map(|name| format!("`{name}`"))
             .collect();
         match names.is_empty() {
@@ -425,6 +537,7 @@ impl Road<'_> {
         let Release { version, commit } = self.candidate().release.clone();
         say(&format!("{version}: {why}"));
         self.state.letters.push(Letter {
+            commit: commit.clone(),
             title: format!("kit-store: release {version} does not go out"),
             text: format!("{why}. This is release {version}, of commit {commit}."),
             ends: false,
@@ -447,8 +560,7 @@ fn tail(log: &Path) -> String {
 
 /// The name of a directory for RELEASE. A `main` that was replaced can have two commits of one number.
 fn name(release: &Release) -> String {
-    let commit = release.commit.get(..12).unwrap_or(&release.commit);
-    format!("{}-{commit}", release.version)
+    format!("{}-{}", release.version, release.commit)
 }
 
 fn number(release: &Release) -> Vec<u64> {

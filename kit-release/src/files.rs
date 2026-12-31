@@ -1,6 +1,7 @@
 //! Files that a later pass relies on: each one is synced ahead of the record that names it.
 
 use crate::Res;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -11,8 +12,16 @@ fn at<T>(path: &Path, done: std::io::Result<T>) -> Res<T> {
     done.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Whether PATH is a file itself, so not a link or a pipe.
+pub fn plain(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|seen| seen.is_file())
+}
+
 /// The SHA-256 of the file at PATH.
 pub fn sum(path: &Path) -> Res<String> {
+    if !plain(path) {
+        return Err(format!("{} is no file", path.display()));
+    }
     let file = at(path, File::open(path))?;
     let out = Command::new("sha256sum").stdin(file).output();
     let out = out.map_err(|e| format!("sha256sum: {e}"))?;
@@ -35,6 +44,23 @@ pub fn keep(path: &Path) -> Res<()> {
     at(dir, File::open(dir).and_then(|dir| dir.sync_all()))
 }
 
+/// Makes the directory DIR below TOP. Each name on the way outlives a loss of power.
+pub fn make_dirs(top: &Path, dir: &Path) -> Res<()> {
+    at(dir, fs::create_dir_all(dir))?;
+    for part in dir.ancestors().take_while(|part| part.starts_with(top)) {
+        at(part, File::open(part).and_then(|part| part.sync_all()))?;
+    }
+    Ok(())
+}
+
+/// The processors of the programs in DIR.
+pub fn processors(dir: &Path) -> Res<BTreeSet<String>> {
+    let names = at(dir, fs::read_dir(dir))?.flatten();
+    let names = names.filter_map(|entry| entry.file_name().into_string().ok());
+    let names = names.filter_map(|name| Some(name.strip_prefix("kit-store-")?.to_owned()));
+    Ok(names.filter(|name| !name.contains('.')).collect())
+}
+
 /// Writes TEXT to PATH in one step.
 pub fn write(path: &Path, text: &str) -> Res<()> {
     let next = path.with_extension("new");
@@ -44,10 +70,8 @@ pub fn write(path: &Path, text: &str) -> Res<()> {
     keep(path)
 }
 
-/// Copies the program FROM to TO, whose directory it makes. The copy has to have SUM.
+/// Copies the program FROM to TO. The copy has to have SUM.
 pub fn copy_program(from: &Path, to: &Path, sum_of_it: &str) -> Res<()> {
-    let dir = to.parent().expect("a file has a directory");
-    at(dir, fs::create_dir_all(dir))?;
     let next = to.with_extension("new");
     at(from, fs::copy(from, &next))?;
     at(
@@ -61,12 +85,15 @@ pub fn copy_program(from: &Path, to: &Path, sum_of_it: &str) -> Res<()> {
     keep(to)
 }
 
+/// Removes PATH. It stays away behind a loss of power.
 pub fn clear(path: &Path) -> Res<()> {
     let gone = match fs::symlink_metadata(path) {
         Ok(seen) if seen.is_dir() => fs::remove_dir_all(path),
         Ok(_) => fs::remove_file(path),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => Err(e),
     };
-    at(path, gone)
+    at(path, gone)?;
+    let dir = path.parent().expect("a file has a directory");
+    at(dir, File::open(dir).and_then(|dir| dir.sync_all()))
 }

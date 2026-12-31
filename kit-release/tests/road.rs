@@ -18,10 +18,8 @@ fn a_green_change_of_the_program_is_built_twice_for_each_processor_and_tried() {
     assert_eq!(state["passed"]["commit"], commit);
     assert_eq!(state["live"]["version"], "0.3.1");
     for processor in ["arm", "intel"] {
-        let file = world.at(&format!(
-            "state/runs/0.3.2-{}/tree/bin/kit-store-{processor}",
-            &commit[..12]
-        ));
+        let name = format!("tree/bin/kit-store-{processor}");
+        let file = world.at(&world.run_file(2, &commit, &name));
         assert_eq!(fs::read_to_string(&file).unwrap(), format!("{commit} \n"));
         let mode = fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
@@ -176,10 +174,10 @@ fn a_trial_that_fails_twice_stops_the_commit_and_names_its_tests() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), [&ALL[..], &["upgrade"]].concat());
     let issue = world.read("gh/open/7");
-    let why = "The step `upgrade` ended with status 101, at its second try. These tests failed: `host::a_case`. This";
+    let why = "The step `upgrade` ended with status 101, at its second try. These tests failed: `a_case`. This";
     assert!(issue.contains(why), "{issue}");
     assert!(
-        !issue.contains("host::d0") && !issue.contains("/a/path"),
+        !issue.contains("host::") && !issue.contains("d0`") && !issue.contains("/a/path"),
         "{issue}"
     );
     assert!(world.state()["passed"].is_null());
@@ -335,10 +333,16 @@ fn a_failed_status_or_a_run_of_another_commit_is_not_green() {
     let world = World::new();
     let commit = world.change("two");
     let status = format!("gh/status/{commit}");
-    world.write(&status, r#"{"total_count":1,"state":"failure"}"#);
+    world.write(
+        &status,
+        &r#"{"total_count":1,"state":"failure","sha":"SHA"}"#.replace("SHA", &commit),
+    );
     world.well(&["pass"]);
     assert_eq!(world.ran(), NONE);
-    world.write(&status, r#"{"total_count":1,"state":"success"}"#);
+    world.write(
+        &status,
+        &r#"{"total_count":1,"state":"success","sha":"SHA"}"#.replace("SHA", &commit),
+    );
     let checks = format!("gh/checks/{commit}");
     let whole = world.read(&checks);
     let other = "0123456789012345678901234567890123456789";
@@ -361,7 +365,7 @@ fn a_replaced_main_takes_no_place_of_the_release_that_passed() {
     world.well(&["pass"]);
     let state = world.state();
     assert_eq!(state["passed"]["commit"], first);
-    let file = |commit: &str| format!("state/runs/0.3.2-{}/tree/bin/kit-store-arm", &commit[..12]);
+    let file = |commit: &str| world.run_file(2, commit, "tree/bin/kit-store-arm");
     assert_eq!(world.read(&file(&first)), format!("{first} \n"));
     assert_eq!(world.read(&file(&second)), format!("{second} \n"));
 
@@ -372,7 +376,7 @@ fn a_replaced_main_takes_no_place_of_the_release_that_passed() {
     world.ran();
     let out = world.run(&["pass"]);
     let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("does not go on from"), "{said}");
+    assert!(said.contains("does not go through"), "{said}");
     assert_eq!(world.ran(), NONE);
 }
 
@@ -416,8 +420,7 @@ fn a_build_whose_program_was_lost_is_made_again() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), ["arm-1", "arm-2", "intel-1"]);
     let commit = world.git(&["rev-parse", "HEAD"]);
-    let lost = format!("state/runs/0.3.2-{}/build/arm-2", &commit[..12]);
-    world.write(&lost, "");
+    world.write(&world.run_file(2, &commit, "build/arm-2"), "");
     world.remove("intel-1");
     world.well(&["pass"]);
     assert_eq!(
@@ -509,4 +512,239 @@ fn the_first_release_has_to_be_whole() {
     assert!(again(["0.3.1", &live, &programs]).contains("is empty"));
     world.remove("live/kit-store-arm");
     assert!(again(["0.3.1", &live, &programs]).contains("the builds are for others"));
+}
+/// The checks of COMMIT, as CHANGE leaves them.
+fn change_checks(world: &World, commit: &str, change: fn(&mut Value)) {
+    let name = format!("gh/checks/{commit}");
+    let mut all = serde_json::from_str(&world.read(&name)).unwrap();
+    change(&mut all);
+    world.write(&name, &all.to_string());
+}
+
+#[test]
+fn an_answer_about_the_checks_that_cannot_be_right_builds_nothing() {
+    let world = World::new();
+    let commit = world.change("two");
+    // One run twice in place of two.
+    change_checks(&world, &commit, |all| {
+        all[0]["check_runs"][1] = all[0]["check_runs"][0].clone();
+    });
+    assert!(!world.run(&["pass"]).status.success());
+    // A run that is at work again has the end of its last time.
+    world.green(&commit);
+    change_checks(&world, &commit, |all| {
+        all[0]["check_runs"][1]["status"] = "in_progress".into();
+    });
+    world.well(&["pass"]);
+    // Another suite has a job of the same name.
+    let good = ("checks", "success");
+    world.checks(&commit, &[("amd64", "failure"), ("amd64", "success"), good]);
+    change_checks(&world, &commit, |all| {
+        all[0]["check_runs"][1]["check_suite"]["id"] = 2.into();
+    });
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+}
+
+#[test]
+fn a_line_that_the_live_commit_is_not_on_builds_nothing() {
+    let world = World::new();
+    world.git(&["checkout", "-q", "--orphan", "other"]);
+    world.commit("kit-store/src/main.rs", "other");
+    let old = ["merge", "-q", "-s", "ours", "--allow-unrelated-histories"];
+    world.git(&[&old[..], &["-m", "merge", "main"]].concat());
+    world.git(&["branch", "-q", "-M", "main"]);
+    world.change("two");
+    let out = world.run(&["pass"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("does not go through"), "{said}");
+    assert_eq!(world.ran(), NONE);
+}
+
+#[test]
+fn a_check_at_work_behind_the_trials_is_waited_for() {
+    let world = World::new();
+    let commit = world.change("two");
+    let again = format!("cp \"$AT/again\" \"$GH/checks/{commit}\"");
+    let name = format!("gh/checks/{commit}");
+    let green = world.read(&name);
+    world.checks(&commit, &[("amd64", ""), ("checks", "success")]);
+    fs::rename(world.at(&name), world.at("again")).unwrap();
+    world.write(&name, &green);
+    world.write("upgrade", &again);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ALL);
+    assert!(world.state()["passed"].is_null());
+    world.write(&name, &green);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    assert_eq!(world.state()["passed"]["commit"], commit);
+}
+
+#[test]
+fn a_kit_that_is_not_whole_is_made_and_tried_again() {
+    let world = World::new();
+    let commit = world.change("two");
+    world.write("upgrade", "exit 75");
+    let program = world.run_file(2, &commit, "tree/bin/kit-store-arm");
+    let more = world.run_file(2, &commit, "tree/bin/more");
+    let spoils: [&dyn Fn(); 3] = [
+        &|| world.remove(&program),
+        &|| world.write(&program, "other"),
+        &|| world.write(&more, ""),
+    ];
+    world.well(&["pass"]);
+    for spoil in spoils {
+        world.ran();
+        spoil();
+        world.well(&["pass"]);
+        assert_eq!(world.ran(), ["tests", "upgrade"]);
+        assert_eq!(world.read(&program), format!("{commit} \n"));
+        assert!(!world.at(&more).exists());
+    }
+    // Behind the last trial the same finding fails the commit, since a trial did it.
+    let mode = format!("chmod 600 '{}'", world.at(&program).display());
+    world.write("upgrade", &mode);
+    world.well(&["pass"]);
+    assert!(world
+        .read("gh/open/7")
+        .contains("A trial changed the program"));
+}
+
+#[test]
+fn the_failures_of_one_build_are_not_those_of_another() {
+    let world = World::new();
+    let commit = world.change("two");
+    let once = "[ -e \"$AT/once\" ] && exit 75; touch \"$AT/once\"; exit 1";
+    world.write("arm-2", once);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["arm-1", "arm-2", "arm-2"]);
+    world.write(&world.run_file(2, &commit, "build/arm-1"), "");
+    world.write(
+        "arm-1",
+        "[ -e \"$AT/first\" ] || { touch \"$AT/first\"; exit 1; }",
+    );
+    world.remove("arm-2");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&["arm-1"], &ALL[..]].concat());
+    assert_eq!(world.state()["passed"]["commit"], commit);
+}
+
+#[test]
+fn a_pass_that_was_killed_behind_the_second_failure_runs_nothing_again() {
+    let world = World::new();
+    let commit = world.change("two");
+    world.write("tests", "exit 1");
+    world.write("upgrade", "exit 75");
+    world.well(&["pass"]);
+    world.remove("state/state.json");
+    world.remove("gh/open/7");
+    let state = json!({"repository": "some/where", "live": {"version": "0.3.1", "commit": world.git(&["rev-parse", "HEAD~1"])},
+        "now": {"version": "0.3.2", "commit": commit, "stage": "build", "failures": {"build of arm-1": 2}}});
+    world.write("state/state.json", &state.to_string());
+    world.ran();
+    let config: Value = serde_json::from_str(&world.read("config.json")).unwrap();
+    let mut state = state;
+    state["now"]["plan"] = json!([config["builds"], config["trials"]])
+        .to_string()
+        .into();
+    world.write("state/state.json", &state.to_string());
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    assert!(world
+        .read("gh/open/7")
+        .contains("The step `build of arm-1` failed twice"));
+}
+
+#[test]
+fn a_plan_for_other_processors_than_those_of_the_hosts_is_refused() {
+    let world = World::new();
+    world.change("two");
+    let mut config: Value = serde_json::from_str(&world.read("config.json")).unwrap();
+    config["builds"].as_array_mut().unwrap().truncate(2);
+    world.write("config.json", &config.to_string());
+    let out = world.run(&["pass"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("the builds are for others"), "{said}");
+    assert_eq!(world.ran(), NONE);
+}
+
+#[test]
+fn a_release_that_passed_by_another_plan_is_tried_anew() {
+    let world = World::new();
+    world.change("two");
+    world.well(&["pass"]);
+    world.ran();
+    let config = world.read("config.json");
+    let other = config.replace("\"minutes\":1", "\"minutes\":2");
+    world.write("config.json", &other);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ALL);
+}
+
+#[test]
+fn a_file_with_an_error_can_still_be_turned_off() {
+    let world = World::new();
+    let config = world.read("config.json");
+    world.write(
+        "config.json",
+        &config.replace("\"minutes\":1", "\"minutes\":0"),
+    );
+    world.well(&["off", "1", "a reason"]);
+    assert!(world.well(&["status"]).starts_with("off: "));
+    world.well(&["on"]);
+    assert!(world.well(&["status"]).starts_with("on\n"));
+    world.write("config.json", &config.replace("some/where", "some/other"));
+    let out = world.run(&["pass"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("the state is that of some/where"), "{said}");
+}
+
+#[test]
+fn a_failure_that_was_never_told_is_told_and_ended() {
+    let world = World::new();
+    world.change("two");
+    world.write("tests", "touch \"$GH/down\"; exit 1");
+    assert!(!world.run(&["pass"]).status.success());
+    world.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert!(!world.run(&["pass"]).status.success());
+    assert_eq!(world.state()["letters"].as_array().unwrap().len(), 2);
+    world.remove("gh/down");
+    world.well(&["pass"]);
+    assert!(world.at("gh/closed-7").exists());
+    assert_eq!(world.state()["letters"], json!([]));
+    assert_eq!(world.state()["failed"], json!({}));
+}
+
+#[test]
+fn the_state_is_closed_to_others() {
+    let world = World::new();
+    let open = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(world.at("state"), open).unwrap();
+    world.well(&["pass"]);
+    let mode = fs::metadata(world.at("state"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+/// Somebody closed the issue about an earlier commit while the failure of a later one still waited to be told.
+#[test]
+fn a_closed_issue_frees_the_commits_that_it_was_about() {
+    let world = World::new();
+    let first = world.change("two");
+    world.write("arm-1", "exit 1");
+    world.well(&["pass"]);
+    let second = world.change("three");
+    world.write("arm-1", "touch \"$GH/down\"; exit 1");
+    assert!(!world.run(&["pass"]).status.success());
+    world.remove("gh/down");
+    world.remove("gh/open/7");
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    let failed = &world.state()["failed"];
+    assert!(failed[&first].is_null() && failed[&second].is_object());
+    assert_eq!(world.read("gh/titles").lines().count(), 2);
 }

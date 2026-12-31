@@ -19,10 +19,10 @@ the next one at the step that it was in, and a program that was lost meanwhile i
 |---|---|
 | ends with status 0 | the next step |
 | ends with status 75, or does not start | nothing of it is left. The next pass tries it again. Behind an hour the issue says so |
-| ends otherwise, or not in its time | it runs once more, with the next number in `KIT_RELEASE_TRY`. The second failure stops the commit |
+| ends otherwise, not in its time, or prints more than 64 MiB | it runs once more, with the next number in `KIT_RELEASE_TRY`. The second failure stops the commit |
 
 Two builds with two sums stop the commit at once. **A commit that was stopped rests, and the hosts keep the release that they have.** It is tried once
-more behind six hours, and a newer green commit is tried at once.
+more behind six hours, and a newer green commit is tried at once. A check that is at work again behind the trials is waited for.
 
 ## The issue
 
@@ -39,6 +39,8 @@ kit-release CONFIG.json status
 kit-release CONFIG.json off HOURS "WHY"
 kit-release CONFIG.json on
 ```
+
+A `state` belongs to one repository and to one set of processors, those of the first release. Another one begins with a directory of its own.
 
 **`off` ends the build or the trial at hand,** within ten seconds, and nothing is begun for HOURS, 168 at the most, or until `on`.
 
@@ -63,7 +65,8 @@ these words in its environment, and `gh` has to be logged in:
 | `KIT_RELEASE_LIVE` | the directory with the programs that every host has, by the same names. |
 | `KIT_RELEASE_TRY` | for a build and a trial: a number that is another one at each run, for the choice of a machine |
 
-A command ends all that it began on another machine, also where its own connection is cut. The unit that calls `pass` has to end every process that a
+A command ends all that it began on another machine, also where its own connection is cut. What it leaves at work on this one is ended with it, so it
+looks for no connection that others share. The unit that calls `pass` has to end every process that a
 killed pass leaves behind, as systemd does by default:
 
 ```ini

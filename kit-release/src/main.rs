@@ -12,7 +12,6 @@ mod step;
 use commits::Commits;
 use config::Config;
 use state::{Place, Release, State};
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -52,11 +51,13 @@ fn run(words: &[&str]) -> Res<()> {
     let [file, rest @ ..] = words else {
         return Err(USAGE.into());
     };
-    let config = Config::read(Path::new(file))?;
-    let place = Place::new(&config.state);
+    let file = Path::new(file);
+    let place = Place::new(&Config::state(file)?);
     match rest {
-        ["init", version, commit, programs] => init(&config, &place, version, commit, programs),
-        ["pass"] => road::pass(&config, &place),
+        ["init", version, commit, programs] => {
+            init(&Config::read(file)?, &place, version, commit, programs)
+        }
+        ["pass"] => road::pass(&Config::read(file)?, &place),
         ["status"] => road::status(&place),
         ["off", hours, why] => match hours.parse::<u64>() {
             Ok(hours @ 1..=168) => {
@@ -83,33 +84,35 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     }
     let commits = Commits::new(config, place);
     commits.fetch()?;
-    if !files::hex(commit, 40) || !commits.in_history(commit)? {
+    if !files::hex(commit, 40) || !commits.on_line(commit)? {
         return Err(format!("{commit} is no whole commit of `main`"));
     }
     let live = Release {
         version: version.into(),
         commit: commit.into(),
     };
-    let names = fs::read_dir(programs).map_err(|e| format!("{programs}: {e}"))?;
-    let names = names.flatten().map(|entry| entry.file_name());
-    let names =
-        names.filter_map(|name| Some(name.to_str()?.strip_prefix("kit-store-")?.to_owned()));
-    let names: BTreeSet<_> = names.filter(|name| !name.contains('.')).collect();
+    let programs = Path::new(programs);
+    let names = files::processors(programs)?;
     if names.iter().map(String::as_str).ne(config.processors()) {
         return Err(format!(
-            "{programs} has programs for {names:?}, and the builds are for others"
+            "{} has programs for {names:?}, and the builds are for others",
+            programs.display()
         ));
     }
+    // A call that was cut off can have left a part of them.
+    let to = place.programs(&live);
+    files::clear(&to)?;
+    files::make_dirs(&config.state, &to)?;
     for processor in &names {
         let name = format!("kit-store-{processor}");
-        let from = Path::new(programs).join(&name);
+        let from = programs.join(&name);
         if fs::metadata(&from).map_or(0, |seen| seen.len()) == 0 {
             return Err(format!("{} is empty", from.display()));
         }
-        let to = place.programs(&live).join(&name);
-        files::copy_program(&from, &to, &files::sum(&from)?)?;
+        files::copy_program(&from, &to.join(&name), &files::sum(&from)?)?;
     }
     place.save(&State {
+        repository: config.repository.clone(),
         live,
         ..State::default()
     })
