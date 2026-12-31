@@ -18,13 +18,15 @@ const GH: &str = r#"#!/bin/sh
 echo "$1 $2" >> "$GH/calls"
 case "$1 $2" in
 "api "*) eval "at=\${$#}"; sha=${at#*commits/}; case $at in
-    */status) cat "$GH/status/${sha%%/*}" 2>/dev/null || echo '{"total_count":0,"state":"pending","sha":"'"${sha%%/*}"'"}' ;;
+    */status) [ ! -e "$GH/turns" ] || [ "${sha%%/*}" = "$(cat "$GH/../turn")" ] || cp "$GH/red" "$GH/status/$(cat "$GH/../turn")"; cat "$GH/status/${sha%%/*}" 2>/dev/null || echo '{"total_count":0,"state":"pending","sha":"'"${sha%%/*}"'"}' ;;
     *) cat "$GH/checks/${sha%%/*}" 2>/dev/null || echo '[{"total_count":0,"check_runs":[]}]' ;; esac ;;
 "label create") ;;
-"issue view") case $5 in body,comments) cat "$GH/open/$3" ;; *) [ -e "$GH/open/$3" ] && echo OPEN || echo CLOSED ;; esac ;;
+"issue view") f=$GH/open/$3 state=OPEN end=; [ -e "$f" ] || { f=$GH/closed-$3 state=CLOSED end=$(cat "$GH/closed-at" 2>/dev/null || date -u +%FT%TZ); [ -e "$f" ] || f=/dev/null; }
+    jq -Rs --arg s $state --arg e "$end" --arg a "$(date -u -r "$f" +%FT%TZ)" '{state: $s, closedAt: $e, createdAt: $a, body: ., comments: []}' "$f" ;;
 "issue list") n=$(ls "$GH/open" | head -n 1); echo "[${n:+{\"number\":$n\}}]" ;;
 "issue create") cat > "$GH/open/7"; echo "$6" >> "$GH/titles"; echo https://github.com/some/where/issues/7; [ ! -e "$GH/lost" ] || exit 1 ;;
-"issue comment") cat >> "$GH/open/$3"; [ ! -e "$GH/closes" ] || { rm "$GH/closes"; mv "$GH/open/$3" "$GH/closed-$3"; } ;;
+"issue comment") if [ -e "$GH/lost" ]; then cat >> "$GH/open/$3"; exit 1; elif [ -e "$GH/closes" ]; then mv "$GH/open/$3" "$GH/closed-$3"; echo 2000-01-01T00:00:00Z > "$GH/closed-at"; rm "$GH/closes"; cat >> "$GH/closed-$3"
+    else cat >> "$GH/open/$3"; [ ! -e "$GH/cured" ] || { rm "$GH/cured"; mv "$GH/open/$3" "$GH/closed-$3"; }; fi ;;
 "issue close") mv "$GH/open/$3" "$GH/closed-$3" ;;
 *) echo "gh $*" >&2; exit 9 ;;
 esac
@@ -169,6 +171,11 @@ impl World {
     /// The file NAME in the directory of the release 0.3.NUMBER of COMMIT.
     pub fn run_file(&self, number: u8, commit: &str, name: &str) -> String {
         format!("state/runs/0.3.{number}-{commit}/{name}")
+    }
+
+    /// The file NAME of the stored programs of the release 0.3.NUMBER of COMMIT.
+    pub fn stored(&self, number: u8, commit: &str, name: &str) -> String {
+        format!("state/programs/0.3.{number}-{commit}/{name}")
     }
 
     /// Returns the names in the log of steps and empties it.

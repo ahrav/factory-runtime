@@ -12,7 +12,7 @@ mod step;
 
 use commits::Commits;
 use config::Config;
-use state::{Candidate, Place, Release, Stage, State};
+use state::{Place, Release, State};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -71,12 +71,16 @@ fn run(words: &[&str]) -> Res<()> {
             _ => Err("`off` holds for 1 to 168 hours".into()),
         },
         ["back", why] => {
+            let file = place.at("back");
+            if file.exists() {
+                return Err("a way back is asked for already, and the next pass makes it".into());
+            }
             let state = place.load()?;
-            let out =
-                |now: &&Candidate| matches!(now.stage, Stage::Ship | Stage::Watch | Stage::Back);
-            let now = state.now.as_ref().filter(out).map(|now| &now.release);
-            let version = &now.unwrap_or(&state.live).version;
-            files::write(&place.at("back"), &format!("{version} {why}\n"))
+            let release = match &state.now {
+                Some(now) if now.stage.out() => &now.release,
+                _ => &state.live,
+            };
+            files::write(&file, &format!("{} {why}\n", release.name()))
         }
         ["on"] => files::clear(&place.at("off")),
         _ => Err(USAGE.into()),
@@ -133,7 +137,7 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     }
     place.save(&State {
         repository: config.repository.clone(),
-        sums: [(live.version.clone(), sums)].into(),
+        sums: [(live.name(), sums)].into(),
         live,
         ..State::default()
     })

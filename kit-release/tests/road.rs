@@ -126,7 +126,7 @@ fn two_builds_with_two_sums_stop_the_commit_and_open_an_issue() {
         "{issue}"
     );
     assert!(!issue.contains(world.0.path().to_str().unwrap()), "{issue}");
-    let title = "kit-store: release 0.3.2 is not at every host\n";
+    let title = "kit-store: release 0.3.2 needs a look\n";
     assert_eq!(world.read("gh/titles"), title);
     assert_eq!(world.state()["live"]["version"], "0.3.1");
     world.well(&["pass"]);
@@ -463,7 +463,7 @@ fn a_failed_commit_is_tried_once_more_behind_six_hours() {
             .read("gh/open/7")
             .matches("ended with status 1")
             .count(),
-        1
+        2
     );
 }
 
@@ -522,7 +522,7 @@ fn the_first_release_has_to_be_whole() {
     assert!(again(["0.3", &live, &programs]).contains("is no version"));
     assert!(again(["0.3.1", &live[..12], &programs]).contains("is no whole commit"));
     assert!(!again(["0.3.1", other, &programs]).is_empty());
-    let own = world.at("state/programs/0.3.1");
+    let own = world.at(&world.stored(1, &live, ""));
     assert!(again(["0.3.1", &live, own.to_str().unwrap()]).contains("in the state itself"));
     assert!(own.join("kit-store-arm").exists());
     world.write("live/kit-store-arm", "");

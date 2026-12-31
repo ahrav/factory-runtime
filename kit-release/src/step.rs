@@ -74,7 +74,12 @@ pub fn run(
     set_child_subreaper(Some(getpid())).map_err(|e| format!("prctl: {e}"))?;
     let at = |e: std::io::Error| format!("{}: {e}", log.display());
     let out = open(log)?;
-    let loud = || out.metadata().is_ok_and(|seen| seen.len() > LOUD);
+    // What an earlier call printed is no part of this one.
+    let before = out.metadata().map_err(at)?.len();
+    let loud = || {
+        out.metadata()
+            .is_ok_and(|seen| seen.len().saturating_sub(before) > LOUD)
+    };
     let mut run = Command::new(&command[0]);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("KIT_RELEASE_") {

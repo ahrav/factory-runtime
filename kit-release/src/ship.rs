@@ -3,12 +3,12 @@
 use crate::commits::{Commits, Health};
 use crate::files::{self, clear};
 use crate::road::{Next, Road, CHECKS, OPEN, PATIENCE};
-use crate::state::{Candidate, Release, Stage, Wait};
+use crate::state::{Candidate, Release, Stage, State, Wait};
 use crate::step::{self, End};
 use crate::{clock, say, Res};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// So long a release may wait for the publisher ahead of a letter.
@@ -39,7 +39,7 @@ fn against(status: i32) -> Option<&'static str> {
 impl Road<'_> {
     /// Whether some host can have the release at hand.
     pub fn out(&self) -> bool {
-        matches!(self.stage(), Some(Stage::Ship | Stage::Watch | Stage::Back))
+        self.stage().is_some_and(Stage::out)
     }
 
     /// Takes a release that passed each trial on from there.
@@ -58,14 +58,24 @@ impl Road<'_> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        let (version, why) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
-        say(&format!("the way back of {version} is asked for: {why}"));
-        let now = self.state.now.as_ref().filter(|_| self.out());
-        if now.is_some_and(|now| now.release.version == version) {
-            if self.stage() != Some(Stage::Back) {
-                self.turn_back("Its keeper asked for the way back")?;
+        let (name, why) = text.trim().split_once(' ').unwrap_or((text.trim(), ""));
+        say(&format!("the way back of {name} is asked for: {why}"));
+        let now = self.state.now.as_ref();
+        if now.is_some_and(|now| now.release.name() == name) {
+            match self.stage() {
+                Some(Stage::Back) => {}
+                Some(stage) if stage.out() => {
+                    self.turn_back("Its keeper asked for the way back")?
+                }
+                // The call that shipped it changed nothing, and it is on no host. It stays here like one that was taken back.
+                _ => {
+                    self.tell("Its keeper took it back ahead of its shipment, and no host has it");
+                    (self.state.now, self.state.passed) = (None, None);
+                    self.state.held = true;
+                    self.save()?;
+                }
             }
-        } else if self.state.live.version == version && self.state.before.is_some() {
+        } else if self.state.live.name() == name && self.state.before.is_some() {
             if self.out() {
                 // The later one goes first, and the file stays until then.
                 if self.stage() != Some(Stage::Back) {
@@ -106,86 +116,82 @@ impl Road<'_> {
     }
 
     /// The SHA-256 of the program for each processor, as a build of this release made it.
-    fn sums_of(&self, release: &Release) -> BTreeMap<String, String> {
-        match self
-            .state
-            .now
-            .as_ref()
-            .filter(|now| now.release == *release)
-        {
-            Some(now) => {
-                let sums = now.sums.iter();
-                sums.filter_map(|(name, sum)| {
-                    Some((name.strip_suffix("-1")?.to_owned(), sum.clone()))
-                })
-                .collect()
-            }
-            None => self
-                .state
-                .sums
-                .get(&release.version)
-                .cloned()
-                .unwrap_or_default(),
-        }
+    pub fn sums_of(&self, release: &Release) -> BTreeMap<String, String> {
+        let State { now, passed, .. } = &self.state;
+        let mut tried = [now, passed].into_iter().flatten();
+        let Some(tried) = tried.find(|own| own.release == *release) else {
+            let sums = self.state.sums.get(&release.name());
+            return sums.cloned().unwrap_or_default();
+        };
+        let own = |(name, sum): (&String, &String)| {
+            Some((name.strip_suffix("-1")?.to_owned(), sum.clone()))
+        };
+        tried.sums.iter().filter_map(own).collect()
     }
 
-    /// Puts each program of RELEASE into its place below DIR again, where it is not the one of its build. A copy is taken where one still is.
-    fn mend(&self, release: &Release, dir: PathBuf) -> Res<()> {
-        let sums = self.sums_of(release);
-        if sums.is_empty() {
-            return Err(format!(
-                "no sum of a program of {} is known",
-                release.version
-            ));
+    /// Makes DIR anew with the programs of RELEASE, where it has others or more. Each one comes from any copy that still has its sum.
+    pub fn mend(&self, release: &Release, dir: &Path) -> Res<()> {
+        let part = PathBuf::from(format!("{}.part", dir.display()));
+        if self.exact(release, dir)? {
+            return clear(&part);
         }
+        let (version, place) = (&release.version, dir.display());
+        say(&format!(
+            "the programs of {version} are put into {place} again"
+        ));
         let own = self.dir(release);
-        for (processor, sum) in sums {
+        let places = [
+            own.join("tree/bin"),
+            self.place.programs(release),
+            dir.to_owned(),
+        ];
+        let mut found = Vec::new();
+        for (processor, sum) in self.sums_of(release) {
             let name = format!("kit-store-{processor}");
-            let to = dir.join(&name);
-            if files::sum(&to).is_ok_and(|now| now == sum) {
-                continue;
-            }
-            let copies = [
-                own.join("build").join(format!("{processor}-1")),
-                own.join("tree/bin").join(&name),
-                self.place.programs(release).join(&name),
-            ];
-            let copy = copies
-                .iter()
-                .find(|copy| files::sum(copy).is_ok_and(|now| now == sum));
-            let copy = copy.ok_or(format!(
-                "no whole copy of {name} {} is left",
-                release.version
-            ))?;
-            say(&format!(
-                "{name} {} is put into its place again",
-                release.version
-            ));
-            clear(&to)?;
-            files::make_dirs(&self.config.state, &dir)?;
-            files::copy_program(copy, &to, &sum)?;
+            let builds = files::names(&own.join("build"))
+                .unwrap_or_default()
+                .into_iter();
+            let builds =
+                builds.filter(|build| build.rsplit_once('-').is_some_and(|(p, _)| p == processor));
+            let copies = builds.map(|build| own.join("build").join(build));
+            let mut copies = copies.chain(places.iter().map(|place| place.join(&name)));
+            let copy = copies.find(|copy| files::sum(copy).is_ok_and(|now| now == sum));
+            let copy = copy.ok_or(format!("no whole copy of {name} {version} is left"))?;
+            found.push((copy, name, sum));
+        }
+        if found.is_empty() {
+            return Err(format!("no sum of a program of {version} is known"));
+        }
+        clear(&part)?;
+        files::make_dirs(&self.config.state, &part)?;
+        for (copy, name, sum) in found {
+            files::copy_program(&copy, &part.join(name), &sum)?;
+        }
+        files::put(&part, dir)?;
+        clear(&part)
+    }
+
+    /// The kit of the release at hand and a copy of its programs beside it are those that were tried, whatever happened to the disk.
+    fn mend_own(&mut self) -> Res<()> {
+        let now = self.candidate().clone();
+        self.mend(&now.release, &self.place.programs(&now.release))?;
+        if self.whole(&now)? {
+            return Ok(());
+        }
+        let tree = self.dir(&now.release).join("tree");
+        files::make_dirs(&self.config.state, &tree)?;
+        self.mend(&now.release, &tree.join("bin"))?;
+        for more in files::names(&tree)?.iter().filter(|name| *name != "bin") {
+            clear(&tree.join(more))?;
         }
         Ok(())
     }
 
-    /// The kit of the release at hand and the programs that `back` leads to are those that were tried, whatever happened to the disk.
-    fn mend_both(&mut self) -> Res<()> {
-        let now = self.candidate().clone();
-        self.mend(
-            &self.target(&now.release).clone(),
-            self.place.programs(self.target(&now.release)),
-        )?;
-        if self.whole(&now)? {
-            return Ok(());
-        }
-        // What stands beside the programs goes away with the rest, once a whole copy of each is there.
-        let tree = self.dir(&now.release).join("tree");
-        let next = self.dir(&now.release).join("tree.next");
-        clear(&next)?;
-        self.mend(&now.release, next.join("bin"))?;
-        clear(&tree)?;
-        fs::rename(&next, &tree).map_err(|e| format!("{}: {e}", tree.display()))?;
-        files::keep(&tree)
+    /// The same for the programs that `back` leads to.
+    fn mend_target(&mut self) -> Res<()> {
+        let now = self.candidate().release.clone();
+        let target = self.target(&now);
+        self.mend(target, &self.place.programs(target))
     }
 
     /// The log of the command NAME, ready for a call of it.
@@ -205,14 +211,18 @@ impl Road<'_> {
     /// One call of the command NAME for the release at hand.
     fn act(&mut self, name: &str, stop: &dyn Fn() -> bool) -> Res<End> {
         let log = self.log(name)?;
-        let shipment = self.config.shipment.as_ref();
-        let shipment = shipment.ok_or("the publisher's file has no `shipment`")?;
+        let shipment = match self.out() {
+            true => self.state.shipment.as_ref(),
+            false => self.config.shipment.as_ref(),
+        };
+        let shipment = shipment.ok_or("no command for a shipment is known")?;
         let act = match name {
             "ready" => &shipment.ready,
             "ship" => &shipment.ship,
             "look" => &shipment.look,
             _ => &shipment.back,
-        };
+        }
+        .clone();
         let release = self.candidate().release.clone();
         let limit = Duration::from_secs(act.minutes * 60);
         let end = step::run(&act.command, &self.words(&release), limit, &log, stop)?;
@@ -220,19 +230,12 @@ impl Road<'_> {
         Ok(end)
     }
 
-    /// Whether the release at hand is still the one to ship: its commit is green, and no newer green one changes the program.
+    /// Whether the release at hand is still the one to ship: no newer green one changes the program, and its commit is green at the end of all these questions.
     fn still_due(&mut self) -> Res<Next> {
         let commits = Commits::new(self.config, self.place);
         let release = self.candidate().release.clone();
-        match commits.health_now(&self.state.live.commit, &release.commit)? {
-            Health::Green => drop(self.candidate().waits.remove(CHECKS)),
-            Health::Red => {
-                self.state.passed = None;
-                return self.fail("Its commit is not green on `main` any more");
-            }
-            Health::Open => return self.wait(CHECKS, PATIENCE, OPEN),
-        }
-        if self.state.gave_way < GIVES_WAY {
+        commits.fetch()?;
+        if self.state.gave_way < GIVES_WAY && commits.on_line(&release.commit)? {
             if let Some(newest) = commits.first_green(&commits.since(&release.commit)?)? {
                 if commits.changes_program(&release.commit, &newest)? {
                     say(&format!("{} gives way to {newest}", release.version));
@@ -243,14 +246,25 @@ impl Road<'_> {
                 }
             }
         }
-        Ok(Next::On)
+        match commits.health_now(&self.state.live.commit, &release.commit)? {
+            Health::Green => {
+                self.candidate().waits.remove(CHECKS);
+                Ok(Next::On)
+            }
+            Health::Red => {
+                self.state.passed = None;
+                self.fail("Its commit is not green on `main` any more")
+            }
+            Health::Open => self.wait(CHECKS, PATIENCE, OPEN),
+        }
     }
 
     fn ready(&mut self) -> Res<Next> {
         if self.still_due()? == Next::Rest {
             return Ok(Next::Rest);
         }
-        if let Err(why) = self.mend_both() {
+        self.mend_target()?;
+        if let Err(why) = self.mend_own() {
             say(&format!("{why}. The commit is built and tried anew"));
             (self.state.now, self.state.passed) = (None, None);
             self.save()?;
@@ -258,14 +272,17 @@ impl Road<'_> {
         }
         let place = self.place;
         match self.act("ready", &|| place.off().is_some())? {
-            End::Well => {}
+            End::Well => drop(self.candidate().waits.remove("ready")),
             End::Stopped => {
                 self.drop_candidate()?;
                 return Ok(Next::Rest);
             }
             _ => return self.wait("ready", READY_PATIENCE, READY),
         }
-        // The question can take minutes, and nothing is out until here.
+        // That can have taken minutes. Nothing is out until here, and nothing else stands between these questions and the first call.
+        self.mend_target()?;
+        self.mend_own()?;
+        self.log("ship")?;
         if self.still_due()? == Next::Rest {
             return Ok(Next::Rest);
         }
@@ -273,23 +290,30 @@ impl Road<'_> {
             self.drop_candidate()?;
             return Ok(Next::Rest);
         }
+        if place.at("back").exists() {
+            // The next pass reads which release was meant.
+            return Ok(Next::Rest);
+        }
+        self.state.shipment = self.config.shipment.clone();
         Ok(Next::On)
     }
 
     /// From the first call on some host can have the release. So each end but the one of a first call that changed nothing goes on or goes back.
     fn ship(&mut self) -> Res<Next> {
-        self.mend_both()?;
-        self.log("ship")?;
         let first = self.stage() == Some(Stage::Ready);
+        if !first {
+            if self.candidate().tries >= CALLS {
+                self.turn_back("The call that ships it was cut off again and again")?;
+                return Ok(Next::On);
+            }
+            self.mend_target()?;
+            self.mend_own()?;
+            self.log("ship")?;
+        }
         let now = self.candidate();
         now.stage = Stage::Ship;
         now.tries = if first { 1 } else { now.tries + 1 };
-        let calls = now.tries;
         self.save()?;
-        if calls > CALLS {
-            self.turn_back("The call that ships it was cut off again and again")?;
-            return Ok(Next::On);
-        }
         match self.act("ship", &|| false)? {
             End::Well => {
                 let now = self.candidate();
@@ -303,7 +327,7 @@ impl Road<'_> {
             }
             End::Later if first => {
                 self.candidate().stage = Stage::Ready;
-                self.wait("ready", READY_PATIENCE, READY)
+                self.wait("refused", READY_PATIENCE, READY)
             }
             End::Later => {
                 self.candidate().tries -= 1;
@@ -317,11 +341,15 @@ impl Road<'_> {
     }
 
     fn look(&mut self) -> Res<Next> {
-        // The look needs the sums at the most, so it is asked in any case.
-        if let Err(why) = self.mend_both() {
-            say(&why);
-        }
-        let end = self.act("look", &|| false)?;
+        // A look that compares with a spoiled program would speak against a good release.
+        let mended = self.mend_target().and_then(|()| self.mend_own());
+        let end = match mended {
+            Ok(()) => self.act("look", &|| false)?,
+            Err(why) => {
+                say(&why);
+                End::Later
+            }
+        };
         if let End::Status(status) = end {
             if status == STANDS {
                 return self.stands();
@@ -348,11 +376,10 @@ impl Road<'_> {
 
     fn stands(&mut self) -> Res<Next> {
         let release = self.candidate().release.clone();
-        self.mend(&release, self.place.programs(&release))?;
         say(&format!("{} stands at every host", release.version));
         let sums = self.sums_of(&release);
         let state = &mut self.state;
-        state.sums.insert(release.version.clone(), sums);
+        state.sums.insert(release.name(), sums);
         let gone = state.before.replace(state.live.clone());
         state.live = release;
         state.now = None;
@@ -365,7 +392,7 @@ impl Road<'_> {
     /// Saves the state without the programs of a release that nothing leads back to any more.
     fn forget(&mut self, gone: Option<Release>) -> Res<()> {
         if let Some(gone) = &gone {
-            self.state.sums.remove(&gone.version);
+            self.state.sums.remove(&gone.name());
         }
         self.save()?;
         gone.map_or(Ok(()), |gone| clear(&self.place.programs(&gone)))
@@ -381,12 +408,13 @@ impl Road<'_> {
 
     fn back(&mut self) -> Res<()> {
         let why = self.candidate().why.clone();
-        if let Err(lost) = self.mend_both() {
+        // The kit that goes says what to stop, and the one ahead of it is what the hosts and the publisher get.
+        if let Err(lost) = self.mend_target().and_then(|()| self.mend_own()) {
             say(&lost);
             let why = format!(
                 "{why}. **The way back has no whole program to lead to.** Each pass looks again"
             );
-            return self.wait("back", 0, &why).map(drop);
+            return self.wait("back without programs", 0, &why).map(drop);
         }
         let end = self.act("back", &|| false)?;
         if end != End::Well {
@@ -404,7 +432,7 @@ impl Road<'_> {
         // The release at hand kept every other one away until here.
         (state.passed, state.held) = (None, true);
         if state.live != now.release {
-            return self.save();
+            return self.forget(Some(now.release));
         }
         state.live = state.before.take().expect("the release ahead of it");
         self.forget(Some(now.release))

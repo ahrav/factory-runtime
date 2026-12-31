@@ -29,7 +29,7 @@ pub struct Build {
 }
 
 /// The four commands of the publisher on the live channel. README.md says what each of their statuses means.
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shipment {
     pub ready: Act,
@@ -38,7 +38,7 @@ pub struct Shipment {
     pub back: Act,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Act {
     pub minutes: u64,

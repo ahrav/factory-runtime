@@ -1,6 +1,7 @@
 //! The record that one pass leaves to the next one, `state.json`. It is written ahead of each step, so a pass that was
 //! killed is continued by the next one.
 
+use crate::config::Shipment;
 use crate::files;
 use crate::{clock, Res};
 use rustix::fs::{flock, FlockOperation};
@@ -10,10 +11,17 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Release {
     pub version: String,
     pub commit: String,
+}
+
+impl Release {
+    /// The name of a directory for it. A `main` that was replaced can have two commits of one number.
+    pub fn name(&self) -> String {
+        format!("{}-{}", self.version, self.commit)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +37,13 @@ pub enum Stage {
     Watch,
     /// It is taken back.
     Back,
+}
+
+impl Stage {
+    /// Whether some host can have the release.
+    pub fn out(self) -> bool {
+        matches!(self, Stage::Ship | Stage::Watch | Stage::Back)
+    }
 }
 
 /// The one commit that is on its way.
@@ -99,11 +114,14 @@ pub struct State {
     /// The one that they had ahead of it.
     #[serde(default)]
     pub before: Option<Release>,
-    /// The SHA-256 of the program for each processor, for these two by their versions.
+    /// The SHA-256 of the program for each processor, for these two by their names.
     #[serde(default)]
     pub sums: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub now: Option<Candidate>,
+    /// The four commands that the last release went out by. They look at it and take it back, whatever the publisher's file says since.
+    #[serde(default)]
+    pub shipment: Option<Shipment>,
     /// The last commit that passed each trial.
     #[serde(default)]
     pub passed: Option<Candidate>,
@@ -132,6 +150,8 @@ pub struct Failed {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Letter {
+    /// It stands in the text at the code host, so a letter whose answer was lost is found there.
+    pub id: String,
     /// The commit that it is about.
     pub commit: String,
     pub title: String,
@@ -152,9 +172,9 @@ impl Place {
         self.0.join(name)
     }
 
-    /// The directory with the programs of a release that every host had.
+    /// The directory with the programs of a release that hosts have, had or can get. It is a copy of its own beside the builds.
     pub fn programs(&self, release: &Release) -> PathBuf {
-        self.at("programs").join(&release.version)
+        self.at("programs").join(release.name())
     }
 
     /// The turn of a pass. None: another pass is at work.

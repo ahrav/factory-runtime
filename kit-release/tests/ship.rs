@@ -54,7 +54,8 @@ fn a_release_that_passed_is_shipped_and_watched_until_it_stands() {
     );
     world.well(&["pass"]);
     assert_eq!(world.state()["live"]["version"], "0.3.3");
-    assert!(!world.at("state/programs/0.3.1").exists());
+    let first = world.stored(1, first.as_str().unwrap(), "");
+    assert!(!world.at(&first).exists());
 }
 
 #[test]
@@ -504,13 +505,15 @@ fn a_way_back_that_is_asked_for_takes_the_release_that_was_meant() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), ["back"]);
     assert_eq!(world.state()["live"]["version"], "0.3.1");
-    assert!(!world.at("state/programs/0.3.2").exists());
+    let two = world.git(&["rev-parse", "HEAD~1"]);
+    assert!(!world.at(&world.stored(2, &two, "")).exists());
 
     // The live one, while a later release is on its way.
     let world = stands();
     world.change("three");
     world.well(&["pass"]);
-    world.write("state/back", "0.3.2 it does harm\n");
+    let two = world.git(&["rev-parse", "HEAD~1"]);
+    world.write("state/back", &format!("0.3.2-{two} it does harm\n"));
     world.ran();
     for _ in 0..2 {
         world.well(&["pass"]);
@@ -558,8 +561,9 @@ fn programs_that_the_disk_lost_come_from_a_whole_copy() {
     let commit = world.change("three");
     world.well(&["pass"]);
     std::fs::remove_dir_all(world.at(&world.run_file(3, &commit, "tree"))).unwrap();
-    std::fs::remove_dir_all(world.at("state/programs/0.3.2")).unwrap();
     let live = world.git(&["rev-parse", "HEAD~1"]);
+    std::fs::remove_dir_all(world.at(&world.stored(2, &live, ""))).unwrap();
+    std::fs::remove_dir_all(world.at(&world.run_file(2, &live, "tree"))).unwrap();
     world.write(&world.run_file(2, &live, "build/arm-1"), "spoiled");
     world.write("look", "exit 20");
     world.write("back", "cat \"$KIT_RELEASE_TREE/bin/kit-store-arm\" \"$KIT_RELEASE_LIVE/kit-store-arm\" > \"$AT/went\"");
@@ -568,7 +572,8 @@ fn programs_that_the_disk_lost_come_from_a_whole_copy() {
 
     // Of the first release there is one copy alone, so the way back to it is told and not made.
     let world = stands();
-    world.write("state/programs/0.3.1/kit-store-arm", "");
+    let first = world.git(&["rev-parse", "HEAD~1"]);
+    world.write(&world.stored(1, &first, "kit-store-arm"), "");
     world.well(&["back", "it does harm"]);
     world.well(&["pass"]);
     assert_eq!(world.ran(), NONE);
@@ -587,6 +592,7 @@ fn a_release_whose_programs_are_all_lost_is_built_again() {
     for part in ["tree", "build"] {
         std::fs::remove_dir_all(world.at(&world.run_file(2, &commit, part))).unwrap();
     }
+    std::fs::remove_dir_all(world.at(&world.stored(2, &commit, ""))).unwrap();
     world.remove("ready");
     world.ran();
     for _ in 0..2 {
@@ -629,10 +635,18 @@ fn a_file_without_a_shipment_keeps_a_release_here_and_loses_none_that_is_out() {
     world.remove("ready");
     world.well(&["pass"]);
     world.write("config.json", &config.to_string());
-    let out = world.run(&["pass"]);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("has no `shipment`"), "{said}");
-    assert_eq!(world.state()["now"]["stage"], "watch");
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["look"]);
+    // Other commands are for the next release. This one is looked at and taken back by those that shipped it.
+    let other = whole
+        .replace("\"look\"]", "\"other\"]")
+        .replace("\"back\"]", "\"other\"]");
+    assert_ne!(other, whole);
+    world.write("config.json", &other);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["look", "back"]);
 }
 
 #[test]
@@ -654,4 +668,264 @@ fn each_thing_that_is_waited_for_has_its_own_hour() {
         issue.contains("was not free to ship it for six hours"),
         "{issue}"
     );
+}
+
+#[test]
+fn a_commit_that_turns_red_while_a_newer_one_is_looked_at_stays_here() {
+    let world = ships();
+    let commit = world.change("two");
+    world.write("ready", "exit 1");
+    world.well(&["pass"]);
+    world.write("ready", "touch \"$GH/turns\"");
+    // A later commit that changes nothing is looked at behind `ready`, and that look makes this one red.
+    world.green(&world.commit("README.md", "a text"));
+    let red = "{\"total_count\":1,\"state\":\"failure\",\"sha\":\"SHA\"}".replace("SHA", &commit);
+    world.write("gh/red", &red);
+    world.write("turn", &commit);
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["ready"]);
+    assert!(world
+        .read("gh/open/7")
+        .contains("not green on `main` any more"));
+}
+
+#[test]
+fn a_release_that_was_asked_back_ahead_of_its_second_call_goes_nowhere() {
+    let world = ships();
+    let commit = world.change("two");
+    let asks = format!("echo '0.3.2-{commit} it does harm' > \"$AT/state/back\"; exit 75");
+    world.write("ship", &asks);
+    world.well(&["pass"]);
+    world.remove("ship");
+    world.ran();
+    for _ in 0..2 {
+        world.well(&["pass"]);
+    }
+    assert_eq!(world.ran(), NONE);
+    assert_eq!(world.state()["held"], true);
+    assert!(world.read("gh/open/7").contains("no host has it"));
+}
+
+#[test]
+fn a_second_request_waits_for_the_first() {
+    let world = stands();
+    world.well(&["back", "it does harm"]);
+    let out = world.run(&["back", "it does harm"]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("is asked for already"), "{said}");
+    // A request names the commit too, so it takes no other release of that number.
+    let other = "0123456789012345678901234567890123456789";
+    world.write("state/back", &format!("0.3.2-{other} it does harm\n"));
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    assert_eq!(world.state()["live"]["version"], "0.3.2");
+}
+
+/// The same commit goes back twice, so the issue has the same words twice.
+#[test]
+fn a_second_rollback_of_one_commit_is_told_and_held_by_itself() {
+    let world = ships();
+    world.change("two");
+    world.write("look", "exit 20");
+    for _ in 0..2 {
+        world.well(&["pass"]);
+    }
+    world.remove("gh/open/7");
+    world.well(&["pass"]);
+    let first = "It is taken back";
+    world.write(
+        "gh/open/7",
+        &format!("The channel stopped it, since a host reported a failure. {first}"),
+    );
+    world.write("gh/closes", "");
+    world.well(&["pass"]);
+    assert_eq!(world.state()["held"], true);
+    assert_eq!(world.state()["letters"], json!([]));
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+}
+
+#[test]
+fn a_cure_that_closes_the_issue_behind_the_letter_ends_the_hold() {
+    let world = ships();
+    world.write("arm-1", "exit 1");
+    world.change("two");
+    world.well(&["pass"]);
+    world.remove("arm-1");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "touch \"$GH/cured\"; exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.change("four");
+    for _ in 0..2 {
+        world.well(&["pass"]);
+    }
+    assert_eq!(world.state()["now"]["stage"], "watch");
+    assert_eq!(world.read("gh/titles").lines().count(), 1);
+}
+
+#[test]
+fn the_trials_go_from_the_very_programs_that_the_hosts_have() {
+    let world = stands();
+    let live = world.git(&["rev-parse", "HEAD"]);
+    world.change("three");
+    let program = world.stored(2, &live, "kit-store-arm");
+    world.write(
+        "arm-1",
+        &format!("echo seed > '{}'", world.at(&program).display()),
+    );
+    world.write(
+        "tests",
+        "cat \"$KIT_RELEASE_LIVE/kit-store-arm\" > \"$AT/from\"",
+    );
+    world.well(&["pass"]);
+    assert_eq!(world.read("from"), format!("{live} \n"));
+}
+
+#[test]
+fn a_copy_with_a_wrong_mode_or_a_file_more_is_made_anew() {
+    let world = stands();
+    let live = world.git(&["rev-parse", "HEAD"]);
+    let commit = world.change("three");
+    world.well(&["pass"]);
+    world.write(&world.run_file(3, &commit, "tree/more"), "more");
+    let dir = world.at(&world.stored(2, &live, ""));
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o644);
+    std::fs::set_permissions(dir.join("kit-store-arm"), mode).unwrap();
+    std::fs::write(dir.join("kit-store-spare"), "more").unwrap();
+    world.write("look", "exit 20");
+    world.write("back", "ls \"$KIT_RELEASE_TREE\" \"$KIT_RELEASE_LIVE\" | grep -v : > \"$AT/went\"; test -x \"$KIT_RELEASE_LIVE/kit-store-arm\" && echo runs >> \"$AT/went\"");
+    world.well(&["pass"]);
+    let want = "kit-store-arm\nkit-store-intel\n\nbin\nruns\n";
+    assert_eq!(world.read("went"), want);
+}
+
+#[test]
+fn a_release_on_its_way_outlives_the_loss_of_its_directory() {
+    let world = stands();
+    let commit = world.change("three");
+    world.well(&["pass"]);
+    std::fs::remove_dir_all(world.at(&world.run_file(3, &commit, ""))).unwrap();
+    std::fs::remove_dir_all(world.at("state/repository.git")).unwrap();
+    world.write("look", "exit 20");
+    let shows = "cat \"$KIT_RELEASE_TREE/bin/kit-store-arm\" > \"$AT/went\"; git --git-dir \"$KIT_RELEASE_REPOSITORY\" cat-file -t \"$KIT_RELEASE_COMMIT\" >> \"$AT/went\"";
+    world.write("back", shows);
+    world.well(&["pass"]);
+    assert_eq!(world.read("went"), format!("{commit} \ncommit\n"));
+    assert_eq!(world.state()["live"]["version"], "0.3.2");
+}
+
+/// A pass was killed while it made the directory anew.
+#[test]
+fn a_repair_that_was_cut_off_begins_anew() {
+    let world = stands();
+    let live = world.git(&["rev-parse", "HEAD"]);
+    world.change("three");
+    world.well(&["pass"]);
+    let part = world
+        .stored(2, &live, "")
+        .replace(&format!("{live}/"), &format!("{live}.part"));
+    std::fs::create_dir(world.at(&part)).unwrap();
+    world.write(&format!("{part}/kit-store-spare"), "a part");
+    world.write(&world.stored(2, &live, "kit-store-arm"), "spoiled");
+    world.write("look", "exit 20");
+    world.write("back", "cat \"$KIT_RELEASE_LIVE/kit-store-arm\" > \"$AT/went\"; ls \"$KIT_RELEASE_LIVE\" >> \"$AT/went\"");
+    world.well(&["pass"]);
+    assert_eq!(
+        world.read("went"),
+        format!("{live} \nkit-store-arm\nkit-store-intel\n")
+    );
+    assert!(!world.at(&part).exists());
+}
+
+#[test]
+fn a_look_without_the_programs_to_compare_with_is_not_made() {
+    let world = ships();
+    world.change("two");
+    world.well(&["pass"]);
+    let first = world.git(&["rev-parse", "HEAD~1"]);
+    std::fs::remove_dir_all(world.at(&world.stored(1, &first, ""))).unwrap();
+    world.write("look", "exit 21");
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    assert_eq!(world.state()["now"]["stage"], "watch");
+}
+
+#[test]
+fn a_request_that_comes_while_the_publisher_is_asked_keeps_the_release_here() {
+    let world = ships();
+    let commit = world.change("two");
+    let asks = format!("echo '0.3.2-{commit} it does harm' > \"$AT/state/back\"");
+    world.write("ready", &asks);
+    for _ in 0..2 {
+        world.well(&["pass"]);
+    }
+    assert_eq!(world.ran(), [&ALL[..], &["ready"]].concat());
+    assert_eq!(world.state()["held"], true);
+}
+
+#[test]
+fn a_request_for_another_commit_of_that_number_leaves_a_release_on_its_way() {
+    let world = ships();
+    world.change("two");
+    world.well(&["pass"]);
+    let other = "0123456789012345678901234567890123456789";
+    world.write("state/back", &format!("0.3.2-{other} it does harm\n"));
+    world.well(&["pass"]);
+    assert_eq!(world.state()["now"]["stage"], "watch");
+}
+
+/// The issue got the letter, and the answer to that was lost. Somebody closed the issue ahead of the next pass.
+#[test]
+fn a_letter_that_came_without_an_answer_is_not_told_twice() {
+    let world = ships();
+    world.write("arm-1", "exit 1");
+    world.change("two");
+    world.well(&["pass"]);
+    world.remove("arm-1");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "touch \"$GH/lost\"; exit 20");
+    world.run(&["pass"]);
+    assert!(world.read("gh/open/7").contains("It is taken back"));
+    for name in ["gh/lost", "look"] {
+        world.remove(name);
+    }
+    std::fs::rename(world.at("gh/open/7"), world.at("gh/closed-7")).unwrap();
+    world.well(&["pass"]);
+    assert_eq!(world.state()["held"], false);
+    assert_eq!(world.read("gh/titles").lines().count(), 1);
+}
+
+#[test]
+fn the_third_cut_goes_back_whatever_its_log_does() {
+    let world = ships();
+    let commit = world.change("two");
+    world.write("ship", "touch \"$AT/began\"; exec sleep 60");
+    for _ in 0..3 {
+        cut(&world);
+    }
+    let log = world.at(&world.run_file(2, &commit, "logs/ship.log"));
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["back"]);
+}
+
+#[test]
+fn the_bound_of_a_log_is_that_of_one_call() {
+    let world = ships();
+    world.change("two");
+    world.well(&["pass"]);
+    world.write("look", "head -c 3000000 /dev/zero");
+    world.well(&["pass"]);
+    world.write("look", "head -c 65000000 /dev/zero; exit 20");
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["look", "back"]);
 }

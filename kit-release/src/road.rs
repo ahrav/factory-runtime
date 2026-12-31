@@ -73,12 +73,16 @@ impl Road<'_> {
             say(&format!("off: {why}"));
         }
         if self.out() {
+            let commits = Commits::new(self.config, self.place);
+            if !self.place.at("repository.git/HEAD").exists() {
+                commits.fetch()?;
+            }
             return self.shipment();
         }
         if off.is_some() {
             return self.drop_candidate();
         }
-        let of = self.state.sums.get(&self.state.live.version);
+        let of = self.state.sums.get(&self.state.live.name());
         let of: Vec<_> = of.into_iter().flatten().map(|(p, _)| p.as_str()).collect();
         if of.iter().copied().ne(self.config.processors()) {
             return Err(format!(
@@ -243,6 +247,7 @@ impl Road<'_> {
         }
         self.state.letters.push(Letter {
             commit: String::new(),
+            id: String::new(),
             title: String::new(),
             text: why.to_owned(),
             ends: true,
@@ -250,28 +255,30 @@ impl Road<'_> {
     }
 
     pub fn dir(&self, release: &Release) -> PathBuf {
-        self.place.at("runs").join(name(release))
+        self.place.at("runs").join(release.name())
     }
 
+    /// The directories of the last commits stay, and those of each release that something can lead back to.
     fn sweep(&self) {
-        let Ok(all) = fs::read_dir(self.place.at("runs")) else {
-            return;
-        };
-        let mut all: Vec<_> = all.flatten().map(|entry| entry.path()).collect();
-        let age = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
-        all.sort_by_key(|path| std::cmp::Reverse(age(path)));
-        // The kit of the live release says what to take back where somebody asks for that.
         let State {
-            live, now, passed, ..
+            live,
+            before,
+            now,
+            passed,
+            ..
         } = &self.state;
         let more = [now, passed].into_iter().flatten().map(|c| &c.release);
-        let needed: Vec<_> = [live]
-            .into_iter()
-            .chain(more)
-            .map(|r| self.dir(r))
-            .collect();
-        all.retain(|path| !needed.contains(path));
-        for old in all.iter().skip(KEPT) {
+        let needed: BTreeSet<_> = [live].into_iter().chain(before).chain(more).collect();
+        let all = |name: &str| {
+            let all = fs::read_dir(self.place.at(name)).into_iter().flatten();
+            let mut all: Vec<_> = all.flatten().map(|entry| entry.path()).collect();
+            all.retain(|path| !needed.iter().any(|r| path.ends_with(r.name())));
+            all
+        };
+        let mut runs = all("runs");
+        let age = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
+        runs.sort_by_key(|path| std::cmp::Reverse(age(path)));
+        for old in runs.iter().skip(KEPT).chain(&all("programs")) {
             if let Err(why) = clear(old) {
                 say(&why);
             }
@@ -325,6 +332,9 @@ impl Road<'_> {
     fn try_out(&mut self) -> Res<Next> {
         let config = self.config;
         for step in &config.trials {
+            // A trial goes from the live release to this one, and an earlier step can have written to both.
+            let live = &self.state.live;
+            self.mend(live, &self.place.programs(live))?;
             if self.step(step, None)? == Next::Rest {
                 return Ok(Next::Rest);
             }
@@ -356,29 +366,29 @@ impl Road<'_> {
     /// Whether the kit of a release has the programs that its builds made, and nothing else.
     pub fn whole(&self, of: &Candidate) -> Res<bool> {
         let tree = self.dir(&of.release).join("tree");
-        let kind = |path: &Path| match fs::symlink_metadata(path) {
-            Ok(seen) => Ok(Some((seen.is_dir(), seen.permissions().mode() & 0o7777))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        };
-        let (bin, processors) = (tree.join("bin"), self.config.processors());
-        for dir in [&tree, &bin] {
-            if !kind(dir)?.is_some_and(|(dir, _)| dir) {
-                return Ok(false);
-            }
-        }
-        let programs = processors.iter().map(|p| format!("kit-store-{p}"));
-        if files::names(&tree)? != ["bin".to_owned()].into()
-            || files::names(&bin)? != programs.collect()
-        {
+        let own = fs::symlink_metadata(&tree).is_ok_and(|seen| seen.is_dir());
+        Ok(own
+            && files::names(&tree)? == ["bin".to_owned()].into()
+            && self.exact(&of.release, &tree.join("bin"))?)
+    }
+
+    /// Whether DIR has the program of RELEASE for each processor, as a build made it and for everybody to run, and nothing else.
+    pub fn exact(&self, release: &Release, dir: &Path) -> Res<bool> {
+        let sums = self.sums_of(release);
+        if !fs::symlink_metadata(dir).is_ok_and(|seen| seen.is_dir()) {
             return Ok(false);
         }
-        for processor in processors {
-            let program = bin.join(format!("kit-store-{processor}"));
-            if kind(&program)? != Some((false, 0o755)) || !files::plain(&program) {
+        let names = sums.keys().map(|p| format!("kit-store-{p}"));
+        if sums.is_empty() || files::names(dir)? != names.collect() {
+            return Ok(false);
+        }
+        for (processor, sum) in sums {
+            let program = dir.join(format!("kit-store-{processor}"));
+            let mode = fs::symlink_metadata(&program).map(|seen| seen.permissions().mode());
+            if !files::plain(&program) || !mode.is_ok_and(|mode| mode & 0o7777 == 0o755) {
                 return Ok(false);
             }
-            if of.sums.get(&format!("{processor}-1")) != Some(&files::sum(&program)?) {
+            if files::sum(&program)? != sum {
                 return Ok(false);
             }
         }
@@ -585,11 +595,18 @@ impl Road<'_> {
         say(&format!("{version}: {why}"));
         self.state.letters.push(Letter {
             commit: commit.clone(),
-            title: format!("kit-store: release {version} is not at every host"),
+            id: clock_id(),
+            title: format!("kit-store: release {version} needs a look"),
             text: format!("{why}. This is release {version}, of commit {commit}."),
             ends: false,
         });
     }
+}
+
+/// A mark that no other letter has.
+fn clock_id() -> String {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("letter {}", since.map_or(0, |d| d.as_nanos()))
 }
 
 /// The last part of the file at LOG.
@@ -603,11 +620,6 @@ fn tail(log: &Path) -> String {
     };
     let _ = { read }();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// The name of a directory for RELEASE. A `main` that was replaced can have two commits of one number.
-fn name(release: &Release) -> String {
-    format!("{}-{}", release.version, release.commit)
 }
 
 fn number(release: &Release) -> Vec<u64> {
