@@ -7,6 +7,8 @@ first-parent line of `main` up to COMMIT. Each new merge raises N by one. The fi
 - **It takes a commit on that line alone.** A commit of a branch is refused, also behind its merge, since its count can be above that of the merge.
 - **It builds in a new clone with an empty target directory.** So no file of an earlier build gives its version to a later commit. A clone that lacks
   a part of its history is refused.
+- **The program names no place of the machine that built it.** The files of the standard library and of each crate have the same names in every
+  build. A toolchain with the component `rust-src` gave the standard library's files by their place, so one commit had two sums on one machine.
 - **It asks the program for its version** ahead of writing it to OUT, and prints the version, the commit and the SHA-256. It fails where OUT stands
   already.
 - **A build with `KIT_STORE_VERSION` unset says 0.3.100,** as `cargo` alone makes it. No release has that version. It is above 0.3.49, so the tests and

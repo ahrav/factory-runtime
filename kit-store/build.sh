@@ -4,6 +4,7 @@
 # COMMIT has to be on the first-parent line of `main`. It defaults to the newest commit there. The version is `0.3.N`, where N counts
 # the commits on that line up to COMMIT. The last line of output has the version, the commit and the SHA-256 of OUT.
 set -eu
+[ $# -le 2 ] || { echo "build.sh: OUT and COMMIT are the only words" >&2; exit 1; }
 out=${1:?"build.sh OUT [COMMIT]"} commit=${2:-origin/main}
 source=${KIT_STORE_SOURCE:-https://github.com/ahrav/factory-runtime}
 fail() { echo "build.sh: $*" >&2; exit 1; }
@@ -29,6 +30,12 @@ grep -qx "$commit" "$work/line" || fail "$commit is not on the first-parent line
 number=0.3.$(git rev-list --count --first-parent "$commit")
 git checkout -q --detach "$commit"
 
+# A toolchain with the component rust-src names the files of the standard library by their place on this machine, and each crate has its place too.
+# The program gets the same names on every machine instead, so two builds of one commit have one SHA-256.
+root=$(rustc --print sysroot) && rust=$(rustc -vV | sed -n 's/^commit-hash: //p') && [ -n "$rust" ] || fail "rustc does not say what it is"
+CARGO_ENCODED_RUSTFLAGS=$(printf -- '--remap-path-prefix=%s=/rustc/%s\037--remap-path-prefix=%s=/cargo' \
+    "$root/lib/rustlib/src/rust" "$rust" "${CARGO_HOME:-$HOME/.cargo}")
+export CARGO_ENCODED_RUSTFLAGS
 made=$work/target/release/kit-store
 CARGO_TARGET_DIR=$work/target KIT_STORE_VERSION=$number cargo build --quiet --release --locked -p kit-store
 said=$("$made" version)

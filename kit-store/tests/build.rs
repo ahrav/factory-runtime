@@ -11,6 +11,7 @@ set -eu
 [ "$*" = 'build --quiet --release --locked -p kit-store' ]
 [ -z "${CARGO_BUILD_TARGET:-}" ]
 mkdir -p "$CARGO_TARGET_DIR/release"
+[ -z "${FLAGS:-}" ] || printf '%s' "$CARGO_ENCODED_RUSTFLAGS" > "$FLAGS"
 [ -z "${RIVAL:-}" ] || echo rival > "$RIVAL"
 printf '#!/bin/sh\necho %s\n# %s\n' "${SAYS:-$KIT_STORE_VERSION}" "$(git rev-parse HEAD)" > "$CARGO_TARGET_DIR/release/kit-store"
 chmod 755 "$CARGO_TARGET_DIR/release/kit-store"
@@ -186,4 +187,42 @@ fn a_build_by_cargo_alone_is_later_than_the_last_edit() {
     assert!(out.status.success(), "{out:?}");
     let version = option_env!("KIT_STORE_VERSION").unwrap_or("0.3.100");
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), version);
+}
+
+/// Two machines build one commit to one sum only where the program holds no place of either of them.
+#[test]
+fn the_program_names_no_place_of_the_machine_that_built_it() {
+    let rustc = |words: &[&str]| {
+        let out = Command::new("rustc").args(words).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let root = rustc(&["--print", "sysroot"]);
+    let about = rustc(&["-vV"]);
+    let hash = about.lines().find_map(|l| l.strip_prefix("commit-hash: "));
+    let world = World::new();
+    let (flags, home) = (world.at("flags"), world.at("crates"));
+    let caller = [
+        ("FLAGS", flags.to_str().unwrap()),
+        ("CARGO_HOME", home.to_str().unwrap()),
+        ("RUSTFLAGS", "--cfg caller"),
+    ];
+    world.built(&[], &caller);
+    let library = format!(
+        "--remap-path-prefix={}/lib/rustlib/src/rust=/rustc/{}",
+        root.trim(),
+        hash.unwrap()
+    );
+    let crates = format!("--remap-path-prefix={}=/cargo", home.display());
+    let said = fs::read_to_string(&flags).unwrap();
+    assert_eq!(said.split('\x1f').collect::<Vec<_>>(), [library, crates]);
+}
+
+#[test]
+fn a_third_word_is_refused() {
+    let world = World::new();
+    let out = world.build("work", &["main", "again"], &[]);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && said.contains("the only words"));
+    assert!(!world.at("out").exists());
 }
