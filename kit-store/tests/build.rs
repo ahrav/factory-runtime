@@ -9,6 +9,7 @@ use common::{tree, TempDir};
 /// The toolchain of a build, in `sysroot/bin`. AT stands for the directory of the test, whose files `says` and `rival` change what `cargo` does.
 const CARGO: &str = r#"#!/bin/sh
 set -eu
+if [ "$*" = -vV ]; then printf 'cargo 1.0.0\nrelease: %s\n' "$(cat AT/cargo 2> /dev/null || echo 1.0.0)"; exit; fi
 env | sort > AT/environment; pwd > AT/directory
 clone=$HOME/clone
 [ "$*" = "build --quiet --release --locked --manifest-path $clone/Cargo.toml -p kit-store" ]
@@ -21,7 +22,7 @@ chmod 755 "$CARGO_TARGET_DIR/release/kit-store"
 const RUSTC: &str = r#"#!/bin/sh
 case "$*" in
 '--print sysroot') echo AT/sysroot ;;
--vV) printf 'rustc 1.0.0\nbinary: rustc\ncommit-hash: 0123abcd\nhost: here\nrelease: 1.0.0\n' ;;
+-vV) printf 'rustc 1.0.0\nbinary: rustc\nhost: here\nrelease: 1.0.0\n'; [ -e AT/nameless ] || echo 'commit-hash: 0123abcd' ;;
 *) exit 1 ;;
 esac
 "#;
@@ -46,7 +47,11 @@ impl World {
             ("sysroot/bin/cargo", CARGO),
         ] {
             let file = world.at(name);
-            fs::write(&file, text.replace("AT/", &format!("'{place}'/"))).unwrap();
+            fs::write(
+                &file,
+                text.replace("AT/", &format!("'{}'/", place.replace('\'', "'\\''"))),
+            )
+            .unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
         world.git(".", &["init", "-q", "-b", "main", "work"]);
@@ -98,6 +103,12 @@ impl World {
         build.arg("out/program").args(words);
         build.env("PATH", path);
         build.env("KIT_STORE_SOURCE", self.at(source));
+        for (name, _) in std::env::vars_os() {
+            // A failure prints what the build got, and a proxy can have a password in its name.
+            if name.to_string_lossy().to_lowercase().ends_with("_proxy") {
+                build.env_remove(name);
+            }
+        }
         build.envs(more.iter().copied()).output().unwrap()
     }
 
@@ -264,6 +275,12 @@ fn a_build_sees_nothing_of_its_caller() {
 #[test]
 fn another_toolchain_than_the_one_of_the_commit_is_refused() {
     let world = World::new();
+    fs::write(world.at("nameless"), "").unwrap();
+    let out = world.build("work", &[], &[]);
+    world.refuses(&out, "rustc names no commit of its own");
+    fs::write(world.at("cargo"), "0.9.0").unwrap();
+    let out = world.build("work", &[], &[]);
+    world.refuses(&out, "names the toolchain 1.0.0, and cargo is 0.9.0");
     fs::remove_file(world.at("sysroot/bin/cargo")).unwrap();
     let out = world.build("work", &[], &[]);
     world.refuses(&out, "has no cargo");

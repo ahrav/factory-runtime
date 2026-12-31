@@ -23,7 +23,7 @@ work=$(mktemp -d "$(dirname "$out")/.kit-store-build.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 trap 'exit 1' HUP INT TERM
 work=$(CDPATH= cd "$work" && pwd -P)
-git clone -q --no-tags --branch main -- "$source" "$work/clone"
+git clone -q --template= --no-tags --branch main -- "$source" "$work/clone"
 cd "$work/clone"
 [ "$(git rev-parse --is-shallow-repository)" = false ] || fail "$source lacks a part of its history"
 commit=$(git rev-parse -q --verify "$commit^{commit}") || fail "the clone of $source has no commit $2"
@@ -32,25 +32,35 @@ grep -qx "$commit" "$work/line" || fail "$commit is not on the first-parent line
 number=0.3.$(git rev-list --count --first-parent "$commit")
 git checkout -q --detach "$commit"
 
-root=$(rustc --print sysroot) && about=$("$root/bin/rustc" -vV) || fail "no toolchain is here"
-rust=$(echo "$about" | sed -n 's/^commit-hash: //p') release=$(echo "$about" | sed -n 's/^release: //p')
-pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-[ -n "$pin" ] && [ "$release" = "$pin" ] || fail "$commit names the toolchain $pin, and rustc is $release"
-[ -x "$root/bin/cargo" ] || fail "$root has no cargo"
+root=$(rustc --print sysroot) || fail "no toolchain is here"
+pin=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' rust-toolchain.toml)
+for tool in rustc cargo; do
+    about=$("$root/bin/$tool" -vV) || fail "$root has no $tool"
+    release=$(echo "$about" | sed -n 's/^release: //p') hash=$(echo "$about" | sed -n 's/^commit-hash: //p')
+    [ -n "$pin" ] && [ "$release" = "$pin" ] || fail "$commit names the toolchain $pin, and $tool is $release"
+    [ $tool = cargo ] || rust=$hash
+done
+[ -n "$rust" ] || fail "rustc names no commit of its own"
 for file in /.cargo/config /.cargo/config.toml; do
     [ ! -e "$file" ] || fail "Cargo would read $file"
 done
 case $root$work in *"$(printf '\037')"*) fail "a path has the byte that parts the flags of rustc" ;; esac
 flags=$(printf -- '--remap-path-prefix=%s=/rustc/%s\037--remap-path-prefix=%s=/build' "$root/lib/rustlib/src/rust" "$rust" "$work")
-set --
-for name in http_proxy https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY SSL_CERT_FILE SSL_CERT_DIR CARGO_HTTP_PROXY CARGO_HTTP_CAINFO; do
-    value=$(printenv "$name") || continue
-    set -- "$@" "$name=$value"
-done
-cd /
-env -i "$@" PATH="$PATH" HOME="$work" TMPDIR="$work" CARGO_HOME="$work/cargo" CARGO_TARGET_DIR="$work/target" RUSTC="$root/bin/rustc" \
-    CARGO_ENCODED_RUSTFLAGS="$flags" KIT_STORE_VERSION="$number" \
-    "$root/bin/cargo" build --quiet --release --locked --manifest-path "$work/clone/Cargo.toml" -p kit-store
+# A proxy can have a password in its name, so it stays out of each command line.
+(
+    set -- "$root" "$work" "$flags" "$number"
+    for name in $(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print name }'); do
+        case $name in
+        PATH | http_proxy | https_proxy | HTTPS_PROXY | all_proxy | ALL_PROXY | no_proxy | NO_PROXY) ;;
+        SSL_CERT_FILE | SSL_CERT_DIR | CARGO_HTTP_PROXY | CARGO_HTTP_CAINFO | CARGO_HTTP_PROXY_CAINFO) ;;
+        *) unset "$name" ;;
+        esac
+    done
+    export RUSTC="$1/bin/rustc" HOME="$2" TMPDIR="$2" CARGO_HOME="$2/cargo" CARGO_TARGET_DIR="$2/target"
+    export CARGO_ENCODED_RUSTFLAGS="$3" KIT_STORE_VERSION="$4"
+    cd /
+    exec "$1/bin/cargo" build --quiet --release --locked --manifest-path "$2/clone/Cargo.toml" -p kit-store
+)
 made=$work/target/release/kit-store
 said=$("$made" version)
 [ "$said" = "$number" ] || fail "the program of $commit says $said where $number was set"
