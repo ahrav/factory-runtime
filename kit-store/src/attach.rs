@@ -641,7 +641,10 @@ pub fn give_back(top: &Top, config: &Config, laid: &Laid, kept: Option<&Path>) -
                     held.own.display()
                 )
             }));
-        } else if same(&held.own, path) || sum(path).is_ok_and(|now| now == held.sum) {
+        } else if same(&held.own, path)
+            || sum(path).is_ok_and(|now| now == held.sum)
+                && !sum(&held.own).is_ok_and(|own| own != held.sum)
+        {
             behind.push(&held.own);
         } else {
             said.push(format!("{} was changed by hand and stays", path.display()));
