@@ -240,6 +240,8 @@ fn a_build_sees_nothing_of_its_caller() {
         ("RUSTUP_TOOLCHAIN", "none"),
         ("RUSTFLAGS", "--cfg caller"),
         ("CFLAGS", "-g"),
+        ("CFLAGS_aarch64-unknown-linux-gnu", "-g"),
+        ("work", "the name of a word of the script"),
     ];
     let program = world.at("out/program");
     let seen = |more: &[(&str, &str)]| {
@@ -300,6 +302,16 @@ fn the_way_to_the_crates_is_the_one_of_the_caller() {
     for line in ["https_proxy=http://a b:1", "NO_PROXY="] {
         assert!(text.lines().any(|l| l == line), "{line}: {text}");
     }
+}
+
+#[test]
+fn a_build_that_cannot_name_the_settings_of_its_caller_stops() {
+    let world = World::new();
+    let awk = world.at("bin/awk");
+    fs::write(&awk, "#!/bin/sh\nexit 127\n").unwrap();
+    fs::set_permissions(&awk, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = world.build("work", &[], &[]);
+    world.refuses(&out, "awk does not name the settings");
 }
 
 #[test]

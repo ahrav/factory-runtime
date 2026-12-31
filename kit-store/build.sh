@@ -46,21 +46,22 @@ for file in /.cargo/config /.cargo/config.toml; do
 done
 case $root$work in *"$(printf '\037')"*) fail "a path has the byte that parts the flags of rustc" ;; esac
 flags=$(printf -- '--remap-path-prefix=%s=/rustc/%s\037--remap-path-prefix=%s=/build' "$root/lib/rustlib/src/rust" "$rust" "$work")
-# A proxy can have a password in its name, so it stays out of each command line.
-(
-    set -- "$root" "$work" "$flags" "$number"
-    for name in $(awk 'BEGIN { for (name in ENVIRON) if (name ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print name }'); do
-        case $name in
-        PATH | http_proxy | https_proxy | HTTPS_PROXY | all_proxy | ALL_PROXY | no_proxy | NO_PROXY) ;;
-        SSL_CERT_FILE | SSL_CERT_DIR | CARGO_HTTP_PROXY | CARGO_HTTP_CAINFO | CARGO_HTTP_PROXY_CAINFO) ;;
-        *) unset "$name" ;;
-        esac
-    done
-    export RUSTC="$1/bin/rustc" HOME="$2" TMPDIR="$2" CARGO_HOME="$2/cargo" CARGO_TARGET_DIR="$2/target"
-    export CARGO_ENCODED_RUSTFLAGS="$3" KIT_STORE_VERSION="$4"
-    cd /
-    exec "$1/bin/cargo" build --quiet --release --locked --manifest-path "$2/clone/Cargo.toml" -p kit-store
-)
+# Each name of the environment goes but these. A proxy can have a password in its name, so names alone stand in the command line.
+names=$(awk 'BEGIN { for (name in ENVIRON) print name }') || fail "awk does not name the settings of the caller"
+set --
+while IFS= read -r name; do
+    case $name in
+    PATH | http_proxy | https_proxy | HTTPS_PROXY | all_proxy | ALL_PROXY | no_proxy | NO_PROXY) ;;
+    SSL_CERT_FILE | SSL_CERT_DIR | CARGO_HTTP_PROXY | CARGO_HTTP_CAINFO | CARGO_HTTP_PROXY_CAINFO) ;;
+    *) set -- "$@" -u "$name" ;;
+    esac
+done <<NAMES
+$names
+NAMES
+cd /
+env "$@" HOME="$work" TMPDIR="$work" CARGO_HOME="$work/cargo" CARGO_TARGET_DIR="$work/target" RUSTC="$root/bin/rustc" \
+    CARGO_ENCODED_RUSTFLAGS="$flags" KIT_STORE_VERSION="$number" \
+    "$root/bin/cargo" build --quiet --release --locked --manifest-path "$work/clone/Cargo.toml" -p kit-store
 made=$work/target/release/kit-store
 said=$("$made" version)
 [ "$said" = "$number" ] || fail "the program of $commit says $said where $number was set"
