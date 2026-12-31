@@ -84,6 +84,8 @@ jobs:
             .github/advisories.sh
 
       - name: The tests
+        env:
+          RUST_TEST_THREADS: "8"
         run: cargo test --workspace --locked --no-fail-fast
 
       - wait-all:
