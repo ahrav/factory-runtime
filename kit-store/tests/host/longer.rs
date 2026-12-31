@@ -18,6 +18,10 @@ fn head(fleet: &Fleet) -> Value {
 /// Lays ROWS more kits into the head, each on trial at 40 hosts, and the rest of it as it stands.
 fn crowd(fleet: &Fleet, rows: usize) {
     let mut own = limits::crowded(fleet, rows, "", true);
+    // The rows of an earlier call go.
+    let kits = own["kits"].as_object_mut().unwrap();
+    kits.retain(|kit, _| !kit.starts_with("kit-") || **kit < *format!("kit-{rows:04}"));
+    own.as_object_mut().unwrap().remove("long");
     if rows > 80 {
         own["long"] = true.into();
     }
@@ -273,4 +277,48 @@ fn a_long_head_is_read_whole_from_a_bucket() {
             ),
         }
     }
+}
+
+/// `sign` with a new kit, `ship --direct` and `activate` each put more into a head that is full at 65,536 bytes. Rejects one of them that is refused while each host reads
+/// a longer head, and one that goes past the limit while a host does not.
+#[test]
+fn each_call_that_adds_to_the_head_goes_by_what_the_hosts_read() {
+    let fleet = Fleet::new();
+    let channel = fleet.host.dir.join("channel");
+    directory(channel.join("late/releases")).unwrap();
+    let mut late = body(&channel.join("tool/releases/1.json"));
+    late["release"]["kit"] = "late".into();
+    for file in ["channel/late/latest.json", "channel/late/releases/1.json"] {
+        sign_at(&fleet.host, file, &late);
+    }
+    let long = || head(&fleet)["long"] == true;
+    let report = channel.join("hosts/h3.json");
+    let refused = |call: &dyn Fn() -> Output| {
+        full(&fleet);
+        let whole = fs::read(&report).unwrap();
+        as_before(&fleet, 3);
+        let out = call();
+        let said = text(&out.stderr);
+        assert!(!out.status.success() && said.contains(REFUSED), "{out:?}");
+        assert!(
+            said.contains("h3 (its store is the build 0.3.49)"),
+            "{said}"
+        );
+        fs::write(&report, whole).unwrap();
+        assert!(!long());
+    };
+    refused(&|| fleet.call("sign", &["late"]));
+    fleet.publish("sign", &["late"]);
+    assert!(long());
+
+    let made = fleet.component("tool", "2", &direct::said(2));
+    full(&fleet);
+    fleet.checked("channel", &made.words());
+    assert!(long());
+    fleet.round();
+    full(&fleet);
+    fleet.activate("2");
+    assert!(long());
+    fleet.round();
+    assert_eq!(fleet.runs(), [2; 5]);
 }
