@@ -1054,7 +1054,7 @@ no form and no open mode.
 | `KIT-STORE-HOLD`, `KIT-STORE-AT-ONCE-hold` | No check of a release and no lay of any kit of this campaign, no way back either, until the hold ends by itself: 24 hours after the last write of the file, or at the time in its line `until: 2026-12-29T06:00Z` (below). Capitals make no difference. |
 | `KIT-STORE-HARM` | The same, and a way back goes on: that of a stop and the one that this file asks for. `status` says which release it asks for. |
 | the line `back: KIT N` in it | **This campaign goes back to release N in the same pass**, with no word of its publisher. `back: KIT` means the release that it ran before and that nobody stopped. A line is done once for as long as its file stands, also where the file changes. A new harm needs a new name or another line, or the end of the former file in between: it was taken away, or a `FREE` that still stands came ahead of the new text. Where the clock of its writer goes ahead, a `FREE` between the two can look older than the first, and the same line is then passed over: a new name is the sure way. |
-| `KIT-STORE-FREE` | It ends each hold and each harm that is older than this file. So does taking the file away. |
+| `KIT-STORE-FREE` | It ends each hold and each harm that is older than this file. So does taking the file away. Both call off a way back that the harm asked for and that is not done yet; one that is done stays (below). |
 | `KIT-STORE-REST` | A line `rest: KIT N` lets this one release be laid, past a hold that is older than the file and past the pins. `ready` is still asked. |
 | `KIT-STORE-TIMED-UNTIL-2026-12-28T02:00Z` | A hold for a timed set. It ends by itself at that minute, in UTC. Without a day it is the first such time from an hour ahead of the file's last write. `20261228T0200Z`, `02:00` and `0200Z` read as well, and more words can follow, such as `-0200Z-grade-14.md`. |
 | `KIT-STORE-PINS` | Rows as in the join's `pins`. The campaign can write its own at any time. |
@@ -1110,6 +1110,22 @@ campaign holds would refuse it for each file that the later release brought. `af
 the campaign takes only a release that was shipped later than its word. The same tree ships again under its next number. A release that was
 on trial has failed its trial by this. A `stop` of the publisher counts there too, also one of the release that the campaign went back to.
 By hand the same is `kit-store go-back CAMPAIGN KIT [RELEASE] WHY` at the host.
+
+**The end of the word calls off a way back that is not done yet.** That is so where its file is taken away and where a later `FREE` ends it. The
+campaign goes on with the release that it runs and with its own changes, and the store lays nothing of the earlier one. `status` says that the way
+back "is called off". Where the host had published the earlier release already, it then takes a release anew. A later one that it may take comes in
+directly. Else the one that runs comes in again with the same tree under a higher number of this host, and its checks run once more. Under a freeze
+either one waits for the `lift`. The same word written again asks anew.
+
+**A release that was on trial stays failed behind the call-off.** The next `advance` of the publisher stops it, and the campaign leaves it by that
+stop. A release that stands is not touched by the word.
+
+**A way back that is done stays,** so no lost file brings a harm back. `status` says that it "was done, so a later release is needed". It is done once
+the files of the earlier release lie in the `tree`, or in a join without one once that release has passed its checks. Where a later release took over
+ahead of that, as by a line `rest:`, the end of the file leaves the way back in effect too, and a later `stop` can still lead there. A later word
+takes the place of an earlier one. A way back that has passed its checks by then can still be laid first, also where its own file is gone. No file
+ends a way back by `go-back`, nor one that a build without this rule noted, since that names no word. A place of words that is closed or does not
+read calls nothing off.
 
 It needs a head that reads. A release that ran ahead of the one before it comes as the publisher shipped it, and only what the campaign changed
 since is carried into it. A `leave` ends the way back, so a new join takes the newest release. A line that cannot be done, such as one with a

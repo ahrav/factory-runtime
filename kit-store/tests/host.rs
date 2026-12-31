@@ -18,6 +18,8 @@ use std::time::Duration;
 mod activate;
 #[path = "host/answers.rs"]
 mod answers;
+#[path = "host/called.rs"]
+mod called;
 #[path = "host/closed.rs"]
 mod closed;
 #[path = "host/cost.rs"]

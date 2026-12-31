@@ -100,6 +100,12 @@ pub struct State {
     /// The last way back of each join by a word of the campaign or a hand at the host.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recalls: BTreeMap<String, Recall>,
+    /// The word of the campaign that asked for the way back in `recalls`. A hand has none, and an earlier build noted none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by: BTreeMap<String, By>,
+    /// The last way back of each join that its campaign called off, while the campaign runs the same release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub off: BTreeMap<String, Off>,
     /// The words of the campaign that asked for such a way back and were done, while their files are there: the name of the file, its line,
     /// and the time of the file at that pass, by the clock of its writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -137,6 +143,30 @@ pub struct State {
     /// This pass entered a release.
     #[serde(skip)]
     pub entered: bool,
+}
+
+/// The file that asked for a way back. All behind `file` is as the state held it ahead of the first word that was not done. It goes back there with
+/// the end of the word, and it is dropped once the way back is done.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct By {
+    file: String,
+    /// The way back that counted then, with the file that asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<(Recall, Option<String>)>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    asked: BTreeSet<(String, String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran: Option<(u64, String)>,
+}
+
+/// A way back whose word no longer stood ahead of its lay. The number in the file `back` leads nowhere while this stands.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Off {
+    /// The release that the campaign ran then.
+    runs: u64,
+    why: String,
 }
 
 impl State {
@@ -222,16 +252,18 @@ fn waits(join: &Join, seen: &Observation, tried: u64) -> bool {
         })
 }
 
-/// What this host lays nothing new of: the kit as a whole, or the one release of it that does harm and from which nothing leads back.
+/// What this host lays nothing new of: the kit as a whole, or the one release of it that does harm and from which nothing leads back. OFF: the
+/// campaign called the last way back off.
 #[derive(Clone, Copy)]
 struct Bar {
     kit: bool,
     harm: Option<u64>,
+    off: bool,
 }
 
 /// Revisions of `from`’s base release always qualify. For other releases, a stop covering `to`’s base disqualifies `to`,
 /// and `back` sets the minimum target generation when present. What BAR names qualifies only where `to == back`
-/// among those targets.
+/// among those targets, and with `bar.off` that one does not qualify either.
 fn goes(top: &Top, key: &Subscription, bar: Bar, from: Option<u64>, to: u64) -> bool {
     let base = |generation| base_of(top, key, generation).ok();
     let from = from.and_then(base);
@@ -239,7 +271,8 @@ fn goes(top: &Top, key: &Subscription, bar: Bar, from: Option<u64>, to: u64) -> 
     let back = files::optional::<u64>(&back_file(top, key));
     // A stop leads to a release that ended its trial ahead of the stopped one, where none stood.
     let last = files::optional::<Stopped>(&stop_file(top, key));
-    let way = back == Ok(Some(to))
+    let way = !bar.off
+        && back == Ok(Some(to))
         && last.is_ok_and(|last| last.is_none_or(|last| base(to) != Some(last.of)));
     own || way
         || !is_stopped(top, key, to)
@@ -258,6 +291,12 @@ fn back_file(top: &Top, key: &Subscription) -> PathBuf {
 
 pub fn leads_back(top: &Top, key: &Subscription, generation: u64) -> bool {
     files::optional(&back_file(top, key)) == Ok(Some(generation))
+}
+
+/// The last number that is taken where the store was given GIVEN. A way back notes its own ahead of its publication, which a kill or a fault can end.
+fn last_number(top: &Top, key: &Subscription, given: u64) -> Res<u64> {
+    let back = files::optional::<u64>(&back_file(top, key))?;
+    Ok(back.unwrap_or_default().max(given))
 }
 
 fn stop_file(top: &Top, key: &Subscription) -> PathBuf {
@@ -412,7 +451,8 @@ fn furnish(
     }
     let (key, from) = (key_of(join), Some(held.generation));
     let goes = goes(top, &key, bar, from, generation);
-    if !goes && is_stopped(top, &key, generation) {
+    let off = bar.off && leads_back(top, &key, generation);
+    if !goes && (off || is_stopped(top, &key, generation)) {
         lay::take_back_cut(top, join)?;
         return lay::waive(top, join);
     }
@@ -710,11 +750,31 @@ fn wanted(
     };
     let left = state.left.get(&part).filter(|(_, by)| *by <= target);
     let left = left.map(|(release, _)| *release);
-    let next = || row.wants(&config.host, base, least);
     let running = what_runs(top, join)?;
     let runs = running.as_ref().map(|(generation, _)| *generation);
     let runs = base_of(top, &key, runs.unwrap_or_default())?;
-    let (stopped, release) = match leaves(top, join, row, left, (base, target), runs)? {
+    if state.off.get(&part).is_some_and(|off| off.runs != runs) {
+        state.off.remove(&part);
+    }
+    let recall = state.recalls.get(&part);
+    if recall.is_some_and(|last| !pending(last, runs)) {
+        if let Some(by) = state.by.get_mut(&part) {
+            let file = std::mem::take(&mut by.file);
+            *by = By {
+                file,
+                ..By::default()
+            };
+        }
+    }
+    // Behind a way back that was called off, no number up to its own is laid. So what runs here, or a later release, comes in anew.
+    let off = state.off.contains_key(&part) && base != runs;
+    let off = off && target <= last_number(top, &key, 0)?;
+    let (has, least) = match off {
+        true => (runs - 1, 0),
+        false => (base, least),
+    };
+    let next = || row.wants(&config.host, has, least);
+    let (stopped, release) = match leaves(top, join, row, left, (base, target, off), runs)? {
         // Where nothing stands behind a stopped release, a later one alone takes its place. The same where the stopped one
         // never came into use.
         Leaves::One(from) => match row
@@ -779,6 +839,8 @@ fn wanted(
             .channel
             .numbered(&join.kit, &release, &top.scratch())?,
     };
+    // Behind a way back that was called off, what runs here comes in again and ran ahead of nothing.
+    let running = running.filter(|_| release.generation != runs);
     if let (None, Some((_, digest))) = (stopped, running) {
         if approved(top, join, row, runs)? && !chose(state, runs) {
             state.before.insert(part.clone(), digest);
@@ -807,17 +869,22 @@ pub fn what_runs(top: &Top, join: &Join) -> Res<Option<(u64, String)>> {
     })
 }
 
-/// The way back of JOIN from what it runs to RELEASE, or to the one that it ran ahead of that, as the campaign's word BY asks. ROW is the
+/// The number of the release that JOIN runs, or runs a revision of. 0: it runs none.
+fn release_of(top: &Top, join: &Join) -> Res<u64> {
+    let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
+    base_of(top, &key_of(join), runs)
+}
+
+/// The way back of JOIN from FROM, which it runs, to RELEASE, or to the one that it ran ahead of that, as the campaign's word BY asks. ROW is the
 /// channel's own.
 fn recall(
     (top, config, join): (&Top, &Config, &Join),
     row: &Row,
     state: &State,
     (by, release): (&str, Option<u64>),
+    from: u64,
 ) -> Res<Recall> {
-    let (part, key) = (part_of(join), key_of(join));
-    let runs = what_runs(top, join)?.map_or(0, |(generation, _)| generation);
-    let from = base_of(top, &key, runs)?;
+    let part = part_of(join);
     let halt = |release: u64| row.halts().find(|stop| stop.of == release);
     let failed = |release: u64| {
         let trial = state.trial(&part, release);
@@ -879,6 +946,73 @@ fn word_of(part: &str, file: &str, line: &str) -> String {
     format!("{part}\t{file}\t{line}")
 }
 
+/// Whether a campaign that runs RUNS has still to go back by LAST. It takes a release behind `of` only once that way back has ended.
+fn pending(last: &Recall, runs: u64) -> bool {
+    last.to.generation < runs && runs <= last.of
+}
+
+/// Ends the way back of JOIN where its word no longer stands and the campaign has still to go. True: the campaign has not, so the way back stays.
+fn call_off(top: &Top, join: &Join, state: &mut State, asked: &words::Asked) -> Res<bool> {
+    fn put<T>(all: &mut BTreeMap<String, T>, part: &str, was: Option<T>) {
+        all.remove(part);
+        all.extend(was.map(|was| (part.to_owned(), was)));
+    }
+    let part = part_of(join);
+    let by = state.by.get(&part);
+    let by = by.filter(|by| !asked.stands.contains(&by.file)).cloned();
+    let (Some(by), Some(last)) = (by, state.recalls.get(&part)) else {
+        return Ok(false);
+    };
+    let (runs, to) = (release_of(top, join)?, last.to.generation);
+    if !pending(last, runs) {
+        return Ok(true);
+    }
+    let name: String = by.file.chars().take(200).collect();
+    let why = match asked.freed.filter(|_| asked.files.contains(&by.file)) {
+        Some(at) => format!("a `KIT-STORE-FREE` of {} ended {name}", rfc3339(at)),
+        None => format!("{name} is gone"),
+    };
+    let why = format!("the way back to release {to} is called off, since {why}");
+    state.off.insert(part.clone(), Off { runs, why });
+    // Each word that was not done asks anew where it stands.
+    put(&mut state.asked, &part, Some(by.asked));
+    put(&mut state.left, &part, by.left);
+    // A later release can have noted its own trial since.
+    if state.ran.get(&part).is_none_or(|(of, _)| *of <= runs) {
+        put(&mut state.ran, &part, by.ran);
+    }
+    let (last, file) = by.last.unzip();
+    let last_by = file.flatten().map(|file| By {
+        file,
+        ..By::default()
+    });
+    put(&mut state.recalls, &part, last);
+    put(&mut state.by, &part, last_by);
+    files::save(&top.at("state.json"), state)?;
+    call_off(top, join, state, asked)
+}
+
+/// Notes that the word (FILE, LINE) of the campaign PART asked for NEXT while it runs RUNS. It takes the place of a word that was not done, and what
+/// the state held ahead of that one stays noted.
+fn accept(state: &mut State, part: &str, runs: u64, (file, line): (&str, &str), next: Recall) {
+    let to = next.to.generation;
+    state.led.insert(word_of(part, file, line), to);
+    let last = state.recalls.insert(part.to_owned(), next);
+    let mut by = match (last, state.by.remove(part)) {
+        (Some(last), Some(by)) if pending(&last, runs) => by,
+        (last, by) => By {
+            file: String::new(),
+            last: last.map(|last| (last, by.map(|by| by.file))),
+            asked: state.asked.get(part).cloned().unwrap_or_default(),
+            left: state.left.get(part).copied(),
+            ran: state.ran.get(part).cloned(),
+        },
+    };
+    by.asked.retain(|(of, said, _)| of != file || said != line);
+    file.clone_into(&mut by.file);
+    state.by.insert(part.to_owned(), by);
+}
+
 /// The row of a join that went back by a word of its own, while no later release than those of that time stands. The way back that stands goes
 /// on where a new word cannot be done, and the second value says why.
 fn recalled(
@@ -889,8 +1023,10 @@ fn recalled(
     state: &mut State,
 ) -> (Option<Row>, Res<()>) {
     let part = part_of(join);
+    let mut was_done = false;
     let asked = words::asks(top, join).and_then(|asked| {
         let Some(asked) = asked else { return Ok(()) };
+        was_done = call_off(top, join, state, &asked)?;
         // A word that was done is known by the name of its file and its line for as long as that file is there. One that was written again
         // behind a word that freed it asks anew.
         let done = state.asked.entry(part.clone()).or_default();
@@ -911,10 +1047,11 @@ fn recalled(
         }
         let row =
             row.ok_or("the channel's head does not read, or it names no release of this kit")?;
-        let last = recall((top, config, join), row, state, (&ask.said, ask.release))?;
-        let to = last.to.generation;
-        state.led.insert(word_of(&part, &ask.file, &ask.line), to);
-        state.recalls.insert(part.clone(), last);
+        let runs = release_of(top, join)?;
+        let asks = (&*ask.said, ask.release);
+        let last = recall((top, config, join), row, state, asks, runs)?;
+        accept(state, &part, runs, (&ask.file, &ask.line), last);
+        was_done = false;
         state.asked.entry(part.clone()).or_default().insert((
             ask.file,
             ask.line,
@@ -926,7 +1063,14 @@ fn recalled(
     let last = state.recalls.get(&part).zip(row);
     let last =
         last.filter(|(last, row)| last.to.generation < last.of && row.stands_at() <= last.of);
-    (last.map(|(last, row)| row.recalled(last)), asked)
+    let own = last.map(|(last, row)| {
+        let mut last = last.clone();
+        if was_done {
+            last.why += ". That word no longer stands, and this way back was done, so a later release is needed";
+        }
+        row.recalled(&last)
+    });
+    (own, asked)
 }
 
 /// The way back of a join ends with it.
@@ -943,6 +1087,7 @@ pub fn left(top: &Top, campaign: &str, kit: &str) -> Res<()> {
         state.tried.remove(&part).is_some(),
         state.ran.remove(&part).is_some(),
         state.left.remove(&part).is_some(),
+        state.by.remove(&part).is_some(),
     ];
     let save = || files::save(&top.at("state.json"), &state);
     if recall || asked {
@@ -967,7 +1112,8 @@ pub fn go_back(top: &Top, join: &Join, release: Option<u64>, why: &str) -> Res<S
     let mut state = State::of(top);
     let why: String = why.chars().take(300).collect();
     let by = format!("a hand at {}: {why}", rfc3339(SystemTime::now()));
-    let last = recall((top, &config, join), row, &state, (&by, release))?;
+    let runs = release_of(top, join)?;
+    let last = recall((top, &config, join), row, &state, (&by, release), runs)?;
     let said = format!(
         "{} goes back from release {} to release {}",
         part_of(join),
@@ -975,6 +1121,7 @@ pub fn go_back(top: &Top, join: &Join, release: Option<u64>, why: &str) -> Res<S
         last.to.generation
     );
     state.recalls.insert(part_of(join), last);
+    state.by.remove(&part_of(join));
     files::save(&top.at("state.json"), &state)?;
     Ok(said)
 }
@@ -989,20 +1136,23 @@ enum Leaves {
 }
 
 /// The stopped release that JOIN has to leave. BASE is the one that it took last, as the generation TARGET. The campaign can
-/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last.
+/// still run an earlier one, RUNS, while BASE waits for it. LEFT is the one that it left last. OFF: TARGET is a way back that was called off.
 fn leaves(
     top: &Top,
     join: &Join,
     row: &Row,
     left: Option<u64>,
-    (base, target): (u64, u64),
+    (base, target, off): (u64, u64, bool),
     runs: u64,
 ) -> Res<Leaves> {
     if row.stops_at(base) {
         return Ok(Leaves::One(base));
     }
+    if off && runs > base && row.stops_at(runs) {
+        return Ok(Leaves::One(runs));
+    }
     // A way back that a word of the campaign keeps from its checks comes ahead of each later release, also where that one stands by now.
-    let back = leads_back(top, &key_of(join), target);
+    let back = !off && leads_back(top, &key_of(join), target);
     if back
         && !ended(observed(top, &key_of(join))?.as_ref(), target)
         && words::holds(top, join, base, false).is_some()
@@ -1116,18 +1266,24 @@ fn take(
         Some((tree, _)) => Some(tree),
         None => (state.before.get(&part)).filter(|_| of.is_none_or(|of| *of == release)),
     });
-    let before = before.cloned();
+    let used = in_use(top, join)?;
+    let runs = used
+        .as_ref()
+        .map(|(generation, _)| base_of(top, &key_of(join), *generation));
+    // Behind a way back that was called off, the release that runs here comes in again as the campaign has it.
+    let stays = stopped.is_none() && runs.transpose()? == Some(release);
+    let revised = (used.as_ref()).is_some_and(|(generation, _)| stays && generation % STEP != 0);
+    let own = used.as_ref().filter(|_| stays).map(|(_, digest)| digest);
+    let before = own.or(before).cloned();
     let ran = state.ran.get(&part).filter(|_| before.is_some());
     let ran = ran.filter(|(release, _)| Some(*release) == stopped);
     let ran = ran.map(|(_, began)| began);
     let ran = ran.or_else(|| tried.get(&stopped?).map(|(_, began)| began));
     let ran = ran.and_then(|digest| kept(&store, &join.kit, digest));
     let mut own = None;
-    if let Some((generation, digest)) = in_use(top, join)? {
-        let held = match stopped {
-            Some(_) => before.as_ref() == Some(&digest),
-            None => parcel.holds.contains(&digest),
-        };
+    if let Some((generation, digest)) = used {
+        let held =
+            before.as_ref() == Some(&digest) || stopped.is_none() && parcel.holds.contains(&digest);
         if generation % STEP != 0 && !held {
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
@@ -1185,7 +1341,7 @@ fn take(
             let tree = top.scratch().join("before");
             copy(&store.join("releases").join(&digest), &tree)?;
             if bundle::digest(&tree).at(tree.display())? != digest {
-                return Err("the tree that ran ahead of the stopped release has changed".into());
+                return Err("the tree that ran here has changed".into());
             }
             tree
         }
@@ -1251,8 +1407,10 @@ fn take(
         // The joined tree is the campaign's own revision of the new release.
         description.digest = bundle::digest(&tree).at(tree.display())?;
     }
-    let own = description.digest != parcel.release.digest;
-    description.generation = next_number(release, target.generation, own);
+    // A revision that has the very tree of its release stays one.
+    let own = revised || description.digest != parcel.release.digest;
+    let last = last_number(top, &key_of(join), target.generation)?;
+    description.generation = next_number(release, last, own);
     note_base(top, &key_of(join), description.generation, release)?;
     if joined || stopped.is_some() || description.generation % STEP != 0 {
         let used = in_use(top, join)?.map(|(_, digest)| digest);
@@ -1288,7 +1446,7 @@ fn take(
         let began = again.map(|(_, began)| (release, began));
         state.ran.extend(began.map(|began| (part.clone(), began)));
         files::save(&top.at("state.json"), state)?;
-    } else if state.before.contains_key(&part) || state.tried.contains_key(&part) {
+    } else if !stays && (state.before.contains_key(&part) || state.tried.contains_key(&part)) {
         let mut ran = (release, description.digest.clone());
         if let (Some((last, began)), Some((generation, digest))) =
             (state.ran.get(&part), in_use(top, join)?)
@@ -1306,6 +1464,10 @@ fn take(
     }
     let told = enter(top, join, &tree, &description);
     state.entered |= told.is_ok();
+    if stopped.is_some() && told.is_ok() {
+        // The number in `back` is that of another way back now.
+        state.off.remove(&part_of(join));
+    }
     files::remove(&tree)?;
     told
 }
@@ -1471,7 +1633,8 @@ fn revise_with(
             named(told(top, &key, last.generation))
         ));
     }
-    let generation = last.generation.max(seen.desired).max(base.generation) + 1;
+    let given = last.generation.max(seen.desired).max(base.generation);
+    let generation = last_number(top, &key, given)? + 1;
     if generation % STEP == 0 {
         return Err("this release has had 999 revisions".into());
     }
@@ -1930,6 +2093,11 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
             state.ran.get(&part).map(|(_, digest)| digest.clone()),
             "the last trial began with it",
         );
+        let ran = state.by.get(&part).and_then(|by| by.ran.as_ref());
+        add(
+            ran.map(|(_, digest)| digest.clone()),
+            "the trial that goes on where a way back is called off began with it",
+        );
         add(
             own_program(top.previous()),
             "the store goes back to it where its program fails",
@@ -2080,6 +2248,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
     state.moves.retain(|part, _| stands(part));
     state.broken.retain(|part, _| stands(part));
     state.recalls.retain(|part, _| stands(part));
+    state.off.retain(|part, _| stands(part));
+    state.by.retain(|part, _| stands(part));
     state.asked.retain(|part, _| stands(part));
     // A word goes from both at once.
     let asked = &state.asked;
@@ -2143,6 +2313,7 @@ fn one(top: &Top, anew: bool) -> Res<()> {
         let bar = Bar {
             kit: force.holds(&join.kit) || unkept.contains(&part),
             harm: force.harm(&join.kit),
+            off: state.off.contains_key(&part),
         };
         let came = advance(top, &config, join, read, bar, &state);
         state.note(&part, came);
@@ -2188,6 +2359,7 @@ fn one(top: &Top, anew: bool) -> Res<()> {
     let bar = Bar {
         kit: force.holds(SELF) || unkept.contains(&format!("{HOST}/{SELF}")),
         harm: force.harm(SELF),
+        off: false,
     };
     let own = renew(top, &config, &mut state, bar);
     state.note("own program", own);
@@ -2548,6 +2720,8 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
     if let Some(frozen) = &frozen {
         lines.push(format!("the channel is {}", frozen.sentence()));
     }
+    let off = state.off.iter();
+    lines.extend(off.map(|(part, off)| format!("{part}: {}", off.why)));
     for (name, trial) in &state.trials {
         let part = name.split('#').next().unwrap_or_default();
         let word = match trial.verdict {

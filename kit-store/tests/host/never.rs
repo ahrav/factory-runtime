@@ -53,10 +53,10 @@ fn a_way_back_that_ready_refuses_for_good_holds_no_later_release() {
                 let words = ["go-back", "whole", "camp", "1", "it loses rows"];
                 whole.host.top(&words, 0);
             }
+            // The end of the file would call the way back off, so another word lets release 4 by.
             _ => {
-                let harm = whole.say("KIT-STORE-HARM", "back: camp 1\n", 5);
-                whole.host.pass();
-                fs::remove_file(harm).unwrap();
+                whole.say("KIT-STORE-HARM", "back: camp 1\n", 9);
+                whole.say("KIT-STORE-REST", "rest: camp 3\n", 5);
             }
         }
         assert_eq!(whole.runs_now(), "2", "{begun}");

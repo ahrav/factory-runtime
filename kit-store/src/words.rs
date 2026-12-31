@@ -1314,6 +1314,8 @@ pub struct Asked {
     pub last: Option<Ask>,
     /// The name of each such file, also of one that a later word freed.
     pub files: BTreeSet<String>,
+    /// The name of each one that no later word freed.
+    pub stands: BTreeSet<String>,
     /// The time of the last word that frees.
     pub freed: Option<SystemTime>,
 }
@@ -1343,9 +1345,11 @@ pub fn asks(top: &Top, join: &Join) -> Res<Option<Asked>> {
         .filter(|word| word.kind == Kind::Harm);
     let last = harms.find_map(ask);
     let all = words.iter().filter(|word| word.kind == Kind::Harm);
+    let stands = standing(&words).filter(|word| word.kind == Kind::Harm);
     Ok(Some(Asked {
         last,
         files: all.map(|word| word.name.clone()).collect(),
+        stands: stands.map(|word| word.name.clone()).collect(),
         freed: freed(&words).map(|word| word.at),
     }))
 }
