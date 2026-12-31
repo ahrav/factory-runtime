@@ -669,7 +669,7 @@ fn advance_names_a_party_that_the_other_channel_counts() {
         let line = line.unwrap_or_else(|| panic!("{said}"));
         assert!(line.contains(deaf), "{line}");
         assert!(
-            line.contains(" by 20") && line.contains("the keeper of the channel names its hand"),
+            line.contains(" by 20") && line.contains("the keeper of the channel acts by 20"),
             "{line}"
         );
     }

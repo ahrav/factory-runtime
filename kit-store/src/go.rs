@@ -246,7 +246,6 @@ pub fn given(
 
 /// True: a line names this release. False: a line says `all`. A line that names no kit counts where this join is ALONE.
 fn names(text: &str, kit: &str, release: u64, alone: bool) -> Option<bool> {
-    // A person writes it, in capitals and with other spaces too.
     let plain = |line: &str| {
         line.split_whitespace()
             .collect::<Vec<_>>()
