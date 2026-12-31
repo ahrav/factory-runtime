@@ -175,6 +175,14 @@ impl State {
         newest.or(own)
     }
 
+    fn knows(&self, part: &str, release: u64) -> bool {
+        let tried = self.tried.get(part);
+        let tried = tried.is_some_and(|tried| tried.contains_key(&release));
+        let asked = self.recalls.get(part);
+        let asked = asked.is_some_and(|last| last.to.generation == release);
+        tried || self.before.contains_key(part) || asked
+    }
+
     fn note(&mut self, part: &str, result: Res<()>) {
         match result {
             Ok(()) => {
@@ -749,8 +757,8 @@ fn wanted(
     // The way back leads to what this host ran, so a freeze lets it pass.
     let asked = state.recalls.get(&part);
     let asked = asked.is_some_and(|last| last.to.generation == release.generation);
-    let known = stood(release.generation) || state.before.contains_key(&part) || asked;
-    if !(stopped.is_some() && known) && force.holds(&join.kit) {
+    let known = stopped.is_some() && state.knows(&part, release.generation);
+    if !known && force.holds(&join.kit) {
         return Ok(None);
     }
     // This host can have run an earlier release than the one that stands. It goes back to that one, and takes the next like
@@ -1709,16 +1717,30 @@ pub fn older(at: &str, than: Duration) -> bool {
 
 // Brings one campaign to its target. What `after` built behind the lay has its checks in the same pass, so no later release is
 // joined with the programs of before. They run once: a revision that does not end here waits for the next pass.
-fn advance(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<()> {
-    if bring(top, config, join, read, bar)? {
-        bring(top, config, join, false, bar)?;
+fn advance(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    read: bool,
+    bar: Bar,
+    state: &State,
+) -> Res<()> {
+    if bring(top, config, join, read, bar, state)? {
+        bring(top, config, join, false, bar, state)?;
     }
     Ok(())
 }
 
 // One step to the target, with the campaign's links to the release that passed. True: a revision with what `after` built waits for
 // its checks.
-fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<bool> {
+fn bring(
+    top: &Top,
+    config: &Config,
+    join: &Join,
+    read: bool,
+    bar: Bar,
+    state: &State,
+) -> Res<bool> {
     let key = &key_of(join);
     let Some(seen) = observed(top, key)? else {
         return Ok(false);
@@ -1746,7 +1768,14 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
     if due && word.is_none() {
         let verifier = top.verifier(&key.campaign, &key.kit);
         let from = in_use(top, join)?.map(|(generation, _)| generation);
-        let may = |to| goes(top, key, bar, from, to) && !waits(join, &seen, to);
+        let runs = from.map(|from| base_of(top, key, from)).transpose()?;
+        let held = |to| {
+            let release = base_of(top, key, to).ok();
+            let barred = bar.kit || bar.harm.is_some_and(|n| release.is_none_or(|to| to == n));
+            let known = |to| runs == Some(to) || state.knows(&part_of(join), to);
+            leads_back(top, key, to) && barred && !release.is_some_and(known)
+        };
+        let may = |to| goes(top, key, bar, from, to) && !held(to) && !waits(join, &seen, to);
         // Only a changed, non-interrupted failure record supersedes the `reconcile` error.
         let limit = join
             .check_seconds
@@ -2115,7 +2144,8 @@ fn one(top: &Top, anew: bool) -> Res<()> {
             kit: force.holds(&join.kit) || unkept.contains(&part),
             harm: force.harm(&join.kit),
         };
-        state.note(&part, advance(top, &config, join, read, bar));
+        let came = advance(top, &config, join, read, bar, &state);
+        state.note(&part, came);
         // Behind the lay of what stands, which can be the release that waited here until now.
         ahead::pass(top, &config, join, force, read, &mut state);
         let closed = force.is_closed(&join.kit);

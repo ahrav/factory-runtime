@@ -846,6 +846,72 @@ fn a_freeze_holds_the_way_back_at_a_host_that_never_ran_the_earlier_release() {
     assert_eq!(fleet.page("two"), "first");
 }
 
+/// Stopping release 2 makes release 1 the rollback target. `ran` controls whether the host previously ran release 1.
+fn cut_way_back(ran: bool) -> (Host, impl Fn(&Host, &[&str]) -> Output) {
+    let host = Host::new();
+    let publish = |host: &Host, words: &[&str]| {
+        let (channel, key) = (host.path("channel.json"), host.path("key"));
+        let words = [&[words[0], &channel, &key][..], &words[1..]].concat();
+        host.command().args(words).output().unwrap()
+    };
+    host.ship("echo release 1 \"$@\"");
+    if ran {
+        host.pass();
+    }
+    assert!(publish(&host, &["sign", "tool"]).status.success());
+    host.ship("echo release 2 \"$@\"");
+    host.pass();
+    assert_eq!(host.start(), "release 2 x");
+    gated(&host);
+    let out = publish(&host, &["stop", "tool", "2", "it loses rows"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(cut(&host));
+    (host, publish)
+}
+
+#[test]
+fn a_freeze_holds_a_cut_way_back_to_what_the_host_never_ran() {
+    for ran in [false, true] {
+        let (host, publish) = cut_way_back(ran);
+        assert!(publish(&host, &["freeze", "a doubt"]).status.success());
+        let said = host.pass();
+        let first = ["release 2 x", "release 1 x"][usize::from(ran)];
+        assert_eq!(host.start(), first, "{said}");
+        assert!(publish(&host, &["lift"]).status.success());
+        let said = host.pass();
+        assert_eq!(host.start(), "release 1 x", "{said}");
+    }
+}
+
+#[test]
+fn a_freeze_lets_a_stop_lead_back_to_a_trial_that_ran_here() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "*");
+    fleet.add(6, "channel.json");
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 2 x");
+    fleet.ship(3, "*");
+    fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 3 x");
+    fleet.publish("freeze", &["a doubt"]);
+    fleet.publish("stop", &["tool", "3", "it ends every job"]);
+    let said = fleet.pass(6);
+    assert_eq!(fleet.work(6, 1), "release 2 x", "{said}");
+}
+
+#[test]
+fn a_cut_way_back_to_a_harm_that_the_host_never_ran_waits_for_the_cure() {
+    let (host, publish) = cut_way_back(false);
+    let out = publish(&host, &["stop", "tool", "1", "it ends each job"]);
+    lacks(&out, "no new host takes it");
+    assert!(publish(&host, &["lift", "tool"]).status.success());
+    let said = host.pass();
+    assert_eq!(host.start(), "release 2 x", "{said}");
+    host.ship("echo release 3 \"$@\"");
+    let said = host.pass();
+    assert_eq!(host.start(), "release 3 x", "{said}");
+}
+
 /// Rejects a stop that leaves the same tree in another channel with no word, or one that ends a release which stands while a channel that can have
 /// a trial under the number does not answer.
 #[test]
