@@ -74,7 +74,9 @@ impl Road<'_> {
         }
         if self.out() {
             let commits = Commits::new(self.config, self.place);
-            if !self.place.at("repository.git/HEAD").exists() {
+            let release = &self.state.now.as_ref().expect("one is out").release;
+            // The commands read files of both commits.
+            if !commits.has(release) || !commits.has(self.target(release)) {
                 commits.fetch()?;
             }
             return self.shipment();

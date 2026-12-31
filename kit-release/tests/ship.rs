@@ -929,3 +929,102 @@ fn the_bound_of_a_log_is_that_of_one_call() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), ["look", "back"]);
 }
+
+/// The issue closed in the second in which the letter came, and the code host does not say which was first.
+#[test]
+fn a_letter_in_the_second_of_the_closure_keeps_the_hold() {
+    let world = ships();
+    world.write("arm-1", "exit 1");
+    world.change("two");
+    world.well(&["pass"]);
+    world.remove("arm-1");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "echo tie > \"$GH/closes\"; exit 20");
+    world.well(&["pass"]);
+    assert_eq!(world.state()["held"], true);
+    assert_eq!(world.read("gh/titles").lines().count(), 2);
+}
+
+#[test]
+fn a_copy_that_cannot_be_written_builds_nothing_again() {
+    let world = ships();
+    let commit = world.change("two");
+    world.write("ready", "exit 1");
+    world.well(&["pass"]);
+    std::fs::remove_dir_all(world.at(&world.stored(2, &commit, ""))).unwrap();
+    let above = world.at("state/programs");
+    let mode = |mode| {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(&above, mode).unwrap();
+    };
+    mode(0o500);
+    world.ran();
+    let out = world.run(&["pass"]);
+    mode(0o700);
+    assert!(!out.status.success());
+    assert_eq!(world.ran(), NONE);
+    assert_eq!(world.state()["now"]["stage"], "ready");
+}
+
+/// The first fetch behind the loss of the repository failed, so an empty one stands there.
+#[test]
+fn an_empty_repository_is_filled_ahead_of_a_way_back() {
+    let world = stands();
+    world.change("three");
+    world.well(&["pass"]);
+    let repository = world.at("state/repository.git");
+    std::fs::remove_dir_all(&repository).unwrap();
+    world.git(&["init", "-q", "--bare", &repository.display().to_string()]);
+    world.write("look", "exit 20");
+    world.write("back", "git --git-dir \"$KIT_RELEASE_REPOSITORY\" cat-file -t \"$KIT_RELEASE_COMMIT\" > \"$AT/went\"");
+    world.well(&["pass"]);
+    assert_eq!(world.read("went"), "commit\n");
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_stops_a_release_ahead_of_its_first_call() {
+    let world = ships();
+    let commit = world.change("two");
+    world.write("ready", "exit 1");
+    world.well(&["pass"]);
+    let log = world.at(&world.run_file(2, &commit, "logs/ship.log"));
+    std::fs::create_dir(&log).unwrap();
+    world.remove("ready");
+    assert!(!world.run(&["pass"]).status.success());
+    assert_eq!(world.state()["now"]["stage"], "ready");
+}
+
+#[test]
+fn a_long_log_gives_its_place_to_a_new_one() {
+    let world = ships();
+    let commit = world.change("two");
+    world.well(&["pass"]);
+    world.write("look", "head -c 5000000 /dev/zero");
+    for _ in 0..3 {
+        world.well(&["pass"]);
+    }
+    let long = |name: &str| {
+        let log = world.at(&world.run_file(2, &commit, name));
+        std::fs::metadata(log).unwrap().len() / 1_000_000
+    };
+    assert_eq!(
+        (long("logs/look.log"), long("logs/look-before.log")),
+        (5, 5)
+    );
+}
+
+#[test]
+fn a_release_that_went_back_passes_each_trial_anew_once_its_issue_is_closed() {
+    let world = ships();
+    world.change("two");
+    world.write("look", "exit 20");
+    for _ in 0..2 {
+        world.well(&["pass"]);
+    }
+    world.remove("look");
+    std::fs::rename(world.at("gh/open/7"), world.at("gh/closed-7")).unwrap();
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+}

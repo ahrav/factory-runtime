@@ -127,13 +127,13 @@ impl Issue {
         self.state == "CLOSED"
     }
 
-    /// When LETTER came, and whether the issue was open then.
+    /// Whether LETTER came while the issue was open. The code host counts whole seconds, and where both fall into one the letter counts as late.
     fn has(&self, letter: &Letter) -> Option<bool> {
         let own = (&self.created_at, &self.body);
         let comments = self.comments.iter().map(|c| (&c.created_at, &c.body));
         let mut all = [own].into_iter().chain(comments);
         let (at, _) = all.find(|(_, text)| text.contains(&letter.id))?;
-        Some(!self.closed() || self.closed_at.as_ref().is_some_and(|end| end >= at))
+        Some(!self.closed() || self.closed_at.as_ref().is_some_and(|end| end > at))
     }
 }
 

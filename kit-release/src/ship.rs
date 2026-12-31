@@ -129,22 +129,10 @@ impl Road<'_> {
         tried.sums.iter().filter_map(own).collect()
     }
 
-    /// Makes DIR anew with the programs of RELEASE, where it has others or more. Each one comes from any copy that still has its sum.
-    pub fn mend(&self, release: &Release, dir: &Path) -> Res<()> {
-        let part = PathBuf::from(format!("{}.part", dir.display()));
-        if self.exact(release, dir)? {
-            return clear(&part);
-        }
-        let (version, place) = (&release.version, dir.display());
-        say(&format!(
-            "the programs of {version} are put into {place} again"
-        ));
-        let own = self.dir(release);
-        let places = [
-            own.join("tree/bin"),
-            self.place.programs(release),
-            dir.to_owned(),
-        ];
+    /// A copy of each program of RELEASE that still has its sum, with its name and its sum. An error says that one is lost.
+    fn copies(&self, release: &Release) -> Res<Vec<(PathBuf, String, String)>> {
+        let (version, own) = (&release.version, self.dir(release));
+        let places = [own.join("tree/bin"), self.place.programs(release)];
         let mut found = Vec::new();
         for (processor, sum) in self.sums_of(release) {
             let name = format!("kit-store-{processor}");
@@ -159,12 +147,26 @@ impl Road<'_> {
             let copy = copy.ok_or(format!("no whole copy of {name} {version} is left"))?;
             found.push((copy, name, sum));
         }
-        if found.is_empty() {
-            return Err(format!("no sum of a program of {version} is known"));
+        match found.is_empty() {
+            true => Err(format!("no sum of a program of {version} is known")),
+            false => Ok(found),
         }
+    }
+
+    /// Makes DIR anew with the programs of RELEASE, where it has others or more, or does not read.
+    pub fn mend(&self, release: &Release, dir: &Path) -> Res<()> {
+        let part = PathBuf::from(format!("{}.part", dir.display()));
+        if self.exact(release, dir).unwrap_or(false) {
+            return clear(&part);
+        }
+        let (version, place) = (&release.version, dir.display());
+        say(&format!(
+            "the programs of {version} are put into {place} again"
+        ));
+        let copies = self.copies(release)?;
         clear(&part)?;
         files::make_dirs(&self.config.state, &part)?;
-        for (copy, name, sum) in found {
+        for (copy, name, sum) in copies {
             files::copy_program(&copy, &part.join(name), &sum)?;
         }
         files::put(&part, dir)?;
@@ -175,7 +177,7 @@ impl Road<'_> {
     fn mend_own(&mut self) -> Res<()> {
         let now = self.candidate().clone();
         self.mend(&now.release, &self.place.programs(&now.release))?;
-        if self.whole(&now)? {
+        if self.whole(&now).unwrap_or(false) {
             return Ok(());
         }
         let tree = self.dir(&now.release).join("tree");
@@ -264,12 +266,14 @@ impl Road<'_> {
             return Ok(Next::Rest);
         }
         self.mend_target()?;
-        if let Err(why) = self.mend_own() {
+        let release = self.candidate().release.clone();
+        if let Err(why) = self.copies(&release) {
             say(&format!("{why}. The commit is built and tried anew"));
             (self.state.now, self.state.passed) = (None, None);
             self.save()?;
             return Ok(Next::Rest);
         }
+        self.mend_own()?;
         let place = self.place;
         match self.act("ready", &|| place.off().is_some())? {
             End::Well => drop(self.candidate().waits.remove("ready")),

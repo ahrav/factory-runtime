@@ -32,9 +32,9 @@ more behind six hours, and a newer green commit is tried at once. A check that i
 | Command | Its statuses |
 |---|---|
 | `ready` | 0: nothing on the channel speaks against a release in this minute. Any other: the next pass asks again. Behind six hours the issue says so |
-| `ship` | 0: the first stage has it. 75: nothing has changed, and the next pass asks `ready` again. Any other, or no end in its time: the release goes back. A call that was cut off is made again up to three times, so it has to go on from any point |
+| `ship` | 0: the first stage has it. 75: nothing has changed, and the next pass asks `ready` again. Any other, or no end in its time: the release goes back. A call that was cut off is made again, three calls in all, so it has to go on from any point |
 | `look` | 0: it is on its way. 10: it stands at every host. 20: the channel stopped it, since a host reported a failure. 21: a machine of the publisher has another program. 22: the publisher's own timer fails. 23: the first host did not take it in its time. Any other: the look says nothing, and nothing goes back by it. Behind an hour the issue says so |
-| `back` | 0: every host is led back, and the publisher has the programs ahead of it. Any other: each pass calls it again, and the issue says so |
+| `back` | 0: every host is led back, and the publisher has the programs ahead of it. A pass that was killed behind it calls it once more, so it ends with 0 there too. Any other: each pass calls it again, and the issue says so |
 
 **20 to 23 take the release back.** Nothing is built or shipped from then on until the issue is closed, by the pull request with the cure or by hand. A
 release that is not at every host behind a day goes on, and the issue says so.
