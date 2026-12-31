@@ -1568,8 +1568,9 @@ Hosts run different builds of the store for days, so each build meets files that
 
 `kit-store version` prints the number that orders the builds. `kit-store/build.sh OUT [COMMIT]` makes each program that ships, from a
 commit on the first-parent line of `main`. It sets the version to `0.3.N`, where N counts the commits on that line up to and with that
-commit. Each new merge raises N by one, and nobody edits it. The settings of the caller do not reach the compiler,
-so two builds of one commit have one SHA-256 where the machines have the same C compiler and linker. A build with `KIT_STORE_VERSION` unset, as `cargo` alone makes it, says 0.3.100. No release has
+commit. Each new merge raises N by one, and nobody edits it. It takes the toolchain that
+the commit names, and passes none of the caller's settings to it but those of a proxy and of the certificates. Two builds of one commit have one
+SHA-256 where the machines have the same C compiler and linker. A build with `KIT_STORE_VERSION` unset, as `cargo` alone makes it, says 0.3.100. No release has
 that version. The program that `setup` laid stays
 until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
 earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a

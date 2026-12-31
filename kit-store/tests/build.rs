@@ -21,7 +21,7 @@ chmod 755 "$CARGO_TARGET_DIR/release/kit-store"
 const RUSTC: &str = r#"#!/bin/sh
 case "$*" in
 '--print sysroot') echo AT/sysroot ;;
--vV) printf 'rustc 1.0.0\nbinary: rustc\ncommit-hash: 0123abcd\nhost: here\n' ;;
+-vV) printf 'rustc 1.0.0\nbinary: rustc\ncommit-hash: 0123abcd\nhost: here\nrelease: 1.0.0\n' ;;
 *) exit 1 ;;
 esac
 "#;
@@ -46,10 +46,13 @@ impl World {
             ("sysroot/bin/cargo", CARGO),
         ] {
             let file = world.at(name);
-            fs::write(&file, text.replace("AT/", &format!("{place}/"))).unwrap();
+            fs::write(&file, text.replace("AT/", &format!("'{place}'/"))).unwrap();
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
         }
         world.git(".", &["init", "-q", "-b", "main", "work"]);
+        let pin = world.at("work/rust-toolchain.toml");
+        fs::write(pin, "[toolchain]\nchannel = \"1.0.0\"\n").unwrap();
+        world.git("work", &["add", "."]);
         for why in ["one", "two"] {
             world.commit(why);
         }
@@ -187,7 +190,14 @@ fn the_repository_of_a_caller_changes_no_version() {
     let config = world.at("config");
     let text = format!("[core]\n\thooksPath = {}\n", hooks.display());
     fs::write(&config, text).unwrap();
+    let attributes = world.at("home/git");
+    fs::create_dir_all(&attributes).unwrap();
+    let text = "*.toml working-tree-encoding=UTF-16LE-BOM\n";
+    fs::write(attributes.join("attributes"), text).unwrap();
+    let home = world.at("home");
     let caller = [
+        ("XDG_CONFIG_HOME", home.to_str().unwrap()),
+        ("GIT_TEMPLATE_DIR", other),
         ("GIT_DIR", other),
         ("GIT_COMMON_DIR", other),
         ("GIT_INDEX_FILE", "index"),
@@ -225,20 +235,20 @@ fn a_build_sees_nothing_of_its_caller() {
         world.built(&[], more);
         assert!(!program.exists());
         let text = fs::read_to_string(world.at("environment")).unwrap();
-        let (_, name) = text.split_once("/.kit-store-build.").unwrap();
-        text.replace(&name[.."XXXXXX".len()], "NAME")
+        let work = text.lines().find_map(|l| l.strip_prefix("HOME=")).unwrap();
+        text.replace(work, "WORK")
     };
     let text = seen(&caller);
     assert_eq!(text, seen(&[]));
-    let place = world.dir.path().canonicalize().unwrap();
-    let work = format!("{}/out/.kit-store-build.NAME", place.display());
+    let work = "WORK";
     let root = world.at("sysroot");
     let root = root.display();
     let flags = format!(
         "--remap-path-prefix={root}/lib/rustlib/src/rust=/rustc/0123abcd\x1f--remap-path-prefix={work}=/build"
     );
     for (name, value) in [
-        ("HOME", work.clone()),
+        ("HOME", work.to_string()),
+        ("TMPDIR", work.to_string()),
         ("CARGO_HOME", format!("{work}/cargo")),
         ("CARGO_ENCODED_RUSTFLAGS", flags),
         ("KIT_STORE_VERSION", "0.3.3".into()),
@@ -249,6 +259,30 @@ fn a_build_sees_nothing_of_its_caller() {
     }
     let directory = fs::read_to_string(world.at("directory")).unwrap();
     assert_eq!(directory, "/\n");
+}
+
+#[test]
+fn another_toolchain_than_the_one_of_the_commit_is_refused() {
+    let world = World::new();
+    fs::remove_file(world.at("sysroot/bin/cargo")).unwrap();
+    let out = world.build("work", &[], &[]);
+    world.refuses(&out, "has no cargo");
+    let pin = world.at("work/rust-toolchain.toml");
+    fs::write(pin, "[toolchain]\nchannel = \"1.0.1\"\n").unwrap();
+    world.git("work", &["commit", "-q", "-a", "-m", "pin"]);
+    let out = world.build("work", &[], &[]);
+    world.refuses(&out, "names the toolchain 1.0.1, and rustc is 1.0.0");
+}
+
+/// The crates can come through a proxy alone. `Cargo.lock` has the sum of each, so the way of a crate changes no byte.
+#[test]
+fn the_way_to_the_crates_is_the_one_of_the_caller() {
+    let world = World::new();
+    world.built(&[], &[("https_proxy", "http://a b:1"), ("NO_PROXY", "")]);
+    let text = fs::read_to_string(world.at("environment")).unwrap();
+    for line in ["https_proxy=http://a b:1", "NO_PROXY="] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
 }
 
 #[test]
