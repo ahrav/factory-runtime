@@ -918,9 +918,9 @@ The key, the publisher's own copy of the head and `channel.json` are gone, and n
 still shows the last head that the key signed. It names each release that stands or is on trial, each stop and the freeze.
 
 1. Go to another machine with the right to write in the channel and to log in to each host. Take a checkout of this repository
-   there. Build the program with `cargo build --release --locked -p kit-store` on one host of each processor. Lay the results in
-   one directory as `kit-store-aarch64` and `kit-store-x86_64`, and name that directory in `KIT_STORE_PROGRAMS`. Put the one for
-   this machine on its `PATH` as `kit-store`.
+   there. On one host of each processor run `kit-store/build.sh DIR/kit-store-$(uname -m) COMMIT`, where COMMIT is the newest
+   commit of `main`, the same on both. Lay the two programs, `kit-store-aarch64` and `kit-store-x86_64`, in one directory, and
+   name it in `KIT_STORE_PROGRAMS`. Put the one for this machine on its `PATH` as `kit-store`.
 2. `jq .channel ~/.local/share/systemd/kit-store/config.json` on a host that is on the present key prints the channel's file, which holds no secret. Save it
    as `CHANNEL.json`, and a second time as `OLD.json`: `kit-store fleet OLD.json` still reads the log of urgent releases that the old key signed.
 3. `kit-store key NEW-KEY`.
@@ -1566,7 +1566,10 @@ Hosts run different builds of the store for days, so each build meets files that
 - **The builds up to release 18 refuse a head with any new field**, their own next release with it. So a new field waits
   until the report of every host has `form`. A host that was away meanwhile needs a `setup`.
 
-`VERSION` in `src/host.rs` orders the builds. Raise it with each build that ships. The program that `setup` laid stays
+`kit-store version` prints the number that orders the builds. `kit-store/build.sh OUT [COMMIT]` makes each program that ships, from a
+commit on the first-parent line of `main`. It sets the version to `0.3.N`, where N counts the commits on that line up to and with that
+commit. Each new merge raises N by one, and nobody edits it. A build with `KIT_STORE_VERSION` unset, as `cargo` alone makes it, says 0.3.100. No release has
+that version. The program that `setup` laid stays
 until the channel has a release for this host with the same number or a higher one. Its host holds the stage of an
 earlier build, and `fleet` says why. A `setup` leaves the program of a standing store in place, with one exception: a
 later build replaces one that cannot read the channel's head.

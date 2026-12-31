@@ -1,0 +1,189 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+mod common;
+use common::{tree, TempDir};
+
+const CARGO: &str = r#"#!/bin/sh
+set -eu
+[ "$*" = 'build --quiet --release --locked -p kit-store' ]
+[ -z "${CARGO_BUILD_TARGET:-}" ]
+mkdir -p "$CARGO_TARGET_DIR/release"
+[ -z "${RIVAL:-}" ] || echo rival > "$RIVAL"
+printf '#!/bin/sh\necho %s\n# %s\n' "${SAYS:-$KIT_STORE_VERSION}" "$(git rev-parse HEAD)" > "$CARGO_TARGET_DIR/release/kit-store"
+chmod 755 "$CARGO_TARGET_DIR/release/kit-store"
+"#;
+
+struct World {
+    dir: TempDir,
+}
+
+impl World {
+    /// `main` has three commits on its first-parent line. The last one merges a branch of two.
+    fn new() -> Self {
+        let world = World {
+            dir: TempDir::new(),
+        };
+        fs::create_dir(world.at("bin")).unwrap();
+        let cargo = world.at("bin/cargo");
+        fs::write(&cargo, CARGO).unwrap();
+        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+        world.git(".", &["init", "-q", "-b", "main", "work"]);
+        for why in ["one", "two"] {
+            world.commit(why);
+        }
+        world.merge("change");
+        world
+    }
+
+    fn merge(&self, name: &str) {
+        self.git("work", &["checkout", "-q", "-b", name]);
+        for why in ["three", "four"] {
+            self.commit(why);
+        }
+        self.git("work", &["checkout", "-q", "main"]);
+        self.git("work", &["merge", "-q", "--no-ff", "-m", "merge", name]);
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn git(&self, dir: &str, words: &[&str]) -> String {
+        let mut git = Command::new("git");
+        git.current_dir(self.at(dir)).env_clear();
+        git.env("PATH", std::env::var_os("PATH").unwrap());
+        git.env("GIT_CONFIG_GLOBAL", "/dev/null");
+        git.env("GIT_CONFIG_NOSYSTEM", "1");
+        git.args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"]);
+        let out = git.args(words).output().unwrap();
+        assert!(out.status.success(), "git {words:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn commit(&self, why: &str) {
+        self.git("work", &["commit", "-q", "--allow-empty", "-m", why]);
+    }
+
+    fn build(&self, source: &str, words: &[&str], more: &[(&str, &str)]) -> Output {
+        let path = std::env::var("PATH").unwrap();
+        let path = format!("{}:{path}", self.at("bin").display());
+        let mut build = Command::new("sh");
+        build.arg(tree().join("kit-store/build.sh"));
+        build.current_dir(self.dir.path());
+        build.arg("out/program").args(words);
+        build.env("PATH", path);
+        build.env("KIT_STORE_SOURCE", self.at(source));
+        build.env_remove("RIVAL").env_remove("SAYS");
+        build.envs(more.iter().copied()).output().unwrap()
+    }
+
+    fn built(&self, words: &[&str], more: &[(&str, &str)]) -> String {
+        let out = self.build("work", words, more);
+        assert!(out.status.success(), "{out:?}");
+        let program = self.at("out/program");
+        let run = Command::new(&program).output().unwrap();
+        let version = String::from_utf8(run.stdout).unwrap().trim().to_owned();
+        let text = fs::read_to_string(&program).unwrap();
+        let commit = text.lines().last().unwrap().trim_start_matches("# ");
+        let sum = Command::new("sha256sum").arg(&program).output().unwrap();
+        let sum = String::from_utf8(sum.stdout).unwrap();
+        let sum = sum.split(' ').next().unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(said, format!("{version} {commit} {sum}\n"));
+        let asked = self.git("work", &["rev-parse", words.first().unwrap_or(&"main")]);
+        assert_eq!(commit, asked);
+        fs::remove_file(&program).unwrap();
+        version
+    }
+
+    fn refuses(&self, out: &Output, why: &str) {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why), "{out:?}");
+        assert_eq!(fs::read_dir(self.at("out")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn each_merge_raises_the_version_by_one() {
+    let world = World::new();
+    assert_eq!(world.built(&[], &[]), "0.3.3");
+    let two = world.git("work", &["rev-parse", "main~1"]);
+    assert_eq!(world.built(&[&two], &[]), "0.3.2");
+    world.merge("again");
+    assert_eq!(world.built(&[], &[]), "0.3.4");
+}
+
+#[test]
+fn a_build_leaves_the_file_that_it_meets() {
+    let world = World::new();
+    let program = world.at("out/program");
+    let rival = [("RIVAL", program.to_str().unwrap())];
+    for (more, why) in [(&rival[..], "File exists"), (&[], "stands already")] {
+        let out = world.build("work", &[], more);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && said.contains(why), "{out:?}");
+        assert_eq!(fs::read_to_string(&program).unwrap(), "rival\n");
+        assert_eq!(fs::read_dir(world.at("out")).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_commit_beside_the_line_of_main_is_not_built() {
+    let world = World::new();
+    let side = world.git("work", &["rev-parse", "change"]);
+    let out = world.build("work", &[&side], &[]);
+    world.refuses(&out, "is not on the first-parent line of main");
+}
+
+#[test]
+fn a_repository_without_its_whole_history_builds_nothing() {
+    let world = World::new();
+    let part = ["clone", "-q", "--no-local", "--depth", "1", "work", "part"];
+    world.git(".", &part);
+    let out = world.build("part", &[], &[]);
+    world.refuses(&out, "lacks a part of its history");
+}
+
+#[test]
+fn a_program_with_another_version_is_not_written() {
+    let world = World::new();
+    let out = world.build("work", &[], &[("SAYS", "0.3.100")]);
+    world.refuses(&out, "says 0.3.100 where 0.3.3 was set");
+}
+
+#[test]
+fn the_repository_of_a_caller_changes_no_version() {
+    let world = World::new();
+    world.git(".", &["init", "-q", "other"]);
+    let other = world.at("other/.git");
+    let other = other.to_str().unwrap();
+    let hooks = world.at("hooks");
+    fs::create_dir(&hooks).unwrap();
+    let moves = hooks.join("post-checkout");
+    fs::write(&moves, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&moves, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = world.at("config");
+    let text = format!("[core]\n\thooksPath = {}\n", hooks.display());
+    fs::write(&config, text).unwrap();
+    let caller = [
+        ("GIT_DIR", other),
+        ("GIT_COMMON_DIR", other),
+        ("GIT_INDEX_FILE", "index"),
+        ("GIT_CONFIG_GLOBAL", config.to_str().unwrap()),
+        ("CDPATH", "."),
+        ("CARGO_BUILD_TARGET", "none"),
+    ];
+    assert_eq!(world.built(&[], &caller), "0.3.3");
+}
+
+#[test]
+fn a_build_by_cargo_alone_is_later_than_the_last_edit() {
+    let program = Path::new(env!("CARGO_BIN_EXE_kit-store"));
+    let out = Command::new(program).arg("version").output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let version = option_env!("KIT_STORE_VERSION").unwrap_or("0.3.100");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), version);
+}
