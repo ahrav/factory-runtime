@@ -1580,9 +1580,21 @@ fn fit(head: &mut Head) -> Res<()> {
     Ok(())
 }
 
-/// `filled` returns the sealed length of `head`, the longest one that a stop of each trial and one freeze can lead to once `fit` has cut each
-/// reason to `SHORT`, and the number of trials. `SPARE` is for longer numbers.
-fn filled(head: &Head) -> Res<(u64, u64, usize)> {
+/// How full the head of a channel is. `fleet --json` gives it under these names.
+#[derive(Debug, Serialize)]
+pub struct Room {
+    /// The sealed length of the head.
+    bytes: u64,
+    /// The longest one that a stop of each trial and one freeze can lead to once `fit` has cut each reason to `SHORT`, with `SPARE` for longer
+    /// numbers.
+    needs: u64,
+    /// The most bytes of a head that a host reads.
+    limit: u64,
+    /// The number of releases on trial.
+    trials: usize,
+}
+
+fn filled(head: &Head) -> Res<Room> {
     // A stop takes the place of its trial and is no longer than that one, whose digest alone has 64 bytes. So a trial counts as it stands.
     let mut full = head.clone();
     cut(&mut full, SHORT, true, false);
@@ -1596,19 +1608,28 @@ fn filled(head: &Head) -> Res<(u64, u64, usize)> {
         why: "a".repeat(SHORT),
     });
     let trials = head.kits.values().map(|row| row.trials().count()).sum();
-    let now = Channel::sealed_length(head)?;
-    Ok((now, Channel::sealed_length(&full)? + SPARE, trials))
+    Ok(Room {
+        bytes: Channel::sealed_length(head)?,
+        needs: Channel::sealed_length(&full)? + SPARE,
+        limit: MAX_ENVELOPE,
+        trials,
+    })
 }
 
 /// Refuses a head in which a stop of each trial and one freeze would have no room.
 pub fn room(head: &Head) -> Res<()> {
-    let (now, then, trials) = filled(head)?;
-    if then <= MAX_ENVELOPE {
+    let Room {
+        bytes,
+        needs,
+        limit,
+        trials,
+    } = filled(head)?;
+    if needs <= limit {
         return Ok(());
     }
     Err(format!(
-        "nothing is signed. The channel's head would have {now} bytes, and a host reads {MAX_ENVELOPE}. With a stop of each of \
-         the {trials} releases on trial and one freeze it can need {then}, each reason cut to {SHORT} bytes. Try again once some \
+        "nothing is signed. The channel's head would have {bytes} bytes, and a host reads {limit}. With a stop of each of \
+         the {trials} releases on trial and one freeze it can need {needs}, each reason cut to {SHORT} bytes. Try again once some \
          of those trials have ended"
     ))
 }
@@ -1617,8 +1638,13 @@ const WAITED: usize = 5;
 
 /// `waiting` counts each trial release once per host, even when several waits name the same host.
 fn crowded(head: &Head, waiting: &BTreeMap<String, usize>) -> Option<String> {
-    let (_, then, trials) = filled(head).ok()?;
-    if then < MAX_ENVELOPE / 4 * 3 {
+    let Room {
+        needs,
+        limit,
+        trials,
+        ..
+    } = filled(head).ok()?;
+    if needs < limit / 4 * 3 {
         return None;
     }
     let mut hosts: Vec<_> = waiting.iter().map(|(host, n)| (*n, plain(host))).collect();
@@ -1636,7 +1662,7 @@ fn crowded(head: &Head, waiting: &BTreeMap<String, usize>) -> Option<String> {
         false => hosts.join(", ") + &more,
     };
     Some(format!(
-        "head room: {then} of the {MAX_ENVELOPE} bytes that a host reads are taken, with a stop of each of the {trials} releases on trial and one freeze, each reason \
+        "head room: {needs} of the {limit} bytes that a host reads are taken, with a stop of each of the {trials} releases on trial and one freeze, each reason \
          cut to {SHORT} bytes. Past that no release goes out. The trials wait for {hosts}. The keeper of the channel makes room: `forget` for a host that reports no more, `stop` for a \
          release that nobody waits for"
     ))
@@ -2742,7 +2768,8 @@ fn step(
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
     let mut waiting = BTreeMap::new();
-    let mut left = MAX_ENVELOPE.saturating_sub(filled(&head)?.1);
+    let Room { needs, limit, .. } = filled(&head)?;
+    let mut left = limit.saturating_sub(needs);
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
@@ -3728,6 +3755,8 @@ pub fn data(channels: &[Channel], scratch: &Path) -> (Vec<Value>, Vec<String>) {
         said.push(serde_json::json!({
             "source": source,
             "head": seen.head,
+            // `ship` refuses a release by the same numbers.
+            "room": head.and_then(|head| filled(head).ok()),
             "trials": trials.collect::<Vec<_>>(),
             "late": late.collect::<Vec<_>>(),
             "stays": back::stays(channel, seen, scratch),

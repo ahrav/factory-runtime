@@ -405,6 +405,18 @@ goes on to one more host, and where the head has no room for that name, it waits
 channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
 out of the count, and `stop` ends a trial.
 
+**`fleet CHANNEL.json --json` has the same as `room`, beside `head`,** for a program that ships by itself and waits until there is room. A channel without a head
+has `null` there.
+
+| Part of `room` | What it holds |
+|---|---|
+| `bytes` | the length of the signed head |
+| `needs` | the length that it can come to with a stop of each release on trial and one freeze, each with 80 bytes of its reason. It can be below `bytes`, where long reasons stand in the head |
+| `limit` | the most bytes that a host reads. `ship` refuses a release where `needs` would pass it |
+| `trials` | the number of releases on trial |
+
+A new release adds its own trial to `needs`: some 300 bytes, and the name of each host in its stages.
+
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
 kit-store lift CHANNEL.json KEY [KIT ...]                 # and the end of it, or of the part of these kits
@@ -1359,7 +1371,7 @@ a build ahead of 0.3.24 the publisher takes the kind from the sentence where tha
 
 `kit-store owed EXPECTED CHANNEL.json` compares a list of the campaigns that should run with the head and the reports, and
 changes nothing. It prints one line for each campaign and kit, with the state, its start and the reason. `--json` gives the
-rows as data, and `fleet CHANNEL.json --json` the head, each trial and each report.
+rows as data, and `fleet CHANNEL.json --json` the head with its `room`, each trial and each report.
 
 `EXPECTED` has one line for each campaign and kit, with a tab between the fields and `-` for one that is not known. A line that
 starts with `#` is a comment.

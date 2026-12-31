@@ -227,6 +227,53 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     assert!(said.contains("the channel is frozen since"), "{said}");
 }
 
+/// A made channel with the length and the number of trials at which each release was refused on 31 December 2026: 100 kits, and 33 of them on
+/// trial at 20 hosts each. Rejects a `ship` that keeps room for more of a reason than a full head has.
+#[test]
+fn a_head_with_33_trials_takes_the_next_release() {
+    let fleet = Fleet::new();
+    let hosts: Vec<_> = (0..20).map(|n| format!("a-made-host-{n:03}")).collect();
+    let mut own = body(&fleet.host.dir.join("channel/head.json"));
+    for n in 0..100 {
+        let named = |n: u32| json!({"generation": n, "digest": "d".repeat(64)});
+        let mut row = json!({"stands": named(100)});
+        if n < 33 {
+            row["staged"] = json!({"release": named(104), "hosts": hosts, "then": [["*"]], "since": ago(5), "uses": 5, "rest": 60});
+        }
+        own["kits"][format!("made-kit-name-{n:03}")] = row;
+    }
+    own["serial"] = (own["serial"].as_u64().unwrap() + 1).into();
+    let left = 34538 - sealed(&fleet, &own);
+    own["kits"]["made-kit-name-000"]["staged"]["hosts"][0] =
+        format!("a-made-host-000{}", "a".repeat(left)).into();
+    assert_eq!(sealed(&fleet, &own), 34538);
+    let before = room(&fleet);
+    assert_eq!(
+        [&before["bytes"], &before["limit"], &before["trials"]],
+        [34538, 65536, 33]
+    );
+    let said = fleet.ship(2, "h1 / *");
+    assert!(said.contains("release 2 on trial at h1"), "{said}");
+    let now = room(&fleet);
+    let takes = now["needs"].as_u64().unwrap() - before["needs"].as_u64().unwrap();
+    assert!((200..400).contains(&takes), "{before} {now}");
+    assert_eq!(now["trials"], 34);
+}
+
+/// Rejects a list that ends for want of a head, and one that says a room there.
+#[test]
+fn a_channel_without_a_head_has_no_room_in_the_list() {
+    let host = Host::new();
+    host.ship("echo release 1 \"$@\"");
+    let said = host.ok(&["fleet", &host.path("channel.json"), "--json"]);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let channel = &said["channels"][0];
+    assert!(
+        channel["head"].is_null() && channel.get("room").is_some_and(Value::is_null),
+        "{channel}"
+    );
+}
+
 /// Gives each of KITS the release 1 of `tool` in the channel, so that a `stop` can sign it again.
 fn stood(fleet: &Fleet, kits: &[String]) {
     let mut own = body(&fleet.host.dir.join("channel/tool/releases/1.json"));
@@ -239,14 +286,22 @@ fn stood(fleet: &Fleet, kits: &[String]) {
     }
 }
 
-/// The bytes that `advance` counts as taken.
+/// What `fleet --json` says on the room of the head.
+fn room(fleet: &Fleet) -> Value {
+    let words = ["fleet", &fleet.host.path("channel.json"), "--json"];
+    let said: Value = serde_json::from_str(&fleet.host.ok(&words)).unwrap();
+    said["channels"][0]["room"].clone()
+}
+
+/// The bytes that are taken, which `advance` and `fleet` both say.
 fn taken(fleet: &Fleet) -> usize {
+    let needs = room(fleet)["needs"].as_u64().unwrap();
     let said = fleet.advance();
-    let taken = said
-        .split("head room: ")
-        .nth(1)
-        .and_then(|line| line.split(' ').next());
-    taken.unwrap_or_else(|| panic!("{said}")).parse().unwrap()
+    assert!(
+        said.contains(&format!("head room: {needs} of the 65536 bytes")),
+        "{said}"
+    );
+    needs as usize
 }
 
 /// Each kit has a release that stands and one on trial at one host alone, which is the shortest trial, and no byte is left in the reserve. Rejects a head
@@ -284,6 +339,8 @@ fn each_trial_of_a_full_head_can_be_stopped_and_each_kit_frozen() {
         text(&out.stderr).contains("nothing is signed. The channel's head would have"),
         "{out:?}"
     );
+    // The refusal has the numbers of the head with the new trial in it.
+    assert_eq!(room(&fleet)["trials"], rows);
     let kits: Vec<_> = (0..rows)
         .map(|n| format!("kit-{n:03}-{}", "a".repeat(80)))
         .collect();
