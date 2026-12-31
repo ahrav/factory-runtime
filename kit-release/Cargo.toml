@@ -1,0 +1,13 @@
+[package]
+name = "kit-release"
+version = "0.1.0"
+edition = "2021"
+description = "Takes each merge that changes kit-store from the branch to its release, with no step by hand"
+repository = "https://github.com/ahrav/factory-runtime"
+license = "MIT"
+publish = false
+
+[dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "std"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"

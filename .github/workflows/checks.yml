@@ -52,7 +52,7 @@ jobs:
       # The compiled dependencies are kept from one run to the next. Runs of
       # main alone save them, under a name that changes with the lock file, so
       # no pull request writes what another run reads. The workspace's own
-      # package is built anew.
+      # packages are built anew.
       - name: The compiled dependencies
         id: built
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -60,7 +60,7 @@ jobs:
           path: &built |
             ~/.cargo/registry
             target
-          key: checks-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'kit-store/Cargo.toml', 'rust-toolchain.toml') }}
+          key: checks-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'kit-release/Cargo.toml', 'kit-store/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: checks-${{ runner.arch }}-
 
       # The first call of cargo installs the toolchain, and two at once break
@@ -93,7 +93,7 @@ jobs:
       - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'
         run: |
           for dir in target target/clippy; do
-            cargo clean --locked --target-dir "$dir" --package kit-store
+            cargo clean --locked --target-dir "$dir" --package kit-release --package kit-store
           done
           rm -rf target/tmp
       - if: github.event_name == 'push' && steps.built.outputs.cache-hit != 'true'

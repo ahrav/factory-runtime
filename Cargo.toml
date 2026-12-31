@@ -1,5 +1,5 @@
 [workspace]
-members = ["kit-store"]
+members = ["kit-release", "kit-store"]
 resolver = "2"
 
 # A panic and a backtrace keep file and line; the debugger's variables and types go, which shrinks
