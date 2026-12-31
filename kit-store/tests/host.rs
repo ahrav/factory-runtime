@@ -11,7 +11,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 #[path = "host/activate.rs"]
@@ -114,6 +114,35 @@ fn open_all(tree: &Path) {
     let mut open = Command::new("chmod");
     let done = open.args(["-R", "o+rX"]).arg(tree).status();
     assert!(done.unwrap().success());
+}
+
+/// `awaits` returns when `seen()` is true. On a false result, it panics if `over()` returned true or 600 seconds had elapsed at the start of the same poll.
+#[track_caller]
+fn awaits(seen: impl Fn() -> bool, mut over: impl FnMut() -> bool) {
+    let begun = std::time::Instant::now();
+    loop {
+        let late = begun.elapsed() >= Duration::from_secs(600);
+        let ended = over();
+        if seen() {
+            return;
+        }
+        assert!(!ended, "it ended, and what the case waits for never came");
+        assert!(!late, "it never came");
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+fn is_over(child: &mut Child) -> bool {
+    child.try_wait().unwrap().is_some()
+}
+
+/// Dropping `Sets` stores true in its flag, also when an assertion unwinds the stack.
+struct Sets<'a>(&'a AtomicBool);
+
+impl Drop for Sets<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// `opens` allows CHILD one minute to open PATH.
@@ -612,9 +641,7 @@ fn the_cleanup_spares_what_a_record_a_job_or_a_process_needs() {
         .spawn()
         .unwrap();
     let child = || fs::read_to_string(host.dir.join("child")).unwrap_or_default();
-    while !child().ends_with('\n') {
-        std::thread::yield_now();
-    }
+    awaits(|| child().ends_with('\n'), || is_over(&mut held));
     for n in 2..5 {
         host.ship(&format!("echo release {n} \"$@\""));
         host.pass();
@@ -746,9 +773,7 @@ fn a_removal_waits_for_the_jobs_that_run_and_the_campaign_starts_its_own_from_th
         .arg("wait")
         .spawn()
         .unwrap();
-    while host.uses().is_empty() {
-        std::thread::yield_now();
-    }
+    awaits(|| !host.uses().is_empty(), || is_over(&mut job));
     let said = host.top(&["remove"], 1);
     assert!(said.contains("a job that started from it runs"), "{said}");
     let why = "A job reads its programs from there until it ends, and `remove` ends no job. Run remove again";
@@ -1100,9 +1125,7 @@ fn cut(host: &Host) -> bool {
     assert_eq!(pass.wait().unwrap().signal(), reached.then_some(9));
     // The check that a killed pass left behind ends once the gate is gone.
     fs::remove_file(&gate).unwrap();
-    while held.exists() {
-        std::thread::yield_now();
-    }
+    awaits(|| !held.exists(), || false);
     reached
 }
 
@@ -1555,9 +1578,7 @@ fn a_refused_release_waits_where_the_campaign_has_a_revision_that_it_lacks() {
     revise.kill().unwrap();
     revise.wait().unwrap();
     fs::remove_file(gate).unwrap();
-    while held.exists() {
-        std::thread::yield_now();
-    }
+    awaits(|| !held.exists(), || false);
     let out = host.ship_as("echo release 2 \"$@\"", "v2", "says");
     assert!(out.status.success(), "{out:?}");
     let said = host.pass();
@@ -2267,8 +2288,9 @@ fn no_start_is_lost_while_a_campaign_leaves() {
     let host = Host::new();
     host.ship("echo release one \"$@\"");
     host.pass();
-    let done = std::sync::atomic::AtomicBool::new(false);
+    let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
+        let end = Sets(&done);
         let starters: Vec<_> = (0..6)
             .map(|_| {
                 scope.spawn(|| {
@@ -2287,7 +2309,7 @@ fn no_start_is_lost_while_a_campaign_leaves() {
             host.top(&["leave", "made", "tool"], 0);
             host.top(&["join", &host.path("made.json")], 0);
         }
-        done.store(true, Ordering::Relaxed);
+        drop(end);
         let starts: u32 = starters.into_iter().map(|s| s.join().unwrap()).sum();
         assert!(starts > 100, "{starts}");
     });
@@ -2770,9 +2792,7 @@ fn a_damaged_tree_stays_while_a_job_reads_it() {
         .arg("wait")
         .spawn()
         .unwrap();
-    while host.uses().is_empty() {
-        std::thread::yield_now();
-    }
+    awaits(|| !host.uses().is_empty(), || is_over(&mut job));
     let tool = host.dir.join("work/kit/bin/tool");
     fs::set_permissions(&tool, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(host.start(), "own x");
@@ -3496,9 +3516,7 @@ fn more_unneeded_releases_than_the_bound_go_ahead_of_their_time_the_oldest_first
         .arg("wait")
         .spawn()
         .unwrap();
-    while host.uses().is_empty() {
-        std::thread::yield_now();
-    }
+    awaits(|| !host.uses().is_empty(), || is_over(&mut job));
     for n in 2..9 {
         host.ship(&format!("echo release {n} \"$@\""));
         host.pass();
@@ -3954,12 +3972,12 @@ fn a_file_written_in_a_directory_that_gave_way_takes_the_lay_back() {
         .current_dir(whole.at("config/deep"))
         .spawn()
         .unwrap();
-    while !Path::new(&ready).exists() {
-        std::thread::yield_now();
-    }
+    awaits(|| Path::new(&ready).exists(), || is_over(&mut job));
     whole.test("after", &format!(": > {laid}; {}", wait(&wrote)));
     whole.ship(&[("LEAD.md", "read two\n"), tick, ("config", "2")]);
     let said = whole.host.pass();
+    // Creating `laid` lets `job` finish.
+    fs::write(&laid, "").unwrap();
     job.wait().unwrap();
     assert_eq!(whole.read("config/deep/late"), "late\n", "{said}");
     assert!(said.contains("a file has arrived in config"), "{said}");
@@ -4539,13 +4557,12 @@ fn a_quiet_a_silent_or_a_busy_first_host_holds_the_stage_and_the_fleet_says_for_
     fleet.work(1, 1);
     let mut job = stay(1);
     let uses = "store-1/store/c1.tool/subscriptions/c1/tool/uses.jsonl";
+    let pid = format!("\"pid\":{},", job.id());
     let started = || {
         let uses = fs::read_to_string(fleet.host.dir.join(uses)).unwrap();
-        uses.contains(&format!("\"pid\":{},", job.id()))
+        uses.contains(&pid)
     };
-    while !started() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    awaits(started, || is_over(&mut job));
     fleet.pass(1);
     held("h1: 1 of 2 uses since");
     // A head that does not read for one pass takes no use away.
@@ -8633,12 +8650,13 @@ fn a_closed_file_that_takes_the_place_of_an_open_one_ahead_of_the_open_is_not_re
     let record = whole.host.dir.join("store/lays/whole.camp.json");
     let (done, sum) = (AtomicBool::new(false), sum_of("a secret"));
     let read = std::thread::scope(|scope| {
+        let _end = Sets(&done);
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
                 renameat_with(CWD, &pages, CWD, &hidden, RenameFlags::EXCHANGE).unwrap();
             }
         });
-        let read = (0..20).any(|n| {
+        (0..20).any(|n| {
             let copies = whole.host.path(&format!("copies-{n}"));
             let store = whole.host.path("store");
             let words = ["--top", &store, "changed", "whole", "camp", &copies];
@@ -8651,9 +8669,7 @@ fn a_closed_file_that_takes_the_place_of_an_open_one_ahead_of_the_open_is_not_re
                     .status()
                     .unwrap()
                     .success()
-        });
-        done.store(true, Ordering::Relaxed);
-        read
+        })
     });
     assert!(!read, "the store read a closed file");
 }
@@ -10118,9 +10134,7 @@ fn cut_revision(host: &Host, tree: &str) {
     call.kill().unwrap();
     call.wait().unwrap();
     fs::remove_file(&gate).unwrap();
-    while held.exists() {
-        std::thread::yield_now();
-    }
+    awaits(|| !held.exists(), || false);
     assert!(cut(host) && cut(host));
 }
 
@@ -14381,9 +14395,8 @@ fn a_list_that_is_read_inside_a_pass_calls_no_text_absent() {
     whole.turn(2, "read this\n");
     let store = whole.host.path("store");
     let mut pass = whole.host.command().args(["pass", &store]).spawn().unwrap();
-    while !fs::metadata(&parcel).is_ok_and(|seen| seen.file_type().is_fifo()) {
-        std::thread::yield_now();
-    }
+    let pipe = || fs::metadata(&parcel).is_ok_and(|seen| seen.file_type().is_fifo());
+    awaits(pipe, || is_over(&mut pass));
     // This opens once the pass reads the text.
     let mut text = fs::File::options().write(true).open(&parcel).unwrap();
     let said = whole.offers();
@@ -14467,9 +14480,7 @@ fn a_second_remove_ends_what_a_job_held_up_and_the_first_one_names_what_stays() 
             .arg("wait")
             .spawn()
             .unwrap();
-        while host.uses().is_empty() {
-            std::thread::yield_now();
-        }
+        awaits(|| !host.uses().is_empty(), || is_over(&mut job));
         let (status, said) = remove();
         assert_eq!(status, Some(1), "{said}");
         assert!(

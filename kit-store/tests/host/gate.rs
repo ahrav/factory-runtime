@@ -423,7 +423,7 @@ fn a_gate_that_is_killed_at_any_call_ships_each_candidate_once() {
     script(
         &dir.join("bin/killer"),
         "n=$(($(cat \"$COUNT\" 2>/dev/null || echo 0) + 1)); echo $n > \"$COUNT\"\n\
-         [ $n = \"$KILL\" ] && [ $SIDE = ahead ] && kill -9 $PPID\n\"${0%/*}/real\" \"$@\"; end=$?\n\
+         [ $n = \"$KILL\" ] && [ $SIDE = ahead ] && kill -9 $PPID && exit\n\"${0%/*}/real\" \"$@\"; end=$?\n\
          [ $n = \"$KILL\" ] && [ $SIDE = behind ] && kill -9 $PPID\nexit $end",
     );
     fs::rename(dir.join("bin/aws"), dir.join("bin/real")).unwrap();
@@ -552,9 +552,7 @@ fn a_stop_a_freeze_and_an_advance_do_not_wait_for_a_candidate_that_goes_up() {
                 &[],
             )
         });
-        while !up.exists() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        awaits(|| up.exists(), || gate.is_finished());
         let start = Instant::now();
         fleet.advance();
         fleet.publish("freeze", &["a bad week"]);
@@ -2796,18 +2794,18 @@ fn a_freeze_and_an_advance_do_not_wait_for_a_check() {
     let busy = fleet.host.path("busy");
     let check = fleet.checker(&format!(": > {busy}-$n; sleep 5"));
     let place = fleet.hand_page(&fleet.draft("a", "a"));
-    let during = |n: u32, act: &dyn Fn()| {
-        while !Path::new(&format!("{busy}-{n}")).exists() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    let during = |n: u32, over: &dyn Fn() -> bool, act: &dyn Fn()| {
+        let runs = format!("{busy}-{n}");
+        awaits(|| Path::new(&runs).exists(), over);
         let start = Instant::now();
         act();
         assert!(start.elapsed() < Duration::from_secs(4), "{n}");
     };
     std::thread::scope(|scope| {
         let gate = scope.spawn(|| fleet.gate_by(&check, &[]));
-        during(1, &|| drop(fleet.advance()));
-        during(2, &|| {
+        let over = || gate.is_finished();
+        during(1, &over, &|| drop(fleet.advance()));
+        during(2, &over, &|| {
             fleet.advance();
             fleet.publish("freeze", &["a bad week"]);
         });
