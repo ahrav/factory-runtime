@@ -99,7 +99,8 @@ pub fn copy_program(from: &Path, to: &Path, sum_of_it: &str) -> Res<()> {
 
 /// Gives the directory NEW the name DIR. Where one stands there it gets the name NEW, so a pass that is killed here leaves one of the two at DIR.
 pub fn put(new: &Path, dir: &Path) -> Res<()> {
-    let how = match dir.exists() {
+    // A link that leads nowhere stands there too.
+    let how = match fs::symlink_metadata(dir).is_ok() {
         true => RenameFlags::EXCHANGE,
         false => RenameFlags::empty(),
     };

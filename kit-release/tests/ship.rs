@@ -1028,3 +1028,38 @@ fn a_release_that_went_back_passes_each_trial_anew_once_its_issue_is_closed() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
 }
+
+#[test]
+fn a_live_release_goes_back_by_its_own_commands_behind_a_later_one_that_never_went_out() {
+    let world = stands();
+    let file = world.read("config.json");
+    let other = file.replace("\"back\"]", "\"other\"]");
+    assert_ne!(other, file);
+    world.write("config.json", &other);
+    world.change("three");
+    world.write("ship", "exit 75");
+    world.well(&["pass"]);
+    world.well(&["back", "it does harm"]);
+    world.ran();
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ["back"]);
+    assert_eq!(world.state()["live"]["version"], "0.3.1");
+}
+
+#[test]
+fn a_link_that_leads_nowhere_gives_its_place_to_the_programs() {
+    let world = stands();
+    let live = world.git(&["rev-parse", "HEAD"]);
+    world.change("three");
+    world.well(&["pass"]);
+    let dir = world
+        .at(&world.stored(2, &live, ""))
+        .components()
+        .as_path()
+        .to_owned();
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink("nowhere", &dir).unwrap();
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    assert_eq!(world.state()["held"], true);
+}

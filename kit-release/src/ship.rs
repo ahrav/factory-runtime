@@ -213,8 +213,9 @@ impl Road<'_> {
     /// One call of the command NAME for the release at hand.
     fn act(&mut self, name: &str, stop: &dyn Fn() -> bool) -> Res<End> {
         let log = self.log(name)?;
+        let release = self.candidate().release.clone();
         let shipment = match self.out() {
-            true => self.state.shipment.as_ref(),
+            true => self.state.shipments.get(&release.name()),
             false => self.config.shipment.as_ref(),
         };
         let shipment = shipment.ok_or("no command for a shipment is known")?;
@@ -225,7 +226,6 @@ impl Road<'_> {
             _ => &shipment.back,
         }
         .clone();
-        let release = self.candidate().release.clone();
         let limit = Duration::from_secs(act.minutes * 60);
         let end = step::run(&act.command, &self.words(&release), limit, &log, stop)?;
         say(&format!("{}: {name}: {end:?}", release.version));
@@ -298,7 +298,9 @@ impl Road<'_> {
             // The next pass reads which release was meant.
             return Ok(Next::Rest);
         }
-        self.state.shipment = self.config.shipment.clone();
+        let name = self.candidate().release.name();
+        let shipment = self.config.shipment.clone();
+        self.state.shipments.extend(shipment.map(|own| (name, own)));
         Ok(Next::On)
     }
 
@@ -398,6 +400,20 @@ impl Road<'_> {
         if let Some(gone) = &gone {
             self.state.sums.remove(&gone.name());
         }
+        // One that never went out can have left its commands here.
+        let State {
+            live,
+            before,
+            shipments,
+            ..
+        } = &mut self.state;
+        let known = |name: &String| {
+            [&*live]
+                .into_iter()
+                .chain(before.as_ref())
+                .any(|r| r.name() == *name)
+        };
+        shipments.retain(|name, _| known(name));
         self.save()?;
         gone.map_or(Ok(()), |gone| clear(&self.place.programs(&gone)))
     }

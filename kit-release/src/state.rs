@@ -119,9 +119,9 @@ pub struct State {
     pub sums: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub now: Option<Candidate>,
-    /// The four commands that the last release went out by. They look at it and take it back, whatever the publisher's file says since.
+    /// The four commands that a release went out by, by its name. They look at it and take it back, whatever the publisher's file says since.
     #[serde(default)]
-    pub shipment: Option<Shipment>,
+    pub shipments: BTreeMap<String, Shipment>,
     /// The last commit that passed each trial.
     #[serde(default)]
     pub passed: Option<Candidate>,
