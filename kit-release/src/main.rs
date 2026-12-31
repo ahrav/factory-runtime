@@ -6,6 +6,7 @@ mod config;
 mod files;
 mod issue;
 mod road;
+mod ship;
 mod state;
 mod step;
 
@@ -23,8 +24,9 @@ const USAGE: &str = "kit-release CONFIG.json WORD
   init VERSION COMMIT PROGRAMS   the release that every host has, and the directory with its programs
   pass                           what a timer calls
   status                         what is live and what is at hand
-  off HOURS WHY                  ends the build or the trial at hand, and begins no other one for so long
-  on                             the end of that";
+  off HOURS WHY                  ends the build or the trial at hand, and begins and ships no other one for so long
+  on                             the end of that
+  back WHY                       takes back the release that is on its way, or else the one that every host has";
 
 pub fn say(text: &str) {
     println!("{text}");
@@ -67,6 +69,7 @@ fn run(words: &[&str]) -> Res<()> {
             }
             _ => Err("`off` holds for 1 to 168 hours".into()),
         },
+        ["back", why] => files::write(&place.at("back"), why),
         ["on"] => files::clear(&place.at("off")),
         _ => Err(USAGE.into()),
     }

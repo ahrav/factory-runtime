@@ -11,7 +11,8 @@ const LABEL: &str = "kit-release";
 const END: &str = "\n\n<sub>Written by the program `kit-release` under the shared login.</sub>\n";
 const RISK: &str = "\n\n## How it goes on\n\nThe session that keeps `kit-store` finds the cause. Behind a build or a trial that failed the hosts keep the \
 release that they have. The next green commit that changes the program is built and tried by itself, and the same commit once more behind six hours. \
-The release that passes closes the issue. Close it by hand to have the same commit tried again.\n\n## Risk\n\n\
+Behind a release that was taken back nothing is built or shipped while this issue is open. The release that goes well closes the issue. Close it with \
+the cure, or by hand to have the same commit tried again.\n\n## Risk\n\n\
 - **The behavior at risk:** changes of `kit-store` wait in `main`.\n\
 - **A plausible failure:** nobody cures the cause, and each later change waits behind it.\n\
 - **The independent check:** the same steps on the next green commit.\n\
@@ -59,12 +60,17 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
     Ok(())
 }
 
-/// The issue ended. A commit whose failure it was not told of still rests, since the next issue is about that one.
+/// The issue ended. A commit whose failure it was not told of still rests, and so does everything behind a release that was taken back, since the next
+/// issue is about that one.
 fn closed(state: &mut State) {
     let State {
-        letters, failed, ..
+        letters,
+        failed,
+        held,
+        ..
     } = state;
     failed.retain(|commit, _| letters.iter().any(|letter| letter.commit == *commit));
+    *held &= !letters.is_empty();
     state.issue = None;
 }
 

@@ -1,4 +1,4 @@
-//! The road of one commit: it is chosen, built and tried.
+//! The road of one commit: it is chosen, built and tried. `ship.rs` has the rest of it.
 
 use crate::commits::{Commits, Health};
 use crate::config::{Config, Step};
@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// So long a step may find no machine ahead of a letter.
-const PATIENCE: u64 = 3600;
+pub const PATIENCE: u64 = 3600;
 /// A commit that failed is tried once more behind this time.
 const REST: u64 = 6 * 3600;
 /// The last words of the trials, where the checks of the commit were begun anew meanwhile.
-const OPEN: &str =
+pub const OPEN: &str =
     "It passed each trial, and for an hour a check of its commit is at work on `main`. Each pass looks again";
 /// The tests that failed stand at the end of a log.
 const LAST: u64 = 1024 * 1024;
@@ -26,14 +26,14 @@ const LAST: u64 = 1024 * 1024;
 const KEPT: usize = 8;
 
 pub struct Road<'a> {
-    config: &'a Config,
-    place: &'a Place,
-    state: State,
+    pub config: &'a Config,
+    pub place: &'a Place,
+    pub state: State,
 }
 
 /// What follows a step.
 #[derive(PartialEq)]
-enum Next {
+pub enum Next {
     On,
     /// This pass is over. The state says how the next one goes on.
     Rest,
@@ -66,9 +66,13 @@ pub fn pass(config: &Config, place: &Place) -> Res<()> {
 
 impl Road<'_> {
     fn go(&mut self) -> Res<()> {
+        self.asked_back()?;
+        let out = matches!(self.stage(), Some(Stage::Ship | Stage::Watch | Stage::Back));
         if let Some(why) = self.place.off() {
             say(&format!("off: {why}"));
-            return self.drop_candidate();
+            if !out {
+                return self.drop_candidate();
+            }
         }
         let of = files::processors(&self.place.programs(&self.state.live))?;
         if of.iter().map(String::as_str).ne(self.config.processors()) {
@@ -84,25 +88,25 @@ impl Road<'_> {
         if self.stage() == Some(Stage::Build) && self.build()? == Next::Rest {
             return Ok(());
         }
-        if self.stage() == Some(Stage::Trial) {
-            self.try_out()?;
+        if self.stage() == Some(Stage::Trial) && self.try_out()? == Next::Rest {
+            return Ok(());
         }
-        Ok(())
+        self.shipment()
     }
 
-    fn stage(&self) -> Option<Stage> {
+    pub fn stage(&self) -> Option<Stage> {
         self.state.now.as_ref().map(|now| now.stage)
     }
 
-    fn candidate(&mut self) -> &mut Candidate {
+    pub fn candidate(&mut self) -> &mut Candidate {
         self.state.now.as_mut().expect("a commit is at hand")
     }
 
-    fn save(&self) -> Res<()> {
+    pub fn save(&self) -> Res<()> {
         self.place.save(&self.state)
     }
 
-    fn drop_candidate(&mut self) -> Res<()> {
+    pub fn drop_candidate(&mut self) -> Res<()> {
         match self.state.now.take() {
             Some(now) => {
                 say(&format!("{} is dropped", now.release.version));
@@ -113,7 +117,11 @@ impl Road<'_> {
     }
 
     /// Takes the newest green commit of `main` where the program differs there from the one that is live.
-    fn choose(&mut self) -> Res<()> {
+    pub fn choose(&mut self) -> Res<()> {
+        if self.state.held {
+            say("a release was taken back, and its issue is open");
+            return Ok(());
+        }
         self.sweep();
         let live = self.state.live.clone();
         let commits = Commits::new(self.config, self.place);
@@ -142,6 +150,9 @@ impl Road<'_> {
                 && !commits.changes_program(&passed.release.commit, &commit)?
                 && self.whole(passed)?
             {
+                if self.config.shipment.is_some() {
+                    return self.resume(passed.clone());
+                }
                 return match commit == *tip {
                     true => self.settle("`main` has the program again that passed each trial."),
                     false => Ok(()),
@@ -218,7 +229,7 @@ impl Road<'_> {
     }
 
     /// The issue ends with WHY, also where the letter that opens it still waits.
-    fn ends(&mut self, why: &str) {
+    pub fn ends(&mut self, why: &str) {
         if self.state.issue.is_none() && self.state.letters.is_empty() {
             return;
         }
@@ -230,7 +241,7 @@ impl Road<'_> {
         });
     }
 
-    fn dir(&self, release: &Release) -> PathBuf {
+    pub fn dir(&self, release: &Release) -> PathBuf {
         self.place.at("runs").join(name(release))
     }
 
@@ -241,9 +252,16 @@ impl Road<'_> {
         let mut all: Vec<_> = all.flatten().map(|entry| entry.path()).collect();
         let age = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
         all.sort_by_key(|path| std::cmp::Reverse(age(path)));
-        let State { now, passed, .. } = &self.state;
-        let needed = [now, passed].into_iter().flatten();
-        let needed: Vec<_> = needed.map(|c| self.dir(&c.release)).collect();
+        // The kit of the live release says what to take back where somebody asks for that.
+        let State {
+            live, now, passed, ..
+        } = &self.state;
+        let more = [now, passed].into_iter().flatten().map(|c| &c.release);
+        let needed: Vec<_> = [live]
+            .into_iter()
+            .chain(more)
+            .map(|r| self.dir(r))
+            .collect();
         all.retain(|path| !needed.contains(path));
         for old in all.iter().skip(KEPT) {
             if let Err(why) = clear(old) {
@@ -296,41 +314,39 @@ impl Road<'_> {
         Ok(Next::On)
     }
 
-    fn try_out(&mut self) -> Res<()> {
+    fn try_out(&mut self) -> Res<Next> {
         let config = self.config;
         for step in &config.trials {
             if self.step(step, None)? == Next::Rest {
-                return Ok(());
+                return Ok(Next::Rest);
             }
         }
         let tried = self.candidate().clone();
         if !self.whole(&tried)? {
-            return self
-                .fail("A trial changed the program that it tried")
-                .map(drop);
+            return self.fail("A trial changed the program that it tried");
         }
         let release = self.candidate().release.clone();
         let commits = Commits::new(self.config, self.place);
         match commits.health_now(&self.state.live.commit, &release.commit)? {
             Health::Green => {}
-            Health::Red => {
-                return self
-                    .fail("Its commit is not green on `main` any more")
-                    .map(drop)
-            }
-            Health::Open => return self.wait(PATIENCE, OPEN).map(drop),
+            Health::Red => return self.fail("Its commit is not green on `main` any more"),
+            Health::Open => return self.wait(PATIENCE, OPEN),
         }
         say(&format!("{} passed each trial", release.version));
         let passed = self.candidate().clone();
-        self.state.passed = Some(passed);
+        self.state.passed = Some(passed.clone());
+        if config.shipment.is_some() {
+            self.resume(passed)?;
+            return Ok(Next::On);
+        }
         self.state.now = None;
         self.ends(&format!("Release {} passed each trial.", release.version));
         self.save()?;
-        Ok(())
+        Ok(Next::Rest)
     }
 
     /// Whether the kit of a release has the programs that its builds made, and nothing else.
-    fn whole(&self, of: &Candidate) -> Res<bool> {
+    pub fn whole(&self, of: &Candidate) -> Res<bool> {
         let tree = self.dir(&of.release).join("tree");
         let kind = |path: &Path| match fs::symlink_metadata(path) {
             Ok(seen) => Ok(Some((seen.is_dir(), seen.permissions().mode() & 0o7777))),
@@ -362,8 +378,13 @@ impl Road<'_> {
     }
 
     /// What each command gets in its environment.
-    fn words(&self, release: &Release) -> Vec<(&'static str, String)> {
-        let live = &self.state.live;
+    pub fn words(&self, release: &Release) -> Vec<(&'static str, String)> {
+        let State { live, before, .. } = &self.state;
+        // A release that is live already goes back to the one ahead of it.
+        let live = match before {
+            Some(before) if live.version == release.version => before,
+            _ => live,
+        };
         let text = |path: PathBuf| path.display().to_string();
         vec![
             ("KIT_RELEASE_VERSION", release.version.clone()),
@@ -374,6 +395,8 @@ impl Road<'_> {
             ),
             ("KIT_RELEASE_TREE", text(self.dir(release).join("tree"))),
             ("KIT_RELEASE_LIVE", text(self.place.programs(live))),
+            ("KIT_RELEASE_LIVE_VERSION", live.version.clone()),
+            ("KIT_RELEASE_LIVE_COMMIT", live.commit.clone()),
         ]
     }
 
@@ -497,7 +520,7 @@ impl Road<'_> {
     }
 
     /// Ends this pass, and tells WHY once where it is so for longer than PATIENCE.
-    fn wait(&mut self, patience: u64, why: &str) -> Res<Next> {
+    pub fn wait(&mut self, patience: u64, why: &str) -> Res<Next> {
         let now = self.candidate();
         let since = *now.waits.get_or_insert(clock());
         if clock().saturating_sub(since) >= patience && !now.told {
@@ -509,7 +532,7 @@ impl Road<'_> {
     }
 
     /// The commit at hand goes no further.
-    fn fail(&mut self, why: &str) -> Res<Next> {
+    pub fn fail(&mut self, why: &str) -> Res<Next> {
         self.tell(why);
         let now = self.state.now.take().expect("a commit is at hand");
         let failed = self.state.failed.entry(now.release.commit);
@@ -543,7 +566,7 @@ impl Road<'_> {
         }
     }
 
-    fn tell(&mut self, why: &str) {
+    pub fn tell(&mut self, why: &str) {
         let Release { version, commit } = self.candidate().release.clone();
         say(&format!("{version}: {why}"));
         self.state.letters.push(Letter {
@@ -585,6 +608,9 @@ pub fn status(place: &Place) -> Res<()> {
         None => println!("on"),
     }
     println!("live: {} {}", state.live.version, state.live.commit);
+    if state.held {
+        println!("held: a release was taken back, and nothing begins until its issue is closed");
+    }
     if let Some(now) = &state.now {
         let Release { version, commit } = &now.release;
         println!(

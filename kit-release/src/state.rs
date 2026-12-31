@@ -21,6 +21,14 @@ pub struct Release {
 pub enum Stage {
     Build,
     Trial,
+    /// It passed each trial and waits for the publisher.
+    Ready,
+    /// The call that ships it has begun.
+    Ship,
+    /// It is on its way through the stages of the channel.
+    Watch,
+    /// It is taken back.
+    Back,
 }
 
 /// The one commit that is on its way.
@@ -49,6 +57,12 @@ pub struct Candidate {
     pub waits: Option<u64>,
     #[serde(default)]
     pub told: bool,
+    /// When the call that shipped it ended, in seconds of the epoch.
+    #[serde(default)]
+    pub shipped: u64,
+    /// Why it is taken back.
+    #[serde(default)]
+    pub why: String,
 }
 
 impl Candidate {
@@ -63,6 +77,8 @@ impl Candidate {
             tries: 0,
             waits: None,
             told: false,
+            shipped: 0,
+            why: String::new(),
         }
     }
 }
@@ -73,6 +89,9 @@ pub struct State {
     pub repository: String,
     /// The release that every host has.
     pub live: Release,
+    /// The one that they had ahead of it.
+    #[serde(default)]
+    pub before: Option<Release>,
     #[serde(default)]
     pub now: Option<Candidate>,
     /// The last commit that passed each trial.
@@ -81,6 +100,12 @@ pub struct State {
     /// Commits whose build or trial failed. They rest until the issue is closed.
     #[serde(default)]
     pub failed: BTreeMap<String, Failed>,
+    /// A release was taken back, and nothing is begun until its issue is closed.
+    #[serde(default)]
+    pub held: bool,
+    /// How many tried releases in a row gave way to a newer one.
+    #[serde(default)]
+    pub gave_way: u32,
     /// The open issue, and what it still has to be told.
     #[serde(default)]
     pub issue: Option<u64>,

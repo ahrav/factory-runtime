@@ -15,6 +15,8 @@ pub struct Config {
     pub state: PathBuf,
     pub builds: Vec<Build>,
     pub trials: Vec<Step>,
+    /// Without it a release that passed each trial goes no further.
+    pub shipment: Option<Shipment>,
 }
 
 /// One build of the program for one processor. The command writes it to the path in `KIT_RELEASE_OUT`.
@@ -22,6 +24,23 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Build {
     pub processor: String,
+    pub minutes: u64,
+    pub command: Vec<String>,
+}
+
+/// The four commands of the publisher on the live channel. README.md says what each of their statuses means.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shipment {
+    pub ready: Act,
+    pub ship: Act,
+    pub look: Act,
+    pub back: Act,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Act {
     pub minutes: u64,
     pub command: Vec<String>,
 }
@@ -89,8 +108,14 @@ impl Config {
         }
         let steps = self.trials.iter().map(|s| (&s.command, s.minutes));
         let builds = self.builds.iter().map(|b| (&b.command, b.minutes));
+        let acts = self
+            .shipment
+            .iter()
+            .flat_map(|s| [&s.ready, &s.ship, &s.look, &s.back]);
+        let acts = acts.map(|act| (&act.command, act.minutes));
         match steps
             .chain(builds)
+            .chain(acts)
             .any(|(c, m)| c.is_empty() || !MINUTES.contains(&m))
         {
             true => Err("a step has no command, or its minutes are not 1 to 1440".into()),
