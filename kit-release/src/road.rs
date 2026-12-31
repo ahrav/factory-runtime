@@ -3,7 +3,7 @@
 use crate::commits::{Commits, Health};
 use crate::config::{Config, Step};
 use crate::files::{self, clear};
-use crate::state::{Candidate, Failed, Letter, Place, Release, Stage, State};
+use crate::state::{Candidate, Failed, Letter, Place, Release, Stage, State, Wait};
 use crate::step::{self, End};
 use crate::{clock, issue, say, Res};
 use std::collections::BTreeSet;
@@ -18,6 +18,7 @@ pub const PATIENCE: u64 = 3600;
 /// A commit that failed is tried once more behind this time.
 const REST: u64 = 6 * 3600;
 /// The last words of the trials, where the checks of the commit were begun anew meanwhile.
+pub const CHECKS: &str = "the checks";
 pub const OPEN: &str =
     "It passed each trial, and for an hour a check of its commit is at work on `main`. Each pass looks again";
 /// The tests that failed stand at the end of a log.
@@ -67,15 +68,19 @@ pub fn pass(config: &Config, place: &Place) -> Res<()> {
 impl Road<'_> {
     fn go(&mut self) -> Res<()> {
         self.asked_back()?;
-        let out = matches!(self.stage(), Some(Stage::Ship | Stage::Watch | Stage::Back));
-        if let Some(why) = self.place.off() {
+        let off = self.place.off();
+        if let Some(why) = &off {
             say(&format!("off: {why}"));
-            if !out {
-                return self.drop_candidate();
-            }
         }
-        let of = files::processors(&self.place.programs(&self.state.live))?;
-        if of.iter().map(String::as_str).ne(self.config.processors()) {
+        if self.out() {
+            return self.shipment();
+        }
+        if off.is_some() {
+            return self.drop_candidate();
+        }
+        let of = self.state.sums.get(&self.state.live.version);
+        let of: Vec<_> = of.into_iter().flatten().map(|(p, _)| p.as_str()).collect();
+        if of.iter().copied().ne(self.config.processors()) {
             return Err(format!(
                 "each host has a program for one of {of:?}, and the builds are for others"
             ));
@@ -188,7 +193,10 @@ impl Road<'_> {
 
     /// A step that ended well counts for the plan that it was a part of.
     fn same_plan(&mut self) -> Res<()> {
-        if !matches!(self.stage(), Some(Stage::Build | Stage::Trial)) {
+        if !matches!(
+            self.stage(),
+            Some(Stage::Build | Stage::Trial | Stage::Ready)
+        ) {
             return Ok(());
         }
         let plan = self.config.plan();
@@ -330,7 +338,7 @@ impl Road<'_> {
         match commits.health_now(&self.state.live.commit, &release.commit)? {
             Health::Green => {}
             Health::Red => return self.fail("Its commit is not green on `main` any more"),
-            Health::Open => return self.wait(PATIENCE, OPEN),
+            Health::Open => return self.wait(CHECKS, PATIENCE, OPEN),
         }
         say(&format!("{} passed each trial", release.version));
         let passed = self.candidate().clone();
@@ -377,14 +385,18 @@ impl Road<'_> {
         Ok(true)
     }
 
+    /// The release that the hosts have without RELEASE. One that is live already goes back to the one ahead of it.
+    pub fn target(&self, release: &Release) -> &Release {
+        let State { live, before, .. } = &self.state;
+        match before {
+            Some(before) if live == release => before,
+            _ => live,
+        }
+    }
+
     /// What each command gets in its environment.
     pub fn words(&self, release: &Release) -> Vec<(&'static str, String)> {
-        let State { live, before, .. } = &self.state;
-        // A release that is live already goes back to the one ahead of it.
-        let live = match before {
-            Some(before) if live.version == release.version => before,
-            _ => live,
-        };
+        let live = self.target(release);
         let text = |path: PathBuf| path.display().to_string();
         vec![
             ("KIT_RELEASE_VERSION", release.version.clone()),
@@ -470,7 +482,7 @@ impl Road<'_> {
                     now.sums.extend(sum);
                     now.done.insert(step.name.clone());
                     now.failures.remove(&step.name);
-                    (now.waits, now.told) = (None, false);
+                    now.waits.remove(&step.name);
                     self.save()?;
                     return Ok(Next::On);
                 }
@@ -489,6 +501,7 @@ impl Road<'_> {
                         say(&format!("{}: {why}", kept.display()));
                     }
                     return self.wait(
+                        &step.name,
                         PATIENCE,
                         &format!(
                             "The step `{}` could not run for an hour. It is tried again in each pass",
@@ -499,7 +512,7 @@ impl Road<'_> {
                 End::Status(_) | End::Signal | End::Late | End::Loud | End::Empty => {
                     let why = end.why();
                     *now.failures.entry(step.name.clone()).or_insert(0) += 1;
-                    (now.waits, now.told) = (None, false);
+                    now.waits.remove(&step.name);
                     self.save()?;
                     say(&format!("{} {why}", step.name));
                     if self.failures(&step.name) > 1 {
@@ -519,12 +532,13 @@ impl Road<'_> {
         failures.copied().unwrap_or(0)
     }
 
-    /// Ends this pass, and tells WHY once where it is so for longer than PATIENCE.
-    pub fn wait(&mut self, patience: u64, why: &str) -> Res<Next> {
-        let now = self.candidate();
-        let since = *now.waits.get_or_insert(clock());
-        if clock().saturating_sub(since) >= patience && !now.told {
-            now.told = true;
+    /// Ends this pass. WHAT keeps the commit, and WHY is told once where it does for longer than PATIENCE.
+    pub fn wait(&mut self, what: &str, patience: u64, why: &str) -> Res<Next> {
+        let waits = &mut self.candidate().waits;
+        let wait = waits.entry(what.to_owned());
+        let wait = wait.or_insert(Wait::begins(clock()));
+        if clock().saturating_sub(wait.since) >= patience && !wait.told {
+            wait.told = true;
             self.tell(why);
         }
         self.save()?;
@@ -571,7 +585,7 @@ impl Road<'_> {
         say(&format!("{version}: {why}"));
         self.state.letters.push(Letter {
             commit: commit.clone(),
-            title: format!("kit-store: release {version} does not go out"),
+            title: format!("kit-store: release {version} is not at every host"),
             text: format!("{why}. This is release {version}, of commit {commit}."),
             ends: false,
         });
@@ -621,11 +635,9 @@ pub fn status(place: &Place) -> Res<()> {
             "  done: {}",
             now.done.iter().cloned().collect::<Vec<_>>().join(" ")
         );
-        if let Some(since) = now.waits {
-            println!(
-                "  could not run for {} minutes",
-                clock().saturating_sub(since) / 60
-            );
+        for (what, wait) in &now.waits {
+            let minutes = clock().saturating_sub(wait.since) / 60;
+            println!("  {what}: for {minutes} minutes");
         }
     }
     if let Some(passed) = &state.passed {

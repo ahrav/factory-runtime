@@ -11,8 +11,8 @@ chooses, compares, waits and reports. The commands of the publisher's file do th
 2. **It builds the program,** twice at the least for each processor. The builds of one processor have to have one SHA-256.
 3. **It runs each trial** with these programs, one behind the other. Behind the last one the programs have to be those that were built, and the commit
    has to be green on `main` still.
-4. **It asks whether the publisher is free,** and ships. Where a newer green commit changes the program by then, the release gives way to that one, twice
-   in a row at the most.
+4. **It asks whether the publisher is free,** and ships. The commit has to be green ahead of that question and behind it. Where a newer green commit changes
+   the program by then, the release gives way to that one, twice in a row at the most.
 5. **It looks at the release at each pass,** until it stands at every host. A bad look takes it back.
 
 A pass does all of this up to the shipment in one go, so it can take hours. A second pass at that time ends at once. One that was killed is continued by
@@ -32,12 +32,14 @@ more behind six hours, and a newer green commit is tried at once. A check that i
 | Command | Its statuses |
 |---|---|
 | `ready` | 0: nothing on the channel speaks against a release in this minute. Any other: the next pass asks again. Behind six hours the issue says so |
-| `ship` | 0: the first stage has it. 75: nothing has changed, and the next pass asks `ready` again. Any other, or no end in its time: the release goes back. A call that was cut off is made again up to three times, so it has to go on from any point |
+| `ship` | 0: the first stage has it. 75, or a call that does not start: nothing has changed, and the next pass asks `ready` again. Any other, or no end in its time: the release goes back. A call that was cut off is made again, three calls in all, so it has to go on from any point. A later one of these that ends with 75 is made again in each pass, since a host can have the release |
 | `look` | 0: it is on its way. 10: it stands at every host. 20: the channel stopped it, since a host reported a failure. 21: a machine of the publisher has another program. 22: the publisher's own timer fails. 23: the first host did not take it in its time. Any other: the look says nothing, and nothing goes back by it. Behind an hour the issue says so |
-| `back` | 0: every host is led back, and the publisher has the programs ahead of it. Any other: each pass calls it again, and the issue says so |
+| `back` | 0: every host is led back, and the publisher has the programs ahead of it, also where a call before this one did all of that. Any other: each pass calls it again, and the issue says so |
 
 **20 to 23 take the release back.** Nothing is built or shipped from then on until the issue is closed, by the pull request with the cure or by hand. A
 release that is not at every host behind a day goes on, and the issue says so.
+
+**Each command gets the programs that were tried.** They are held against their sums ahead of each call, and one that the disk lost comes from another copy.
 
 ## The issue
 
@@ -62,7 +64,8 @@ A `state` belongs to one repository and to one set of processors, those of the f
 that is out already goes on through its stages, and a bad look still takes it back. A release that passed its trials ships behind `on` without a second
 trial.
 
-**`back` takes back the release that is on its way,** or else the one that every host has. The next pass does it, also while the program is off.
+**`back` takes back the release that is on its way,** or else the one that every host has. It means the release of the minute in which it is called. The next
+pass does it, also while the program is off. One earlier release is kept, so a second `back` behind it finds none.
 
 ## The publisher's file
 
@@ -86,8 +89,8 @@ these words in its environment, and `gh` has to be logged in:
 | `KIT_RELEASE_REPOSITORY` | a bare repository that has the commit |
 | `KIT_RELEASE_OUT` | for a build: the file that it makes, by `kit-store/build.sh OUT COMMIT` |
 | `KIT_RELEASE_TREE` | the kit, with `bin/kit-store-PROCESSOR` for each processor |
-| `KIT_RELEASE_LIVE` | the directory with the programs that every host has, by the same names. `back` leads to them |
-| `KIT_RELEASE_LIVE_VERSION`, `KIT_RELEASE_LIVE_COMMIT` | that release |
+| `KIT_RELEASE_LIVE` | the directory with the programs that every host has, by the same names. For a `back` of those it has the ones ahead of them, and `KIT_RELEASE_TREE` the ones that go |
+| `KIT_RELEASE_LIVE_VERSION`, `KIT_RELEASE_LIVE_COMMIT` | the release of `KIT_RELEASE_LIVE` |
 | `KIT_RELEASE_TRY` | for a build and a trial: a number that is another one at each run, for the choice of a machine |
 
 A command ends all that it began on another machine, also where its own connection is cut. What it leaves at work on this one is ended with it, so it

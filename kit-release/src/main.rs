@@ -12,7 +12,8 @@ mod step;
 
 use commits::Commits;
 use config::Config;
-use state::{Place, Release, State};
+use state::{Candidate, Place, Release, Stage, State};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -69,7 +70,14 @@ fn run(words: &[&str]) -> Res<()> {
             }
             _ => Err("`off` holds for 1 to 168 hours".into()),
         },
-        ["back", why] => files::write(&place.at("back"), why),
+        ["back", why] => {
+            let state = place.load()?;
+            let out =
+                |now: &&Candidate| matches!(now.stage, Stage::Ship | Stage::Watch | Stage::Back);
+            let now = state.now.as_ref().filter(out).map(|now| &now.release);
+            let version = &now.unwrap_or(&state.live).version;
+            files::write(&place.at("back"), &format!("{version} {why}\n"))
+        }
         ["on"] => files::clear(&place.at("off")),
         _ => Err(USAGE.into()),
     }
@@ -112,16 +120,20 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     let to = place.programs(&live);
     files::clear(&to)?;
     files::make_dirs(&config.state, &to)?;
+    let mut sums = BTreeMap::new();
     for processor in &names {
         let name = format!("kit-store-{processor}");
         let from = programs.join(&name);
         if fs::metadata(&from).map_or(0, |seen| seen.len()) == 0 {
             return Err(format!("{} is empty", from.display()));
         }
-        files::copy_program(&from, &to.join(&name), &files::sum(&from)?)?;
+        let sum = files::sum(&from)?;
+        files::copy_program(&from, &to.join(&name), &sum)?;
+        sums.insert(processor.clone(), sum);
     }
     place.save(&State {
         repository: config.repository.clone(),
+        sums: [(live.version.clone(), sums)].into(),
         live,
         ..State::default()
     })

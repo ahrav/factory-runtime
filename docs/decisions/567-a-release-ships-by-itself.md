@@ -9,9 +9,12 @@ host. The stages are those of `kit-store`: one host first. No session gives a wo
   had it.
 - **A tried release gives way to a newer green one, twice in a row at the most.** A shipment takes about six hours, so the older one would hold the newer
   one up for that long. Without the bound, a day with many merges would ship nothing.
-- **`ship` goes on from any point.** A pass can be killed inside it. The same call is made again up to three times, and then the release goes back.
+- **`ship` goes on from any point.** A pass can be killed inside it. The same call is made again, three calls in all, and then the release goes back. From the
+  first call on some host can have the release, so it stays in sight until it stands or is back, whatever `off` or a missing command says.
 - **`off` does not touch a release that is out.** Its stages go on in the channel in any case, so somebody has to look at it.
-- **The program that a host runs is the one that was tried:** its sum is taken as the build ends, and held against the kit ahead of the shipment.
+- **The program that a host runs is the one that was tried.** Its sum is taken as the build ends, and the kit is held against it ahead of each call.
+- **The publisher's commands decide the order of hosts and publisher.** This program asks for four answers alone. The first publisher moves its own machines
+  last, behind every host, so a new program that cannot publish never signs a head while a host is on trial.
 
 **Reason:** the shipment was the last act that waited for a session. The seventeen changes behind 0.3.49 had waited for two days.
 

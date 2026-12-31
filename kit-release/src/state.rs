@@ -52,17 +52,26 @@ pub struct Candidate {
     /// How often a step was begun. A step that picks a machine by this number gets another one each time.
     #[serde(default)]
     pub tries: u32,
-    /// Since when the step at hand could not run, in seconds of the epoch.
+    /// What it waits for now, by the name of that.
     #[serde(default)]
-    pub waits: Option<u64>,
-    #[serde(default)]
-    pub told: bool,
-    /// When the call that shipped it ended, in seconds of the epoch.
-    #[serde(default)]
-    pub shipped: u64,
+    pub waits: BTreeMap<String, Wait>,
     /// Why it is taken back.
     #[serde(default)]
     pub why: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Wait {
+    /// In seconds of the epoch.
+    pub since: u64,
+    /// The issue knows of it.
+    pub told: bool,
+}
+
+impl Wait {
+    pub fn begins(since: u64) -> Self {
+        Wait { since, told: false }
+    }
 }
 
 impl Candidate {
@@ -75,9 +84,7 @@ impl Candidate {
             plan: String::new(),
             failures: BTreeMap::new(),
             tries: 0,
-            waits: None,
-            told: false,
-            shipped: 0,
+            waits: BTreeMap::new(),
             why: String::new(),
         }
     }
@@ -92,6 +99,9 @@ pub struct State {
     /// The one that they had ahead of it.
     #[serde(default)]
     pub before: Option<Release>,
+    /// The SHA-256 of the program for each processor, for these two by their versions.
+    #[serde(default)]
+    pub sums: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default)]
     pub now: Option<Candidate>,
     /// The last commit that passed each trial.

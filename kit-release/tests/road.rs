@@ -126,7 +126,7 @@ fn two_builds_with_two_sums_stop_the_commit_and_open_an_issue() {
         "{issue}"
     );
     assert!(!issue.contains(world.0.path().to_str().unwrap()), "{issue}");
-    let title = "kit-store: release 0.3.2 does not go out\n";
+    let title = "kit-store: release 0.3.2 is not at every host\n";
     assert_eq!(world.read("gh/titles"), title);
     assert_eq!(world.state()["live"]["version"], "0.3.1");
     world.well(&["pass"]);
@@ -217,7 +217,7 @@ fn a_step_without_a_machine_is_tried_again_and_told_behind_an_hour() {
     assert_eq!(world.ran(), ["tests"]);
     assert!(!world.at("gh/open/7").exists());
     let mut state = world.state();
-    state["now"]["waits"] = 1.into();
+    state["now"]["waits"]["tests"]["since"] = 1.into();
     world.write("state/state.json", &state.to_string());
     for _ in 0..2 {
         world.well(&["pass"]);
@@ -503,7 +503,7 @@ fn a_command_that_does_not_start_is_a_wait() {
     let config = world.read("config.json");
     world.write("config.json", &config.replace("bin/step", "bin/gone"));
     world.well(&["pass"]);
-    assert!(world.state()["now"]["waits"].is_u64());
+    assert!(world.state()["now"]["waits"]["build of arm-1"]["since"].is_u64());
     assert!(!world.at("gh/open/7").exists());
 }
 
@@ -678,9 +678,10 @@ fn a_pass_that_was_killed_behind_the_second_failure_runs_nothing_again() {
     world.write("tests", "exit 1");
     world.write("upgrade", "exit 75");
     world.well(&["pass"]);
+    let sums = world.state()["sums"].clone();
     world.remove("state/state.json");
     world.remove("gh/open/7");
-    let state = json!({"repository": "some/where", "live": {"version": "0.3.1", "commit": world.git(&["rev-parse", "HEAD~1"])},
+    let state = json!({"repository": "some/where", "sums": sums, "live": {"version": "0.3.1", "commit": world.git(&["rev-parse", "HEAD~1"])},
         "now": {"version": "0.3.2", "commit": commit, "stage": "build", "failures": {"build of arm-1": 2}}});
     world.write("state/state.json", &state.to_string());
     world.ran();

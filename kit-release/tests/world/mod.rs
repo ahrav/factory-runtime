@@ -24,7 +24,7 @@ case "$1 $2" in
 "issue view") case $5 in body,comments) cat "$GH/open/$3" ;; *) [ -e "$GH/open/$3" ] && echo OPEN || echo CLOSED ;; esac ;;
 "issue list") n=$(ls "$GH/open" | head -n 1); echo "[${n:+{\"number\":$n\}}]" ;;
 "issue create") cat > "$GH/open/7"; echo "$6" >> "$GH/titles"; echo https://github.com/some/where/issues/7; [ ! -e "$GH/lost" ] || exit 1 ;;
-"issue comment") cat >> "$GH/open/$3" ;;
+"issue comment") cat >> "$GH/open/$3"; [ ! -e "$GH/closes" ] || { rm "$GH/closes"; mv "$GH/open/$3" "$GH/closed-$3"; } ;;
 "issue close") mv "$GH/open/$3" "$GH/closed-$3" ;;
 *) echo "gh $*" >&2; exit 9 ;;
 esac

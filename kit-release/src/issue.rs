@@ -22,10 +22,7 @@ the cure, or by hand to have the same commit tried again.\n\n## Risk\n\n\
 pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
     let repository = ["-R", &config.repository];
     if let Some(number) = state.issue.map(|n| n.to_string()) {
-        let words = [
-            "issue", "view", &number, "--json", "state", "--jq", ".state",
-        ];
-        match gh(&[&words[..], &repository].concat(), None)?.as_str() {
+        match seen(config, &number)?.as_str() {
             "OPEN" => {}
             "CLOSED" => {
                 closed(state);
@@ -50,7 +47,13 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
                 state.issue = found(config)?;
             }
             match state.issue {
-                Some(number) => tell(config, number, &letter)?,
+                // Somebody closed it in this moment. The letter gets an issue of its own.
+                Some(number) if !tell(config, number, &letter)? => {
+                    closed(state);
+                    place.save(state)?;
+                    continue;
+                }
+                Some(_) => {}
                 None => state.issue = Some(open(config, &letter)?),
             }
         }
@@ -60,6 +63,12 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
     Ok(())
 }
 
+/// The state of the issue NUMBER.
+fn seen(config: &Config, number: &str) -> Res<String> {
+    let words = ["issue", "view", number, "--json", "state", "--jq", ".state"];
+    gh(&[&words[..], &["-R", &config.repository]].concat(), None)
+}
+
 /// The issue ended. A commit whose failure it was not told of still rests, and so does everything behind a release that was taken back, since the next
 /// issue is about that one.
 fn closed(state: &mut State) {
@@ -67,8 +76,13 @@ fn closed(state: &mut State) {
         letters,
         failed,
         held,
+        now,
         ..
     } = state;
+    // A way back that still fails is told again.
+    if let Some(now) = now {
+        now.waits.remove("back");
+    }
     failed.retain(|commit, _| letters.iter().any(|letter| letter.commit == *commit));
     *held &= !letters.is_empty();
     state.issue = None;
@@ -88,8 +102,8 @@ fn found(config: &Config) -> Res<Option<u64>> {
         .ok_or("the list of issues has no number".into())
 }
 
-/// Adds LETTER to the issue NUMBER, unless it stands there.
-fn tell(config: &Config, number: u64, letter: &Letter) -> Res<()> {
+/// Adds LETTER to the issue NUMBER, unless it stands there. False: the issue is closed.
+fn tell(config: &Config, number: u64, letter: &Letter) -> Res<bool> {
     let (number, repository) = (number.to_string(), ["-R", &config.repository]);
     let all = "[.body, .comments[].body] | join(\"\\n\")";
     let words = [
@@ -102,11 +116,12 @@ fn tell(config: &Config, number: u64, letter: &Letter) -> Res<()> {
         all,
     ];
     if gh(&[&words[..], &repository].concat(), None)?.contains(&letter.text) {
-        return Ok(());
+        return Ok(true);
     }
     let words = ["issue", "comment", &number, "--body-file", "-"];
     let text = letter.text.clone() + END;
-    gh(&[&words[..], &repository].concat(), Some(&text)).map(|_| ())
+    gh(&[&words[..], &repository].concat(), Some(&text))?;
+    Ok(seen(config, &number)? != "CLOSED")
 }
 
 fn open(config: &Config, letter: &Letter) -> Res<u64> {
