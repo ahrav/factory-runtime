@@ -13,6 +13,7 @@ store does in each fault.
 | `kit-store/tests/host.rs` | The store as a host runs it: the real program on a made channel |
 | `kit-store/tests/` | Beside it, the rules of this repository: its workflows, the age of its crates, no Python |
 | `kit-store/*.sh` | The setup of a host from the publisher's machine, and the rehearsals on a real login |
+| `kit-release/` | [The program](kit-release/README.md) that builds and tries each merge which changes `kit-store` |
 | `docs/TRUST.md` | What the kit store and the hosted checks trust |
 | `docs/decisions/` | Each decision that stands, with its reason and what would change it |
 
