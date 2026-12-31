@@ -171,12 +171,21 @@ fn judge(status: ExitStatus) -> End {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, MutexGuard};
+
+    /// A run ends each child of this process that came behind its begin, so the tests take turns.
+    static TURN: Mutex<()> = Mutex::new(());
 
     fn sh(text: &str, limit: Duration, stop: &dyn Fn() -> bool) -> (End, String) {
-        // A run ends each child of this process that is left, so the tests take turns.
-        static TURN: Mutex<()> = Mutex::new(());
-        let _turn = TURN.lock().unwrap();
+        sh_in(&TURN.lock().unwrap(), text, limit, stop)
+    }
+
+    fn sh_in(
+        _: &MutexGuard<()>,
+        text: &str,
+        limit: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> (End, String) {
         let log = std::env::temp_dir().join(format!("kit-release-{}", std::process::id()));
         let command = ["sh", "-c", text].map(str::to_owned);
         let end = run(&command, &[], limit, &log, stop).unwrap();
@@ -204,8 +213,10 @@ mod tests {
 
     #[test]
     fn a_child_that_no_step_started_stays() {
+        let turn = TURN.lock().unwrap();
         let mut other = Command::new("sleep").arg("300").spawn().unwrap();
-        assert_eq!(sh("true", Duration::from_secs(60), &|| false).0, End::Well);
+        let (end, _) = sh_in(&turn, "true", Duration::from_secs(60), &|| false);
+        assert_eq!(end, End::Well);
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
