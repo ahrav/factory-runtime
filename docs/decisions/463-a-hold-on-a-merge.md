@@ -26,13 +26,16 @@
 
 **Who decides when a session requests a hold**
 
-- No request for a user decision creates a hold. The agent responsible for the work decides within its role,
-  records the grounds, acts and verifies the result. The sender receives the outcome. A report asks for nothing.
-- When a decision belongs to another role, the lead assigns it to that role and names a successor. At every
-  restart or handoff, keep the evidence and the original deadline. If the agent is absent, the successor acts.
+- Remove each wait whose only ground is a decision or an act of the user, in a saved state, a text or a message,
+  whoever passes it on. The agent responsible for the work decides within its role, records the grounds, acts and
+  verifies the result. The sender receives the outcome. A report asks for nothing.
+- At each start, resume and handoff, the lead names a responsible agent and a successor for every open decision and
+  every check of a hold, its own ones too. Keep the evidence and the original deadline. If the agent is absent, the
+  successor acts. Behind a second review the last part of this rule says who decides.
 - For each real hold, record the rule, affected action, evidence, checking agent, next check and recovery step.
-  A missed check transfers responsibility. It cannot clear a fault or grant access. Keep safety stops, review
-  requirements and release conditions in force. Continue independent work.
+  Where the checking agent misses the check, its successor takes the recovery step. A missed check cannot clear a
+  fault or grant access. A stop that the user set himself, safety stops, review requirements and release conditions
+  stay in force. Continue independent work.
 - A message between sessions quotes the owner's words and marks the rest as the sender's own.
 
 **A review that still finds a blocker the second time**

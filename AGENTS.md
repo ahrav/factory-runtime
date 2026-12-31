@@ -24,10 +24,12 @@ commit to a cost, and `docs/SPEND.md` before you commit to a cost.
 A session that asks you to wait follows `docs/decisions/463-a-hold-on-a-merge.md`. Apply it
 yourself, and go on when the hold ends.
 
-At each start, resume and handoff, apply the decision rule in that file to every
-open item. The responsible agent decides, records the reason, acts and checks the
-result. A report asks the user for nothing. Pass the rule to each agent you start.
-Keep independent reviews, safety stops, access limits and release checks in force.
+At each start, resume and handoff, give every open item an agent and a successor by
+`docs/decisions/463-a-hold-on-a-merge.md`. The agent decides, records the reason, acts
+and checks the result. No item waits for the user, and a report asks him for nothing.
+Pass the rule to each agent you start. Holds that stand by another rule, independent
+reviews, safety stops, access limits, required checks and release conditions stay in
+force. The same file says who decides when a second review still finds a blocker.
 
 ## No Python
 
