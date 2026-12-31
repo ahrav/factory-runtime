@@ -158,12 +158,23 @@ fn length(fleet: &Fleet) -> u64 {
     head.metadata().unwrap().len()
 }
 
-/// Rejects a `ship` that leaves no room for the stops and a freeze, one that uploads ahead of its refusal, and a head that a
-/// host cannot read behind the longest reasons.
+/// Rejects a `ship` that leaves no room for the stops and a freeze, one that uploads ahead of its refusal, a head that a host cannot read
+/// behind the longest reasons, and a reason of more than 500 bytes.
 #[test]
 fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     let fleet = Fleet::new();
-    sign_head(&fleet.host, &crowded(&fleet, 255, "", false));
+    // Each quotation mark takes four bytes in the head, so 125 of them are the longest reason.
+    let (long, whole) = ("\"".repeat(9000), "\"".repeat(125));
+    fleet.ship(2, "h1 / *");
+    fleet.publish("stop", &["tool", "2", &long]);
+    fleet.publish("freeze", &[&long]);
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(
+        [&head["frozen"]["why"], &head["kits"]["tool"]["back"]["why"]],
+        [&whole, &whole]
+    );
+    fleet.publish("lift", &[]);
+    sign_head(&fleet.host, &crowded(&fleet, 330, "", false));
     let ship = |n: u32| {
         let tree = fleet.host.dir.join(format!("crowd-{n}"));
         script(&tree.join("bin/tool"), &format!("echo release {n}"));
@@ -185,7 +196,7 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
     let mut shipped = 0;
     let said = loop {
         let before = archives();
-        let out = ship(shipped + 2);
+        let out = ship(shipped + 4);
         if !out.status.success() {
             assert_eq!(archives(), before);
             break text(&out.stderr);
@@ -198,22 +209,122 @@ fn a_ship_keeps_room_for_the_longest_stop_of_each_trial_and_a_freeze() {
         said.contains("nothing is signed. The channel's head would have"),
         "{said}"
     );
-    // Each quotation mark takes four bytes in the head, so 125 of them are the longest reason.
-    let long = "\"".repeat(9000);
     for n in 0..shipped {
-        fleet.publish("stop", &["tool", &(n + 2).to_string(), &long]);
+        fleet.publish("stop", &["tool", &(n + 4).to_string(), &long]);
         assert!(length(&fleet) <= 65536);
     }
     fleet.publish("freeze", &[&long]);
     assert!(length(&fleet) <= 65536);
     let head = body(&fleet.host.dir.join("channel/head.json"));
-    let whole = "\"".repeat(125);
-    assert_eq!(head["frozen"]["why"], whole);
-    assert_eq!(head["kits"]["tool"]["back"]["why"], whole);
-    let stops = head["kits"]["tool"]["stops"].as_array().unwrap().iter();
-    assert!(stops.clone().all(|stop| stop["why"] == whole));
+    let row = &head["kits"]["tool"];
+    let stops = row["stops"].as_array().unwrap().iter();
+    let mut all = stops.chain([&row["back"], &head["frozen"]]);
+    assert!(
+        all.all(|stop| stop["why"].as_str().unwrap().len() >= 20),
+        "{head}"
+    );
     let said = fleet.pass(1);
     assert!(said.contains("the channel is frozen since"), "{said}");
+}
+
+/// Gives each of KITS the release 1 of `tool` in the channel, so that a `stop` can sign it again.
+fn stood(fleet: &Fleet, kits: &[String]) {
+    let mut own = body(&fleet.host.dir.join("channel/tool/releases/1.json"));
+    for kit in kits {
+        directory(fleet.host.dir.join(format!("channel/{kit}/releases"))).unwrap();
+        own["release"]["kit"] = kit.as_str().into();
+        for name in ["releases/1", "latest"] {
+            sign_at(&fleet.host, &format!("channel/{kit}/{name}.json"), &own);
+        }
+    }
+}
+
+/// The bytes that `advance` counts as taken.
+fn taken(fleet: &Fleet) -> usize {
+    let said = fleet.advance();
+    let taken = said
+        .split("head room: ")
+        .nth(1)
+        .and_then(|line| line.split(' ').next());
+    taken.unwrap_or_else(|| panic!("{said}")).parse().unwrap()
+}
+
+/// Each kit has a release that stands and one on trial at one host alone, which is the shortest trial, and no byte is left in the reserve. Rejects a head
+/// in which a stop of one of them, the harm of what stands or the freeze of each kit has no room, and one that keeps fewer than 80 bytes of a reason.
+#[test]
+fn each_trial_of_a_full_head_can_be_stopped_and_each_kit_frozen() {
+    let fleet = Fleet::new();
+    let digest =
+        &body(&fleet.host.dir.join("channel/head.json"))["kits"]["tool"]["stands"]["digest"];
+    let lay = |rows: usize, more: usize| {
+        let mut own = body(&fleet.host.dir.join("channel/head.json"));
+        let kits = own["kits"].as_object_mut().unwrap();
+        kits.retain(|kit, _| kit == "tool");
+        for n in 0..rows {
+            let host = "h".repeat(if n == 0 { 1 + more } else { 1 });
+            let trial = json!({"release": {"generation": 2, "digest": "d".repeat(64)}, "hosts": [host], "then": [],
+                "since": ago(5), "uses": 5, "rest": 60});
+            let row = json!({"stands": {"generation": 1, "digest": digest}, "staged": trial});
+            kits.insert(format!("kit-{n:03}-{}", "a".repeat(80)), row);
+        }
+        own["serial"] = (own["serial"].as_u64().unwrap() + 1).into();
+        sign_head(&fleet.host, &own);
+        taken(&fleet)
+    };
+    let (some, more) = (lay(90, 0), lay(91, 0));
+    let rows = 90 + (65536 - some) / (more - some);
+    let left = 65536 - lay(rows, 0);
+    assert_eq!(lay(rows, left), 65536);
+    let ship = || {
+        let tree = fleet.host.made("next", "echo release 2");
+        fleet.call("ship", &["tool", "v1", &tree, "says", "--stages", "h1 / *"])
+    };
+    let out = ship();
+    assert!(
+        text(&out.stderr).contains("nothing is signed. The channel's head would have"),
+        "{out:?}"
+    );
+    let kits: Vec<_> = (0..rows)
+        .map(|n| format!("kit-{n:03}-{}", "a".repeat(80)))
+        .collect();
+    stood(&fleet, &kits);
+    let long = "it loses rows ".repeat(40);
+    let stop = |kits: &[String]| {
+        for kit in kits {
+            fleet.publish("stop", &[kit, "2", &long]);
+            assert!(length(&fleet) <= 65536, "{kit}");
+        }
+    };
+    let (first, last) = kits.split_at(rows / 2);
+    stop(first);
+    let named: Vec<_> = [&long]
+        .into_iter()
+        .chain(&kits)
+        .map(String::as_str)
+        .collect();
+    fleet.publish("freeze", &named);
+    assert!(length(&fleet) <= 65536);
+    stop(last);
+    for kit in &kits {
+        let out = fleet.call("stop", &[kit, "1", &long]);
+        assert!(
+            text(&out.stderr).contains("no new host takes it"),
+            "{out:?}"
+        );
+        assert!(length(&fleet) <= 65536, "{kit}");
+    }
+    let head = body(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(head["frozen"]["kits"].as_array().unwrap().len(), 2 * rows);
+    let keeps = |stop: &Value| stop["why"].as_str().unwrap().len() >= 80;
+    assert!(keeps(&head["frozen"]));
+    for kit in &kits {
+        let row = &head["kits"][kit];
+        assert!(
+            row["staged"].is_null() && row["back"]["of"] == 2 && keeps(&row["back"]),
+            "{row}"
+        );
+    }
+    assert!(fleet.pass(1).contains("the channel is frozen since"));
 }
 
 /// `advance` reports head usage in `49152..65536` and identifies hosts the trials are waiting for while `ship` can still put another release on trial.
