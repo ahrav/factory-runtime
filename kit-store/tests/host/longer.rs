@@ -326,3 +326,33 @@ fn each_call_that_adds_to_the_head_goes_by_what_the_hosts_read() {
     fleet.round();
     assert_eq!(fleet.runs(), [2; 5]);
 }
+
+/// One trial at 6,000 hosts makes a long head, and the key changes. Rejects a rotation that cannot read that head, one that signs a shorter one, and a copy beside the key that does
+/// not hold it.
+#[test]
+fn a_long_head_goes_over_to_the_next_key() {
+    let fleet = Fleet::new();
+    fleet.ship(2, "h1 / *");
+    fleet.round();
+    let mut own = head(&fleet);
+    let hosts = own["kits"]["tool"]["staged"]["hosts"]
+        .as_array_mut()
+        .unwrap();
+    hosts.extend((0..6000).map(|n| json!(format!("made-{n:04}"))));
+    own["long"] = true.into();
+    own["serial"] = (own["serial"].as_u64().unwrap() + 1).into();
+    sign_head(&fleet.host, &own);
+    let public = fleet.rotate("key", "next", &[]);
+    assert!(length(&fleet) > SHORT);
+    let now = head(&fleet);
+    assert_eq!([&now["kits"], &now["long"]], [&own["kits"], &json!(true)]);
+    let signed = json_at(&fleet.host.dir.join("channel/head.json"));
+    assert_eq!(signed["key"], public);
+    let copy = format!(
+        "next.head.{}",
+        direct::sum(fleet.host.path("channel").as_bytes())
+    );
+    assert_eq!(json_at(&fleet.host.dir.join(copy))["kits"], own["kits"]);
+    assert!(!fleet.pass(1).contains("fault"));
+    assert_eq!(fleet.runs(), [2, 1, 1, 1, 1]);
+}
