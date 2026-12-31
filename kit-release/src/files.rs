@@ -53,12 +53,23 @@ pub fn make_dirs(top: &Path, dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// What stands in the directory DIR.
+pub fn names(dir: &Path) -> Res<BTreeSet<String>> {
+    let mut names = BTreeSet::new();
+    for entry in at(dir, fs::read_dir(dir))? {
+        names.insert(at(dir, entry)?.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
 /// The processors of the programs in DIR.
 pub fn processors(dir: &Path) -> Res<BTreeSet<String>> {
-    let names = at(dir, fs::read_dir(dir))?.flatten();
-    let names = names.filter_map(|entry| entry.file_name().into_string().ok());
-    let names = names.filter_map(|name| Some(name.strip_prefix("kit-store-")?.to_owned()));
-    Ok(names.filter(|name| !name.contains('.')).collect())
+    let names = names(dir)?;
+    let names = names
+        .iter()
+        .filter_map(|name| name.strip_prefix("kit-store-"));
+    let names = names.filter(|name| !name.contains('.'));
+    Ok(names.map(str::to_owned).collect())
 }
 
 /// Writes TEXT to PATH in one step.

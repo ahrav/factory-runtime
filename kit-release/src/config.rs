@@ -3,8 +3,7 @@
 use crate::Res;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,30 +49,26 @@ impl Config {
         self.builds.iter().map(|b| b.processor.as_str()).collect()
     }
 
-    /// The directory of the state alone, so a file with an error in its steps can still be turned off.
-    pub fn state(path: &Path) -> Res<PathBuf> {
+    /// The directory of the state in TEXT alone, so a file with an error in its steps can still be turned off.
+    pub fn state(text: &str) -> Res<PathBuf> {
         #[derive(Deserialize)]
         struct Part {
             state: PathBuf,
         }
-        let at = |why: String| format!("{}: {why}", path.display());
-        let text = fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
-        let part: Part = serde_json::from_str(&text).map_err(|e| at(e.to_string()))?;
-        Ok(part.state)
+        let part: Part = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        match part.state.is_absolute() {
+            true => Ok(part.state),
+            false => Err("`state` is no absolute path".into()),
+        }
     }
 
-    pub fn read(path: &Path) -> Res<Self> {
-        let at = |why: String| format!("{}: {why}", path.display());
-        let text = fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
-        let config: Config = serde_json::from_str(&text).map_err(|e| at(e.to_string()))?;
-        config.check().map_err(at)?;
+    pub fn read(text: &str) -> Res<Self> {
+        let config: Config = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        config.check()?;
         Ok(config)
     }
 
     fn check(&self) -> Res<()> {
-        if !self.state.is_absolute() {
-            return Err("`state` is no absolute path".into());
-        }
         let mut builds = BTreeMap::new();
         for build in &self.builds {
             plain(&build.processor)?;

@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 
 mod world;
 use world::{World, ALL, BUILDS, NONE};
@@ -420,13 +420,26 @@ fn a_build_whose_program_was_lost_is_made_again() {
     world.well(&["pass"]);
     assert_eq!(world.ran(), ["arm-1", "arm-2", "intel-1"]);
     let commit = world.git(&["rev-parse", "HEAD"]);
-    world.write(&world.run_file(2, &commit, "build/arm-2"), "");
+    let builds = world.at(&world.run_file(2, &commit, "build"));
+    fs::remove_file(builds.join("arm-2")).unwrap();
     world.remove("intel-1");
     world.well(&["pass"]);
     assert_eq!(
         world.ran(),
         ["arm-2", "intel-1", "intel-2", "tests", "upgrade"]
     );
+}
+
+#[test]
+fn a_directory_of_builds_that_was_lost_comes_back() {
+    let world = World::new();
+    let commit = world.change("two");
+    world.write("arm-1", "exit 75");
+    world.well(&["pass"]);
+    fs::remove_dir(world.at(&world.run_file(2, &commit, "build"))).unwrap();
+    world.remove("arm-1");
+    world.well(&["pass"]);
+    assert_eq!(world.state()["passed"]["commit"], commit);
 }
 
 #[test]
@@ -477,6 +490,7 @@ fn off_ends_by_its_hour() {
     world.well(&["off", "1", "a reason"]);
     world.well(&["pass"]);
     assert_eq!(world.ran(), NONE);
+    assert!(!world.at("state/runs").exists());
     world.write("state/off", "1 a reason\n");
     world.well(&["pass"]);
     assert_eq!(world.ran(), ALL);
@@ -508,6 +522,9 @@ fn the_first_release_has_to_be_whole() {
     assert!(again(["0.3", &live, &programs]).contains("is no version"));
     assert!(again(["0.3.1", &live[..12], &programs]).contains("is no whole commit"));
     assert!(!again(["0.3.1", other, &programs]).is_empty());
+    let own = world.at("state/programs/0.3.1");
+    assert!(again(["0.3.1", &live, own.to_str().unwrap()]).contains("in the state itself"));
+    assert!(own.join("kit-store-arm").exists());
     world.write("live/kit-store-arm", "");
     assert!(again(["0.3.1", &live, &programs]).contains("is empty"));
     world.remove("live/kit-store-arm");
@@ -534,6 +551,21 @@ fn an_answer_about_the_checks_that_cannot_be_right_builds_nothing() {
     world.green(&commit);
     change_checks(&world, &commit, |all| {
         all[0]["check_runs"][1]["status"] = "in_progress".into();
+    });
+    world.well(&["pass"]);
+    // A page that counts more runs than all pages have.
+    world.green(&commit);
+    change_checks(&world, &commit, |all| {
+        let mut more = all[0].clone();
+        more["total_count"] = 3.into();
+        more["check_runs"] = json!([]);
+        all.as_array_mut().unwrap().push(more);
+    });
+    assert!(!world.run(&["pass"]).status.success());
+    // Each job is good in another suite.
+    world.green(&commit);
+    change_checks(&world, &commit, |all| {
+        all[0]["check_runs"][1]["check_suite"]["id"] = 2.into();
     });
     world.well(&["pass"]);
     // Another suite has a job of the same name.
@@ -588,7 +620,16 @@ fn a_kit_that_is_not_whole_is_made_and_tried_again() {
     world.write("upgrade", "exit 75");
     let program = world.run_file(2, &commit, "tree/bin/kit-store-arm");
     let more = world.run_file(2, &commit, "tree/bin/more");
-    let spoils: [&dyn Fn(); 3] = [
+    let (bin, away) = (world.run_file(2, &commit, "tree/bin"), world.at("away"));
+    let spoils: [&dyn Fn(); 5] = [
+        &|| {
+            fs::rename(world.at(&bin), &away).unwrap();
+            symlink(&away, world.at(&bin)).unwrap();
+        },
+        &|| {
+            let special = fs::Permissions::from_mode(0o4755);
+            fs::set_permissions(world.at(&program), special).unwrap();
+        },
         &|| world.remove(&program),
         &|| world.write(&program, "other"),
         &|| world.write(&more, ""),
@@ -662,6 +703,10 @@ fn a_plan_for_other_processors_than_those_of_the_hosts_is_refused() {
     world.change("two");
     let mut config: Value = serde_json::from_str(&world.read("config.json")).unwrap();
     config["builds"].as_array_mut().unwrap().truncate(2);
+    // Also for the commit that is at hand already.
+    world.write("upgrade", "exit 75");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ALL);
     world.write("config.json", &config.to_string());
     let out = world.run(&["pass"]);
     let said = String::from_utf8_lossy(&out.stderr);
@@ -694,6 +739,10 @@ fn a_file_with_an_error_can_still_be_turned_off() {
     assert!(world.well(&["status"]).starts_with("off: "));
     world.well(&["on"]);
     assert!(world.well(&["status"]).starts_with("on\n"));
+    let relative = config.replace(world.at("state").to_str().unwrap(), "state");
+    world.write("config.json", &relative);
+    let out = world.run(&["off", "1", "a reason"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no absolute path"));
     world.write("config.json", &config.replace("some/where", "some/other"));
     let out = world.run(&["pass"]);
     let said = String::from_utf8_lossy(&out.stderr);
@@ -747,4 +796,28 @@ fn a_closed_issue_frees_the_commits_that_it_was_about() {
     let failed = &world.state()["failed"];
     assert!(failed[&first].is_null() && failed[&second].is_object());
     assert_eq!(world.read("gh/titles").lines().count(), 2);
+}
+
+#[test]
+fn a_release_that_passed_and_left_main_gives_its_place_to_the_same_program() {
+    let world = World::new();
+    world.change("two");
+    world.well(&["pass"]);
+    world.ran();
+    world.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    world.commit("README.md", "a text");
+    let other = world.change("two");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), ALL);
+    assert_eq!(world.state()["passed"]["commit"], other);
+}
+
+#[test]
+fn a_look_without_news_writes_nothing() {
+    let world = World::new();
+    world.well(&["pass"]);
+    let number = || fs::metadata(world.at("state/state.json")).unwrap().ino();
+    let before = number();
+    world.well(&["pass"]);
+    assert_eq!(number(), before);
 }

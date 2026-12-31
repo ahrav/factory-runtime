@@ -52,6 +52,9 @@ impl End {
     }
 }
 
+/// So long a process that got the last signal has to go.
+const GONE: Duration = Duration::from_secs(10);
+
 /// Runs COMMAND for at most LIMIT and adds its output to LOG. It is ended as soon as STOP says so. Whatever it started and left at work ends with it, so
 /// nothing changes its files behind the end.
 pub fn run(
@@ -77,6 +80,7 @@ pub fn run(
     run.stdout(out.try_clone().map_err(at)?);
     run.stderr(out.try_clone().map_err(at)?);
     run.current_dir(log.parent().expect("the log has a directory"));
+    let others = children()?;
     let mut child = match run.spawn() {
         Ok(child) => child,
         Err(why) => {
@@ -99,7 +103,7 @@ pub fn run(
         if begin.elapsed() >= limit {
             break Some(End::Late);
         }
-        if out.metadata().is_ok_and(|seen| seen.len() > LOUD) {
+        if loud(&out) {
             break Some(End::Loud);
         }
         sleep(Duration::from_millis(200));
@@ -113,24 +117,46 @@ pub fn run(
     }
     let _ = kill_process_group(group, Signal::KILL);
     let status = child.wait().map_err(at)?;
-    while let Some(left) = child_of(getpid()) {
-        let _ = kill_process(left, Signal::KILL);
-        let _ = waitpid(Some(left), WaitOptions::empty());
+    let begin = Instant::now();
+    loop {
+        let mut left = children()?;
+        left.retain(|one| !others.contains(one));
+        if left.is_empty() {
+            break;
+        }
+        if begin.elapsed() > GONE {
+            return Err(format!("{} left a process that does not end", command[0]));
+        }
+        for one in left {
+            let _ = kill_process(one, Signal::KILL);
+            let _ = waitpid(Some(one), WaitOptions::NOHANG);
+        }
+        sleep(Duration::from_millis(5));
+    }
+    if cut.is_none() && loud(&out) {
+        return Ok(End::Loud);
     }
     Ok(cut.unwrap_or_else(|| judge(status)))
 }
 
-/// A process whose parent is PARENT. One that a command left behind gets this program as its parent.
-fn child_of(parent: Pid) -> Option<Pid> {
-    let all = fs::read_dir("/proc").ok()?.flatten();
-    let mut all = all.filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok());
-    all.find_map(|number| {
-        let about = fs::read_to_string(format!("/proc/{number}/stat")).ok()?;
+fn loud(log: &fs::File) -> bool {
+    log.metadata().is_ok_and(|seen| seen.len() > LOUD)
+}
+
+/// The children of this process. What a command left behind is one of them from the end of the command on.
+fn children() -> Res<Vec<Pid>> {
+    let all = fs::read_dir("/proc").map_err(|e| format!("/proc: {e}"))?;
+    let all = all.flatten();
+    let all = all.filter_map(|entry| Pid::from_raw(entry.file_name().to_str()?.parse().ok()?));
+    let mine = |one: &Pid| {
+        let about = fs::read(format!("/proc/{}/stat", one.as_raw_nonzero())).unwrap_or_default();
+        let about = String::from_utf8_lossy(&about).into_owned();
         // The name of the program stands in brackets, and can have brackets itself. The state and the parent follow it.
-        let mut words = about.rsplit_once(") ")?.1.split(' ').skip(1);
-        let of = words.next()?.parse::<i32>().ok()?;
-        (of == parent.as_raw_nonzero().get()).then(|| Pid::from_raw(number))?
-    })
+        let words = about.rsplit_once(") ").map(|(_, words)| words);
+        let parent = words.and_then(|words| words.split(' ').nth(1)?.parse().ok());
+        parent == Some(getpid().as_raw_nonzero().get())
+    };
+    Ok(all.filter(mine).collect())
 }
 
 fn judge(status: ExitStatus) -> End {
@@ -177,9 +203,20 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_no_step_started_stays() {
+        let mut other = Command::new("sleep").arg("300").spawn().unwrap();
+        assert_eq!(sh("true", Duration::from_secs(60), &|| false).0, End::Well);
+        assert!(other.try_wait().unwrap().is_none());
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[test]
     fn a_step_that_fills_the_disk_is_ended() {
-        let (end, _) = sh("exec yes", Duration::from_secs(60), &|| false);
-        assert_eq!(end, End::Loud);
+        for text in ["exec yes", "yes | head -c 70000000"] {
+            let (end, _) = sh(text, Duration::from_secs(60), &|| false);
+            assert_eq!(end, End::Loud);
+        }
     }
 
     #[test]

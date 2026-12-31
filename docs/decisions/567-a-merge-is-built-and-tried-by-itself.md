@@ -13,6 +13,8 @@ changes the program, has it built twice for each processor, compares the sums an
   pass that was cut off.
 - **The commands of the publisher are trusted as this program is.** They run under its login and could change its record too. The sums find a kit that a
   trial or a disk spoiled. They do not hold against a trial that means harm.
+- **A pass that is killed in the moment between the end of a step and its record tries that step again.** A commit passes only by a whole run of each
+  trial in any case.
 - **The answers of `git` and `gh` are taken as they are where these end well.** What is checked is what the code host can say: a cut list, another commit, a run
   at work.
 - **A commit that fails rests.** It is tried once more behind six hours, since no hand should have to do that for a machine that was full. A later

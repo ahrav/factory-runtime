@@ -51,13 +51,14 @@ fn run(words: &[&str]) -> Res<()> {
     let [file, rest @ ..] = words else {
         return Err(USAGE.into());
     };
-    let file = Path::new(file);
-    let place = Place::new(&Config::state(file)?);
+    let at = |why: String| format!("{file}: {why}");
+    // The file is read once, so one call goes by one plan.
+    let text = fs::read_to_string(file).map_err(|e| at(e.to_string()))?;
+    let place = Place::new(&Config::state(&text).map_err(at)?);
+    let config = || Config::read(&text).map_err(at);
     match rest {
-        ["init", version, commit, programs] => {
-            init(&Config::read(file)?, &place, version, commit, programs)
-        }
-        ["pass"] => road::pass(&Config::read(file)?, &place),
+        ["init", version, commit, programs] => init(&config()?, &place, version, commit, programs),
+        ["pass"] => road::pass(&config()?, &place),
         ["status"] => road::status(&place),
         ["off", hours, why] => match hours.parse::<u64>() {
             Ok(hours @ 1..=168) => {
@@ -92,6 +93,11 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
         commit: commit.into(),
     };
     let programs = Path::new(programs);
+    let inside = fs::canonicalize(programs)
+        .and_then(|own| Ok(own.starts_with(fs::canonicalize(&config.state)?)));
+    if inside.map_err(|e| format!("{}: {e}", programs.display()))? {
+        return Err("the programs lie in the state itself".into());
+    }
     let names = files::processors(programs)?;
     if names.iter().map(String::as_str).ne(config.processors()) {
         return Err(format!(

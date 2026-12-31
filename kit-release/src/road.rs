@@ -70,6 +70,12 @@ impl Road<'_> {
             say(&format!("off: {why}"));
             return self.drop_candidate();
         }
+        let of = files::processors(&self.place.programs(&self.state.live))?;
+        if of.iter().map(String::as_str).ne(self.config.processors()) {
+            return Err(format!(
+                "each host has a program for one of {of:?}, and the builds are for others"
+            ));
+        }
         if self.state.now.is_none() {
             self.choose()?;
         }
@@ -110,12 +116,6 @@ impl Road<'_> {
     fn choose(&mut self) -> Res<()> {
         self.sweep();
         let live = self.state.live.clone();
-        let of = files::processors(&self.place.programs(&live))?;
-        if of.iter().map(String::as_str).ne(self.config.processors()) {
-            return Err(format!(
-                "each host has a program for one of {of:?}, and the builds are for others"
-            ));
-        }
         let commits = Commits::new(self.config, self.place);
         commits.fetch()?;
         let line = commits.since(&live.commit)?;
@@ -137,7 +137,8 @@ impl Road<'_> {
             }
         }
         if let Some(passed) = &self.state.passed {
-            if passed.plan == self.config.plan()
+            if line.contains(&passed.release.commit)
+                && passed.plan == self.config.plan()
                 && !commits.changes_program(&passed.release.commit, &commit)?
                 && self.whole(passed)?
             {
@@ -162,8 +163,7 @@ impl Road<'_> {
         if passed.is_some_and(|passed| passed.release == release) {
             self.state.passed = None;
         }
-        self.state.now = None;
-        self.save()?;
+        // A pass that is killed ahead of the record finds the earlier one, and comes here again.
         let dir = self.dir(&release);
         clear(&dir)?;
         for part in ["build", "logs", "tree/bin"] {
@@ -209,7 +209,8 @@ impl Road<'_> {
     /// Nothing is wrong any more, so an open issue about a build or a trial ends.
     fn settle(&mut self, why: &str) -> Res<()> {
         let last = self.state.letters.last();
-        if last.is_some_and(|letter| letter.ends) {
+        let nothing = last.is_none() && self.state.issue.is_none();
+        if nothing || last.is_some_and(|letter| letter.ends) {
             return Ok(());
         }
         self.ends(why);
@@ -331,20 +332,26 @@ impl Road<'_> {
     /// Whether the kit of a release has the programs that its builds made, and nothing else.
     fn whole(&self, of: &Candidate) -> Res<bool> {
         let tree = self.dir(&of.release).join("tree");
-        let names = |dir: &Path| -> BTreeSet<String> {
-            let all = fs::read_dir(dir).into_iter().flatten().flatten();
-            all.map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .collect()
+        let kind = |path: &Path| match fs::symlink_metadata(path) {
+            Ok(seen) => Ok(Some((seen.is_dir(), seen.permissions().mode() & 0o7777))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
         };
         let (bin, processors) = (tree.join("bin"), self.config.processors());
+        for dir in [&tree, &bin] {
+            if !kind(dir)?.is_some_and(|(dir, _)| dir) {
+                return Ok(false);
+            }
+        }
         let programs = processors.iter().map(|p| format!("kit-store-{p}"));
-        if names(&tree) != ["bin".to_owned()].into() || names(&bin) != programs.collect() {
+        if files::names(&tree)? != ["bin".to_owned()].into()
+            || files::names(&bin)? != programs.collect()
+        {
             return Ok(false);
         }
         for processor in processors {
             let program = bin.join(format!("kit-store-{processor}"));
-            let mode = fs::symlink_metadata(&program).map(|seen| seen.permissions().mode());
-            if !files::plain(&program) || !mode.is_ok_and(|mode| mode & 0o777 == 0o755) {
+            if kind(&program)? != Some((false, 0o755)) || !files::plain(&program) {
                 return Ok(false);
             }
             if of.sums.get(&format!("{processor}-1")) != Some(&files::sum(&program)?) {
@@ -406,6 +413,8 @@ impl Road<'_> {
             let mut more = self.words(&release);
             more.push(("KIT_RELEASE_TRY", tries.to_string()));
             if let Some(out) = out {
+                let place = out.parent().expect("a file has a directory");
+                files::make_dirs(&self.config.state, place)?;
                 clear(out)?;
                 more.push(("KIT_RELEASE_OUT", out.display().to_string()));
             }
@@ -520,9 +529,10 @@ impl Road<'_> {
             .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
             .filter(|name| name.len() <= 200 && name.bytes().all(word))
             .filter_map(|name| name.rsplit("::").next());
-        let names: BTreeSet<_> = names.take(100).collect();
+        let names: BTreeSet<_> = names.collect();
         let names: Vec<_> = names
             .into_iter()
+            .take(100)
             .filter(|name| commits.has_test(&release.commit, name))
             .take(10)
             .map(|name| format!("`{name}`"))

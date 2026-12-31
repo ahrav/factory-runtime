@@ -144,7 +144,7 @@ impl<'a> Commits<'a> {
         }
     }
 
-    /// A commit is green where the last run of both jobs passed and nothing else failed or is at work there. A job that is run again stays in its suite.
+    /// A commit is green where the last run of both jobs passed in one suite and nothing else failed or is at work there. A job that is run again stays in its suite.
     fn health(&self, commit: &str) -> Res<Health> {
         let at = format!("repos/{}/commits/{commit}", self.config.repository);
         let path = format!("{at}/check-runs?filter=latest&per_page=100");
@@ -154,8 +154,8 @@ impl<'a> Commits<'a> {
         for page in &pages {
             runs.extend(page["check_runs"].as_array().ok_or(odd("do not read"))?);
         }
-        let total = pages.first().and_then(|page| page["total_count"].as_u64());
-        if total != Some(runs.len() as u64) {
+        let whole = |page: &Value| page["total_count"].as_u64() == Some(runs.len() as u64);
+        if pages.is_empty() || !pages.iter().all(whole) {
             return Err(odd("were not read whole"));
         }
         let mut ids = BTreeSet::new();
@@ -187,12 +187,11 @@ impl<'a> Commits<'a> {
         }
         let ends = |end: &str| last.values().any(|(_, e)| *e == end);
         let good = ["success", "neutral", "skipped", WORKS];
-        let passed = |job: &&str| {
-            let mut runs = last
-                .iter()
-                .filter(|((app, name, _), _)| (*app, *name) == ("github-actions", *job))
-                .peekable();
-            runs.peek().is_some() && runs.all(|(_, (_, end))| *end == "success")
+        let passed = |suite: u64| {
+            JOBS.iter().all(|job| {
+                let end = last.get(&("github-actions", *job, suite));
+                end.is_some_and(|(_, end)| *end == "success")
+            })
         };
         if !last.values().all(|(_, end)| good.contains(end)) {
             return Ok(Health::Red);
@@ -200,7 +199,7 @@ impl<'a> Commits<'a> {
         if ends(WORKS) {
             return Ok(Health::Open);
         }
-        if !JOBS.iter().all(passed) {
+        if !last.keys().any(|(_, _, suite)| passed(*suite)) {
             return Ok(Health::Red);
         }
         let status: Value = json(&gh(&["api", &format!("{at}/status")], None)?)?;
