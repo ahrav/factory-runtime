@@ -1,12 +1,13 @@
 //! The record that one pass leaves to the next one, `state.json`. It is written ahead of each step, so a pass that was
 //! killed is continued by the next one.
 
-use crate::Res;
+use crate::files;
+use crate::{clock, Res};
 use rustix::fs::{flock, FlockOperation};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -31,6 +32,12 @@ pub struct Candidate {
     /// The steps that ended well.
     #[serde(default)]
     pub done: BTreeSet<String>,
+    /// The SHA-256 of each build, taken as it ended.
+    #[serde(default)]
+    pub sums: BTreeMap<String, String>,
+    /// The builds and the trials of the publisher's file as this commit began.
+    #[serde(default)]
+    pub plan: String,
     /// How often the step at hand failed.
     #[serde(default)]
     pub failures: u32,
@@ -44,6 +51,22 @@ pub struct Candidate {
     pub told: bool,
 }
 
+impl Candidate {
+    pub fn new(release: Release, stage: Stage) -> Self {
+        Candidate {
+            release,
+            stage,
+            done: BTreeSet::new(),
+            sums: BTreeMap::new(),
+            plan: String::new(),
+            failures: 0,
+            tries: 0,
+            waits: None,
+            told: false,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct State {
     /// The release that every host has.
@@ -52,15 +75,22 @@ pub struct State {
     pub now: Option<Candidate>,
     /// The last commit that passed each trial.
     #[serde(default)]
-    pub passed: Option<Release>,
+    pub passed: Option<Candidate>,
     /// Commits whose build or trial failed. They rest until the issue is closed.
     #[serde(default)]
-    pub failed: BTreeSet<String>,
+    pub failed: BTreeMap<String, Failed>,
     /// The open issue, and what it still has to be told.
     #[serde(default)]
     pub issue: Option<u64>,
     #[serde(default)]
     pub letters: Vec<Letter>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Failed {
+    /// In seconds of the epoch.
+    pub at: u64,
+    pub times: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,9 +113,16 @@ impl Place {
         self.0.join(name)
     }
 
+    /// The directory with the programs of a release that every host had.
+    pub fn programs(&self, release: &Release) -> PathBuf {
+        self.at("programs").join(&release.version)
+    }
+
     /// The turn of a pass. None: another pass is at work.
     pub fn turn(&self) -> Res<Option<File>> {
-        fs::create_dir_all(&self.0).map_err(|e| format!("{}: {e}", self.0.display()))?;
+        let mut make = DirBuilder::new();
+        let made = make.recursive(true).mode(0o700).create(&self.0);
+        made.map_err(|e| format!("{}: {e}", self.0.display()))?;
         let path = self.at("pass.lock");
         let mut open = OpenOptions::new();
         let file = open.create(true).truncate(false).write(true).open(&path);
@@ -104,24 +141,21 @@ impl Place {
     }
 
     pub fn save(&self, state: &State) -> Res<()> {
-        let (path, next) = (self.at("state.json"), self.at("state.json.new"));
         let text = serde_json::to_string_pretty(state).map_err(|e| e.to_string())? + "\n";
-        let write = || {
-            let mut file = File::create(&next)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()?;
-            fs::rename(&next, &path)?;
-            File::open(&self.0)?.sync_all()
-        };
-        write().map_err(|e| format!("{}: {e}", path.display()))
+        files::write(&self.at("state.json"), &text)
     }
 
-    /// Why somebody turned the program off. None: it is on. A file that does not read keeps it off.
+    /// Until when and why somebody turned the program off. None: it is on. A file that does not read keeps it off.
     pub fn off(&self) -> Option<String> {
-        match fs::read_to_string(self.at("off")) {
-            Ok(why) => Some(why.trim().to_owned()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => Some(format!("the file `off` does not read: {e}")),
+        let text = match fs::read_to_string(self.at("off")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(e) => return Some(format!("the file `off` does not read: {e}")),
+        };
+        let end = text.split(' ').next().and_then(|end| end.parse().ok());
+        match end {
+            Some(end) if clock() >= end => None,
+            _ => Some(text.trim().to_owned()),
         }
     }
 }

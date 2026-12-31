@@ -1,8 +1,8 @@
 //! What the publisher's machine tells this program: where it keeps its state and which commands do the work.
 
 use crate::Res;
-use serde::Deserialize;
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ pub struct Config {
 }
 
 /// One build of the program for one processor. The command writes it to the path in `KIT_RELEASE_OUT`.
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Build {
     pub processor: String,
@@ -27,7 +27,7 @@ pub struct Build {
     pub command: Vec<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     /// The issue names a step that failed, and every reader of the issue sees the name.
@@ -36,7 +36,20 @@ pub struct Step {
     pub command: Vec<String>,
 }
 
+/// The longest step has a day. A longer name makes no file for its log.
+const MINUTES: std::ops::RangeInclusive<u64> = 1..=1440;
+const NAME: usize = 40;
+
 impl Config {
+    /// What a commit has to pass, as one text. A commit at hand begins anew where it changes.
+    pub fn plan(&self) -> String {
+        serde_json::json!([self.builds, self.trials]).to_string()
+    }
+
+    pub fn processors(&self) -> BTreeSet<&str> {
+        self.builds.iter().map(|b| b.processor.as_str()).collect()
+    }
+
     pub fn read(path: &Path) -> Res<Self> {
         let at = |why: String| format!("{}: {why}", path.display());
         let text = fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
@@ -69,8 +82,11 @@ impl Config {
         }
         let steps = self.trials.iter().map(|s| (&s.command, s.minutes));
         let builds = self.builds.iter().map(|b| (&b.command, b.minutes));
-        match steps.chain(builds).any(|(c, m)| c.is_empty() || m == 0) {
-            true => Err("a step has no command or no minutes".into()),
+        match steps
+            .chain(builds)
+            .any(|(c, m)| c.is_empty() || !MINUTES.contains(&m))
+        {
+            true => Err("a step has no command, or its minutes are not 1 to 1440".into()),
             false => Ok(()),
         }
     }
@@ -78,7 +94,7 @@ impl Config {
 
 fn plain(name: &str) -> Res<()> {
     let fits = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b);
-    match !name.is_empty() && name.bytes().all(fits) {
+    match !name.is_empty() && name.len() <= NAME && name.bytes().all(fits) {
         true => Ok(()),
         false => Err(format!("`{name}` is no name of a step")),
     }

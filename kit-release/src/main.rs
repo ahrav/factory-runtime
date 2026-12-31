@@ -3,13 +3,16 @@
 
 mod commits;
 mod config;
+mod files;
 mod issue;
 mod road;
 mod state;
 mod step;
 
+use commits::Commits;
 use config::Config;
 use state::{Place, Release, State};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,7 +24,7 @@ const USAGE: &str = "kit-release CONFIG.json WORD
   init VERSION COMMIT PROGRAMS   the release that every host has, and the directory with its programs
   pass                           what a timer calls
   status                         what is live and what is at hand
-  off WHY                        ends the build or the trial at hand, and begins no other one
+  off HOURS WHY                  ends the build or the trial at hand, and begins no other one for so long
   on                             the end of that";
 
 pub fn say(text: &str) {
@@ -55,19 +58,16 @@ fn run(words: &[&str]) -> Res<()> {
         ["init", version, commit, programs] => init(&config, &place, version, commit, programs),
         ["pass"] => road::pass(&config, &place),
         ["status"] => road::status(&place),
-        ["off", why] => turn_off(&place, why),
-        ["on"] => match fs::remove_file(place.at("off")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("off: {e}")),
-            _ => Ok(()),
+        ["off", hours, why] => match hours.parse::<u64>() {
+            Ok(hours @ 1..=168) => {
+                let end = clock() + hours * 3600;
+                files::write(&place.at("off"), &format!("{end} {why}\n"))
+            }
+            _ => Err("`off` holds for 1 to 168 hours".into()),
         },
+        ["on"] => files::clear(&place.at("off")),
         _ => Err(USAGE.into()),
     }
-}
-
-fn turn_off(place: &Place, why: &str) -> Res<()> {
-    let (file, next) = (place.at("off"), place.at("off.new"));
-    let write = fs::write(&next, format!("{why}\n")).and_then(|()| fs::rename(&next, &file));
-    write.map_err(|e| format!("{}: {e}", file.display()))
 }
 
 fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &str) -> Res<()> {
@@ -81,20 +81,34 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     if numbers.len() != 3 || numbers.iter().any(Result::is_err) {
         return Err(format!("{version} is no version"));
     }
-    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!("{commit} is no whole commit"));
-    }
-    let live = place.at("live");
-    fs::create_dir_all(&live).map_err(|e| format!("{}: {e}", live.display()))?;
-    for processor in config.builds.iter().map(|b| &b.processor) {
-        let name = format!("kit-store-{processor}");
-        let from = Path::new(programs).join(&name);
-        fs::copy(&from, live.join(&name)).map_err(|e| format!("{}: {e}", from.display()))?;
+    let commits = Commits::new(config, place);
+    commits.fetch()?;
+    if !files::hex(commit, 40) || !commits.in_history(commit)? {
+        return Err(format!("{commit} is no whole commit of `main`"));
     }
     let live = Release {
         version: version.into(),
         commit: commit.into(),
     };
+    let names = fs::read_dir(programs).map_err(|e| format!("{programs}: {e}"))?;
+    let names = names.flatten().map(|entry| entry.file_name());
+    let names =
+        names.filter_map(|name| Some(name.to_str()?.strip_prefix("kit-store-")?.to_owned()));
+    let names: BTreeSet<_> = names.filter(|name| !name.contains('.')).collect();
+    if names.iter().map(String::as_str).ne(config.processors()) {
+        return Err(format!(
+            "{programs} has programs for {names:?}, and the builds are for others"
+        ));
+    }
+    for processor in &names {
+        let name = format!("kit-store-{processor}");
+        let from = Path::new(programs).join(&name);
+        if fs::metadata(&from).map_or(0, |seen| seen.len()) == 0 {
+            return Err(format!("{} is empty", from.display()));
+        }
+        let to = place.programs(&live).join(&name);
+        files::copy_program(&from, &to, &files::sum(&from)?)?;
+    }
     place.save(&State {
         live,
         ..State::default()

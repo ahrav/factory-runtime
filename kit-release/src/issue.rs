@@ -8,8 +8,9 @@ use crate::Res;
 
 const LABEL: &str = "kit-release";
 const END: &str = "\n\n<sub>Written by the program `kit-release` under the shared login.</sub>\n";
-const RISK: &str = "\n\n## How it goes on\n\nThe hosts keep the release that they have. The next green commit that changes the program is built and tried \
-by itself, and the issue is closed once a release passes. Close it by hand to have the same commit tried again.\n\n## Risk\n\n\
+const RISK: &str = "\n\n## How it goes on\n\nThe session that keeps `kit-store` finds the cause. Behind a build or a trial that failed the hosts keep the \
+release that they have. The next green commit that changes the program is built and tried by itself, and the same commit once more behind six hours. \
+The release that passes closes the issue. Close it by hand to have the same commit tried again.\n\n## Risk\n\n\
 - **The behavior at risk:** changes of `kit-store` wait in `main`.\n\
 - **A plausible failure:** nobody cures the cause, and each later change waits behind it.\n\
 - **The independent check:** the same steps on the next green commit.\n\
@@ -22,48 +23,83 @@ pub fn tend(config: &Config, place: &Place, state: &mut State) -> Res<()> {
         let words = [
             "issue", "view", &number, "--json", "state", "--jq", ".state",
         ];
-        if gh(&[&words[..], &repository].concat(), None)? == "CLOSED" {
-            state.issue = None;
-            state.failed.clear();
-            place.save(state)?;
+        match gh(&[&words[..], &repository].concat(), None)?.as_str() {
+            "OPEN" => {}
+            "CLOSED" => {
+                state.issue = None;
+                // What the issue was not told yet gets one of its own.
+                if state.letters.is_empty() {
+                    state.failed.clear();
+                }
+                place.save(state)?;
+            }
+            other => return Err(format!("the issue {number} is {other}")),
         }
     }
     while let Some(letter) = state.letters.first().cloned() {
-        if state.issue.is_none() && !letter.ends {
-            // An answer that was lost ahead of this pass can have left the issue there.
-            let words = ["issue", "list", "--state", "open", "--label", LABEL];
-            let more = ["--json", "number", "--jq", ".[0].number // empty"];
-            let open = gh(&[&words[..], &more, &repository].concat(), None)?;
-            state.issue = open.parse().ok();
-        }
         if letter.ends {
             if let Some(number) = state.issue.map(|n| n.to_string()) {
                 let words = ["issue", "close", &number, "--comment", &letter.text];
                 gh(&[&words[..], &repository].concat(), None)?;
             }
             state.issue = None;
-            state.failed.clear();
-            state.letters.remove(0);
-            place.save(state)?;
-            continue;
-        }
-        let number = match state.issue {
-            Some(number) => {
-                let (text, number) = (letter.text.clone() + END, number.to_string());
-                let words = ["issue", "comment", &number, "--body-file", "-"];
-                gh(&[&words[..], &repository].concat(), Some(&text))?;
-                state.issue
+            if state.letters.len() == 1 {
+                state.failed.clear();
             }
-            None => open(config, &letter)?,
-        };
-        state.issue = number;
+        } else {
+            if state.issue.is_none() {
+                state.issue = found(config)?;
+            }
+            match state.issue {
+                Some(number) => tell(config, number, &letter)?,
+                None => state.issue = Some(open(config, &letter)?),
+            }
+        }
         state.letters.remove(0);
         place.save(state)?;
     }
     Ok(())
 }
 
-fn open(config: &Config, letter: &Letter) -> Res<Option<u64>> {
+/// The issue that is open already. An answer that was lost can have left it there.
+fn found(config: &Config) -> Res<Option<u64>> {
+    let words = ["issue", "list", "--state", "open", "--label", LABEL];
+    let more = ["--json", "number", "--jq", ".[0].number // empty"];
+    let said = gh(
+        &[&words[..], &more, &["-R", &config.repository]].concat(),
+        None,
+    )?;
+    match said.as_str() {
+        "" => Ok(None),
+        said => said
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("the list of issues says {said}")),
+    }
+}
+
+/// Adds LETTER to the issue NUMBER, unless it stands there.
+fn tell(config: &Config, number: u64, letter: &Letter) -> Res<()> {
+    let (number, repository) = (number.to_string(), ["-R", &config.repository]);
+    let all = "[.body, .comments[].body] | join(\"\\n\")";
+    let words = [
+        "issue",
+        "view",
+        &number,
+        "--json",
+        "body,comments",
+        "--jq",
+        all,
+    ];
+    if gh(&[&words[..], &repository].concat(), None)?.contains(&letter.text) {
+        return Ok(());
+    }
+    let words = ["issue", "comment", &number, "--body-file", "-"];
+    let text = letter.text.clone() + END;
+    gh(&[&words[..], &repository].concat(), Some(&text)).map(|_| ())
+}
+
+fn open(config: &Config, letter: &Letter) -> Res<u64> {
     let repository = ["-R", &config.repository];
     let about = [
         "--description",
@@ -80,12 +116,9 @@ fn open(config: &Config, letter: &Letter) -> Res<Option<u64>> {
         "--title",
         &letter.title,
     ];
-    let said = gh(
-        &[&words[..], &["--body-file", "-"], &repository].concat(),
-        Some(&text),
-    )?;
-    let number = said.rsplit('/').next().and_then(|n| n.parse().ok());
-    number
-        .map(Some)
-        .ok_or_else(|| format!("the new issue has no number: {said}"))
+    let more = ["--body-file", "-"];
+    let said = gh(&[&words[..], &more, &repository].concat(), Some(&text))?;
+    let place = format!("https://github.com/{}/issues/", config.repository);
+    let number = said.strip_prefix(&place).and_then(|n| n.parse().ok());
+    number.ok_or_else(|| format!("the new issue has no number: {said}"))
 }
