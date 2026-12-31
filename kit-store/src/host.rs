@@ -980,17 +980,39 @@ fn end_records(top: &Top, dir: &Path) -> Res<Vec<String>> {
     Ok(said)
 }
 
+/// `Left` reports retained releases, subscription metadata errors, and cleanup errors for unrecorded stores.
+#[derive(Default)]
+pub struct Left {
+    pub kept: BTreeMap<String, String>,
+    pub unseen: BTreeMap<String, String>,
+    pub faults: Vec<String>,
+}
+
 /// The stores that a join left behind while a job ran from them, with what keeps each release. LINKED
 /// is the time for a join that had links.
-pub fn retired(top: &Top, linked: Keep) -> Res<BTreeMap<String, String>> {
-    let mut kept = BTreeMap::new();
+pub fn retired(top: &Top, linked: Keep) -> Res<Left> {
+    let mut all = Left::default();
     for (campaign, kit) in top.unrecorded()? {
-        if !top.subscription(&campaign, &kit).is_dir() {
-            let left = retire(top, &campaign, &kit, linked)?.into_iter();
-            kept.extend(left.map(|(tree, why)| (format!("{campaign}/{kit} {tree}"), why)));
+        let subscription = top.subscription(&campaign, &kit);
+        match subscription.metadata() {
+            Ok(seen) if seen.is_dir() => continue,
+            Err(why) if !matches!(why.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                let why = format!("{}: {why}", subscription.display());
+                all.unseen.insert(format!("{campaign}/{kit}"), why);
+                continue;
+            }
+            _ => {}
+        }
+        match retire(top, &campaign, &kit, linked) {
+            Ok(left) => {
+                let left = left.into_iter();
+                let left = left.map(|(tree, why)| (format!("{campaign}/{kit} {tree}"), why));
+                all.kept.extend(left);
+            }
+            Err(why) => all.faults.push(why),
         }
     }
-    Ok(kept)
+    Ok(all)
 }
 
 fn numbers(version: &str) -> [u64; 3] {
@@ -1244,19 +1266,31 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
             "its report stays in the channel, where `forget` takes it out: {why}"
         ));
     }
-    let kept = match retired(top, NOTHING) {
+    let left = match retired(top, NOTHING) {
         Err(why) => return Ok((said, Some(why))),
-        Ok(kept) => kept,
+        Ok(left) => left,
     };
-    if !kept.is_empty() {
-        let kept: Vec<_> = kept.iter().map(|(r, why)| format!("{r}: {why}")).collect();
-        let why = format!(
-            "every campaign starts its own programs again, and the directory {} stays for now: {}. A job reads its \
-             programs from there until it ends, and `remove` ends no job. Run remove again when those jobs have ended",
-            top.path().display(),
-            kept.join("; ")
-        );
-        return Ok((said, Some(why)));
+    let kept = left.kept.iter().map(|(r, why)| format!("{r}: {why}"));
+    let kept = kept.collect::<Vec<_>>().join("; ");
+    let unread: Vec<_> = left.unseen.into_values().chain(left.faults).collect();
+    let unread = unread.join("; ");
+    let place = top.path().display();
+    let jobs = "A job reads its programs from there until it ends, and `remove` ends no job. Run remove again when those \
+                jobs have ended";
+    let why = match (unread.is_empty(), kept.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(format!(
+            "every campaign starts its own programs again, and the directory {place} stays for now: {kept}. {jobs}"
+        )),
+        (false, true) => Some(format!(
+            "{unread}. The directory {place} stays. Run remove again"
+        )),
+        (false, false) => Some(format!(
+            "{unread}. The directory {place} stays, also for this: {kept}. {jobs}"
+        )),
+    };
+    if why.is_some() {
+        return Ok((said, why));
     }
     let left = top.stores().map(|all| {
         all.into_iter().find_map(|(campaign, kit)| {

@@ -48,8 +48,8 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
         let laid: Laid = files::read(&top.laid(campaign, kit))?;
         let join = laid.join.iter();
         for name in join.flat_map(|j| j.units.values().chain(j.programs.values())) {
-            let found = asked.tree.join(name).metadata();
-            if !found.is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0) {
+            let found = files::seen(&asked.tree.join(name))?;
+            if !found.is_some_and(|m| m.is_file() && m.permissions().mode() & 0o100 != 0) {
                 return Err(format!(
                     "the release has no program {name}, which {campaign} starts"
                 ));
@@ -72,10 +72,14 @@ pub fn check(top: &Top, instruction: &Path, evidence: &Path) -> Res<()> {
                 .is_some_and(|join| join.tree.is_some()));
     let checks = asked.checks.iter().filter(|_| !ran);
     let done = checks.into_iter().try_for_each(|name| {
-        let tests: Vec<_> = [own.join(name), asked.tree.join(".kit/checks").join(name)]
-            .into_iter()
-            .filter(|test| test.is_file())
-            .collect();
+        let mut tests = Vec::new();
+        for test in [own.join(name), asked.tree.join(".kit/checks").join(name)] {
+            tests.extend(
+                files::seen(&test)?
+                    .filter(|seen| seen.is_file())
+                    .map(|_| test),
+            );
+        }
         if tests.is_empty() && backward {
             // The stopped release brought this check, and the tree that ran ahead of it knows none.
             return Ok(());

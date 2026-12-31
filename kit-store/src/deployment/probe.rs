@@ -86,8 +86,14 @@ pub fn run(program: &Path, request: &str, dir: &Path, limit: Duration) -> Result
             own = errors.find(|error| status.code() == Some(error.raw_os_error()));
             format!("the verifier ended with {status}")
         }
-        Ok(_) if evidence.symlink_metadata().is_ok_and(|e| e.is_file()) => return Ok(evidence),
-        Ok(_) => "the verifier wrote no evidence".to_owned(),
+        Ok(_) => match evidence.symlink_metadata() {
+            Ok(seen) if seen.is_file() => return Ok(evidence),
+            Err(error) if files::of_disk(&error.to_string()) => {
+                own = Errno::from_io_error(&error);
+                "the evidence of the verifier does not read".to_owned()
+            }
+            _ => "the verifier wrote no evidence".to_owned(),
+        },
     };
     let said = last_of(&output);
     let said = said.trim_end();

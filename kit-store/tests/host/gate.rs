@@ -1551,6 +1551,80 @@ fn an_owed_tree_that_waits_yields_to_a_second_approval() {
     assert_eq!(count(&fleet, "releases"), 1);
 }
 
+#[test]
+fn an_owed_tree_beside_an_approval_without_a_date_is_refused_with_that_reason() {
+    let (fleet, _) = owed::five_pages();
+    let day = "2026-12-25T00:00Z";
+    let expected = fleet.host.path("expected");
+    let gate = || fleet.gate_with(|_| {}, &["--expected", &expected]);
+    let [tree, other] = ["a", "b"].map(|name| fleet.draft(name, name));
+    let now = just_now();
+    fleet.publish("freeze", &["a bad week"]);
+    fleet.expect(&[["h1", "one", day, "page", &tree, &now]]);
+    assert!(gate().status.success());
+    let mut places = fs::read_dir(fleet.host.dir.join("inbox")).unwrap();
+    let place = places.find_map(|entry| Some(entry.unwrap().path()).filter(|path| path.is_dir()));
+    fleet.publish("lift", &[]);
+    fleet.expect(&[
+        ["h1", "one", day, "page", &tree, &now],
+        ["h2", "two", day, "page", &other, "-"],
+    ]);
+    gate();
+    let why = "another line approves another tree of this kit, and has no date";
+    ended(&place.unwrap(), "refused", why);
+    assert_eq!(count(&fleet, "releases"), 1);
+}
+
+/// The last release has the check `reads` too, so the tree needs no program of that name. Rejects a gate whose look for one holds a candidate.
+#[test]
+fn a_look_for_a_check_of_the_last_release_holds_up_no_candidate() {
+    let (fleet, _) = owed::five_pages();
+    let first = fleet.hand_page(&fleet.draft("a", "a"));
+    let second = fleet.hand_page(&fleet.draft("b", "b"));
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| fleet.host.path(n));
+    let mut gate = fleet.host.command();
+    gate.args(["gate", &inbox, &channel, &key]);
+    let look = format!("LOOK={}", first.join("tree/.kit/checks/reads").display());
+    let out = cut::behind(&[look], &fleet.host, &gate);
+    for place in [first, second] {
+        ended(&place, "shipped", "");
+    }
+    assert_eq!(count(&fleet, "releases"), 3, "{out:?}");
+}
+
+/// Rejects a gate that refuses the candidate, and one that lets the later candidate of the kit by.
+#[test]
+fn a_candidate_waits_where_the_look_at_the_program_of_a_check_fails() {
+    let (fleet, _) = owed::five_pages();
+    let tree = fleet.draft("starts", "starts");
+    script(&Path::new(&tree).join(".kit/checks/starts"), "exit 0");
+    let place = fleet.hand_in("page", &tree, "reads,starts", &["--stages", "h1 / *"]);
+    let tree = fleet.draft("later", "later");
+    script(&Path::new(&tree).join(".kit/checks/starts"), "exit 0");
+    let later = fleet.hand_in("page", &tree, "reads,starts", &["--stages", "h1 / *"]);
+    let [inbox, channel, key] = ["inbox", "channel.json", "key"].map(|n| fleet.host.path(n));
+    let mut gate = fleet.host.command();
+    gate.args(["gate", &inbox, &channel, &key]);
+    let program = place.join("tree/.kit/checks/starts");
+    let look = format!("LOOK={}", program.display());
+    let mut waited = false;
+    for turn in 1.. {
+        let faults = [look.clone(), cut::nth(5, turn)];
+        let out = cut::behind(&faults, &fleet.host, &gate);
+        let last = outcome(&place);
+        if last["outcome"] == "shipped" {
+            break;
+        }
+        assert!(cut::met(&out), "{turn}: {out:?}");
+        assert_eq!(last["outcome"], "waits", "{turn}: {last}");
+        let why = last["why"].as_str().unwrap();
+        waited |= why.ends_with("checks/starts: Input/output error (os error 5)");
+        ended(&later, "waits", " of the same kit is ahead of it");
+    }
+    assert!(waited);
+    ended(&later, "shipped", "");
+}
+
 /// Rejects a `hand-in` that takes a program which its group alone may run for a changed file.
 #[test]
 fn a_program_for_the_group_alone_is_handed_in_as_a_program() {

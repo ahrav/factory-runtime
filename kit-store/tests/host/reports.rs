@@ -428,6 +428,53 @@ fn the_kept_report_is_renewed_each_hour_and_with_each_new_kit() {
 }
 
 #[test]
+fn a_report_that_arrives_has_no_word_on_the_one_that_did_not() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let hosts = host.dir.join("channel/hosts");
+    fs::set_permissions(&hosts, Permissions::from_mode(0o500)).unwrap();
+    host.ship("echo release two \"$@\"");
+    host.pass();
+    let since = ago(60);
+    change(&host.dir.join("store/state.json"), |state| {
+        state["faults"]["report"][0] = since.clone().into()
+    });
+    let said = host.pass();
+    fs::set_permissions(&hosts, Permissions::from_mode(0o700)).unwrap();
+    let fault = format!("fault since {since} in report: ");
+    assert!(said.contains(&fault), "{said}");
+    let said = host.pass();
+    assert!(!said.contains(" in report: "), "{said}");
+    let report = json_at(&hosts.join("made-host.json"));
+    assert_eq!(report["campaigns"][0]["release"], 2, "{report}");
+    assert!(report["faults"]["report"].is_null(), "{report}");
+    let lines = report["lines"].to_string();
+    assert!(!lines.contains(" in report: "), "{report}");
+}
+
+#[test]
+fn a_failed_report_is_sent_again_where_the_host_is_as_it_last_said() {
+    let host = Host::new();
+    host.ship("echo release one \"$@\"");
+    host.pass();
+    let hosts = host.dir.join("channel/hosts");
+    let [channel, key] = ["channel.json", "key"].map(|name| host.path(name));
+    host.ok(&["sign", &channel, &key, "tool"]);
+    host.pass();
+    host.ok(&["freeze", &channel, &key, "a doubt"]);
+    fs::set_permissions(&hosts, Permissions::from_mode(0o500)).unwrap();
+    let frozen = host.pass();
+    host.ok(&["lift", &channel, &key]);
+    let lifted = host.pass();
+    fs::set_permissions(&hosts, Permissions::from_mode(0o700)).unwrap();
+    for said in [frozen, lifted] {
+        assert!(said.contains(" in report: "), "{said}");
+    }
+    assert!(!host.pass().contains(" in report: "));
+}
+
+#[test]
 fn a_setup_with_an_emptied_channel_or_another_name_reports_there_at_once() {
     let host = Host::new();
     let [channel, made] = ["channel.json", "made.json"].map(|name| host.path(name));

@@ -24,6 +24,7 @@ use crate::words;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -1667,14 +1668,22 @@ pub fn listed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
     all_seen(top, key).and_then(|all| of_key(all, key))
 }
 
-/// The same, and a listing that fails is an error.
+/// `observed` returns the observation for `key`, or `None` if the subscription is absent. If listing `key.campaign` yields `NotFound`,
+/// `observed` retries the store scan once. It propagates other errors listing `key.campaign`.
 pub fn observed(top: &Top, key: &Subscription) -> Res<Option<Observation>> {
-    let all = all_seen(top, key)?;
-    let unlisted = |(k, _): &&(Subscription, _)| k.campaign == key.campaign && k.kit.is_empty();
-    match all.iter().find(unlisted) {
-        Some((_, Err(error))) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("subscriptions/{}: {error}", key.campaign))
-        }
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let unlisted = |all: &Seen| {
+        let mut all = all.iter();
+        let own = all.find(|(k, _)| k.campaign == key.campaign && k.kit.is_empty());
+        let error = own.and_then(|(_, seen)| seen.as_ref().err())?;
+        Some((absent(error), error.to_string()))
+    };
+    let mut all = all_seen(top, key)?;
+    if unlisted(&all).is_some_and(|(absent, _)| absent) {
+        all = all_seen(top, key)?;
+    }
+    match unlisted(&all) {
+        Some((false, why)) => Err(format!("subscriptions/{}: {why}", key.campaign)),
         _ => of_key(all, key),
     }
 }
@@ -1769,11 +1778,16 @@ fn bring(top: &Top, config: &Config, join: &Join, read: bool, bar: Bar) -> Res<b
         }
     }
     for link in &join.links {
-        match link.symlink_metadata() {
+        // A failed look is made once more, since `files::link` replaces what stands there.
+        let look = || link.symlink_metadata();
+        match look().or_else(|_| look()) {
             Ok(seen) if !seen.is_symlink() => {
                 return Err(format!("{}: expected a link", link.display()))
             }
             Ok(_) if fs::read_link(link).at(link.display())? == tree => {}
+            Err(why) if why.kind() != ErrorKind::NotFound => {
+                return Err(format!("{}: {why}", link.display()))
+            }
             _ => files::link(&tree, link)?,
         }
     }
@@ -1901,7 +1915,13 @@ fn tidy(top: &Top, config: &Config, joins: &[Laid], state: &mut State) -> Res<()
         retired(top, keep)
     });
     match kept {
-        Ok(kept) => state.kept.extend(kept),
+        Ok(left) => {
+            state.kept.extend(left.kept);
+            let unseen = left.unseen.into_iter();
+            let unseen = unseen.map(|(part, why)| (format!("{part} all"), why));
+            state.kept.extend(unseen);
+            faults.extend(left.faults);
+        }
         Err(why) => faults.push(why),
     }
     let extra = state.removed.len().saturating_sub(20);
@@ -2175,7 +2195,13 @@ fn one(top: &Top, anew: bool) -> Res<()> {
     if stays && well {
         state.note("own units", renew_own(top, &config));
     }
-    let told = tell(top, &config, &mut state);
+    let last = state.faults.remove("report");
+    let told = tell(top, &config, &mut state, last.is_some());
+    if told.is_err() {
+        state
+            .faults
+            .extend(last.map(|last| ("report".into(), last)));
+    }
     state.note("report", told);
     files::save(&top.at("state.json"), &state)
 }
@@ -2233,8 +2259,9 @@ fn running(top: &Top) -> bool {
     }
 }
 
-// A host reports each change at once, and every ten minutes that it lives.
-fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
+/// The host reports changes immediately and repeats an unchanged report after `REPORT_EVERY`. When `again` is true, the host sends the
+/// report regardless of its age or shape.
+fn tell(top: &Top, config: &Config, state: &mut State, again: bool) -> Res<()> {
     let mut report = report(top, state)?;
     // `let_go` can name every file of a kit and `kept` each tree of the host, and a publisher reads at most 256 KiB of a report.
     report.as_object_mut().map(|report| report.remove("kept"));
@@ -2247,7 +2274,7 @@ fn tell(top: &Top, config: &Config, state: &mut State) -> Res<()> {
     let opens: String = rows.map(|row| row["opens"].to_string()).collect();
     let (_, opens) = sha256(opens.as_bytes()).at("report")?;
     let shape = format!("{} {} {opens}", report["lines"], report["key"]);
-    if let Some((at, last)) = &state.reported {
+    if let Some((at, last)) = state.reported.as_ref().filter(|_| !again) {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
         }

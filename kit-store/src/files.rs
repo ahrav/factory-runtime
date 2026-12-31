@@ -189,6 +189,13 @@ pub fn of_disk(why: &str) -> bool {
     disk_error(why).is_some()
 }
 
+pub fn seen(path: &Path) -> Res<Option<Metadata>> {
+    match path.metadata() {
+        Err(why) if of_disk(&why.to_string()) => Err(format!("{}: {why}", path.display())),
+        seen => Ok(seen.ok()),
+    }
+}
+
 /// A program can print the error of another machine, and that text reads like an error of this disk. `of_program` appends
 /// `, in the words of the program` to such a `why`, so `of_disk` is true for errors of the store alone.
 pub fn of_program(why: String) -> String {

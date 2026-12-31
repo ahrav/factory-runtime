@@ -538,6 +538,52 @@ fn a_go_that_was_used_leaves_its_name_to_the_next_one_in_a_store_that_lost_a_rec
 }
 
 #[test]
+fn a_file_in_the_place_of_a_link_stays_where_the_look_at_it_fails() {
+    let host = whole();
+    let link = host.dir.join("work/kit");
+    fs::remove_file(&link).unwrap();
+    fs::write(&link, "mine").unwrap();
+    let look = format!("LOOK={}", link.display());
+    // Without a number each look fails.
+    for (one, named) in [
+        (Some(nth(5, 1)), "expected a link"),
+        (Some(nth(2, 1)), "expected a link"),
+        (None, "Input/output error"),
+    ] {
+        let faults: Vec<_> = [look.clone()].into_iter().chain(one).collect();
+        let out = faulty(&faults, &host, &["pass"]);
+        assert!(met(&out), "{faults:?}: {out:?}");
+        let now = fs::read_to_string(&link).unwrap();
+        assert_eq!(now, "mine", "{faults:?}: {out:?}");
+        let said = host.top(&["status"], 1);
+        let why = format!("work/kit: {named}");
+        assert!(said.contains(&why), "{faults:?}: {said}");
+    }
+}
+
+/// Rejects a pass that leaves a link at the release of before where one look at it fails, since the launcher starts the new one by then.
+#[test]
+fn a_link_moves_with_its_launcher_where_one_look_at_it_fails() {
+    for error in [5, 2] {
+        let host = whole();
+        let link = host.dir.join("work/kit");
+        host.ship("echo release two \"$@\"");
+        let made = host.path("made.json");
+        for words in [&["pass"][..], &["join", &made]] {
+            let look = format!("LOOK={}", link.display());
+            let out = faulty(&[look, nth(error, 1)], &host, words);
+            assert!(met(&out), "{error}, {words:?}: {out:?}");
+            assert!(out.status.success(), "{error}, {words:?}: {out:?}");
+            host.top(&["status"], 0);
+            assert_eq!(host.start(), "release two x", "{error}, {words:?}");
+            let by_link = Command::new(link.join("bin/tool")).arg("x").output();
+            let by_link = text(&by_link.unwrap().stdout);
+            assert_eq!(by_link, "release two x", "{error}, {words:?}");
+        }
+    }
+}
+
+#[test]
 fn a_pass_goes_on_where_one_look_at_its_working_directory_fails() {
     for turn in [1, 2] {
         let host = whole();
@@ -634,14 +680,14 @@ fn a_leave_lists_a_store_anew_behind_one_error_and_names_the_second() {
 
 #[test]
 fn a_campaigns_revision_stays_where_one_listing_in_a_pass_fails() {
-    for call_of in ["LISTING", "OPEN"] {
+    for (call_of, error) in [("LISTING", 5), ("OPEN", 5), ("OPEN", 2)] {
         for turn in 1.. {
             let host = whole();
             let own = host.made("own", "echo release one repaired \"$@\"");
             host.top(&["revise", "made", "tool", &own], 0);
             host.ship("echo release two \"$@\"");
             let at = host.path("store/store/made.tool/subscriptions/made");
-            let fault = [format!("{call_of}={at}"), nth(5, turn)];
+            let fault = [format!("{call_of}={at}"), nth(error, turn)];
             let out = faulty(&fault, &host, &["pass"]);
             assert!(out.status.success(), "{fault:?}: {out:?}");
             assert_eq!(host.start(), "release one repaired x", "{fault:?}");
@@ -774,6 +820,43 @@ fn a_removal_that_met_an_error_at_the_list_of_its_stores_does_not_end_well() {
 }
 
 #[test]
+fn a_left_store_that_does_not_read_holds_up_no_other() {
+    for (mode, named) in [(0o0, "made/tool keeps all: "), (0o300, " in cleanup: ")] {
+        let (host, job, _) = at_work();
+        change(&host.dir.join("made.json"), |join| {
+            join["campaign"] = "next".into();
+            join["programs"] = json!({host.path("next"): "bin/tool"});
+        });
+        script(&host.dir.join("next"), "echo own");
+        host.top(&["join", &host.path("made.json")], 0);
+        let mut second = Command::new(host.dir.join("next"));
+        let second = second.arg("wait").spawn().unwrap();
+        let uses = "store/store/next.tool/subscriptions/next/tool/uses.jsonl";
+        let begun = std::time::Instant::now();
+        while !host.dir.join(uses).exists() && begun.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for name in ["made", "next"] {
+            host.top(&["leave", name, "tool"], 0);
+        }
+        halt(job);
+        halt(second);
+        let stores = host.dir.join("store/store");
+        let [first, other] = ["made.tool", "next.tool"].map(|name| stores.join(name));
+        assert!(first.exists() && other.exists());
+        fs::set_permissions(&first, Permissions::from_mode(mode)).unwrap();
+        let said = host.pass();
+        fs::set_permissions(&first, Permissions::from_mode(0o700)).unwrap();
+        let mut lines = said.lines();
+        let line = lines.find(|line| line.contains(named)).expect(&said);
+        assert!(line.contains("made.tool") && line.contains("Permission denied"));
+        assert!(!other.exists(), "{said}");
+        host.pass();
+        assert!(!first.exists());
+    }
+}
+
+#[test]
 fn a_join_ends_well_beside_a_left_store_that_does_not_read() {
     for (call_of, place, once) in [
         ("LOOK", SUBSCRIPTION, false),
@@ -806,6 +889,11 @@ fn a_removal_keeps_a_store_that_does_not_read_and_names_it() {
         ),
         ("LOOK", store, "made.tool does not read: Input/output error"),
         ("LISTING", store, "store/made.tool: Input/output error"),
+        (
+            "LOOK",
+            SUBSCRIPTION,
+            "made/tool: Input/output error (os error 5). The directory",
+        ),
     ] {
         let (host, job, program) = at_work();
         host.top(&["leave", "made", "tool"], 0);
@@ -815,12 +903,49 @@ fn a_removal_keeps_a_store_that_does_not_read_and_names_it() {
         assert!(met(&out) && program.exists(), "{place}: {out:?}");
         assert_eq!(out.status.code(), Some(1), "{place}: {out:?}");
         assert!(text(&out.stderr).contains(named), "{place}: {out:?}");
+        assert!(
+            !text(&out.stderr).contains("those jobs"),
+            "{place}: {out:?}"
+        );
         assert!(host.dir.join("state/store").exists(), "{place}: {out:?}");
         halt(job);
         host.top(&["remove"], 0);
         assert!(!host.dir.join("store").exists());
         assert!(!host.dir.join("state/store").exists());
     }
+}
+
+/// Rejects a removal that names the store which it cannot look at and leaves out the job that keeps another one.
+#[test]
+fn a_removal_names_a_running_job_beside_a_store_that_does_not_read() {
+    let (host, job, program) = at_work();
+    change(&host.dir.join("made.json"), |join| {
+        join["campaign"] = "next".into();
+        join["programs"] = json!({host.path("next"): "bin/tool"});
+    });
+    script(&host.dir.join("next"), "echo own");
+    host.top(&["join", &host.path("made.json")], 0);
+    // Both stores have the release that the job runs, so both stay.
+    for name in ["made", "next"] {
+        host.top(&["leave", name, "tool"], 0);
+    }
+    let next = host.dir.join("store/store/next.tool");
+    let look = format!("LOOK={}", next.join("subscriptions/next/tool").display());
+    let out = faulty(&[look], &host, &["remove"]);
+    let stand = program.exists() && next.exists();
+    halt(job);
+    assert!(met(&out) && stand, "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = text(&out.stderr);
+    for named in [
+        "next/tool: Input/output error",
+        "made/tool releases/",
+        "Run remove again when those jobs have ended",
+    ] {
+        assert!(said.contains(named), "{named}: {said}");
+    }
+    host.top(&["remove"], 0);
+    assert!(!host.dir.join("store").exists());
 }
 
 #[test]
@@ -969,6 +1094,18 @@ fn a_join_whose_record_is_gone_keeps_its_releases_until_it_joins_again() {
         assert!(said.contains("publication-page.json"), "{lost}: {said}");
         assert!(!said.contains("publication-page/json"), "{lost}: {said}");
         fs::remove_file(host.dir.join("store/store/publication-page.json")).unwrap();
+        let release = host.dir.join("work/kit").canonicalize().unwrap();
+        let look = host.path(&format!("store/{SUBSCRIPTION}"));
+        for turn in 1.. {
+            let faults = [format!("LOOK={look}"), nth(5, turn)];
+            let out = faulty(&faults, &host, &["pass"]);
+            assert!(release.join("bin/tool").exists(), "{lost}, {turn}: {out:?}");
+            assert_eq!(host.start(), "release one x", "{lost}, {turn}");
+            if !met(&out) {
+                assert!(turn > 2);
+                break;
+            }
+        }
         host.top(&["remove"], 1);
         assert_eq!(host.start(), "release one x", "{lost}");
         assert!(host.dir.join("work/kit/bin/tool").exists(), "{lost}");
