@@ -193,7 +193,7 @@ fn a_host_that_cannot_read_a_long_head_is_named_and_holds_up_no_stop() {
 }
 
 /// The store's own release leads to a program that reads 65,536 bytes of a head alone. Rejects a host that takes it under a long head, or where no head reads, and one that
-/// stays without need.
+/// stays without need. And a report that still speaks for the program which the host has left.
 #[test]
 fn a_host_under_a_long_head_takes_no_program_that_cannot_read_it() {
     let host = headed();
@@ -227,8 +227,12 @@ fn a_host_under_a_long_head_takes_no_program_that_cannot_read_it() {
     assert_eq!(program(&host), next);
     fs::rename(&away, host.dir.join("channel/head.json")).unwrap();
     lay(false);
+    let report = || json_at(&host.dir.join("channel/hosts/made-host.json"))["longest"].take();
+    assert_eq!(report(), LONG);
     let said = host.pass();
     assert_ne!(program(&host), next, "{said}");
+    // The very pass that changes the program speaks for the one that reads the next head.
+    assert_eq!(report(), SHORT);
     assert!(!host.pass().contains("fault"));
 }
 

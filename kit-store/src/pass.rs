@@ -2327,7 +2327,10 @@ fn tell(top: &Top, config: &Config, state: &mut State, again: bool) -> Res<()> {
     let rows = report["directories"].as_array().into_iter().flatten();
     let opens: String = rows.map(|row| row["opens"].to_string()).collect();
     let (_, opens) = sha256(opens.as_bytes()).at("report")?;
-    let shape = format!("{} {} {opens}", report["lines"], report["key"]);
+    let shape = format!(
+        "{} {} {opens} {}",
+        report["lines"], report["key"], report["longest"]
+    );
     if let Some((at, last)) = state.reported.as_ref().filter(|_| !again) {
         if !older(at, REPORT_EVERY) && *last == shape {
             return Ok(());
@@ -2550,6 +2553,11 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
             lines.push(line);
         }
     }
+    // The next pass runs the program that stands, which can be another one than this since `renew`.
+    let reads = match running(top) {
+        true => MAX_HEAD,
+        false => longest(&top.program()),
+    };
     let (installed, own) = ahead::rows(&joins, state);
     lines.extend(own);
     let (components, own) = facts::rows(top, &config, &joins, state);
@@ -2587,8 +2595,7 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         "key": config.channel.key,
         "version": VERSION,
         "form": head::FORM,
-        // The most bytes of a head that this build reads.
-        "longest": MAX_HEAD,
+        "longest": reads,
         "communication": direct::FORM,
         "installed": installed,
         "components": components,

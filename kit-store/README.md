@@ -1594,9 +1594,10 @@ count. The refusal of `ship` names the hosts that hold the head short, five of t
   once the head has its room in 65,536 bytes again, and then an earlier publisher signs as before.
 - **A host that comes later with an earlier build** cannot read a longer head. It runs on with what it has and hears of no release, no stop and no freeze.
   `advance` and `fleet` name it with its build from its first report on, and `ship` refuses each release that needs the longer head. A `setup` by the present build at that host
-  ends it. A `stop` and a `freeze` go out all the same, since each other host reads them.
+  ends it. A `stop` and a `freeze` go out all the same, since each other host reads them. While the `long` head still has at most 65,536 bytes, such a host reads it and takes
+  the store's own release from it.
 - **A host under such a head takes no program that cannot read it.** So a `stop` of the store's own release leads no host to one. The program in use stays, and
-  `status` says so in `own program`. The host takes the earlier program once the head is short again.
+  `status` says so in `own program`. The host takes the earlier program once the head is short again, and the report of that very pass has the `longest` of the earlier one.
 
 `kit-store longest` prints the most bytes of a head that a program reads.
 
