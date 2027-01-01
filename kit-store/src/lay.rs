@@ -46,6 +46,8 @@ pub const META: &str = ".kit/";
 /// A release whose file of this name holds a campaign's name is that campaign's own directory as the
 /// publisher read it. What differs there at its first lay is the campaign's later change.
 const AS_STANDS: &str = ".kit/as-stands";
+/// The release's own test of the moment. Each join with a `tree` asks it ahead of its own `ready`.
+const OWN_READY: &str = ".kit/ready";
 /// The words a status gives of a list of files.
 pub const NAMED: usize = 5;
 /// The record keeps the first 2,000 Unicode scalar values of `why`.
@@ -1595,10 +1597,16 @@ pub fn lay(
         return Ok(Lay::Waits(why));
     }
     let ready = || -> Res<Option<String>> {
-        if join.ready.is_none() || steps.is_empty() {
+        if steps.is_empty() {
             return Ok(None);
         }
-        let ready = checks.join("ready");
+        let brought = tree.join(OWN_READY);
+        let brought = files::seen(&brought)?.map(|_| brought);
+        let joined = join.ready.as_ref().map(|_| checks.join("ready"));
+        let tests: Vec<_> = brought.into_iter().chain(joined).collect();
+        if tests.is_empty() {
+            return Ok(None);
+        }
         let changed = top.scratch().join("changes");
         files::write(&changed, (paths.join("\n") + "\n").as_bytes(), 0o600)?;
         let (program, rest) = (top.program(), words::rested(top, join, number / STEP));
@@ -1607,12 +1615,17 @@ pub fn lay(
             ("KIT_STORE", &*program),
             ("KIT_STORE_TOP", &*own),
             ("CHANGES", &*changed),
+            ("CAMPAIGN", Path::new(&join.campaign)),
         ];
         more.extend(rest.as_deref().map(|file| ("REST", file)));
         let to = (tree, number, "");
         let most = (&*top.scratch(), READY, LINES);
-        let asked = ask_with(&ready, dir, to, diff, most, &more)?;
-        Ok(asked.err().or_else(said))
+        for test in &tests {
+            if let Err(why) = ask_with(test, dir, to, diff, most, &more)? {
+                return Ok(Some(why));
+            }
+        }
+        Ok(said())
     };
     if let Some(why) = ready()? {
         return Ok(Lay::Waits(why));
@@ -2190,7 +2203,7 @@ pub fn shown(open: &Open, dir: &Path, path: &str, held: bool) -> Shown {
 
 pub fn unlaid(tree: &Path) -> Res<Vec<String>> {
     let mut names: Vec<_> = kit(tree)?.into_keys().collect();
-    names.retain(|name| name != AS_STANDS);
+    names.retain(|name| ![AS_STANDS, OWN_READY].contains(&name.as_str()));
     Ok(names)
 }
 
