@@ -611,15 +611,21 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
     let own = ["leave", "made", "tool"];
     let store = "store/made.tool";
     let publication = "store/made.tool/publication-tool.json";
+    let releases = "store/made.tool/releases";
     for (left, words, call_of, place, error) in [
         (false, &own[..], "LISTING", store, 5),
         (false, &own, "ENTRY", publication, 5),
         (false, &own, "OPEN", store, 2),
+        (false, &own, "LOOK", SUBSCRIPTION, 2),
+        (false, &own, "LOOK", publication, 2),
+        (false, &own, "OPEN", releases, 2),
         (false, &["remove"], "OPEN", store, 2),
         (true, &["remove"], "OPEN", store, 2),
         (true, &["remove"], "LISTING", store, 5),
         (true, &["remove"], "LOOK", store, 5),
         (true, &["remove"], "LOOK", "joins/made.tool.json", 5),
+        (true, &["remove"], "OPEN", releases, 2),
+        (true, &["pass"], "OPEN", releases, 2),
     ] {
         for turn in 1.. {
             let (host, job, program) = at_work();
@@ -631,9 +637,9 @@ fn a_leave_and_a_removal_with_one_disk_error_leave_a_job_its_release() {
             let out = faulty(&[at.clone(), nth(error, turn)], &host, words);
             assert!(program.exists(), "{words:?} {at} {turn}: {out:?}");
             let named = text(&out.stderr).contains("Input/output error");
-            let ends = match words == own {
-                true => out.status.success() || named,
-                false => out.status.code() == Some(1),
+            let ends = match words == ["remove"] {
+                true => out.status.code() == Some(1),
+                false => out.status.success() || named,
             };
             assert!(ends, "{words:?} {at} {turn}: {out:?}");
             halt(job);
@@ -902,6 +908,20 @@ fn a_leave_names_the_program_of_a_changed_launcher_where_one_look_at_it_fails() 
             break;
         }
     }
+    // The join is gone by the time of this list, so the next call would name nothing.
+    let host = three_ways_in();
+    script(&host.dir.join("work/tool"), "echo edited");
+    let list = format!("OPEN={}", host.path("store/store/made.tool/subscriptions"));
+    let out = faulty(&[list], &host, &LEAVE);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = text(&out.stderr);
+    let (_, place) = said
+        .split_once("the program it had ahead of the store is ")
+        .unwrap();
+    assert_eq!(
+        starts(Path::new(place.split("; ").next().unwrap())),
+        "own x"
+    );
 }
 
 /// Each row is one change of the campaign. Rejects a `leave` that fails for it, one that writes over it, and one that does not say where the program is.
@@ -1069,6 +1089,31 @@ fn a_leave_keeps_the_lay_where_a_record_or_a_former_text_does_not_read() {
     let all = proof::below(&whole.host.dir.join("state/store"));
     let former = all.iter().find(|path| path.ends_with("/former/LEAD.md"));
     assert_eq!(fs::read_to_string(former.unwrap()).unwrap(), "read this\n");
+}
+
+/// The join has no release, so nothing holds its store. A list that fails behind the end of the join leaves the store to the next pass.
+#[test]
+fn a_leave_without_a_release_ends_where_a_look_behind_its_cleanup_fails() {
+    for (dir, errors, status) in [
+        ("releases", "0,5", 0),
+        ("trash", "0,5", 0),
+        ("subscriptions", "5", 1),
+    ] {
+        let host = Host::bare();
+        host.own("own");
+        host.join_file("made", "v1", &json!({"says": "says"}));
+        host.top(&["setup", &host.path("channel.json")], 0);
+        host.top(&["join", &host.path("made.json")], 0);
+        let store = host.dir.join("store/store/made.tool");
+        let open = format!("OPEN={}", store.join(dir).display());
+        let out = faulty(&[open, format!("ERRORS={errors}")], &host, &LEAVE);
+        assert!(met(&out), "{dir}: {out:?}");
+        assert_eq!(out.status.code(), Some(status), "{dir}: {out:?}");
+        assert_eq!(starts(&host.dir.join("work/tool")), "own x");
+        assert!(store.exists() && !host.dir.join("store/joins/made.tool.json").exists());
+        host.pass();
+        assert!(!store.exists(), "{dir}");
+    }
 }
 
 #[test]

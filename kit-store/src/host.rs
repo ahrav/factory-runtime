@@ -863,7 +863,10 @@ pub fn leave(top: &Top, campaign: &str, kit: &str) -> Res<Vec<String>> {
     files::remove(&top.checks(campaign, kit))?;
     let _ = fs::remove_dir(top.at("checks").join(campaign));
     files::remove(&record)?;
-    retire(top, campaign, kit, config.keep())?;
+    if let Err(why) = retire(top, campaign, kit, config.keep()) {
+        said.push(why);
+        return Err(said.join("; "));
+    }
     Ok(said)
 }
 
@@ -910,7 +913,7 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
     for path in entries.iter().filter(published) {
         files::remove(path)?;
     }
-    files::directory(&store.join("subscriptions"))?;
+    files::remove(&store.join("subscriptions"))?;
     let keep = if files::stands(&store.join(LINKED)) {
         // None stays beyond its time, since no later release follows. None goes ahead of it, since a
         // job that a link started may still read there.
@@ -923,10 +926,15 @@ fn retire(top: &Top, campaign: &str, kit: &str, linked: Keep) -> Res<BTreeMap<St
         NOTHING
     };
     let cleaned = crate::deployment::clean(&store, &BTreeMap::new(), keep).at(store.display())?;
-    if cleaned.kept.is_empty() {
+    let mut kept = cleaned.kept;
+    if kept.is_empty() && crate::deployment::holds_trees(&store) {
+        let why = "the cleanup did not find each tree there, and the next one looks again";
+        kept.insert("releases".into(), why.into());
+    }
+    if kept.is_empty() {
         files::remove(&store)?;
     }
-    Ok(cleaned.kept)
+    Ok(kept)
 }
 
 /// What each `leave` kept in a directory of its own below the records of the store, beside the name of that store.
