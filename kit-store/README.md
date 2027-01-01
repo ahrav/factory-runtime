@@ -243,7 +243,7 @@ stands or is stopped by what its hosts say of it alone:
 
 - **A host of both** takes the later one. While that one waits there for the campaign, the earlier one is what the campaign
   runs, and its trial goes on. Once the later one is in use, the word of the earlier one at that host stays as it was: one
-  that had passed there has passed, and one that had not waits until the later one ends.
+  that had passed there has passed, and one that had not waits until the later one ends, or until it is overtaken at each host (below).
 - **The later one fails.** A host that ran the earlier one ahead of it goes back to that one, or stays with it, with no new
   go. The trial of the earlier one goes on there. `status` and `fleet` name the fault, and with it that the failed release
   "was not tried without release N, which was on trial too and can be the cause". The hosts have found no fault in release N
@@ -252,6 +252,25 @@ stands or is stopped by what its hosts say of it alone:
   one gets the ones ahead of it back, also while the later one waits for its go.
 - **The later one stands first.** It takes the place of the earlier one everywhere. The same tree shipped again takes the
   place of its own trial at once.
+
+**A trial ends by itself once a later release has overtaken it at each host of its stage.** None of these hosts gives a word on it then, and it takes room
+in the head. The next `advance` takes it out and names the later one. The signed record of the release then says so behind the words on where its tree is
+from. Nothing changes at a host, and it is no `stop`: a candidate that waits at the gate goes on. A `stop` of the later release leads each host past the
+ended one, as a rule to the release that stands, and says that the later one was not tried without it. Ship the tree again to try it once more.
+
+The trial stays while one of these holds, and a `stop` with its number ends it by hand then:
+
+- A host of its stage has no later release in use that is for each of these hosts, has no report of the last 20 minutes, or its report or the record of a
+  join does not read. At `*` that is each host with the kit. A host that was removed or forgotten does not count.
+- A host says that this release or a later one on trial failed, or that its checks ran out of time. Or the later one waits there for a hand, for the host or
+  for the channel, which can be the first word of a fault.
+- A campaign there has a change of its own, or a later release holds one. Behind the later release the files of the one that stands can then stay out, or
+  the change is lost. The way back to this release keeps it.
+- The kit is frozen, or the release that stands does harm.
+- No release of the kit stands, the channel has the tree of that one no more, or that one has another contract. A `stop` of the later release leads to
+  this one alone then.
+- It came by `--urgent`, so it cures what stands.
+- Another channel of the call has a release of the kit on trial, or does not read. So a kit in two channels keeps each of its trials.
 
 `stop` needs the number of the release where more than one was shipped since the last one stood. A host with a build ahead of 0.3.8 reads
 the newest release on trial alone, and a stop leads it back to the release that stands.
@@ -402,7 +421,7 @@ shorter, those of the earlier stops first.
 
 **`advance` says it ahead of that,** once three quarters of the room are taken with those stops and that freeze. The line is for the keeper of the
 channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
-out of the count, and `stop` ends a trial.
+out of the count, and `stop` ends a trial. One that is [overtaken at each host](#several-releases-on-trial) ends by itself.
 
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
