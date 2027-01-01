@@ -1,6 +1,7 @@
 //! Files that a later pass relies on: each one is synced ahead of the record that names it.
 
 use crate::Res;
+use rustix::fs::{renameat_with, RenameFlags, CWD};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::ErrorKind;
@@ -94,6 +95,21 @@ pub fn copy_program(from: &Path, to: &Path, sum_of_it: &str) -> Res<()> {
     }
     at(to, fs::rename(&next, to))?;
     keep(to)
+}
+
+/// Gives the directory NEW the name DIR. Where one stands there it gets the name NEW, so a pass that is killed here leaves one of the two at DIR.
+pub fn put(new: &Path, dir: &Path) -> Res<()> {
+    // A link that leads nowhere stands there too.
+    let how = match fs::symlink_metadata(dir).is_ok() {
+        true => RenameFlags::EXCHANGE,
+        false => RenameFlags::empty(),
+    };
+    at(
+        dir,
+        renameat_with(CWD, new, CWD, dir, how).map_err(Into::into),
+    )?;
+    let above = dir.parent().expect("a directory has one above it");
+    at(above, File::open(above).and_then(|above| above.sync_all()))
 }
 
 /// Removes PATH. It stays away behind a loss of power.

@@ -6,12 +6,14 @@ mod config;
 mod files;
 mod issue;
 mod road;
+mod ship;
 mod state;
 mod step;
 
 use commits::Commits;
 use config::Config;
 use state::{Place, Release, State};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
@@ -23,8 +25,9 @@ const USAGE: &str = "kit-release CONFIG.json WORD
   init VERSION COMMIT PROGRAMS   the release that every host has, and the directory with its programs
   pass                           what a timer calls
   status                         what is live and what is at hand
-  off HOURS WHY                  ends the build or the trial at hand, and begins no other one for so long
-  on                             the end of that";
+  off HOURS WHY                  ends the build or the trial at hand, and begins and ships no other one for so long
+  on                             the end of that
+  back WHY                       takes back the release that is on its way, or else the one that every host has";
 
 pub fn say(text: &str) {
     println!("{text}");
@@ -67,6 +70,18 @@ fn run(words: &[&str]) -> Res<()> {
             }
             _ => Err("`off` holds for 1 to 168 hours".into()),
         },
+        ["back", why] => {
+            let file = place.at("back");
+            if file.exists() {
+                return Err("a way back is asked for already, and the next pass makes it".into());
+            }
+            let state = place.load()?;
+            let release = match &state.now {
+                Some(now) if now.stage.out() => &now.release,
+                _ => &state.live,
+            };
+            files::write(&file, &format!("{} {why}\n", release.name()))
+        }
         ["on"] => files::clear(&place.at("off")),
         _ => Err(USAGE.into()),
     }
@@ -109,16 +124,20 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     let to = place.programs(&live);
     files::clear(&to)?;
     files::make_dirs(&config.state, &to)?;
+    let mut sums = BTreeMap::new();
     for processor in &names {
         let name = format!("kit-store-{processor}");
         let from = programs.join(&name);
         if fs::metadata(&from).map_or(0, |seen| seen.len()) == 0 {
             return Err(format!("{} is empty", from.display()));
         }
-        files::copy_program(&from, &to.join(&name), &files::sum(&from)?)?;
+        let sum = files::sum(&from)?;
+        files::copy_program(&from, &to.join(&name), &sum)?;
+        sums.insert(processor.clone(), sum);
     }
     place.save(&State {
         repository: config.repository.clone(),
+        sums: [(live.name(), sums)].into(),
         live,
         ..State::default()
     })

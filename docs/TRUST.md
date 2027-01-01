@@ -150,10 +150,13 @@ these rules, and `kit-store/tests/workflows.rs` fails where a workflow breaks on
   another event.
 
 **A green check says that the head, merged into its base as the base stood when the run began, passed the
-checks in that same merge.** Three things follow:
+checks in that same merge.** Four things follow:
 
 - A pull request that changes `.github/` or a test also changes what green means. It can even add
   a job that reports under the name `checks`. A reader of such a change reads those files first.
+- **`main` reaches the hosts.** [`kit-release`](../kit-release/README.md) builds the newest green commit, runs its code on test hosts and ships it, and
+  nobody looks at it between the merge and the first host. So whoever can merge runs code on each host behind the trials and the stages, as the
+  login of the publisher does.
 - `main` can move behind the run. Two pull requests that are each green can break `main` together, and the run
   on `main` then shows it.
 - A pull request runs each check on arm64 alone. The run on `main` behind the merge runs them on amd64 as well,

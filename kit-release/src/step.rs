@@ -55,6 +55,13 @@ impl End {
 /// So long a process that got the last signal has to go.
 const GONE: Duration = Duration::from_secs(10);
 
+/// The file LOG, for its owner alone. What stands in it stays.
+pub fn open(log: &Path) -> Res<fs::File> {
+    let mut open = OpenOptions::new();
+    let file = open.create(true).append(true).mode(0o600).open(log);
+    file.map_err(|e| format!("{}: {e}", log.display()))
+}
+
 /// Runs COMMAND for at most LIMIT and adds its output to LOG. It is ended as soon as STOP says so. Whatever it started and left at work ends with it, so
 /// nothing changes its files behind the end.
 pub fn run(
@@ -66,9 +73,13 @@ pub fn run(
 ) -> Res<End> {
     set_child_subreaper(Some(getpid())).map_err(|e| format!("prctl: {e}"))?;
     let at = |e: std::io::Error| format!("{}: {e}", log.display());
-    let mut open = OpenOptions::new();
-    let out = open.create(true).append(true).mode(0o600).open(log);
-    let out = out.map_err(at)?;
+    let out = open(log)?;
+    // What an earlier call printed is no part of this one.
+    let before = out.metadata().map_err(at)?.len();
+    let loud = || {
+        out.metadata()
+            .is_ok_and(|seen| seen.len().saturating_sub(before) > LOUD)
+    };
     let mut run = Command::new(&command[0]);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("KIT_RELEASE_") {
@@ -103,7 +114,7 @@ pub fn run(
         if begin.elapsed() >= limit {
             break Some(End::Late);
         }
-        if loud(&out) {
+        if loud() {
             break Some(End::Loud);
         }
         sleep(Duration::from_millis(200));
@@ -133,14 +144,10 @@ pub fn run(
         }
         sleep(Duration::from_millis(5));
     }
-    if cut.is_none() && loud(&out) {
+    if cut.is_none() && loud() {
         return Ok(End::Loud);
     }
     Ok(cut.unwrap_or_else(|| judge(status)))
-}
-
-fn loud(log: &fs::File) -> bool {
-    log.metadata().is_ok_and(|seen| seen.len() > LOUD)
 }
 
 /// The children of this process. What a command left behind is one of them from the end of the command on.
