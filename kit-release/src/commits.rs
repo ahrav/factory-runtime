@@ -117,6 +117,13 @@ impl<'a> Commits<'a> {
         Ok(self.line()?.iter().any(|c| c == commit))
     }
 
+    /// Whether the repository here has the commit of RELEASE, whatever `main` leads to.
+    pub fn has(&self, release: &Release) -> bool {
+        let commit = format!("{}^{{commit}}", release.commit);
+        self.git(&["cat-file", "-e", &commit])
+            .is_ok_and(|(well, _)| well)
+    }
+
     /// The commits of that line behind LIVE.
     pub fn since(&self, live: &str) -> Res<Vec<String>> {
         let mut line = self.line()?;

@@ -15,6 +15,7 @@ end() {
     [ $status -eq 0 ] || { say FAILED; "$top/program" status "$top" 2>&1 || true
         journalctl --user -u "$name*" -n 30 --no-pager -o cat || true; }
     s stop "$tick.timer" "$name.timer" 2>/dev/null || true
+    s reset-failed "$tick.service" 2>/dev/null || true
     rm -rf "$units/$name".* "$units/$name"-* "$units/timers.target.wants/$name"[.-]*; s daemon-reload
     [ ! -d "$top" ] || { chmod -R u+rwX "$top"; rm -rf "$top"; }
     chmod -R u+rwX "$dir"; rm -rf "$dir"
@@ -58,7 +59,9 @@ until_status() { # TEXT SECONDS: wait for a status that says TEXT, and print tha
     done
     say "no status said '$1' in $2 s"; return 1
 }
-until_log "own a b" 15; say "the campaign ticks with its own program"
+# Other rehearsals beside this one reload the same systemd, and a timer starts late then.
+began=$(date +%s); until_log "own a b" 90 || { s status "$tick.timer" "$tick.service" --no-pager || true; ls -l "$dir"; exit 1; }
+say "behind $(($(date +%s) - began)) s the campaign ticks with its own program"
 first=$(ticks) start=$(date +%s)
 
 # A unit whose later drop-in keeps its command, and a unit with two commands, are refused whole.
