@@ -434,10 +434,15 @@ fn looked(
         fs::set_permissions(&path, Permissions::from_mode(0o700))?;
         fs::rename(&path, &aside)?;
         // A process that took the path between the first look and the rename gets it back.
-        if held.is_some() && running()?.is_none_or(|used| used.contains(&digest)) {
+        let why = match held.is_some().then(running).transpose()? {
+            Some(None) => Some(ASLEEP),
+            Some(Some(used)) => used.contains(&digest).then_some("a process refers to it"),
+            None => None,
+        };
+        if let Some(why) = why {
             fs::rename(&aside, &path)?;
             fs::set_permissions(&path, Permissions::from_mode(0o500))?;
-            done.kept.insert(shown, "a process refers to it".into());
+            done.kept.insert(shown, why.into());
             continue;
         }
         remove_tree(&aside)?;
@@ -533,14 +538,15 @@ mod tests {
         let done = clean_by(&root, &none, keep, &|| Ok(None)).unwrap();
         assert_eq!(done.kept.values().filter(|why| *why == ASLEEP).count(), 2);
         assert!(tree.exists() && left.exists() && done.removed.is_empty());
-        // A process can take a path between the look and the rename, and then not answer.
+        // A process can take a path between the look and the rename, and then not answer. The first look here is for the replaced tree.
         let looks = std::cell::Cell::new(0);
         let once = || {
             looks.set(looks.get() + 1);
-            Ok((looks.get() == 1).then(BTreeSet::new))
+            Ok((looks.get() <= 2).then(BTreeSet::new))
         };
-        clean_by(&root, &none, keep, &once).unwrap();
-        assert!(tree.exists());
+        let done = clean_by(&root, &none, keep, &once).unwrap();
+        assert_eq!((looks.get(), tree.exists()), (3, true));
+        assert!(done.kept.values().all(|why| why == ASLEEP) && done.kept.len() == 1);
         fs::create_dir_all(&left).unwrap();
         // A program that another test starts in this moment holds the lock of the first call until its own start.
         for _ in 0..100 {

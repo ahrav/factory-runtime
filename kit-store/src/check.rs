@@ -6,7 +6,7 @@ use crate::channel::{make_key, Channel, Shipment};
 use crate::deployment::{self, bundle, Subscription};
 use crate::files::{self, At, Res};
 use crate::head::Plan;
-use crate::host::{remove, retired, setup, Config, Left, Top, HOST, NOTHING};
+use crate::host::{remove, setup, Config, Left, Top, HOST};
 use crate::pass::{pass, told, State, STEP};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -271,19 +271,16 @@ pub fn self_test(dir: &Path, other: Option<&Path>) -> Res<()> {
         state.faults.is_empty(),
         &format!("no fault stands: {:?}", state.faults),
     )?;
-    let stays = remove(&top)?.1;
-    // Such a process keeps the trees from the removal too. A second look in the same run gives the same answer.
-    if let Some(why) = &stays {
-        if !asleep(&retired(&top, NOTHING)?) {
-            return Err(why.clone());
-        }
-    }
+    let (_, stays, left) = remove(&top)?;
+    // Such a process keeps the trees from the removal too.
+    let waits = stays.is_some() && asleep(&left);
+    stays.filter(|_| !waits).map_or(Ok(()), Err)?;
     expect(
         started()? == "own x",
         "the campaign starts its own program behind the removal",
     )?;
     expect(
-        stays.is_some() || !top.path().exists(),
+        waits || !top.path().exists(),
         "the removal leaves no directory",
     )?;
     expect(

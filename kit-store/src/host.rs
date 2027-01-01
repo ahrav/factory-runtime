@@ -887,7 +887,7 @@ pub fn linked(store: &Path, after: Duration) -> bool {
 }
 
 /// What a store without a join keeps beyond the trees in use.
-pub const NOTHING: Keep = Keep {
+const NOTHING: Keep = Keep {
     after: Duration::ZERO,
     newest: 0,
     most: 0,
@@ -1207,12 +1207,12 @@ fn part(top: &Top, config: &Config) -> Res<()> {
 
 /// Removes the store. Every campaign starts its own programs again ahead of the first deletion.
 /// A release that a job still runs from keeps the directory, and the same call later ends it. The answer is what the call
-/// did and left, and what holds it up.
-pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
+/// did and left, what holds it up, and the trees that the last cleanup kept. Without such a cleanup these are none.
+pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>, Left)> {
     if unfinished(top)? {
         let _turn = top.turn()?;
         if unfinished(top)? {
-            return Ok((vec![delete(top)?], None));
+            return Ok((vec![delete(top)?], None, Left::default()));
         }
     }
     let config = top.config()?;
@@ -1254,7 +1254,7 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     if !faults.is_empty() {
         let faults = faults.join("; ");
         let why = format!("the store stays, since a campaign could not leave: {faults}");
-        return Ok((said, Some(why)));
+        return Ok((said, Some(why), Left::default()));
     }
     if config.units {
         let dir = unit_directory()?;
@@ -1269,14 +1269,14 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
             "its report stays in the channel, where `forget` takes it out: {why}"
         ));
     }
-    let left = match retired(top, NOTHING) {
-        Err(why) => return Ok((said, Some(why))),
+    let trees = match retired(top, NOTHING) {
+        Err(why) => return Ok((said, Some(why), Left::default())),
         Ok(left) => left,
     };
-    let kept = left.kept.iter().map(|(r, why)| format!("{r}: {why}"));
+    let kept = trees.kept.iter().map(|(r, why)| format!("{r}: {why}"));
     let kept = kept.collect::<Vec<_>>().join("; ");
-    let unread: Vec<_> = left.unseen.into_values().chain(left.faults).collect();
-    let unread = unread.join("; ");
+    let unread = trees.unseen.values().chain(&trees.faults).cloned();
+    let unread = unread.collect::<Vec<_>>().join("; ");
     let place = top.path().display();
     let jobs = "A job reads its programs from there until it ends, and `remove` ends no job. Run remove again when those \
                 jobs have ended";
@@ -1293,7 +1293,7 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
         )),
     };
     if why.is_some() {
-        return Ok((said, why));
+        return Ok((said, why, trees));
     }
     let left = top.stores().map(|all| {
         all.into_iter().find_map(|(campaign, kit)| {
@@ -1314,7 +1314,7 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     });
     match left {
         Ok(None) => {}
-        Ok(Some(why)) | Err(why) => return Ok((said, Some(why))),
+        Ok(Some(why)) | Err(why) => return Ok((said, Some(why), trees)),
     }
     // Ahead of the store's own directory, whose settings name this one.
     if let Some(records) = &config.archive {
@@ -1323,7 +1323,7 @@ pub fn remove(top: &Top) -> Res<(Vec<String>, Option<String>)> {
     files::remove(&top.at(UNFINISHED))?;
     files::rename(&top.at("config.json"), &top.at(UNFINISHED))?;
     said.push(delete(top)?);
-    Ok((said, None))
+    Ok((said, None, trees))
 }
 
 /// `unfinished` recognizes a store left midway through `setup` or `delete`. A recorded join disqualifies the store.
