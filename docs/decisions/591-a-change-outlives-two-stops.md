@@ -13,6 +13,12 @@ first change, and not with the tree that the last trial began with.
   campaign took the change out. What a release behind that one has in the file is the publisher's text, and it does not go along. A file that reads
   as it did ahead of its last change keeps that text.
 - **Where the release that is led to has another text of that file, the campaign stays** and the file is named, as behind one `stop`.
+- **A file that the campaign set by hand to what the way back would lay holds nothing up,** also where no revision has that. The bad release would go on
+  there, and the campaign has no reason to act. The host takes this from its last look at the campaign's files, so a refusal that stands costs no
+  read of its own. It looks once more ahead of each new judgement. A later release still waits for a `revise` in such a case, since it does no harm
+  to wait.
+- **The lay judges the file again.** It can come hours behind the judgement. Where the campaign has its change there again, or a third text, the lay
+  refuses and names the file. The record of the lay notes the file as the campaign's own for this, in the field that it has for that.
 - **A file that a later release wrote over holds nothing up.** It goes along where it fits, since the campaign's text stands in no directory then.
 - **These trees stay behind a release that came to stand,** where the campaign changed a file on one of them, until the next release comes. A `stop` of a
   release that stands leads behind them. A `go-back` without a number does not choose one of them, since the head has forgotten which of them was

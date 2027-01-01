@@ -295,6 +295,9 @@ between. A change that it took out again stays out. Where release 1 has another 
 the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file. The last change counts for this. So a campaign that changed
 the file again, in a release that had the text of release 1, goes back with that last change.
 
+**A file that the campaign set by hand to the text and the mode of release 1 holds no way back,** also without a `revise`. Where the host stays for
+such a file already, it goes back once it has read the campaign's files again, which it does every ten minutes. A `revise` ends the wait at once.
+
 The host learns these changes from the trees that it keeps of each trial. Where one of them does not read, the way back waits, `status` names its path,
 and the next pass tries again. Where no copy of it is as it was, the way back goes on without it, and `status` names the release of that trial: look at
 the campaign's files then. The channel keeps each revision. Remove a tree that never reads again, and the way back goes on in the same way.
