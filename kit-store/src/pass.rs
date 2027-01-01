@@ -734,7 +734,7 @@ fn wanted(
             true => ". Nothing that ran here stands behind it, so this host keeps it until the next release",
             false => "",
         };
-        let why = why.map(|why| (part.clone(), why + stays));
+        let why = why.map(|why| (part.clone(), why + stays + &unread(top, join, state)));
         state.held.extend(why.clone());
         state.stops.extend(why);
     }
@@ -794,6 +794,20 @@ fn wanted(
         }
     }
     Ok(Some(Wanted { parcel, stopped }))
+}
+
+// The trials with a change of the campaign that no way back can read any more. It goes on without them.
+fn unread(top: &Top, join: &Join, state: &State) -> String {
+    let store = top.store(&join.campaign, &join.kit);
+    let gone = |digest: &String| stored(&store, &join.kit, digest) == Ok(None);
+    let tried = state.tried.get(&part_of(join)).into_iter().flatten();
+    let tried = tried.filter(|(_, (left, began))| left != began && (gone(left) || gone(began)));
+    let said = tried.map(|(of, _)| {
+        format!(
+            ". No copy of a tree of the trial of release {of} is as it was, so a way back can miss what the campaign changed there"
+        )
+    });
+    said.collect()
 }
 
 /// What the campaign runs: the generation whose files its directory holds, or the last one that passed where the kit lays
@@ -1126,7 +1140,7 @@ fn take(
     let ran = ran.filter(|(release, _)| Some(*release) == stopped);
     let ran = ran.map(|(_, began)| began);
     let ran = ran.or_else(|| tried.get(&stopped?).map(|(_, began)| began));
-    let ran = ran.and_then(|digest| kept(&store, &join.kit, digest));
+    let ran = ran.cloned();
     let mut own = None;
     let mut passed = Vec::new();
     if let Some((generation, digest)) = in_use(top, join)? {
@@ -1135,12 +1149,12 @@ fn take(
             let of = base_of(top, &key_of(join), generation)?;
             // The release that the host came back to reads as shipped where the campaign took out what it began with.
             let began = ran.as_ref().filter(|_| stopped == Some(of));
-            changed |= began.is_some_and(|began| !began.ends_with(&digest));
+            changed |= began.is_some_and(|began| *began != digest);
             // The trials that this way back passes over, the last one first.
             let over = tried.iter().rev();
             let over = over.filter(|(n, _)| release < **n && **n < of);
-            passed.extend(over.map(|(_, trees)| trees));
-            changed |= !passed.is_empty();
+            passed.extend(over);
+            changed |= passed.iter().any(|(_, (left, began))| left != began);
         }
         let held = match stopped {
             Some(_) => before.as_ref() == Some(&digest),
@@ -1216,11 +1230,18 @@ fn take(
             Some(stopped) => {
                 let of = base_of(top, &key_of(join), generation)?;
                 let began = tried.get(&of).map(|(_, began)| began);
-                let ran = match of == stopped {
-                    true => ran,
-                    false => began.and_then(|digest| kept(&store, &join.kit, digest)),
+                let began = if of == stopped { ran.as_ref() } else { began };
+                // A tree of which no copy is as it was tells nothing, now or later. One that a later pass can read holds this way back.
+                let one = |of: u64, digest: &String| {
+                    stored(&store, &join.kit, digest).map_err(|why| {
+                        format!(
+                            "{why}. This tree of the trial of release {of} tells what the campaign changed there, so the way back to release \
+                             {release} waits until it reads. Once it is removed, the way back goes on without it"
+                        )
+                    })
                 };
-                let base = match ran {
+                let began = began.map(|digest| one(of, digest)).transpose()?;
+                let base = match began.flatten() {
                     Some(tree) => tree,
                     None => {
                         let object = format!("releases/{of}");
@@ -1230,11 +1251,11 @@ fn take(
                     }
                 };
                 let now = whole(&store, &join.kit, &digest)?;
-                let one = |digest| kept(&store, &join.kit, digest);
-                let passed = passed.iter();
-                let passed = passed.filter_map(|(left, began)| one(began).zip(one(left)));
-                let passed: Vec<_> = passed.collect();
-                let merged = lay::carry(top, join, &tree, &now, &[base], Some(&passed))?;
+                let mut trees = Vec::new();
+                for (of, (left, began)) in passed {
+                    trees.extend(one(*of, began)?.zip(one(*of, left)?));
+                }
+                let merged = lay::carry(top, join, &tree, &now, &[base], Some(&trees))?;
                 merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
             }
         };
@@ -1367,9 +1388,23 @@ pub fn arrived(top: &Top, config: &Config, join: &Join, parcel: &Parcel) -> Resu
 }
 
 fn kept(store: &Path, kit: &str, digest: &str) -> Option<PathBuf> {
+    stored(store, kit, digest).ok().flatten()
+}
+
+// The same, or the copy that did not read. None says that no later pass finds one: each copy is gone or has changed.
+fn stored(store: &Path, kit: &str, digest: &str) -> Res<Option<PathBuf>> {
     let places = [store.join("releases"), store.join("registry").join(kit)];
-    let mut trees = places.into_iter().map(|place| place.join(digest));
-    trees.find(|tree| bundle::digest(tree).is_ok_and(|now| now == digest))
+    let mut miss = Ok(None);
+    for tree in places.map(|place| place.join(digest)) {
+        match bundle::digest(&tree) {
+            Ok(now) if now == digest => return Ok(Some(tree)),
+            Err(why) if ![ErrorKind::NotFound, ErrorKind::InvalidData].contains(&why.kind()) => {
+                miss = Err(format!("{}: {why}", tree.display()));
+            }
+            _ => {}
+        }
+    }
+    miss
 }
 
 // A changed byte in a tree would count as a change of the campaign.
