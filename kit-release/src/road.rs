@@ -145,11 +145,13 @@ impl Road<'_> {
             return Ok(());
         };
         // The issue of a release that was taken back closes as its cure lands, and the checks of the cure still run then.
-        let place = |of: &str| line.iter().position(|commit| commit == of);
-        let rejected = place(&self.state.rejected);
-        if commit != *tip && rejected.is_some_and(|at| place(&commit) >= Some(at)) {
-            say("a release was taken back, and no later commit of `main` is green yet");
-            return Ok(());
+        if commit != *tip {
+            for rejected in &self.state.rejected {
+                if commits.within(&commit, rejected)? {
+                    say("a release was taken back, and no later commit of `main` is green yet");
+                    return Ok(());
+                }
+            }
         }
         if !commits.changes_program(&live.commit, &commit)? {
             return match commit == *tip {
