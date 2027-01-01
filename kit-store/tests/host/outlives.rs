@@ -267,6 +267,121 @@ fn a_change_that_gave_way_to_a_later_release_comes_back_by_no_stop() {
     }
 }
 
+/// Release 2 has a text of its own in `a`, and the campaign changes it there. Release 4 has the text of release 1 again. In the first case the
+/// campaign makes its last change on release 4. In the second one it makes that on release 3, which has the text of release 1 too, and release 4
+/// takes the change in with a better text. Rejects a way back that waits for the text of release 2, since the last change was made from the text
+/// that release 1 has.
+#[test]
+fn a_last_change_made_from_the_text_of_the_earlier_release_holds_no_way_back() {
+    for taken in [false, true] {
+        let whole = on_trial(&[]);
+        let mine = own(&whole, &[("a", "mine")]);
+        if taken {
+            ship(&whole, ["1", "2", "1"], &[&mine]);
+            whole.host.pass();
+            let last = own(&whole, &[("a", "last")]);
+            ship(&whole, ["better", "2", "1"], &[&last]);
+        } else {
+            ship(&whole, ["2", "1", "3"], &[]);
+            whole.host.pass();
+            assert_eq!(texts(&whole), ["mine", "1", "3"]);
+            own(&whole, &[("a", "2")]);
+            ship(&whole, ["1", "1", "4"], &[]);
+        }
+        whole.host.pass();
+        if !taken {
+            assert_eq!(texts(&whole), ["1", "1", "4"]);
+            own(&whole, &[("a", "last")]);
+        }
+        for release in ["2", "3", "4"] {
+            stop(&whole, release);
+        }
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["last", "1", "1"], "{taken}: {said}");
+    }
+}
+
+/// The campaign changes `b` on release 2 and again on release 3, and release 3 took the first change in. The text from ahead of the second one is back
+/// then: release 5 has it, or the campaign takes it up for release 4. Rejects a way back that puts the second change in the place of the text that
+/// the campaign has now, and one that takes this text for one of the release.
+#[test]
+fn a_file_that_reads_as_ahead_of_its_last_change_keeps_its_text() {
+    for by_hand in [false, true] {
+        let whole = on_trial(&[]);
+        let mine = own(&whole, &[("b", "mine")]);
+        ship(&whole, ["3", "mine", "1"], &[&mine]);
+        whole.host.pass();
+        let again = own(&whole, &[("b", "again")]);
+        let fourth = if by_hand { "mine" } else { "again" };
+        ship(&whole, ["4", fourth, "1"], &[&again]);
+        let said = whole.host.pass();
+        let waits = said.contains("takes the campaign's change away");
+        assert_eq!(waits, by_hand, "{said}");
+        let (c, releases) = match by_hand {
+            true => {
+                own(&whole, &[("b", "mine"), ("c", "mine")]);
+                assert_eq!(texts(&whole), ["4", "mine", "mine"]);
+                ("mine", &["2", "3", "4"][..])
+            }
+            false => {
+                ship(&whole, ["5", "mine", "1"], &[]);
+                whole.host.pass();
+                assert_eq!(texts(&whole), ["5", "mine", "1"]);
+                ("1", &["2", "3", "4", "5"][..])
+            }
+        };
+        for release in releases {
+            stop(&whole, release);
+        }
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "mine", c], "{by_hand}: {said}");
+    }
+}
+
+/// The campaign changes `b` on release 2, and release 3 takes that in with a text of its own. The campaign takes a second change out for release 4, and
+/// release 5 takes a third one in. Rejects a way back that stops at the second change, and so waits for the text of release 3.
+#[test]
+fn a_change_that_gave_way_hides_no_earlier_one() {
+    let whole = on_trial(&[]);
+    let first = own(&whole, &[("b", "first")]);
+    ship(&whole, ["3", "2", "1"], &[&first]);
+    whole.host.pass();
+    let second = own(&whole, &[("b", "second")]);
+    ship(&whole, ["4", "2", "1"], &[&second]);
+    whole.host.pass();
+    own(&whole, &[("b", "2"), ("c", "mine")]);
+    assert_eq!(texts(&whole), ["4", "2", "mine"]);
+    let third = own(&whole, &[("b", "third")]);
+    ship(&whole, ["5", "better", "mine"], &[&third]);
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["5", "better", "mine"]);
+    for release in ["2", "3", "4", "5"] {
+        stop(&whole, release);
+    }
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "third", "mine"], "{said}");
+}
+
+/// The campaign takes its change of release 2 out, since release 3 has the text from ahead of it, and release 4 has one more text. Rejects a way back
+/// that brings the change back, and one that lays the text of release 4 in release 1 for one of the campaign.
+#[test]
+fn a_change_that_gave_way_leaves_the_text_of_the_release_alone() {
+    let whole = on_trial(&[]);
+    let mine = own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[&mine]);
+    whole.host.pass();
+    own(&whole, &[("b", "1"), ("c", "mine")]);
+    assert_eq!(texts(&whole), ["3", "1", "mine"]);
+    ship(&whole, ["4", "other", "1"], &[]);
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["4", "other", "mine"]);
+    for release in ["2", "3", "4"] {
+        stop(&whole, release);
+    }
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "mine"], "{said}");
+}
+
 /// A later release writes over what the campaign changed on release 2. In the first case release 3 had taken the change in, and release 2 had
 /// another text of the file than release 1. In the second one the change took out what the campaign had changed in release 1. Rejects a way back
 /// that waits for a text which stands nowhere any more, and one that brings back what the campaign took out.

@@ -2090,22 +2090,29 @@ pub fn carry(
     };
     // Each file counts as the campaign left it last, and is held against what stood there ahead of its first change. A change that a later release
     // of these wrote over goes along where TREE has the text that it was made in, and holds nothing up where it has another one.
-    let (mut lasts, mut goes) = (BTreeMap::new(), BTreeSet::new());
+    let (mut lasts, mut goes, mut out) = (BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
     let (first, mut next) = (base.clone(), base.clone());
     for (began, left) in passed.into_iter().flatten() {
         let (was, had) = (whole(began)?, whole(left)?);
         let mut changed = beside(&was, &had);
-        changed.retain(|path, _| !join.renewed.contains(path));
+        // Where the change in hand was made from the text that TREE has, no earlier one counts.
+        changed.retain(|path, _| base.get(path) != new.get(path) && !join.renewed.contains(path));
         for (path, was) in &changed {
-            // The last trial that changed the file alone has its text, and only where a release took that in and nobody changed it since. A release
-            // that has the text from ahead of the change is laid once the campaign took its change out.
+            // The last trial that changed the file alone has its text, and only where a release took that in and nobody changed it since.
             let (now, then) = (own.get(path), next.get(path));
-            let stands = now != first.get(path) || now == new.get(path) || then == was.as_ref();
+            let stands = now != first.get(path) || now == was.as_ref();
+            // A release that has the text from ahead of the change is laid once the campaign took its change out. What a later one has is no text of
+            // the campaign.
+            if !stands && then == was.as_ref() && !lasts.contains_key(path) {
+                out.insert(path.clone());
+            }
             let last = (!stands).then(|| (had.get(path).cloned(), left));
             lasts.entry(path.clone()).or_insert(last);
         }
-        changed
-            .retain(|path, was| base.get(path) == next.get(path) || new.get(path) == was.as_ref());
+        changed.retain(|path, was| {
+            let fits = base.get(path) == next.get(path) || new.get(path) == was.as_ref();
+            fits && !out.contains(path)
+        });
         next = was;
         goes.extend(changed.keys().cloned());
         base = origin(base, changed);
