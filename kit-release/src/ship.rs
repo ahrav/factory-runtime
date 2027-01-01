@@ -165,7 +165,7 @@ impl Road<'_> {
         ));
         let copies = self.copies(release)?;
         clear(&part)?;
-        files::make_dirs(&self.config.state, &part)?;
+        files::make_kit_dir(&self.config.state, &part)?;
         for (copy, name, sum) in copies {
             files::copy_program(&copy, &part.join(name), &sum)?;
         }
@@ -181,7 +181,7 @@ impl Road<'_> {
             return Ok(());
         }
         let tree = self.dir(&now.release).join("tree");
-        files::make_dirs(&self.config.state, &tree)?;
+        files::make_kit_dir(&self.config.state, &tree)?;
         self.mend(&now.release, &tree.join("bin"))?;
         for more in files::names(&tree)?.iter().filter(|name| *name != "bin") {
             clear(&tree.join(more))?;

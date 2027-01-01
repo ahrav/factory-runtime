@@ -1,6 +1,7 @@
 //! These tests run the shipment of `kit-release` in the made world of `world/mod.rs`, with a step for each command of the publisher.
 
 use serde_json::{json, Value};
+use std::process::Command;
 
 mod world;
 use world::{World, ALL, NONE};
@@ -1062,4 +1063,84 @@ fn a_link_that_leads_nowhere_gives_its_place_to_the_programs() {
     world.write("look", "exit 20");
     world.well(&["pass"]);
     assert_eq!(world.state()["held"], true);
+}
+
+/// The gate of the publisher takes a kit with the mode 755 alone, and its programs are for everybody to run.
+#[test]
+fn a_kit_has_its_modes_under_each_mask_of_the_caller_and_behind_a_change_of_them() {
+    use std::os::unix::fs::PermissionsExt;
+    for mask in ["0002", "0077"] {
+        let world = ships();
+        let commit = world.change("two");
+        world.write("ready", "exit 1");
+        let pass = world.command(&["pass"]);
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &format!("umask {mask}; exec \"$0\" \"$@\"")]);
+        shell.arg(pass.get_program()).args(pass.get_args());
+        let words = pass.get_envs();
+        shell.envs(words.filter_map(|(name, value)| Some((name, value?))));
+        assert!(shell.status().unwrap().success());
+        let kit =
+            ["tree", "tree/bin", "tree/bin/kit-store-arm"].map(|n| world.run_file(2, &commit, n));
+        let all = [&kit[..], &[world.stored(2, &commit, "")]].concat();
+        let modes = || {
+            let mode = |name: &String| {
+                std::fs::metadata(world.at(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777
+            };
+            all.iter().map(mode).collect::<Vec<_>>()
+        };
+        assert_eq!(modes(), [0o755; 4], "under {mask}");
+        // A release that waits can come from a program that did not see to this. Each mode is that of one directory alone.
+        for name in [&kit[0], &kit[1], &all[3]] {
+            for mode in [0o775, 0o555, 0o300] {
+                let other = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(world.at(name), other).unwrap();
+                world.well(&["pass"]);
+                assert_eq!(modes(), [0o755; 4], "behind {mode:o} at {name}");
+            }
+        }
+        world.write("ready", "");
+        world.write(
+            "ship",
+            "stat -c %a \"$KIT_RELEASE_TREE\" \"$KIT_RELEASE_TREE/bin\" > \"$AT/seen\"",
+        );
+        world.well(&["pass"]);
+        assert_eq!(world.read("seen"), "755\n755\n");
+        assert_eq!(world.state()["now"]["stage"], "watch");
+    }
+}
+
+#[test]
+fn a_link_in_the_place_of_the_kit_goes_and_what_it_leads_to_stays_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    for there in [true, false] {
+        let world = ships();
+        let commit = world.change("two");
+        world.write("ready", "exit 1");
+        world.well(&["pass"]);
+        let (tree, other) = (
+            world.at(&world.run_file(2, &commit, "tree")),
+            world.at("other"),
+        );
+        if there {
+            std::fs::create_dir(&other).unwrap();
+            std::fs::write(other.join("more"), "").unwrap();
+            let own = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(&other, own).unwrap();
+        }
+        std::fs::remove_dir_all(&tree).unwrap();
+        std::os::unix::fs::symlink(&other, &tree).unwrap();
+        world.write("ready", "");
+        world.well(&["pass"]);
+        assert_eq!(world.state()["now"]["stage"], "watch");
+        assert!(std::fs::symlink_metadata(&tree).unwrap().is_dir());
+        if there {
+            let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+            assert_eq!((mode & 0o7777, other.join("more").exists()), (0o700, true));
+        }
+    }
 }

@@ -311,7 +311,8 @@ impl Road<'_> {
         // The kit has these programs and nothing else.
         let bin = dir.join("tree/bin");
         clear(&dir.join("tree"))?;
-        files::make_dirs(&config.state, &bin)?;
+        files::make_kit_dir(&config.state, &dir.join("tree"))?;
+        files::make_kit_dir(&config.state, &bin)?;
         for processor in config.processors() {
             let first = format!("{processor}-1");
             let mut others = sums
@@ -368,8 +369,7 @@ impl Road<'_> {
     /// Whether the kit of a release has the programs that its builds made, and nothing else.
     pub fn whole(&self, of: &Candidate) -> Res<bool> {
         let tree = self.dir(&of.release).join("tree");
-        let own = fs::symlink_metadata(&tree).is_ok_and(|seen| seen.is_dir());
-        Ok(own
+        Ok(files::kit_dir(&tree)
             && files::names(&tree)? == ["bin".to_owned()].into()
             && self.exact(&of.release, &tree.join("bin"))?)
     }
@@ -377,7 +377,7 @@ impl Road<'_> {
     /// Whether DIR has the program of RELEASE for each processor, as a build made it and for everybody to run, and nothing else.
     pub fn exact(&self, release: &Release, dir: &Path) -> Res<bool> {
         let sums = self.sums_of(release);
-        if !fs::symlink_metadata(dir).is_ok_and(|seen| seen.is_dir()) {
+        if !files::kit_dir(dir) {
             return Ok(false);
         }
         let names = sums.keys().map(|p| format!("kit-store-{p}"));
@@ -387,7 +387,7 @@ impl Road<'_> {
         for (processor, sum) in sums {
             let program = dir.join(format!("kit-store-{processor}"));
             let mode = fs::symlink_metadata(&program).map(|seen| seen.permissions().mode());
-            if !files::plain(&program) || !mode.is_ok_and(|mode| mode & 0o7777 == 0o755) {
+            if !files::plain(&program) || !mode.is_ok_and(|mode| mode & 0o7777 == files::KIT) {
                 return Ok(false);
             }
             if files::sum(&program)? != sum {
