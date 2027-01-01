@@ -824,7 +824,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
         }
         ["remove"] => {
             let top = given(top)?;
-            let (said, held) = host::remove(&top)?;
+            let (said, held, _) = host::remove(&top)?;
             for line in said {
                 say(&line);
             }
