@@ -292,7 +292,8 @@ host gets the earlier one. `freeze` alone ends no such harm, since each host goe
 **A way back takes along what the campaign changed on each trial that it passes over,** also where a later release had taken that change in. So a
 `stop` of release 2 and one of release 3 leave the campaign on release 1 with its change, in either order and also where its host was away in
 between. A change that it took out again stays out. Where release 1 has another text of the file than the release that the campaign changed it in,
-the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file.
+the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file. The last change counts for this. So a campaign that changed
+the file again, in a release that had the text of release 1, goes back with that last change.
 
 The host learns these changes from the trees that it keeps of each trial. Where one of them does not read, the way back waits, `status` names its path,
 and the next pass tries again. Where no copy of it is as it was, the way back goes on without it, and `status` names the release of that trial: look at
