@@ -1451,13 +1451,17 @@ pub fn lay(
             let now = now.filter(|now| (first || last.is_some()) && !now.closed());
             now.is_some_and(|now| earlier.holds(path, now))
         };
+        // A list that `renew` made of the others goes back with them.
+        let follows = matches!(own, Own::Back) && join.renewed.contains(path);
+        let before = held.own.get(path).filter(|_| !follows);
+        // `carry` let the file by for the text that the campaign had set by hand, and the campaign has its own change there again.
+        let again = matches!(own, Own::Back) && before.is_some();
         if as_stands {
             kept.insert(path.clone(), now);
+        } else if again && now.as_ref() == old {
+            both.insert(path.clone(), now);
         } else if now.as_ref() == old && (old.is_some() || !stands) && !blocked || kits() {
-            // A list that `renew` made of the others goes back with them.
-            let follows = matches!(own, Own::Back) && join.renewed.contains(path);
-            let mut before = held.own.get(path).filter(|_| !follows).into_iter();
-            if before.any(|before| back(before.as_ref(), to, now.as_ref())) {
+            if before.is_some_and(|before| back(before.as_ref(), to, now.as_ref())) {
                 dropped.push(path.clone());
             }
             steps.push(Step {
@@ -2067,7 +2071,7 @@ pub fn carry(
     passed: Option<&[(PathBuf, PathBuf)]>,
 ) -> Res<Result<bool, Vec<String>>> {
     let (new, mut own) = (whole(tree)?, whole(now)?);
-    let held = record(top, join)?.unwrap_or_default();
+    let mut held = record(top, join)?.unwrap_or_default();
     let open = Open::of(join, &held);
     let shut = |path: &str| join.tree.as_ref().is_some_and(|dir| open.shuts(dir, path));
     let differ = |base: &BTreeMap<String, Entry>| {
@@ -2134,8 +2138,14 @@ pub fn carry(
         untold.retain(|path, _| own.get(path) == base.get(path) && !join.renewed.contains(path));
         base = origin(base, untold);
     }
+    // The campaign set the file to the text of TREE by its own hand, so the lay of this way back leaves it as it stands.
+    let by_hand = |path: &String| {
+        let (now, to) = (held.changed.get(path), new.get(path));
+        let absent = || (join.tree.as_ref()).is_some_and(|dir| !files::stands(&dir.join(path)));
+        passed.is_some() && now.is_some_and(|now| now.as_ref() == to && (to.is_some() || absent()))
+    };
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
-    let (mut mine, mut both) = (Vec::new(), Vec::new());
+    let (mut mine, mut both, mut given) = (Vec::new(), Vec::new(), BTreeMap::new());
     for path in paths {
         let (now, was, to) = (own.get(path), base.get(path), new.get(path));
         if now == was || now == to || shut(path) {
@@ -2146,7 +2156,9 @@ pub fn carry(
         if laid && to.is_none() && was.is_some() && !held.made.contains(path) {
             continue;
         }
-        if to == was {
+        if by_hand(path) {
+            given.insert(path.clone(), was.cloned());
+        } else if to == was {
             mine.push((path, now));
         } else if !join.renewed.contains(path) {
             both.push(path.clone());
@@ -2171,6 +2183,12 @@ pub fn carry(
     both.dedup();
     if !both.is_empty() {
         return Ok(Err(both));
+    }
+    if !given.is_empty() {
+        // The lay can come hours later. Where the campaign has taken its change up again by then, the lay knows it by this.
+        given.append(&mut held.own);
+        held.own = given;
+        files::save(&places(top, join).record, &held)?;
     }
     if mine.is_empty() {
         return Ok(Ok(false));

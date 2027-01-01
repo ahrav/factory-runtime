@@ -811,3 +811,210 @@ fn a_tree_that_does_not_read_holds_no_way_back_of_a_campaign_without_a_change() 
     let said = whole.host.pass();
     assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
 }
+
+/// Lets the next pass read the campaign's files, as each one does ten minutes behind the last look.
+fn look_again(whole: &Whole) {
+    change(&whole.host.dir.join("store/state.json"), |state| {
+        state["read_at"] = json!("");
+    });
+}
+
+/// Release 2 has another text in `a` than release 1, and the campaign changed it there. Release 3 takes that in, or is joined with it.
+fn held_by_a(taken: bool) -> Whole {
+    let whole = on_trial(&[]);
+    let mine = own(&whole, &[("a", "mine")]);
+    match taken {
+        true => ship(&whole, ["mine", "1", "3"], &[&mine]),
+        false => ship(&whole, ["2", "1", "3"], &[]),
+    }
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["mine", "1", "3"]);
+    whole
+}
+
+/// The campaign sets `a` by hand to the text of release 1 ahead of the stops, and makes no revision of that. Rejects a campaign that stays on the
+/// stopped release for a file which reads as the way back would lay it.
+#[test]
+fn a_file_set_by_hand_to_the_text_of_the_earlier_release_holds_no_way_back() {
+    for taken in [true, false] {
+        let whole = held_by_a(taken);
+        edit(&whole, &[("a", "1")]);
+        stop(&whole, "2");
+        stop(&whole, "3");
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "1", "1"], "{taken}: {said}");
+        assert!(said.contains("camp holds release 1"), "{said}");
+        assert!(!said.contains("changed by the campaign"), "{said}");
+    }
+}
+
+/// The campaign changed `b` on release 2, in the text that release 1 has too, and takes the change out by hand on release 3, which had taken it in with a
+/// better text or is joined with it. Rejects a way back that brings the change back into the file, or waits for it, and a lay that takes an edit
+/// away which the campaign makes until then.
+#[test]
+fn a_change_taken_out_by_hand_stays_out_with_no_revision() {
+    for third in ["better", "1"] {
+        for later in [false, true] {
+            let whole = on_trial(&[]);
+            let mine = own(&whole, &[("b", "mine")]);
+            let holds = [&*mine];
+            ship(
+                &whole,
+                ["3", third, "1"],
+                if third == "1" { &[] } else { &holds },
+            );
+            whole.host.pass();
+            let text = whole.read("b");
+            assert_eq!(text, if third == "1" { "mine" } else { third });
+            edit(&whole, &[("b", "1")]);
+            if later {
+                let ready = "! grep -q 1 \"$TREE/a\" || { echo a landing; exit 1; }";
+                whole.test("ready", ready);
+            }
+            stop(&whole, "2");
+            stop(&whole, "3");
+            let mut said = whole.host.pass();
+            if later {
+                assert!(said.contains("a landing"), "{said}");
+                edit(&whole, &[("b", &text)]);
+                whole.test("ready", "true");
+                said = whole.host.pass();
+                assert!(said.contains("both changed b"), "{said}");
+            }
+            let left = if later {
+                ["3", &text, "1"]
+            } else {
+                ["1", "1", "1"]
+            };
+            assert_eq!(texts(&whole), left, "{third}: {said}");
+            assert!(later || !said.contains("changed by the campaign"), "{said}");
+        }
+    }
+}
+
+/// The same while the way back waits for that file. Rejects a refusal that outlives its cause, since the last judgement stands.
+#[test]
+fn a_file_set_by_hand_ends_the_wait_of_a_way_back() {
+    for taken in [true, false] {
+        let whole = held_by_a(taken);
+        stop(&whole, "2");
+        stop(&whole, "3");
+        let said = whole.host.pass();
+        assert!(said.contains("both changed a"), "{said}");
+        edit(&whole, &[("a", "1")]);
+        look_again(&whole);
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "1", "1"], "{taken}: {said}");
+        assert!(!said.contains("changed by the campaign"), "{said}");
+    }
+}
+
+/// The campaign's `ready` holds the lay of the way back, and the campaign edits the file once more in that time. Rejects a lay that takes this edit away.
+#[test]
+fn an_edit_behind_the_one_that_let_a_way_back_go_stays() {
+    for (text, taken) in [
+        ("third", false),
+        ("mine", false),
+        ("third", true),
+        ("mine", true),
+    ] {
+        let whole = held_by_a(taken);
+        edit(&whole, &[("a", "1")]);
+        whole.test(
+            "ready",
+            "! grep -q 1 \"$TREE/a\" || { echo a landing; exit 1; }",
+        );
+        stop(&whole, "2");
+        stop(&whole, "3");
+        let said = whole.host.pass();
+        assert!(said.contains("a landing"), "{said}");
+        assert_eq!(texts(&whole), ["1", "1", "3"], "{said}");
+        edit(&whole, &[("a", text)]);
+        whole.test("ready", "true");
+        for _ in 0..2 {
+            let said = whole.host.pass();
+            assert_eq!(texts(&whole), [text, "1", "3"], "{taken}: {said}");
+            assert!(said.contains("both changed a"), "{said}");
+        }
+    }
+}
+
+/// Rejects a way back that lays the text of release 1 over what the campaign set by hand, and one that no longer names the file. The campaign has a
+/// third text, the text of release 1 in a program, or that text in a file which is closed to the store.
+#[test]
+fn a_file_set_by_hand_to_anything_else_holds_the_way_back_with_its_name() {
+    for (text, mode) in [("third", 0o644), ("1", 0o755), ("1", 0o600)] {
+        for (taken, waits) in [(true, false), (false, false), (true, true), (false, true)] {
+            let whole = held_by_a(taken);
+            let set = || {
+                edit(&whole, &[("a", text)]);
+                whole.close("a", mode);
+            };
+            if !waits {
+                set();
+            }
+            stop(&whole, "2");
+            stop(&whole, "3");
+            whole.host.pass();
+            set();
+            look_again(&whole);
+            for _ in 0..3 {
+                let said = whole.host.pass();
+                assert_eq!(
+                    texts(&whole),
+                    [text, "1", "3"],
+                    "{mode:o}, {taken}, {waits}: {said}"
+                );
+                assert!(said.contains("both changed a"), "{said}");
+                assert!(said.contains("Release 1 waits"), "{said}");
+            }
+        }
+    }
+}
+
+/// The campaign sets `a` by hand to the text of a later release that does not name its revision. Rejects a later release that is laid where the
+/// campaign's revision has another text, since the campaign has not said which of the two it means.
+#[test]
+fn a_file_set_by_hand_to_the_text_of_a_later_release_waits_for_a_revision() {
+    let whole = on_trial(&[]);
+    own(&whole, &[("a", "mine")]);
+    edit(&whole, &[("a", "3")]);
+    look_again(&whole);
+    whole.host.pass();
+    ship(&whole, ["3", "1", "3"], &[]);
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    assert!(said.contains("both changed a"), "{said}");
+    assert_eq!(texts(&whole), ["3", "1", "1"], "{said}");
+}
+
+/// Release 2 brings a file that release 1 lacks, and the campaign changes it and then removes it by hand. Or it puts a link there. Rejects a campaign
+/// that stays on the stopped release for a file that is gone, and a way back that goes past the link.
+#[test]
+fn a_file_that_the_campaign_removed_by_hand_holds_no_way_back() {
+    for link in [false, true] {
+        let whole = on_trial(&[]);
+        let ship = |a: &str, d: &str, holds: &[&str]| {
+            let files = [LEAD, ("ops/tick", TICK), ("a", a), ("b", "1"), ("c", "1")];
+            whole.ship_on(&[&files[..], &[("d", d)]].concat(), holds);
+            whole.host.pass();
+        };
+        ship("3", "2", &[]);
+        let mine = own(&whole, &[("d", "mine")]);
+        ship("4", "mine", &[&mine]);
+        assert_eq!(whole.read("d"), "mine");
+        fs::remove_file(whole.at("d")).unwrap();
+        if link {
+            std::os::unix::fs::symlink("b", whole.at("d")).unwrap();
+        }
+        for release in ["2", "3", "4"] {
+            stop(&whole, release);
+        }
+        let said = whole.host.pass();
+        assert_eq!(said.contains("both changed d"), link, "{said}");
+        assert_eq!(said.contains("Release 1 waits"), link, "{said}");
+        assert_eq!(whole.read("a"), if link { "4" } else { "1" }, "{said}");
+        assert_eq!(whole.at("d").is_symlink(), link, "{said}");
+    }
+}

@@ -1161,15 +1161,25 @@ fn take(
             None => parcel.holds.contains(&digest),
         };
         if changed && !held {
-            // All that the join is judged by. Where one of them changes, the release is judged anew.
-            let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
-            let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
-            let look = serde_json::to_string(&by).at("the last judgement")?;
+            // All that the join is judged by. Where one of them changes, the release is judged anew. A way back counts what the campaign has
+            // changed by hand too, as the last look at its files found it.
+            let by = || {
+                let held = lay::record(top, join)?.unwrap_or_default();
+                let hand = stopped.map(|_| &held.changed);
+                let laid = held.digest == digest;
+                let by = (&parcel.archive, &digest, &parcel.holds, &join.form);
+                serde_json::to_string(&(by, laid, hand)).at("the last judgement")
+            };
+            let mut look = by()?;
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
                     return Ok(());
                 }
+            }
+            if stopped.is_some() {
+                lay::look(top, join)?;
+                look = by()?;
             }
             own = Some((generation, digest, look));
         }
