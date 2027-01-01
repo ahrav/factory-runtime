@@ -1,6 +1,7 @@
 //! These tests run the shipment of `kit-release` in the made world of `world/mod.rs`, with a step for each command of the publisher.
 
 use serde_json::{json, Value};
+use std::process::Command;
 
 mod world;
 use world::{World, ALL, NONE};
@@ -1062,4 +1063,46 @@ fn a_link_that_leads_nowhere_gives_its_place_to_the_programs() {
     world.write("look", "exit 20");
     world.well(&["pass"]);
     assert_eq!(world.state()["held"], true);
+}
+
+/// The gate of the publisher takes a kit with the mode 755 alone, and its programs are for everybody to run.
+#[test]
+fn a_kit_has_its_modes_under_each_mask_of_the_caller_and_behind_a_change_of_them() {
+    use std::os::unix::fs::PermissionsExt;
+    for mask in ["0002", "0077"] {
+        let world = ships();
+        let commit = world.change("two");
+        world.write("ready", "exit 1");
+        let pass = world.command(&["pass"]);
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &format!("umask {mask}; exec \"$0\" \"$@\"")]);
+        shell.arg(pass.get_program()).args(pass.get_args());
+        let words = pass.get_envs();
+        shell.envs(words.filter_map(|(name, value)| Some((name, value?))));
+        assert!(shell.status().unwrap().success());
+        let kit =
+            ["tree", "tree/bin", "tree/bin/kit-store-arm"].map(|n| world.run_file(2, &commit, n));
+        let all = [&kit[..], &[world.stored(2, &commit, "")]].concat();
+        let modes = || {
+            let mode = |name: &String| {
+                std::fs::metadata(world.at(name))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o7777
+            };
+            all.iter().map(mode).collect::<Vec<_>>()
+        };
+        assert_eq!(modes(), [0o755; 4], "under {mask}");
+        // A release that waits can come from a program that did not see to this.
+        for name in [&kit[0], &kit[1], &all[3]] {
+            let open = std::fs::Permissions::from_mode(0o775);
+            std::fs::set_permissions(world.at(name), open).unwrap();
+            world.well(&["pass"]);
+            assert_eq!(modes(), [0o755; 4], "behind a change of {name}");
+        }
+        world.write("ready", "");
+        world.well(&["pass"]);
+        assert_eq!(world.state()["now"]["stage"], "watch");
+    }
 }

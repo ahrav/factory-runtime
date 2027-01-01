@@ -822,24 +822,3 @@ fn a_look_without_news_writes_nothing() {
     world.well(&["pass"]);
     assert_eq!(number(), before);
 }
-
-#[test]
-fn the_modes_of_the_kit_are_the_same_under_each_mask_of_the_caller() {
-    for mask in ["0002", "0077"] {
-        let world = World::new();
-        let commit = world.change("two");
-        let program = world.command(&["pass"]);
-        let mut shell = std::process::Command::new("sh");
-        shell.args(["-c", &format!("umask {mask}; exec \"$0\" \"$@\"")]);
-        shell.arg(program.get_program()).args(program.get_args());
-        let envs = program.get_envs();
-        shell.envs(envs.filter_map(|(name, value)| Some((name, value?))));
-        assert!(shell.status().unwrap().success());
-        for (name, want) in [("tree/bin", 0o755), ("tree/bin/kit-store-arm", 0o755)] {
-            let file = world.at(&world.run_file(2, &commit, name));
-            let mode = std::fs::metadata(file).unwrap().permissions();
-            let mode = std::os::unix::fs::PermissionsExt::mode(&mode) & 0o7777;
-            assert_eq!(mode, want, "{name} under {mask}");
-        }
-    }
-}

@@ -39,8 +39,6 @@ pub fn clock() -> u64 {
 }
 
 fn main() -> ExitCode {
-    // The gates of the publisher read the modes of the kit, so these do not come from the caller. Its records lie below a directory of its login alone.
-    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o022));
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match run(&words) {
@@ -125,7 +123,7 @@ fn init(config: &Config, place: &Place, version: &str, commit: &str, programs: &
     // A call that was cut off can have left a part of them.
     let to = place.programs(&live);
     files::clear(&to)?;
-    files::make_dirs(&config.state, &to)?;
+    files::make_kit_dir(&config.state, &to)?;
     let mut sums = BTreeMap::new();
     for processor in &names {
         let name = format!("kit-store-{processor}");

@@ -9,6 +9,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+/// The mode of each directory and each program of a kit.
+pub const KIT: u32 = 0o755;
+
 fn at<T>(path: &Path, done: std::io::Result<T>) -> Res<T> {
     done.map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -54,6 +57,21 @@ pub fn make_dirs(top: &Path, dir: &Path) -> Res<()> {
     Ok(())
 }
 
+/// The same for a directory of a kit. The gates of the publisher read its mode, so it has one of its own under each mask of the caller.
+pub fn make_kit_dir(top: &Path, dir: &Path) -> Res<()> {
+    make_dirs(top, dir)?;
+    at(
+        dir,
+        fs::set_permissions(dir, fs::Permissions::from_mode(KIT)),
+    )
+}
+
+/// Whether DIR is a directory of a kit as it has to be.
+pub fn kit_dir(dir: &Path) -> bool {
+    fs::symlink_metadata(dir)
+        .is_ok_and(|seen| seen.is_dir() && seen.permissions().mode() & 0o7777 == KIT)
+}
+
 /// What stands in the directory DIR.
 pub fn names(dir: &Path) -> Res<BTreeSet<String>> {
     let mut names = BTreeSet::new();
@@ -88,7 +106,7 @@ pub fn copy_program(from: &Path, to: &Path, sum_of_it: &str) -> Res<()> {
     at(from, fs::copy(from, &next))?;
     at(
         &next,
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)),
+        fs::set_permissions(&next, fs::Permissions::from_mode(KIT)),
     )?;
     if sum(&next)? != sum_of_it {
         return Err(format!("{} has another sum than it had", from.display()));
