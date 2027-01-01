@@ -239,6 +239,15 @@ impl Road<'_> {
         let commits = Commits::new(self.config, self.place);
         let release = self.candidate().release.clone();
         commits.fetch()?;
+        if self.rejected(&commits, &release.commit)? {
+            say(&format!(
+                "{} was taken back before, and `main` has a later commit now",
+                release.version
+            ));
+            (self.state.now, self.state.passed) = (None, None);
+            self.save()?;
+            return Ok(Next::Rest);
+        }
         if self.state.gave_way < GIVES_WAY && commits.on_line(&release.commit)? {
             if let Some(newest) = commits.first_green(&commits.since(&release.commit)?)? {
                 if commits.changes_program(&release.commit, &newest)? {

@@ -123,6 +123,35 @@ fn a_release_that_was_taken_back_is_not_tried_again_ahead_of_its_cure() {
     assert_eq!(world.state()["now"]["commit"], cure);
 }
 
+/// The issue was closed by hand, and the later commit came while the rejected one waited for its second shipment.
+#[test]
+fn a_second_try_of_a_rejected_commit_ends_as_a_later_commit_lands() {
+    for file in ["kit-store/src/main.rs", "README.md"] {
+        let world = ships();
+        world.change("two");
+        world.well(&["pass"]);
+        world.write("look", "exit 20");
+        world.well(&["pass"]);
+        world.remove("look");
+        world.remove("gh/open/7");
+        world.write("ready", "exit 1");
+        world.well(&["pass"]);
+        assert_eq!(world.state()["now"]["stage"], "ready");
+        let later = world.commit(file, "four");
+        world.checks(&later, &[("checks", "")]);
+        world.remove("ready");
+        world.ran();
+        for _ in 0..2 {
+            world.well(&["pass"]);
+            assert_eq!(world.ran(), NONE);
+        }
+        world.green(&later);
+        world.well(&["pass"]);
+        assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+        assert_eq!(world.state()["now"]["commit"], later);
+    }
+}
+
 #[test]
 fn a_second_way_back_keeps_the_first_rejected_commit_away_too() {
     let world = stands();

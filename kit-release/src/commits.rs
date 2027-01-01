@@ -120,6 +120,11 @@ impl<'a> Commits<'a> {
             && self.git(&["merge-base", "--is-ancestor", commit, of])?.0)
     }
 
+    /// Whether COMMIT is the last one of `main`.
+    pub fn ends_with(&self, commit: &str) -> Res<bool> {
+        Ok(self.line()?.first().is_some_and(|last| last == commit))
+    }
+
     pub fn on_line(&self, commit: &str) -> Res<bool> {
         Ok(self.line()?.iter().any(|c| c == commit))
     }
