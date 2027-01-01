@@ -6,10 +6,12 @@ first change, and not with the tree that the last trial began with.
 - **The record was there.** A host notes two trees of each trial that a later release overtakes: the one that the trial began with and the one that it
   ended with. What differs between the two is the campaign's change of that time. A way back now reads these trees, the last trial first.
 - **The last text of the campaign counts.** A change that it took out again stays out, also where its tree then reads as the release was shipped. An
-  earlier trial only tells what stood ahead of a change. It gives its own text to no file that the
-  campaign changed again on a later one.
+  earlier trial only tells what stood ahead of a change. It gives its own text to no file that the campaign changed again on a later one.
+- **The look back ends at the text of the release that is led to.** A change that was made from this text fits there, whatever an earlier trial had in
+  the file. Without this end the campaign stays on a stopped release for a conflict that is none, and no later release ends that.
 - **A change that gave way to a later release stays out.** Such a release has the text from ahead of the change, and the store lays it once the
-  campaign took the change out. The same holds for a file that reads as the release which is led to has it.
+  campaign took the change out. What a release behind that one has in the file is the publisher's text, and it does not go along. A file that reads
+  as it did ahead of its last change keeps that text.
 - **Where the release that is led to has another text of that file, the campaign stays** and the file is named, as behind one `stop`.
 - **A file that a later release wrote over holds nothing up.** It goes along where it fits, since the campaign's text stands in no directory then.
 - **These trees stay behind a release that came to stand,** where the campaign changed a file on one of them, until the next release comes. A `stop` of a
