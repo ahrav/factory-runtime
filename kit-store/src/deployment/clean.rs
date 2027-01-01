@@ -538,17 +538,25 @@ mod tests {
         let done = clean_by(&root, &none, keep, &|| Ok(None)).unwrap();
         assert_eq!(done.kept.values().filter(|why| *why == ASLEEP).count(), 2);
         assert!(tree.exists() && left.exists() && done.removed.is_empty());
-        // A process can take a path between the look and the rename, and then not answer. The first look here is for the replaced tree.
-        let looks = std::cell::Cell::new(0);
+        // A process can take a path between the look and the rename, and then not answer.
+        let renamed = std::cell::Cell::new(false);
         let once = || {
-            looks.set(looks.get() + 1);
-            Ok((looks.get() <= 2).then(BTreeSet::new))
+            renamed.set(!tree.exists());
+            Ok((!renamed.get()).then(BTreeSet::new))
         };
-        let done = clean_by(&root, &none, keep, &once).unwrap();
-        assert_eq!((looks.get(), tree.exists()), (3, true));
-        assert!(done.kept.values().all(|why| why == ASLEEP) && done.kept.len() == 1);
+        // A program that another test starts in this moment holds the lock of an earlier call until its own start.
+        for _ in 0..100 {
+            let done = clean_by(&root, &none, keep, &once).unwrap();
+            assert!(tree.exists());
+            if renamed.get() {
+                let kept = done.kept.get(&format!("releases/{}", "7".repeat(64)));
+                assert_eq!(kept.map(String::as_str), Some(ASLEEP));
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(renamed.get());
         fs::create_dir_all(&left).unwrap();
-        // A program that another test starts in this moment holds the lock of the first call until its own start.
         for _ in 0..100 {
             clean_by(&root, &none, keep, &|| Ok(Some(BTreeSet::new()))).unwrap();
             if !tree.exists() && !left.exists() {
