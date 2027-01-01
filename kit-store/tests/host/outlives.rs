@@ -1,6 +1,7 @@
 //! What a campaign changed on a release outlives a `stop` of that release and one of the later release behind it (#591).
 
 use super::*;
+use std::time::SystemTime;
 
 const LEAD: (&str, &str) = ("LEAD.md", "read this\n");
 
@@ -812,10 +813,18 @@ fn a_tree_that_does_not_read_holds_no_way_back_of_a_campaign_without_a_change() 
     assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
 }
 
-/// Lets the next pass read the campaign's files, as each one does ten minutes behind the last look.
-fn look_again(whole: &Whole) {
+/// Ten minutes go by: the next pass reads the campaign's files, and a refused way back has the number of an earlier ten minutes behind its key.
+fn ten_minutes_on(whole: &Whole) {
     change(&whole.host.dir.join("store/state.json"), |state| {
         state["read_at"] = json!("");
+        let key = state.pointer_mut("/judged/whole~1camp/0");
+        let (by, span) = match key.as_ref().and_then(|key| key.as_str()?.rsplit_once(' ')) {
+            Some((by, span)) => (by.to_owned(), span.parse::<u64>()),
+            None => return,
+        };
+        if let (Some(key), Ok(span)) = (key, span) {
+            *key = json!(format!("{by} {}", span - 1));
+        }
     });
 }
 
@@ -902,7 +911,7 @@ fn a_file_set_by_hand_ends_the_wait_of_a_way_back() {
         let said = whole.host.pass();
         assert!(said.contains("both changed a"), "{said}");
         edit(&whole, &[("a", "1")]);
-        look_again(&whole);
+        ten_minutes_on(&whole);
         whole.host.pass();
         let said = whole.host.pass();
         assert_eq!(texts(&whole), ["1", "1", "1"], "{taken}: {said}");
@@ -958,7 +967,7 @@ fn a_file_set_by_hand_to_anything_else_holds_the_way_back_with_its_name() {
             stop(&whole, "3");
             whole.host.pass();
             set();
-            look_again(&whole);
+            ten_minutes_on(&whole);
             for _ in 0..3 {
                 let said = whole.host.pass();
                 assert_eq!(
@@ -980,7 +989,7 @@ fn a_file_set_by_hand_to_the_text_of_a_later_release_waits_for_a_revision() {
     let whole = on_trial(&[]);
     own(&whole, &[("a", "mine")]);
     edit(&whole, &[("a", "3")]);
-    look_again(&whole);
+    ten_minutes_on(&whole);
     whole.host.pass();
     ship(&whole, ["3", "1", "3"], &[]);
     let said = whole.host.pass();
@@ -1045,6 +1054,7 @@ fn a_tree_that_is_removed_ends_a_refusal_that_stands() {
         assert!(said.contains("both changed a"), "{said}");
     }
     take_out(&whole, &began);
+    ten_minutes_on(&whole);
     let said = whole.host.pass();
     assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
     assert!(
@@ -1071,6 +1081,7 @@ fn a_removed_tree_of_the_trial_in_use_ends_a_refusal_that_stands() {
         assert!(said.contains("both changed b"), "{said}");
     }
     take_out(&whole, &third);
+    ten_minutes_on(&whole);
     let said = whole.host.pass();
     assert_eq!(texts(&whole), ["1", "again", "1"], "{said}");
 }
@@ -1150,6 +1161,7 @@ fn a_trial_without_a_change_still_tells_what_its_release_had() {
             assert_eq!(texts(&whole), ["4", b, "1"], "{said}");
             assert!(said.contains("both changed a"), "{said}");
             mode(&trees, 0o500);
+            ten_minutes_on(&whole);
             whole.host.pass();
         }
         assert_eq!(texts(&whole), ["1", b, "1"], "{said}");
@@ -1250,4 +1262,95 @@ fn a_refusal_stands_where_a_tree_that_tells_nothing_does_not_read() {
     assert!(said.contains("both changed a"), "{said}");
     let state = json_at(&whole.host.dir.join("store/state.json"));
     assert!(state["judged"]["whole/camp"].is_array(), "{state}");
+}
+
+/// The same as for a removed tree where the tree that the trial of release 3 began with has other bytes in each copy. Rejects a refusal that stands for
+/// good, since the directory of the tree is there.
+#[test]
+fn a_changed_tree_of_the_trial_in_use_ends_a_refusal_that_stands() {
+    let whole = on_trial(&[]);
+    let second = whole.revision();
+    own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    let third = whole.revision();
+    own(&whole, &[("b", "again")]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    take_out(&whole, &second);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed b"), "{said}");
+    for tree in copies(&whole, &third) {
+        mode(&[tree.join("c")], 0o600);
+        fs::write(tree.join("c"), "another").unwrap();
+    }
+    ten_minutes_on(&whole);
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "again", "1"], "{said}");
+}
+
+/// Nothing changes while a way back waits for a file. Rejects a judgement in each pass, one that is never made again, one that gives the refusal other words, and one
+/// that leaves a second line of it in the status or in the report.
+#[test]
+fn a_refused_way_back_is_judged_each_ten_minutes_and_keeps_its_words() {
+    let whole = held_by_a(true);
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    let lines = |said: &str| -> Vec<String> {
+        let report = json_at(&whole.host.dir.join("channel/hosts/made-host.json"));
+        let report = serde_json::to_string_pretty(&report).unwrap();
+        let all = said.lines().chain(report.lines());
+        all.filter(|line| line.contains("Release 1 waits"))
+            .map(|line| line.trim().to_owned())
+            .collect()
+    };
+    let span = || {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            / 600
+    };
+    let from = span();
+    let first = lines(&whole.host.pass());
+    assert!(!first.is_empty() && first.iter().all(|line| line.contains("both changed a")));
+    let patch = || fs::read_dir(whole.host.dir.join("notes")).unwrap().next();
+    let patch = patch().unwrap().unwrap().path();
+    fs::write(&patch, "of these ten minutes").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let said = whole.host.pass();
+    assert_eq!(lines(&said), first, "{said}");
+    // The clock can go on to the next ten minutes in between.
+    if from == span() {
+        let text = fs::read_to_string(&patch).unwrap();
+        assert_eq!(text, "of these ten minutes");
+    }
+    for _ in 0..2 {
+        fs::write(&patch, "of the last ten minutes").unwrap();
+        ten_minutes_on(&whole);
+        let said = whole.host.pass();
+        assert_eq!(lines(&said), first, "{said}");
+        assert_eq!(texts(&whole), ["mine", "1", "3"], "{said}");
+        let text = fs::read_to_string(&patch).unwrap();
+        assert!(text.contains("+++"), "{text}");
+    }
+}
+
+/// Rejects a later release that is judged anew for the time alone. It waits for a next release or for the campaign, and both change the key.
+#[test]
+fn a_refused_later_release_is_judged_once() {
+    let whole = on_trial(&[]);
+    whole.renew(&[("diff", whole.host.path("notes").into())]);
+    own(&whole, &[("a", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    let patch = || fs::read_dir(whole.host.dir.join("notes")).unwrap().next();
+    let patch = patch().unwrap().unwrap().path();
+    fs::write(&patch, "of the one judgement").unwrap();
+    ten_minutes_on(&whole);
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    assert_eq!(fs::read_to_string(&patch).unwrap(), "of the one judgement");
 }

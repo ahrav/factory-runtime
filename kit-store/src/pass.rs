@@ -1158,37 +1158,23 @@ fn take(
             let over = tried.iter().rev();
             let over = over.filter(|(n, _)| release < **n && **n < of);
             passed.extend(over);
-            // One without a change of the campaign tells something of an earlier one alone.
-            while passed
-                .last()
-                .is_some_and(|(_, (left, began))| left == began)
-            {
-                passed.pop();
-            }
-            changed |= !passed.is_empty();
+            changed |= passed.iter().any(|(_, (left, began))| left != began);
         }
         let held = match stopped {
             Some(_) => before.as_ref() == Some(&digest),
             None => parcel.holds.contains(&digest),
         };
         if changed && !held {
-            // All that the join is judged by. Where one of them changes, the release is judged anew. A way back counts what the campaign has
-            // changed by hand too, as the last look at its files found it. It also counts which trees of the trials are there: the sentence
-            // on the stop names those of an earlier trial that are gone.
-            let places = [
-                store.join("releases"),
-                store.join("registry").join(&join.kit),
-            ];
-            let there = |tree: &String| places.iter().any(|place| place.join(tree).exists());
-            let trees = (state.stops.get(&part).cloned(), began.as_ref().map(there));
-            let by = || {
-                let held = lay::record(top, join)?.unwrap_or_default();
-                let way = stopped.map(|_| (release, &held.changed, &trees));
-                let laid = held.digest == digest;
-                let by = (&parcel.archive, &digest, &parcel.holds, &join.form);
-                serde_json::to_string(&(by, laid, way)).at("the last judgement")
-            };
-            let mut look = by()?;
+            // All that the join is judged by. Where one of them changes, the release is judged anew.
+            let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
+            let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
+            let mut look = serde_json::to_string(&by).at("the last judgement")?;
+            if stopped.is_some() {
+                // A way back also rests on the campaign's files and on each tree that it reads. So its refusal holds for these ten minutes alone.
+                let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                let span = now.unwrap_or_default().as_secs() / READ_EVERY.as_secs();
+                look += &format!(" {release} {span}");
+            }
             if let Some((last, why)) = state.judged.get(&part) {
                 if *last == look {
                     state.held.insert(part, why.clone());
@@ -1197,7 +1183,6 @@ fn take(
             }
             if stopped.is_some() {
                 lay::look(top, join)?;
-                look = by()?;
             }
             own = Some((generation, digest, look));
         }
@@ -1251,8 +1236,6 @@ fn take(
         }
     };
     let mut description = parcel.release.clone();
-    // Whether the next pass would judge by the same trees.
-    let mut settled = true;
     if let Some((generation, digest, look)) = own {
         let merged = match stopped {
             None => carried(top, join, &parcel, &tree, &digest)?,
@@ -1301,9 +1284,7 @@ fn take(
                     }
                     // This tree only tells which change a release wrote over. Without it such a change is named, and the way back waits for the
                     // file and not for the tree.
-                    let tree = stored(&store, &join.kit, began);
-                    settled &= tree.is_ok();
-                    let tree = tree.ok().flatten().or_else(|| shipped(*of, began));
+                    let tree = kept(&store, &join.kit, began).or_else(|| shipped(*of, began));
                     trees.extend(tree.map(|tree| (tree.clone(), tree)));
                 }
                 let merged = lay::carry(top, join, &tree, &now, &[base], Some(&trees))?;
@@ -1336,9 +1317,7 @@ fn take(
                     }
                 }
             }
-            if settled {
-                state.judged.insert(part.clone(), (look, why.clone()));
-            }
+            state.judged.insert(part.clone(), (look, why.clone()));
             state.held.insert(part, why);
             return Ok(());
         }
