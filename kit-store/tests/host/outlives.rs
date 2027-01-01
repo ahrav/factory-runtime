@@ -1018,3 +1018,236 @@ fn a_file_that_the_campaign_removed_by_hand_holds_no_way_back() {
         assert_eq!(whole.at("d").is_symlink(), link, "{said}");
     }
 }
+
+/// Takes each copy of the tree DIGEST out of the store.
+fn take_out(whole: &Whole, digest: &str) {
+    let trees = copies(whole, digest);
+    mode(&trees, 0o700);
+    for (n, tree) in trees.iter().enumerate() {
+        let to = whole.host.dir.join(format!("former-{}-{n}", &digest[..12]));
+        fs::rename(tree, to).unwrap();
+    }
+}
+
+/// The way back from release 3 waits for what the campaign changed on release 2, and every copy of the tree that the trial of release 2 began with is
+/// removed then. Rejects a refusal that stands for good, since nothing of the campaign's has changed.
+#[test]
+fn a_tree_that_is_removed_ends_a_refusal_that_stands() {
+    let whole = on_trial(&[]);
+    let began = whole.revision();
+    let mine = own(&whole, &[("a", "mine")]);
+    ship(&whole, ["mine", "1", "3"], &[&mine]);
+    whole.host.pass();
+    stop(&whole, "2");
+    stop(&whole, "3");
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(said.contains("both changed a"), "{said}");
+    }
+    take_out(&whole, &began);
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
+    assert!(
+        said.contains("No copy of a tree of the trial of release 2"),
+        "{said}"
+    );
+}
+
+/// The same for the tree that the trial of release 3 began with. No tree of release 2 is there, so this one names a conflict that is none.
+#[test]
+fn a_removed_tree_of_the_trial_in_use_ends_a_refusal_that_stands() {
+    let whole = on_trial(&[]);
+    let second = whole.revision();
+    own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    let third = whole.revision();
+    own(&whole, &[("b", "again")]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    take_out(&whole, &second);
+    for _ in 0..2 {
+        let said = whole.host.pass();
+        assert!(said.contains("both changed b"), "{said}");
+    }
+    take_out(&whole, &third);
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "again", "1"], "{said}");
+}
+
+/// Releases 1 and 3 have one tree. The way back to release 3 waits for a file that the campaign changed on releases 3 and 4, and release 3 is stopped
+/// then. Rejects a way back to release 1 that repeats the refusal of the other one.
+#[test]
+fn a_refusal_counts_for_its_own_way_back_alone() {
+    let whole = Whole::new();
+    whole.host.config(0, 0);
+    let files = [LEAD, ("ops/tick", TICK), ("a", "1"), ("b", "1"), ("c", "1")];
+    let tree = whole.made(&files);
+    whole.ship_tree(&tree, &[]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    ship(&whole, ["2", "1", "1"], &[]);
+    whole.host.pass();
+    whole.ship_tree(&tree, &[]);
+    whole.host.pass();
+    let mine = own(&whole, &[("b", "mine")]);
+    ship(&whole, ["4", "better", "1"], &[&mine]);
+    whole.host.pass();
+    own(&whole, &[("b", "last")]);
+    assert_eq!(texts(&whole), ["4", "last", "1"]);
+    stop(&whole, "2");
+    stop(&whole, "4");
+    let said = whole.host.pass();
+    assert!(said.contains("Release 3 waits"), "{said}");
+    stop(&whole, "3");
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "last", "1"], "{said}");
+}
+
+/// Release 2 ran with no change of the campaign, which changed `c` on release 3 alone. Rejects a way back that waits for a tree of release 2, whose two
+/// digests are one.
+#[test]
+fn a_tree_of_a_trial_without_a_change_holds_no_way_back() {
+    let whole = on_trial(&[]);
+    let second = whole.revision();
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    own(&whole, &[("c", "mine")]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    mode(&copies(&whole, &second), 0);
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "mine"], "{said}");
+}
+
+/// Release 3 took a change of release 2 in and ran with no change, and release 4 wrote over that text. The tree of release 3 does not read. Rejects a
+/// way back that waits for it where the channel has the very tree. Where release 3 was joined with another change the channel lacks it, and nobody knows
+/// that the text was written over. Rejects a refusal there that says nothing of the file, and one that stands once the tree reads.
+#[test]
+fn a_trial_without_a_change_still_tells_what_its_release_had() {
+    for joined in [false, true] {
+        let whole = on_trial(&[]);
+        let b = if joined { "mine" } else { "1" };
+        let mine = own(&whole, &[("a", "mine"), ("b", b)]);
+        let holds = [&*mine];
+        ship(
+            &whole,
+            ["mine", "1", "3"],
+            if joined { &[] } else { &holds },
+        );
+        whole.host.pass();
+        let third = whole.revision();
+        ship(&whole, ["4", "1", "1"], &[]);
+        whole.host.pass();
+        assert_eq!(texts(&whole), ["4", b, "1"]);
+        for release in ["2", "3", "4"] {
+            stop(&whole, release);
+        }
+        let trees = copies(&whole, &third);
+        mode(&trees, 0);
+        let said = whole.host.pass();
+        if joined {
+            assert_eq!(texts(&whole), ["4", b, "1"], "{said}");
+            assert!(said.contains("both changed a"), "{said}");
+            mode(&trees, 0o500);
+            whole.host.pass();
+        }
+        assert_eq!(texts(&whole), ["1", b, "1"], "{said}");
+    }
+}
+
+/// The host came back to release 2, which reads as shipped since the campaign took a change of release 1 out there. Release 4 then waits for the
+/// campaign, and both are stopped. Rejects a way back that brings the change back, since the stopped release is not the one that runs.
+#[test]
+fn a_change_that_was_taken_out_stays_out_where_a_later_release_waited() {
+    let whole = on_trial(&[("b", "mine")]);
+    own(&whole, &[("b", "1")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    stop(&whole, "3");
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["2", "1", "1"]);
+    whole.test(
+        "ready",
+        "! grep -q 4 \"$TREE/a\" || { echo a landing; exit 1; }",
+    );
+    ship(&whole, ["4", "1", "1"], &[]);
+    let said = whole.host.pass();
+    assert!(said.contains("a landing"), "{said}");
+    stop(&whole, &newest(&whole));
+    stop(&whole, "2");
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
+}
+
+/// Release 3 took the change of release 2 in, and no copy of its tree is as it was, or none reads. Rejects a way back that waits for it for good where
+/// the channel has the very tree.
+#[test]
+fn a_damaged_tree_of_the_release_in_use_holds_no_way_back() {
+    for closed in [false, true] {
+        let whole = on_trial(&[]);
+        let mine = own(&whole, &[("b", "mine")]);
+        ship(&whole, ["3", "mine", "1"], &[&mine]);
+        whole.host.pass();
+        stop(&whole, "2");
+        stop(&whole, "3");
+        let trees = copies(&whole, &whole.revision());
+        if closed {
+            mode(&trees, 0);
+        } else {
+            for tree in &trees {
+                mode(&[tree.join("c")], 0o600);
+                fs::write(tree.join("c"), "another").unwrap();
+            }
+        }
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "mine", "1"], "{closed}: {said}");
+    }
+}
+
+/// One tree of the trial of release 2 is gone and the other one does not read. Rejects a way back that waits for the second, which tells nothing without
+/// the first.
+#[test]
+fn a_trial_with_one_tree_gone_waits_for_none() {
+    for first in [false, true] {
+        let whole = on_trial(&[]);
+        let began = whole.revision();
+        let mine = own(&whole, &[("b", "mine")]);
+        ship(&whole, ["3", "mine", "1"], &[&mine]);
+        whole.host.pass();
+        stop(&whole, "2");
+        stop(&whole, "3");
+        let (gone, closed) = if first {
+            (&began, &mine)
+        } else {
+            (&mine, &began)
+        };
+        take_out(&whole, gone);
+        mode(&copies(&whole, closed), 0);
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "1", "1"], "{first}: {said}");
+        assert!(
+            said.contains("No copy of a tree of the trial of release 2"),
+            "{said}"
+        );
+    }
+}
+
+/// Release 2 ran with no change of the campaign, and its tree does not read. Rejects a refusal for a file of release 3 that each pass judges anew, since no
+/// trial ahead of release 2 needs that tree.
+#[test]
+fn a_refusal_stands_where_a_tree_that_tells_nothing_does_not_read() {
+    let whole = on_trial(&[]);
+    let second = whole.revision();
+    ship(&whole, ["2", "1", "3"], &[]);
+    whole.host.pass();
+    own(&whole, &[("a", "mine")]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    mode(&copies(&whole, &second), 0);
+    let said = whole.host.pass();
+    assert!(said.contains("both changed a"), "{said}");
+    let state = json_at(&whole.host.dir.join("store/state.json"));
+    assert!(state["judged"]["whole/camp"].is_array(), "{state}");
+}
