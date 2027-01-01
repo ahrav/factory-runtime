@@ -1094,15 +1094,53 @@ fn a_kit_has_its_modes_under_each_mask_of_the_caller_and_behind_a_change_of_them
             all.iter().map(mode).collect::<Vec<_>>()
         };
         assert_eq!(modes(), [0o755; 4], "under {mask}");
-        // A release that waits can come from a program that did not see to this.
+        // A release that waits can come from a program that did not see to this. Each mode is that of one directory alone.
         for name in [&kit[0], &kit[1], &all[3]] {
-            let open = std::fs::Permissions::from_mode(0o775);
-            std::fs::set_permissions(world.at(name), open).unwrap();
-            world.well(&["pass"]);
-            assert_eq!(modes(), [0o755; 4], "behind a change of {name}");
+            for mode in [0o775, 0o555, 0o300] {
+                let other = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(world.at(name), other).unwrap();
+                world.well(&["pass"]);
+                assert_eq!(modes(), [0o755; 4], "behind {mode:o} at {name}");
+            }
         }
+        world.write("ready", "");
+        world.write(
+            "ship",
+            "stat -c %a \"$KIT_RELEASE_TREE\" \"$KIT_RELEASE_TREE/bin\" > \"$AT/seen\"",
+        );
+        world.well(&["pass"]);
+        assert_eq!(world.read("seen"), "755\n755\n");
+        assert_eq!(world.state()["now"]["stage"], "watch");
+    }
+}
+
+#[test]
+fn a_link_in_the_place_of_the_kit_goes_and_what_it_leads_to_stays_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    for there in [true, false] {
+        let world = ships();
+        let commit = world.change("two");
+        world.write("ready", "exit 1");
+        world.well(&["pass"]);
+        let (tree, other) = (
+            world.at(&world.run_file(2, &commit, "tree")),
+            world.at("other"),
+        );
+        if there {
+            std::fs::create_dir(&other).unwrap();
+            std::fs::write(other.join("more"), "").unwrap();
+            let own = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(&other, own).unwrap();
+        }
+        std::fs::remove_dir_all(&tree).unwrap();
+        std::os::unix::fs::symlink(&other, &tree).unwrap();
         world.write("ready", "");
         world.well(&["pass"]);
         assert_eq!(world.state()["now"]["stage"], "watch");
+        assert!(std::fs::symlink_metadata(&tree).unwrap().is_dir());
+        if there {
+            let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+            assert_eq!((mode & 0o7777, other.join("more").exists()), (0o700, true));
+        }
     }
 }
