@@ -289,8 +289,14 @@ A fault can show at real work alone, once the release has passed its last stage.
 stood ahead of it is in force again in the same head, and each host goes back at its next pass, with what its campaign changed since. A new
 host gets the earlier one. `freeze` alone ends no such harm, since each host goes on with what it has.
 
-**A second `stop` behind the first can lose a campaign's repair of the earlier release,** if the host no longer has that revision as its rollback
-target. A host that still has it as its target restores the repaired tree.
+**A way back takes along what the campaign changed on each trial that it passes over,** also where a later release had taken that change in. So a
+`stop` of release 2 and one of release 3 leave the campaign on release 1 with its change, in either order and also where its host was away in
+between. A change that it took out again stays out. Where release 1 has another text of the file than the release that the campaign changed it in,
+the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file.
+
+**A second `stop` can still lose a repair of an earlier release.** A campaign repairs release 1. Release 2 includes the repair and comes to stand, and
+release 3 takes its place later. A `stop` of 3 and a `stop` of 2 then lead to release 1 as it was shipped, since the host has the tree of release 2
+alone. `stop` and `status` say nothing of the loss. The channel keeps the revision, so look there ahead of the second `stop`.
 
 Some campaigns stay with the stopped release, each for a reason that holds: a word of the campaign, a `ready` that refuses, a file that it
 changed too, a join whose contract the earlier release does not have, or a timer that rests. **`stop` names each campaign of which the
@@ -1558,7 +1564,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
 
 The last eight bound the disk: each revision of a campaign is a whole tree. They do not count a release that ran here on
 trial, since each stop leads back by one of them, and none of those may be missing. All of these go into the count once the release in use
-stands and no later one waits here. They do not count for a join with
+stands and no later one waits here. Where the campaign changed a file on one of them, they stay until the next release comes, since a `stop` of the
+one in use takes that change along. They do not count for a join with
 `links`, whose trees all stay for the seven days, nor for one that was left with `links` and stands again
 without them, for seven days behind that leave.
 

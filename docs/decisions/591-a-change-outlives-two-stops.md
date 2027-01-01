@@ -1,0 +1,33 @@
+## 2027-01-01: A way back takes along what the campaign changed on each trial that it passes over
+
+**Decision:** a host that goes back over several releases compares each file of the campaign with the text that stood there ahead of the campaign's
+first change, and not with the tree that the last trial began with.
+
+- **The record was there.** A host notes two trees of each trial that a later release overtakes: the one that the trial began with and the one that it
+  ended with. What differs between the two is the campaign's change of that time. A way back now reads these trees, the last trial first.
+- **The last text of the campaign counts.** A change that it took out again stays out, also where its tree then reads as the release was shipped.
+- **Where the release that is led to has another text of that file, the campaign stays** and the file is named, as behind one `stop`.
+- **A file that a later release wrote over holds nothing up.** It goes along where it fits, since the campaign's text stands in no directory then.
+- **These trees stay behind a release that came to stand,** where the campaign changed a file on one of them, until the next release comes. A `stop` of a
+  release that stands leads behind them. A `go-back` without a number does not choose one of them, since the head has forgotten which of them was
+  stopped.
+- **Where the trials tell nothing of a change, the record of the lay does.** It has each file that is the campaign's own beside the release, so such a
+  change goes along or is named. A host that comes from an earlier build needs this.
+
+**Reason:** the trial of release 3 begins with a tree that holds the campaign's change of release 2 already. So that change counted as none. Behind a
+`stop` of both the host went back to the tree from ahead of release 2, and the change was gone without a word. Where the lay saw it in time, it
+refused the way back, and the campaign stayed on the stopped release.
+
+**What it costs:** the trees of the trials ahead of a release that stands, two for each trial, for a campaign with a change of its own there. A way back
+reads each of them once more.
+
+**Not taken:**
+
+- The text of the release as it was shipped as the one to compare with. A change that the campaign had made ahead of both trials, and then again on
+  one of them, would count as a conflict, and a change that a release took in would count as none.
+- A join of two texts of one file. The store cannot judge such a text.
+- A longer record, for a repair that a release took in and that stood since. #525 has that case with what its cure needs. #559 had two forms of it, and
+  each was worse than before in other cases.
+
+**What would change it:** a record of the lay that carries the text ahead of the campaign's first change on, also where a release takes the change in.
+Then no tree of a trial is needed for this.
