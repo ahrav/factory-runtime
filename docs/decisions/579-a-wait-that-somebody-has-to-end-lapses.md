@@ -12,7 +12,9 @@ answer no rule can read, and one that is busy for more than a day. An urgent rel
   that nobody looked at. An offer goes by its hour alone, as before.
 - **Two counts.** A line of the campaign, which is a go or a `rest:`, is one. These waits are the other one, and it goes on where one reason gives way to another.
   Otherwise two reasons in turn would have no end. A go that is given begins new days for the `ready` behind it.
-- **A busy `ready` has its day first,** by the bound at which it is a fault in `status`. A job that begins behind a `keeps` ends the count, since that is present work.
+- **A busy `ready` has its day first,** and a job that begins behind another reason has that day and the three of its own, since it is present work. The record
+  notes the beginning of the job as `busy`. It keeps the count of the other reason too, so a `ready` that goes back to that one behind its three days lapses then.
+  The start of the wait as a whole stays, so `fleet` and `status` name a campaign whose reasons change by its whole age.
 - **`fleet` and the list `late` name the hour** in the line `FAULT of ours` of such a wait, from the host's record.
 
 **Reason:** a release had waited for a hand at one host for two days with some 840 tries, and two other releases of the kit waited for its end at 11 and at 7 hosts.

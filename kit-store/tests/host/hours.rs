@@ -99,7 +99,7 @@ fn a_lay_that_somebody_holds_lapses_and_the_end_of_its_wait_still_opens_it() {
         whole.next("2");
         whole.passes_anew();
         if ready == BUSY {
-            whole.sets(|own| own["since"] = ago(DAY + 5).trim().into());
+            whole.sets(|own| own["busy"] = ago(DAY + 5).trim().into());
             whole.passes_anew();
         }
         let said = whole.passes_anew();
@@ -185,7 +185,11 @@ fn a_busy_campaign_has_a_day_ahead_of_the_three() {
         whole.test("ready", ready);
         whole.next("2");
         whole.passes_anew();
-        whole.sets(|own| own["since"] = ago(waited).trim().into());
+        // A store of 0.3.49 notes the start of the wait alone.
+        whole.sets(|own| {
+            own["since"] = ago(waited).trim().into();
+            own.as_object_mut().unwrap().remove("busy");
+        });
         whole.passes_anew();
         let owes = whole.own()["owes"].clone();
         assert_eq!(owes.is_object(), counts, "{ready} {waited}: {owes}");
@@ -220,7 +224,7 @@ fn the_count_goes_on_through_another_reason_of_its_sort_and_no_other() {
     script(&whole.host.dir.join("ready"), BUSY);
     let join = whole.host.path("whole.json");
     let said = whole.host.top(&["join", &join], 1);
-    assert_eq!(whole.own()["owes"], Value::Null, "{said}");
+    assert_eq!(whole.own()["owes"]["lapses"], Value::Null, "{said}");
     assert!(!said.contains(" lapsed at "), "{said}");
 
     // A line for a pin is another question to the campaign.
@@ -346,4 +350,130 @@ fn a_revision_of_the_release_that_is_laid_never_lapses() {
     assert_eq!(own["generation"], 1001, "{own}");
     assert!(own["why"].as_str().unwrap().contains("keeps the evening"));
     assert_eq!(own["owes"], Value::Null, "{own}");
+}
+
+/// The campaign's READY gives way to another one between two passes. A job behind a wait of some days is a fault of the host in `status`.
+fn turns(whole: &Whole, ready: &str) -> Value {
+    script(&whole.host.dir.join("ready"), ready);
+    let mut join = whole.host.command();
+    join.args(["--no-units", "--host", "made-host"]);
+    join.args(["--top", &whole.host.path("store"), "join"]);
+    let out = join.arg(whole.host.path("whole.json")).output().unwrap();
+    assert!(matches!(out.status.code(), Some(0 | 1)), "{out:?}");
+    whole.passes_anew();
+    let own = whole.own();
+    let last = ready.split([' ', ';']).nth(1).unwrap();
+    assert!(own["why"].as_str().unwrap().contains(last), "{own}");
+    own
+}
+
+/// Rejects a job that takes the age of the `keeps` ahead of it for its own, at its first look or at a later one.
+#[test]
+fn a_job_behind_another_wait_has_a_day_and_the_three_of_its_own() {
+    for (first, age) in [(KEEPS, 4), (KEEPS, 2), ("kill -9 $$", 4)] {
+        let whole = signed();
+        whole.test("ready", first);
+        whole.next("2");
+        whole.passes_anew();
+        whole.owed_for(age * DAY);
+        whole.sets(|own| own["since"] = ago(age * DAY).trim().into());
+        for _ in 0..3 {
+            let own = turns(&whole, BUSY);
+            assert_eq!(own["owes"]["lapses"], Value::Null, "{own}");
+            assert!(own["busy"].as_str().unwrap() > &*ago(5), "{own}");
+        }
+        let busy = |minutes: i64| whole.sets(|own| own["busy"] = ago(minutes).trim().into());
+        busy(DAY - 5);
+        assert_eq!(turns(&whole, BUSY)["owes"]["lapses"], Value::Null);
+        busy(DAY);
+        let end = turns(&whole, BUSY)["owes"]["lapses"].clone();
+        let end = end.as_str().unwrap();
+        assert!(
+            end > &*ago(5 - 3 * DAY) && end < &*ago(-5 - 3 * DAY),
+            "{end}"
+        );
+        let own = turns(&whole, "echo another set; exit 1");
+        assert_eq!(own["owes"]["lapses"], end, "{own}");
+        whole.sets(|own| own["owes"]["lapses"] = ago(1).trim().into());
+        turns(&whole, BUSY);
+        let said = whole.passes_anew();
+        assert!(said.contains(NOBODY), "{said}");
+    }
+}
+
+/// Rejects a `ready` that runs for good by a job between two looks that find the same `keeps`.
+#[test]
+fn a_ready_that_changes_between_a_job_and_another_reason_lapses() {
+    let whole = signed();
+    whole.test("ready", KEEPS);
+    whole.next("2");
+    whole.passes_anew();
+    whole.owed_for(DAY);
+    let first = whole.own()["owes"]["since"].clone();
+    for (ready, lapses) in [(BUSY, false), (KEEPS, true), (BUSY, false), (KEEPS, true)] {
+        let own = turns(&whole, ready);
+        assert_eq!(own["owes"]["since"], first, "{own}");
+        assert_eq!(own["owes"]["lapses"].is_string(), lapses, "{own}");
+        assert_eq!(own["busy"].is_string(), ready == BUSY, "{own}");
+    }
+    // Each job of this campaign takes longer than its day.
+    turns(&whole, BUSY);
+    whole.sets(|own| {
+        own["busy"] = ago(DAY + 60).trim().into();
+        own["owes"]["since"] = ago(3 * DAY).trim().into();
+    });
+    let own = turns(&whole, BUSY);
+    assert!(own["owes"]["lapses"].as_str().unwrap() > &*ago(0), "{own}");
+    turns(&whole, KEEPS);
+    let said = whole.passes_anew();
+    assert!(said.contains(NOBODY), "{said}");
+    let row = whole.host.row("camp", 2);
+    assert!(row["why"][0].as_str().unwrap().contains("lapsed"), "{row}");
+}
+
+/// The other direction: the count of a job that is a day old goes on through a `keeps`, and a younger job has none to give.
+#[test]
+fn a_wait_behind_a_job_takes_over_its_count_alone() {
+    for (age, old) in [(DAY - 60, false), (DAY, true)] {
+        let whole = signed();
+        whole.test("ready", BUSY);
+        whole.next("2");
+        whole.passes_anew();
+        whole.sets(|own| own["busy"] = ago(age).trim().into());
+        let own = turns(&whole, BUSY);
+        assert_eq!(own["owes"].is_object(), old, "{own}");
+        if old {
+            whole.sets(|own| own["owes"]["since"] = ago(60).trim().into());
+        }
+        for _ in 0..2 {
+            let own = turns(&whole, KEEPS);
+            let since = own["owes"]["since"].as_str().unwrap();
+            assert_eq!(since < &*ago(30), old, "{own}");
+            assert_eq!(own["busy"], Value::Null, "{own}");
+        }
+    }
+}
+
+/// A hold with an end is no work of the campaign. Rejects a job that takes the age of the hold ahead of it for its own.
+#[test]
+fn a_job_behind_a_hold_has_its_own_day() {
+    let whole = signed();
+    whole.test("ready", BUSY);
+    let end = format!("KIT-STORE-TIMED-UNTIL-{}Z", &ago(-60)[..16]);
+    let hold = whole.say(&end, "", 60);
+    whole.next("2");
+    whole.passes_anew();
+    let own = whole.own();
+    assert!(own["why"]
+        .as_str()
+        .unwrap()
+        .contains(". It ends by itself then"));
+    assert_eq!(own["busy"], Value::Null, "{own}");
+    whole.sets(|own| own["since"] = ago(2 * DAY).trim().into());
+    fs::remove_file(hold).unwrap();
+    for _ in 0..2 {
+        let own = turns(&whole, BUSY);
+        assert!(own["busy"].as_str().unwrap() > &*ago(5), "{own}");
+        assert_eq!(own["owes"], Value::Null, "{own}");
+    }
 }

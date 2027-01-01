@@ -1275,10 +1275,12 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
 | the two texts of a file that the campaign and the release both changed | the first pass that finds it |
 | a `ready` that ends with `keeps REASON` or `never REASON` | the same |
 | a `ready` that was killed, ran out of its time, or gave an output too long to read its last line | the same |
-| a `ready` that fails with any other last line, which is the campaign's present work | the first pass behind a day of that, or behind a day from its `later DATE`. From then on it is a fault in `status` too |
+| a `ready` that fails with any other last line, which is the campaign's present work | the first pass behind a day of that work, or behind a day from its `later DATE` |
 
-They are one count: one of these reasons that gives way to another one does not begin it anew, but for a job that begins then. A line of the campaign
-and one of these reasons are two counts, so a campaign that gives its go has three new days for its `ready`. **Such a wait lapses with the first pass
+They are one count: one of these reasons that gives way to another one does not begin it anew. **A job that begins behind another reason has its own day
+and the three behind it,** counted from the first pass that finds the job. Nothing lapses in that day. The count of the other reason goes on meanwhile, so
+where that reason comes back behind its three days, the wait lapses with that pass. A `ready` that changes between the two has its end so. A line of the
+campaign and one of these reasons are two counts, so a campaign that gives its go has three new days for its `ready`. **Such a wait lapses with the first pass
 behind its hour that still finds it.** So a freeze, or a host that is down, lets none lapse meanwhile, and that time counts where the wait stands
 behind it.
 
@@ -1301,7 +1303,8 @@ Behind the lapse:
   for good, `advance` with the file of this channel alone ends the wait: it goes by the hosts of this channel, so read the word of the other
   channel's hosts first. Where no other host is left, the trial stays open and is nobody's fault.
 
-`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` lapses
+`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. In the day of a job it has no `lapses`, and
+`refusal.busy` is the beginning of the job. The fault in `status` counts its day from the start of the whole wait. A release that came by `--urgent` lapses
 like each other one. The store at the host writes both, and the publisher reads them and counts nothing by itself. From its second day until it lapses,
 `fleet` has a line `WAITS for the campaign's word` for a wait for a line. It is no `FAULT of ours`, since the campaign owes the line. Each other wait has
 its line `FAULT of ours` until it lapses, with `until TIME at the latest`, and `until` in the list `late`. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:

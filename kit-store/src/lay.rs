@@ -105,6 +105,9 @@ pub struct Refusal {
     /// A true `disk` flag attributes the failed lay to the host's disk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disk: bool,
+    /// The beginning of the campaign's present work, where that holds the lay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<String>,
 }
 
 impl Refusal {
@@ -2265,7 +2268,10 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
     let release = |generation| told(top, &key, generation) / STEP;
     let own =
         pass::leads_back(top, &key, generation) || release(held.generation) == release(generation);
-    let owes = Owes::of(lay, last.as_ref(), &since, own);
+    let job = last.as_ref().filter(|last| lapse::works(&last.why));
+    let job = job.map(|last| last.busy.as_ref().unwrap_or(&last.since));
+    let busy = (waits && lapse::works(why)).then(|| job.unwrap_or(&now).clone());
+    let owes = Owes::of(lay, last.as_ref(), busy.as_deref(), own);
     held.refusal = Some(Refusal {
         generation,
         since,
@@ -2279,6 +2285,7 @@ pub fn refuse(top: &Top, join: &Join, generation: u64, lay: &Lay, diff: Option<&
         ends,
         owes,
         disk: !waits && !both && files::of_disk(why),
+        busy,
     });
     files::save(&places.record, &held)
 }

@@ -10,7 +10,6 @@ pub const LASTS: Duration = Duration::from_secs(3 * 24 * 3600);
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Owes {
     pub since: String,
-    /// When the previous wait omits `lapses`, `Owes::of` starts a qualifying wait at the current time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lapses: Option<String>,
 }
@@ -32,14 +31,18 @@ fn asks_for_a_word(lay: &Lay) -> bool {
     }
 }
 
-fn stands(lay: &Lay, since: &str, busy: bool) -> bool {
+pub fn works(why: &str) -> bool {
+    waits::of_lay(why) == Kind::Time && !why.starts_with("keeps the campaign's word: ")
+}
+
+fn stands(lay: &Lay, busy: Option<&str>) -> bool {
     match lay {
         Lay::Both(_) => true,
         // An unread campaign word may already contain a refusal.
         Lay::Waits(why) if waits::unread(why) => false,
         Lay::Waits(why) if why.starts_with("keeps the campaign's word: ") => false,
         Lay::Waits(why) => match waits::of_lay(why) {
-            Kind::Time => busy && pass::overdue(since, why),
+            Kind::Time => busy.is_some_and(|since| pass::overdue(since, why)),
             kind => kind != Kind::Hand,
         },
         _ => false,
@@ -47,19 +50,23 @@ fn stands(lay: &Lay, since: &str, busy: bool) -> bool {
 }
 
 impl Owes {
-    pub fn of(lay: &Lay, last: Option<&Refusal>, since: &str, own: bool) -> Option<Owes> {
+    pub fn of(lay: &Lay, last: Option<&Refusal>, busy: Option<&str>, own: bool) -> Option<Owes> {
         let word = asks_for_a_word(lay);
         let last = last.filter(|last| last.asks_for_a_word() == word);
-        let busy = last.is_some_and(|last| waits::of_lay(&last.why) == Kind::Time);
-        if !word && (own || !stands(lay, since, busy)) {
+        let last = last.and_then(|last| last.owes.as_ref());
+        let last = last.filter(|last| !word || last.lapses.is_some());
+        let stands = word || stands(lay, busy);
+        let paused = busy.is_some() && last.is_some();
+        if !word && own || !stands && !paused {
             return None;
         }
-        let last = last.and_then(|last| last.owes.as_ref());
-        let last = last.filter(|last| last.lapses.is_some());
         let now = SystemTime::now();
         let since = last.map_or_else(|| rfc3339(now), |last| last.since.clone());
-        let end = parse_rfc3339(&since).unwrap_or(now) + LASTS;
-        let lapses = Some(rfc3339(end));
+        let end = match busy {
+            Some(_) => last.and_then(|last| parse_rfc3339(last.lapses.as_ref()?)),
+            None => parse_rfc3339(&since).map(|since| since + LASTS),
+        };
+        let lapses = stands.then(|| rfc3339(end.unwrap_or(now + LASTS)));
         Some(Owes { since, lapses })
     }
 }
