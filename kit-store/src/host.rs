@@ -887,7 +887,7 @@ pub fn linked(store: &Path, after: Duration) -> bool {
 }
 
 /// What a store without a join keeps beyond the trees in use.
-const NOTHING: Keep = Keep {
+pub const NOTHING: Keep = Keep {
     after: Duration::ZERO,
     newest: 0,
     most: 0,

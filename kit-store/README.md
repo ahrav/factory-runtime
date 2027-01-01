@@ -1550,7 +1550,8 @@ Each pass removes the releases that nothing needs. A release stays while one of 
   campaign's directory holds;
 - a job that started from it runs, or a child of that job;
 - a process of the login refers to its path, by its program, an open file, its words or its environment. A process that does not answer within
-  three seconds keeps each release here until the next pass, since nobody then knows what it reads;
+  three seconds keeps each release here until the next pass, since nobody then knows what it reads. The self-test of a new program of the
+  store passes over what such a process keeps;
 - it ran here on trial, and a stop of a later one can lead back to it;
 - it became unneeded less than seven days ago and is one of the last eight that did, or one of the last two.
 
