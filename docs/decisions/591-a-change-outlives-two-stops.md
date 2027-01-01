@@ -5,7 +5,11 @@ first change, and not with the tree that the last trial began with.
 
 - **The record was there.** A host notes two trees of each trial that a later release overtakes: the one that the trial began with and the one that it
   ended with. What differs between the two is the campaign's change of that time. A way back now reads these trees, the last trial first.
-- **The last text of the campaign counts.** A change that it took out again stays out, also where its tree then reads as the release was shipped.
+- **The last text of the campaign counts.** A change that it took out again stays out, also where its tree then reads as the release was shipped. An
+  earlier trial only tells what stood ahead of a change. It gives its own text to no file that the
+  campaign changed again on a later one.
+- **A change that gave way to a later release stays out.** Such a release has the text from ahead of the change, and the store lays it once the
+  campaign took the change out. The same holds for a file that reads as the release which is led to has it.
 - **Where the release that is led to has another text of that file, the campaign stays** and the file is named, as behind one `stop`.
 - **A file that a later release wrote over holds nothing up.** It goes along where it fits, since the campaign's text stands in no directory then.
 - **These trees stay behind a release that came to stand,** where the campaign changed a file on one of them, until the next release comes. A `stop` of a
@@ -14,12 +18,19 @@ first change, and not with the tree that the last trial began with.
 - **Where the trials tell nothing of a change, the record of the lay does.** It has each file that is the campaign's own beside the release, so such a
   change goes along or is named. A host that comes from an earlier build needs this.
 
+- **A tree that does not read now holds the way back, and the fault names its path.** The next pass tries again. A way back that went on would lose
+  a change that this tree alone tells. Only a campaign with a change of its own waits for it.
+- **A tree that is gone for good holds nothing.** That is one of which each copy was removed or has other bytes: no later pass finds it, and the
+  campaign would stay on a stopped release for that alone. The way back goes on with the other trees and the record of the lay. `status` names the
+  release of that trial for as long as it shows the stop, so the campaign looks at its files. Whoever removes a tree that never reads frees the way
+  back in the same way.
+
 **Reason:** the trial of release 3 begins with a tree that holds the campaign's change of release 2 already. So that change counted as none. Behind a
 `stop` of both the host went back to the tree from ahead of release 2, and the change was gone without a word. Where the lay saw it in time, it
 refused the way back, and the campaign stayed on the stopped release.
 
 **What it costs:** the trees of the trials ahead of a release that stands, two for each trial, for a campaign with a change of its own there. A way back
-reads each of them once more.
+reads each of them once more. While `status` shows a stop, each pass reads the trees of the trials with a change, to say which of them are gone.
 
 **Not taken:**
 

@@ -294,6 +294,10 @@ host gets the earlier one. `freeze` alone ends no such harm, since each host goe
 between. A change that it took out again stays out. Where release 1 has another text of the file than the release that the campaign changed it in,
 the campaign stays with the stopped release, and `status`, `advance` and `fleet` name that file.
 
+The host learns these changes from the trees that it keeps of each trial. Where one of them does not read, the way back waits, `status` names its path,
+and the next pass tries again. Where no copy of it is as it was, the way back goes on without it, and `status` names the release of that trial: look at
+the campaign's files then. The channel keeps each revision. Remove a tree that never reads again, and the way back goes on in the same way.
+
 **A second `stop` can still lose a repair of an earlier release.** A campaign repairs release 1. Release 2 includes the repair and comes to stand, and
 release 3 takes its place later. A `stop` of 3 and a `stop` of 2 then lead to release 1 as it was shipped, since the host has the tree of release 2
 alone. `stop` and `status` say nothing of the loss. The channel keeps the revision, so look there ahead of the second `stop`.
