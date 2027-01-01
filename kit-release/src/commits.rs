@@ -113,6 +113,18 @@ impl<'a> Commits<'a> {
         }
     }
 
+    /// Whether COMMIT is OF or one that OF was made from. A commit that the repository here does not have was made from none.
+    pub fn within(&self, commit: &str, of: &str) -> Res<bool> {
+        let known = self.git(&["cat-file", "-e", &format!("{of}^{{commit}}")]);
+        Ok(known.is_ok_and(|(well, _)| well)
+            && self.git(&["merge-base", "--is-ancestor", commit, of])?.0)
+    }
+
+    /// Whether COMMIT is the last one of `main`.
+    pub fn ends_with(&self, commit: &str) -> Res<bool> {
+        Ok(self.line()?.first().is_some_and(|last| last == commit))
+    }
+
     pub fn on_line(&self, commit: &str) -> Res<bool> {
         Ok(self.line()?.iter().any(|c| c == commit))
     }

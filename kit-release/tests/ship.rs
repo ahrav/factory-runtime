@@ -94,6 +94,123 @@ fn a_bad_look_takes_the_release_back_and_nothing_begins_until_the_issue_is_close
 }
 
 #[test]
+fn a_release_that_was_taken_back_is_not_tried_again_ahead_of_its_cure() {
+    let world = ships();
+    let between = world.change("two");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.ran();
+    // The cure lands, which closes the issue, and its checks run.
+    let cure = world.commit("kit-store/src/main.rs", "four");
+    world.checks(&cure, &[("checks", "")]);
+    world.remove("gh/open/7");
+    for _ in 0..2 {
+        world.well(&["pass"]);
+        assert_eq!(world.ran(), NONE);
+    }
+    // An earlier commit has the fault too, or a part of it.
+    let bad = world.state()["rejected"][0].as_str().unwrap().to_owned();
+    world.checks(&bad, &[("amd64", "success"), ("checks", "failure")]);
+    world.green(&between);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    world.green(&cure);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+    assert_eq!(world.state()["now"]["commit"], cure);
+}
+
+/// The issue was closed by hand, and the later commit came while the rejected one waited for its second shipment.
+#[test]
+fn a_second_try_of_a_rejected_commit_ends_as_a_later_commit_lands() {
+    for file in ["kit-store/src/main.rs", "README.md"] {
+        let world = ships();
+        world.change("two");
+        world.well(&["pass"]);
+        world.write("look", "exit 20");
+        world.well(&["pass"]);
+        world.remove("look");
+        world.remove("gh/open/7");
+        world.write("ready", "exit 1");
+        world.well(&["pass"]);
+        assert_eq!(world.state()["now"]["stage"], "ready");
+        let later = world.commit(file, "four");
+        world.checks(&later, &[("checks", "")]);
+        world.remove("ready");
+        world.ran();
+        for _ in 0..2 {
+            world.well(&["pass"]);
+            assert_eq!(world.ran(), NONE);
+        }
+        world.green(&later);
+        world.well(&["pass"]);
+        assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+        assert_eq!(world.state()["now"]["commit"], later);
+    }
+}
+
+#[test]
+fn a_second_way_back_keeps_the_first_rejected_commit_away_too() {
+    let world = stands();
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.well(&["back", "it does harm"]);
+    world.well(&["pass"]);
+    assert_eq!(world.state()["live"]["version"], "0.3.1");
+    world.ran();
+    let cure = world.commit("kit-store/src/main.rs", "four");
+    world.checks(&cure, &[("checks", "")]);
+    world.remove("gh/open/7");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    world.green(&cure);
+    world.well(&["pass"]);
+    assert_eq!(world.state()["now"]["commit"], cure);
+}
+
+/// `main` was set back to a commit ahead of the rejected one and went on from there.
+#[test]
+fn a_rejected_commit_that_left_main_keeps_the_ones_ahead_of_it_away() {
+    let world = ships();
+    world.change("two");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.ran();
+    world.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let cure = world.commit("kit-store/src/main.rs", "four");
+    world.checks(&cure, &[("checks", "")]);
+    world.remove("gh/open/7");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    world.green(&cure);
+    world.well(&["pass"]);
+    assert_eq!(world.state()["now"]["commit"], cure);
+}
+
+#[test]
+fn a_release_that_was_taken_back_is_tried_again_where_nothing_came_behind_it() {
+    let world = ships();
+    world.change("two");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.ran();
+    world.remove("gh/open/7");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+}
+
+#[test]
 fn a_look_that_says_nothing_takes_nothing_back() {
     let world = ships();
     world.change("two");
@@ -867,6 +984,7 @@ fn a_request_that_comes_while_the_publisher_is_asked_keeps_the_release_here() {
     }
     assert_eq!(world.ran(), [&ALL[..], &["ready"]].concat());
     assert_eq!(world.state()["held"], true);
+    assert_eq!(world.state()["rejected"][0], commit);
 }
 
 #[test]

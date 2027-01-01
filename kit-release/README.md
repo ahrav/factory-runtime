@@ -43,7 +43,8 @@ release that is not at every host behind a day goes on, and the issue says so.
 
 One issue with the label `kit-release` names the version, the commit, the step, how it ended and the failed tests by name, where the commit has a test
 of that name. What a step printed stays in `runs/VERSION-COMMIT/logs` at the publisher, since the issue is public. A later failure goes into the same
-issue. The next release that goes well closes it. Close it by hand to have the same commit tried again.
+issue. The next release that goes well closes it. Close it by hand to have the same commit tried again. Behind a release
+that was taken back this holds where that commit is the last one of `main`. Otherwise the next release is a later commit that is green.
 
 ## The words
 
