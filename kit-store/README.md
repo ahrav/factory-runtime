@@ -29,10 +29,14 @@ campaign: the files that `tree` laid, with their release, and the go files that 
 `~/.local/state/<name of the store's directory>` go too, those of this store alone. A record of a build before 0.3.12 names no store, so it stays, and
 `remove` says how many there are. What a campaign had there ahead of the kit stays: the former text of a
 file that a release changed, under `former`, and a program of its own that somebody changed by hand, under `programs`. `remove`
-names each such place that has the mark of this store, and nobody reads it from then on. A `leave` that was cut off can leave a copy without that
-mark, which stays and is not named. **A job that still runs from a release keeps the store's directory,** since
+names each such place that has the mark of this store, and nobody reads it from then on. Under an earlier build, a `leave` that was cut off could
+leave a copy without that mark, which stays and is not named. **A `leave` or a `remove` that cannot read a place of a campaign ends with 1 and names
+it.** It looks at each launcher, link and unit file of that campaign ahead of its first change there, and tries a failed look once more. If one of
+these looks fails twice, the campaign stays as it is. If a later one does, the changes so far stay, and so does the join. The same call does the rest
+once the place reads. If only the cleanup of its releases fails, the join has ended, and the next pass does the rest. **A job that still runs from a
+release keeps the store's directory,** since
 it reads its programs from there until it ends, and `remove` ends no job. The first call then gives the campaigns their programs back, stops
-the timer and says which job it is. The same call behind that job's end takes the rest. The host's report in
+the timer and names the release that stays and why. The same call behind that job's end takes the rest. The host's report in
 the channel then says that its store was removed, and no stage waits for it. The builds up to release 15 leave the report
 as it was, so call `remove` there with a later program.
 
@@ -785,7 +789,8 @@ kit-store activate CHANNEL.json,OTHER.json KEY guard 7 "commit 1a2b3c is at each
 - **From then on a launcher of the kit starts a release of the store or nothing,** at each campaign with the kit, also at one that joins later or gets
   no release. What a campaign had ahead of the store speaks other messages than its peers. So a new campaign joins without a program of its own. A
   start that gets no release ends with status 127 and says why, and `status` has it. `effective` and `advance` name a launcher that somebody changed
-  by hand. A `leave` gives no program back then, and says where the former one lies. `enroll` ends with status 1 while no head reads, since nothing
+  by hand. A `leave` gives no program back then, and says where the former one lies. A link that the campaign put in the launcher's place stays, and so
+  does the program beside it. `leave` says what that link starts. `enroll` ends with status 1 while no head reads, since nothing
   says then whether the kit is a component. Where the directory of a store was lost, `setup` and `enroll` take over the launchers that it left.
 - **The publisher keeps each manifest beside its copy of the head,** in `KEY.manifests.SUM/`. `advance` lays one again that the channel lost.
 

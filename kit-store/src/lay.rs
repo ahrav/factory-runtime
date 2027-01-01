@@ -499,7 +499,8 @@ impl Places {
 
     fn former(&self, path: &str, was: &Entry) -> Res<Option<(PathBuf, Option<u32>)>> {
         for copy in [self.was_of(path, &was.0)?, self.was_before_0_3_10(path)?] {
-            if seen(CWD, &copy).is_some_and(|copy| copy.0 == was.0) {
+            let now = crate::attach::look(&copy, || regular(CWD, &copy).and_then(entry))?;
+            if now.is_some_and(|now| now.0 == was.0) {
                 let mode = copy.metadata().at(path)?.permissions().mode() & 0o7777;
                 return Ok(Some((copy, (!closed(mode)).then_some(mode))));
             }
@@ -592,14 +593,14 @@ fn open_to_read(
 
 /// The file NAME in AT. None: absent, closed to this login, or no regular file.
 fn seen(at: impl AsFd, name: impl rustix::path::Arg) -> Option<Entry> {
-    entry(regular(at, name).ok()?)
+    regular(at, name).and_then(entry).ok()
 }
 
-fn entry(file: File) -> Option<Entry> {
-    let mode = file.metadata().ok()?.permissions().mode();
-    let (_, sum) = sha256(file).ok()?;
+fn entry(file: File) -> std::io::Result<Entry> {
+    let mode = file.metadata()?.permissions().mode();
+    let (_, sum) = sha256(file)?;
     // Any of the three bits makes a program, as in the digest of a tree.
-    Some(Entry(sum, mode & 0o111 != 0))
+    Ok(Entry(sum, mode & 0o111 != 0))
 }
 
 /// The campaign's file NAME in AT. One that is closed to others is opened only where KNOWN says that it was so ahead
@@ -609,7 +610,7 @@ fn theirs(at: impl AsFd, name: impl rustix::path::Arg + Copy, known: bool) -> Op
     if FileType::from_raw_mode(mode) != FileType::RegularFile {
         return None;
     }
-    let read = open_to_read(at, name, known).ok().and_then(entry);
+    let read = open_to_read(at, name, known).and_then(entry).ok();
     Some(read.unwrap_or_else(|| Entry(CLOSED.into(), mode & 0o111 != 0)))
 }
 
@@ -2428,9 +2429,9 @@ fn withheld(dir: &Path, path: &str) -> bool {
     modes.any(|seen| closed(seen.permissions().mode()))
 }
 
-/// Copies the former bytes of each file of the campaign that reads otherwise now below TO, and none of a file that the campaign
+/// Copies the former bytes of each file of the campaign that reads otherwise now below KEPT, and none of a file that the campaign
 /// has off its list, had taken out, or closed. The answer says how many, and which of those had another text that is lost here.
-pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)> {
+pub fn hand_back(top: &Top, join: &Join, kept: &Path) -> Res<(usize, Vec<String>)> {
     let (places, Some(dir)) = (places(top, join), &join.tree) else {
         return Ok((0, Vec::new()));
     };
@@ -2446,9 +2447,8 @@ pub fn hand_back(top: &Top, join: &Join, to: &Path) -> Res<(usize, Vec<String>)>
         }
         let same = !changed.contains_key(path) && held.files.get(path) == Some(was);
         if let Some((copy, _)) = places.former(path, was)?.filter(|_| !same) {
-            let to = to.join(path);
-            files::directory(to.parent().unwrap_or(&to))?;
-            fs::copy(&copy, &to).at(to.display())?;
+            let name = Path::new(crate::host::FORMER).join(path);
+            crate::host::archive(top, kept, &copy, &name)?;
             copied += 1;
         }
     }

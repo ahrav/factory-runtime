@@ -769,7 +769,7 @@ fn run(args: &[&str]) -> Res<ExitCode> {
             }
             pass::left(&top, campaign, kit)?;
             say(&match laid.is_some_and(|laid| laid.is_closed()) {
-                true => format!("{campaign} starts nothing of {kit} from now on"),
+                true => format!("{campaign} starts nothing of {kit} from now on, except at a place that was changed by hand"),
                 false => format!("{campaign} starts its own programs of {kit} again"),
             });
         }

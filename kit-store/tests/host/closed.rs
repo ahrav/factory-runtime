@@ -41,19 +41,20 @@ impl Fleet {
 
     /// WORDS to host 1, which finds that `systemctl`.
     pub fn under_units(&self, words: &[&str]) -> String {
+        let out = self.units(words).output().unwrap();
+        assert!(out.status.code().is_some_and(|code| code < 2), "{out:?}");
+        text(&out.stdout)
+    }
+
+    fn units(&self, words: &[&str]) -> Command {
         let (store, bin) = (self.host.path("store-1"), self.host.path("bin"));
         let path = format!("{bin}:{}", std::env::var("PATH").unwrap());
         let mut command = self.host.command();
         command
             .env("PATH", path)
             .env("XDG_CONFIG_HOME", self.host.dir.join("config"));
-        let out = command
-            .args(["--top", &store, "--host", "h1"])
-            .args(words)
-            .output()
-            .unwrap();
-        assert!(out.status.code().is_some_and(|code| code < 2), "{out:?}");
-        text(&out.stdout)
+        command.args(["--top", &store, "--host", "h1"]).args(words);
+        command
     }
 
     /// What the manager runs for the unit.
@@ -228,6 +229,109 @@ fn a_leave_behind_an_activation_gives_no_unguarded_program_back() {
         text(&Command::new(kept).arg("x").output().unwrap().stdout),
         "own x"
     );
+}
+
+/// Rejects a `leave` that says of this campaign that it starts nothing of the kit, and does not name what its link starts.
+#[test]
+fn a_leave_behind_an_activation_names_the_program_that_a_link_goes_on_starting() {
+    let fleet = Fleet::new();
+    fleet.installs_all(2);
+    fleet.activate("2");
+    fleet.round();
+    fs::remove_file(fleet.launcher(1)).unwrap();
+    std::os::unix::fs::symlink("tool.own", fleet.launcher(1)).unwrap();
+    let out = fleet.on(1, &["leave", "c1", "tool"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(text(&fleet.starts(1).stdout), "own x");
+    let said = text(&out.stdout);
+    let own = fleet.host.path("work-1/tool.own");
+    for line in [
+        &format!("it is a link and starts what is at {own}"),
+        "c1 starts nothing of tool from now on, except at a place that was changed by hand",
+    ] {
+        assert!(said.contains(line), "{said}");
+    }
+}
+
+/// Rejects a `leave` that takes the file of one unit away and then fails at the one of another.
+#[test]
+fn a_leave_keeps_each_unit_where_the_file_of_one_does_not_read() {
+    let fleet = Fleet::new();
+    fleet.with_unit();
+    let stub = fleet.host.dir.join("bin/systemctl");
+    let body = fs::read_to_string(&stub).unwrap();
+    script(&stub, &body.replace("' cat made.service')", "' cat '*)"));
+    let join = fleet.host.path("desk.json");
+    change(Path::new(&join), |join| {
+        join["units"]["other.service"] = "bin/tool".into()
+    });
+    fleet.under_units(&["join", &join]);
+    let other = fleet
+        .drop_in()
+        .to_str()
+        .unwrap()
+        .replace("made.service.d", "other.service.d");
+    let texts = || [fleet.drop_in(), other.clone().into()].map(|file| fs::read(file).ok());
+    let before = texts();
+    assert!(before.iter().all(Option::is_some));
+    let leave = || fleet.units(&["leave", "c1", "desk"]).output().unwrap();
+    let mode = |mode| fs::set_permissions(&other, Permissions::from_mode(mode)).unwrap();
+    mode(0o0);
+    let out = leave();
+    mode(0o644);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let why = format!("{other}: Permission denied");
+    assert!(text(&out.stderr).contains(&why), "{out:?}");
+    assert_eq!(texts(), before);
+    // One that is gone by then is no change that stays.
+    fs::remove_file(&other).unwrap();
+    let out = leave();
+    let stays = text(&out.stdout).contains("changed by hand");
+    assert!(out.status.success() && !stays, "{out:?}");
+    assert_eq!(texts(), [None, None]);
+}
+
+#[test]
+fn a_leave_keeps_a_directory_in_the_place_of_a_units_file() {
+    let fleet = Fleet::new();
+    fleet.with_unit();
+    let place = fleet.drop_in();
+    fs::remove_file(&place).unwrap();
+    fs::create_dir(&place).unwrap();
+    fs::write(place.join("notes"), "mine").unwrap();
+    let said = fleet.under_units(&["leave", "c1", "desk"]);
+    assert!(said.contains("was changed by hand and stays"), "{said}");
+    assert_eq!(fs::read(place.join("notes")).unwrap(), b"mine");
+}
+
+/// Rejects a `leave` that removes a file of a unit that the campaign changed, since one look at it failed or two did.
+#[test]
+fn a_leave_keeps_a_changed_file_of_a_unit_where_one_look_or_two_at_it_fail() {
+    for (second, turn) in (1..).flat_map(|turn| ["", ",5"].map(|second| (second, turn))) {
+        let fleet = Fleet::new();
+        fleet.with_unit();
+        let place = fleet.drop_in();
+        let mut mine = fs::read(&place).unwrap();
+        *mine.last_mut().unwrap() = b'#';
+        fs::write(&place, &mine).unwrap();
+        let faults = [
+            format!("LOOK={}", place.display()),
+            cut::nth(5, turn) + second,
+        ];
+        let out = cut::behind(&faults, &fleet.host, &fleet.units(&["leave", "c1", "desk"]));
+        assert_eq!(fs::read(&place).unwrap(), mine, "{faults:?}: {out:?}");
+        if !cut::met(&out) {
+            assert!(turn > 2);
+            break;
+        }
+        assert_eq!(
+            out.status.success(),
+            second.is_empty(),
+            "{faults:?}: {out:?}"
+        );
+        let record = fleet.host.dir.join("store-1/joins/c1.desk.json");
+        assert_eq!(record.exists(), !second.is_empty(), "{faults:?}");
+    }
 }
 
 /// A unit of the campaign starts the component. Rejects a drop-in that falls back to the unit's own command behind the activation, one that systemd does
