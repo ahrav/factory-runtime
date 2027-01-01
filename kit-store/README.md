@@ -1337,6 +1337,8 @@ hands its role on there.
 - **A line that names a host or the channel and no hour is the keeper's within a day,** such as one of the kind `channel` or `host`.
 - **A keeper opens no word of a campaign and lays nothing there.** Where a campaign holds a release off, the keeper hands the line to the agent that holds
   that campaign, or starts one, and that agent decides. The keeper's own acts are the calls of the publisher: `stop`, `forget`, `lift` and a later release.
+  Against a harm it also calls `go-back` at the host of a campaign that the harm hits. That leads this one campaign back to an earlier release and no
+  further, `ready` still names the moment, and the store's own release has none.
 - **A check that nobody makes changes nothing.** It lifts no freeze and lays no release.
 
 ### What a release waits for
