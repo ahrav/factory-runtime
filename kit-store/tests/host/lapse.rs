@@ -146,24 +146,30 @@ fn a_lapse_behind_a_found_sum_is_no_fault_of_the_host() {
 }
 
 #[test]
-fn an_urgent_release_waits_for_the_word_without_an_end() {
+fn an_urgent_release_lapses_as_each_other_one_does() {
     let whole = words::spoken();
     whole.publish(&["sign", "camp"]);
-    whole.waits_for("KIT-STORE-GO");
+    let go = whole.waits_for("KIT-STORE-GO").join("KIT-STORE-GO");
     let files = [LEAD, TICK_1, ("a", "2"), ("b", "1"), ("sub/c", "1")];
     whole.ship_on(&files, &URGENT);
     whole.host.pass();
-    whole.owes_since(10 * 24 * 60);
+    // A store of 0.3.49 writes no end for such a release.
+    change(&whole.record(), |held| {
+        held["refusal"]["owes"] = json!({"since": ago(THREE_DAYS + 60)});
+    });
     let said = whole.host.pass();
     assert!(
-        said.contains("waits for the campaign's go") && !said.contains("lapse"),
+        said.contains(". It lapses at 20") && !said.contains(LAPSED),
         "{said}"
     );
-    let owes = &whole.refusal()["owes"];
-    assert!(
-        owes["since"].is_string() && owes["lapses"].is_null(),
-        "{owes}"
-    );
+    whole.owes_since(THREE_DAYS);
+    whole.host.pass();
+    let said = whole.host.pass();
+    assert!(said.contains(LAPSED), "{said}");
+    assert_eq!(whole.read("a"), "1");
+    says(&go, "camp release 2\n").unwrap();
+    let said = whole.host.pass();
+    assert_eq!(whole.read("a"), "2", "{said}");
 }
 
 fn first_asks_for_a_go() -> (Fleet, PathBuf) {
@@ -528,24 +534,6 @@ fn an_offer_does_not_lapse_over_a_go_file_that_nobody_reads() {
     fs::rename(&link, &go).unwrap();
     let said = whole.host.pass();
     assert_eq!(whole.read("a"), "2", "{said}");
-}
-
-/// The state that names the urgent releases is lost while such a one waits. Rejects a store that gives the wait an end then.
-#[test]
-fn an_urgent_release_waits_without_an_end_behind_a_lost_state() {
-    let whole = words::spoken();
-    whole.publish(&["sign", "camp"]);
-    whole.waits_for("KIT-STORE-GO");
-    let files = [LEAD, TICK_1, ("a", "2"), ("b", "1"), ("sub/c", "1")];
-    whole.ship_on(&files, &URGENT);
-    whole.host.pass();
-    fs::remove_file(whole.state()).unwrap();
-    whole.host.pass();
-    assert_eq!(json_at(&whole.state())["urgent"], json!({}));
-    whole.owes_since(10 * 24 * 60);
-    let said = whole.host.pass();
-    assert!(!said.contains("lapse"), "{said}");
-    assert!(whole.refusal()["owes"]["lapses"].is_null());
 }
 
 /// Two harms ask for two ways back while a job holds up the first one, and the campaign ends at the earlier release. Rejects a store that holds

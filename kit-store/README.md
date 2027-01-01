@@ -98,7 +98,7 @@ store and set the host up anew. The new store knows nothing of the former one:
 | `tree_from` | In the place of `tree`: the campaign's program that prints the directory as its last line, for a kit whose directory gets another name. See "A directory that changes its name". |
 | `check_seconds` | How much work all checks of one release may take together, 1 to 600 seconds. 45 where the join says nothing. See "Checks that run out of time". |
 | `ready` | The campaign's test of whether a lay would cut something in hand. While it fails, the lay waits, and each pass asks again. A wait of more than a day is a fault in `status`. It starts in the campaign's own directory, so a file that it makes there stays; `TMPDIR` is an empty place that goes behind it. |
-| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
+| the last line of `ready` | How long a wait is no fault, where `ready` ends by itself with a status above 0. `later 2026-12-26T08:00Z REASON`: the day counts from that date, which is in UTC. `keeps REASON`: this wait is no fault. `never REASON`: the campaign refuses this release for good. That is no fault either, and a later release takes the place of a way back that is refused so. A wait of each of these lapses three days on ("A release that nobody answers lapses"). Behind an output of 1,900 characters or more, `never` can count as any other last line. After any other last line, the day counts from the start of the wait. `status` shows the words in each case, and each pass asks again as before. |
 | `go` | The absolute path of the campaign's go file. The store lays no release ahead of a line there that names it (below). A `*` at the end takes each file whose name starts so. Its directory stands ahead of the join, and no link leads to it. |
 | `go_minutes` | How old a go file may be. No limit by default. |
 | `offer` | Two fields for the list of offers: `minutes`, the time that a lay takes the campaign, and `then`, what its driver does behind it. |
@@ -1266,10 +1266,32 @@ fault since TIME in channel: editor: aws ended with exit status: 254: ...
 
 A release can wait for one line of the campaign alone: its go, or a line `rest: KIT N` for a file of `pins` or one whose old sum a program of
 the campaign holds. **Such a wait lapses three days after the first pass in which nothing else was lacking.** A pass that finds another
-reason, such as a hold of the campaign, ends the count, and a later one begins it anew. Behind the lapse:
+reason, such as a hold of the campaign, ends the count, and a later one begins it anew.
+
+**A wait that somebody has to end at the campaign lapses the same way,** where nothing of the release is laid there:
+
+| The lay waits for | The three days begin with |
+|---|---|
+| the two texts of a file that the campaign and the release both changed | the first pass that finds it |
+| a `ready` that ends with `keeps REASON` or `never REASON` | the same |
+| a `ready` that was killed, ran out of its time, or gave an output too long to read its last line | the same |
+| a `ready` that fails with any other last line, which is the campaign's present work | the first pass behind a day of that work, or behind a day from its `later DATE` |
+
+They are one count: one of these reasons that gives way to another one does not begin it anew. **A job that begins behind another reason has its own day
+and the three behind it,** counted from the first pass that finds the job. Nothing lapses in that day. The count of the other reason goes on meanwhile, so
+where that reason comes back behind its three days, the wait lapses with that pass. A `ready` that changes between the two has its end so. A line of the
+campaign and one of these reasons are two counts, so a campaign that gives its go has three new days for its `ready`. **Such a wait lapses with the first pass
+behind its hour that still finds it.** So a freeze, or a host that is down, lets none lapse meanwhile, and that time counts where the wait stands
+behind it.
+
+**These never lapse:** a hold and a harm of the campaign, which have [ends of their own](#the-campaigns-own-word); a word, a go file or a `ready` that speaks of a file that nobody can
+read, since it can be a no; the way back of a stop; the campaign's own revision of the release that it has; and each fault of a program or of a release.
+
+Behind the lapse:
 
 - **The campaign stays on what it has.** Nothing is laid, so a file whose sum one of its programs holds stays as it is.
-- **The same line still opens the release,** and `offers` goes on showing it. The next release of the kit asks for its own three days.
+- **The same line still opens the release,** and `offers` goes on showing it. So does the end of each other wait. The next release of the kit has its
+  own three days.
 - **The trial goes on without this campaign.** Where another host has shown that the release is good, it goes on to the next stage. Where
   none has, `advance` sends it to one more host alone, of those that the next stage names. Where two channels have the same shipment on
   trial, that is one host for both of them: `advance` names the host of the other channel that it waits for, and waits until that one has said
@@ -1281,11 +1303,14 @@ reason, such as a hold of the campaign, ends the count, and a later one begins i
   for good, `advance` with the file of this channel alone ends the wait: it goes by the hosts of this channel, so read the word of the other
   channel's hosts first. Where no other host is left, the trial stays open and is nobody's fault.
 
-`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. A release that came by `--urgent` has no `lapses`:
-it waits until the line comes. From its second day until it lapses, `fleet` has a line `WAITS for the campaign's word` for such a wait. It
-is no `FAULT of ours`, since the campaign owes the line. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
+`refusal.owes` in the report has the start of such a wait as `since` and its end as `lapses`. In the day of a job it has no `lapses`, and
+`refusal.busy` is the beginning of the job. The fault in `status` counts its day from the start of the whole wait. A release that came by `--urgent` lapses
+like each other one. The store at the host writes both, and the publisher reads them and counts nothing by itself. From its second day until it lapses,
+`fleet` has a line `WAITS for the campaign's word` for a wait for a line. It is no `FAULT of ours`, since the campaign owes the line. Each other wait has
+its line `FAULT of ours` until it lapses, with `until TIME at the latest`, and `until` in the list `late`. A go file that nobody can read stays a fault behind an hour, and no such wait lapses:
 the campaign can have written its word there. A directory of the go that is absent holds no word, so the wait lapses. A wait that stood
-before the host had build 0.3.34 gets its three days from the first pass of that build.
+before the host had build 0.3.34 gets its three days from the first pass of that build. So does each wait that a store up to 0.3.49 gave no
+end: that of an urgent release, and each one of the table.
 
 ### What a release waits for
 
@@ -1421,7 +1446,7 @@ one of these as a whole line:
 - **A go file** has at most 64 KiB. The store reads none of a longer one.
 - **`ready`** is asked behind the go. The go stays good while `ready` holds a lay up, for as long as `go_minutes` allows: a driver
   who holds his work for a while holds it no longer behind that.
-- **An urgent release** waits for the go too.
+- **An urgent release** waits for the go too, and its offer lapses like each other one.
 - **No go is needed** for a stop, for an earlier release, for the campaign's own revision, and for a lay that changes no file. A
   release that was laid by a go comes back without one where a later one fails.
 - **A build ahead of 0.3.5 knows no go.** The join lays a `ready` of its own around the campaign's, and that one refuses each lay of
