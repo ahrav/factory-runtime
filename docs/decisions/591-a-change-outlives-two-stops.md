@@ -27,7 +27,15 @@ first change, and not with the tree that the last trial began with.
   change goes along or is named. A host that comes from an earlier build needs this.
 
 - **A tree that does not read now holds the way back, and the fault names its path.** The next pass tries again. A way back that went on would lose
-  a change that this tree alone tells. Only a campaign with a change of its own waits for it.
+  a change that this tree alone tells. Only a trial in which the campaign changed something
+  waits for its trees, and only while both are there, since one tells nothing without the other.
+- **A trial without a change holds nothing by its tree.** Its two digests are one. That tree still tells which earlier change its release wrote over, so
+  the host reads it where it can, or takes it from the channel where the release ran as it was shipped. Without it the earlier change counts as one
+  that stands, so the file is named and nothing is lost. Such a refusal is judged anew in each pass until the tree reads.
+- **A refusal is remembered with all that it rests on:** the release that the way back leads to, what the campaign has changed by hand, and which
+  trees of the trials are there. So a keeper who removes a tree ends it.
+- **The tree of the release in use can come from the channel.** Where no copy here reads as it was, and the campaign made no revision, the
+  channel has the very tree.
 - **A tree that is gone for good holds nothing.** That is one of which each copy was removed or has other bytes: no later pass finds it, and the
   campaign would stay on a stopped release for that alone. The way back goes on with the other trees and the record of the lay. `status` names the
   release of that trial for as long as it shows the stop, so the campaign looks at its files. Whoever removes a tree that never reads frees the way
