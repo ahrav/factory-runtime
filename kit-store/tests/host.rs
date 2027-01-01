@@ -42,6 +42,8 @@ mod hosted;
 mod hours;
 #[path = "host/installs.rs"]
 mod installs;
+#[path = "host/keepers.rs"]
+mod keepers;
 #[path = "host/lapse.rs"]
 mod lapse;
 #[path = "host/limits.rs"]

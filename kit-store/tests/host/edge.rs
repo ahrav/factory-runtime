@@ -123,7 +123,7 @@ fn a_campaign_that_does_not_hear_a_release_holds_it_up_or_stands_by_name_in_its_
         "{said}"
     );
     assert!(
-        said.contains("the keeper of the channel names its hand"),
+        said.contains("the keeper of the channel acts by 20"),
         "{said}"
     );
 }
@@ -1455,17 +1455,24 @@ fn a_hold_at_a_host_where_the_checks_fail_lets_the_others_go_on() {
         said.contains("h2 has release 1 for c2: ") && said.contains("KIT-STORE-HOLD"),
         "{said}"
     );
-    // A day later the next role has it.
-    let day = |row: &mut Value| row["direct"]["since"] = ago(25 * 60).into();
-    fleet.head_with("tool", day);
-    let said = fleet.advance();
-    let line = said.lines().find(|line| line.contains("h2 has release 1"));
-    let next = "The time for that ended at ";
-    let role = "and the keeper of the channel names its hand";
-    assert!(
-        line.is_some_and(|line| line.contains(next) && line.contains(role)),
-        "{said}"
-    );
+    // A day later the next role has it, and a day behind that the one behind it.
+    for (hours, role) in [
+        (25, "the keeper of the channel"),
+        (49, "the second keeper"),
+        (73, "the keeper of the channel"),
+    ] {
+        let day = |row: &mut Value| row["direct"]["since"] = ago(hours * 60).into();
+        fleet.head_with("tool", day);
+        let said = fleet.advance();
+        let line = said.lines().find(|line| line.contains("h2 has release 1"));
+        let next = "The time for that ended at ";
+        let role = format!(", so {role} acts by {}", &ago(-23 * 60).trim()[..16]);
+        let line = line.unwrap_or_else(|| panic!("{said}"));
+        assert!(line.contains(next) && line.contains(&role), "{line}");
+        // The word of a campaign is its own agent's.
+        let hands = "hands this line to the agent that holds that campaign, or starts one, and that agent decides";
+        assert!(line.contains(hands) && !line.contains("itself"), "{line}");
+    }
 }
 
 /// Host 3 holds, and its author leaves it behind. Rejects results that end as that campaign takes the release that it needs, and results that stand

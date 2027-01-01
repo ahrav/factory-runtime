@@ -1302,7 +1302,7 @@ fn nobody(seen: &Seen, kit: &str) -> bool {
 }
 
 /// When the host's removal mark contains a `forgotten` string, the host's next report ends the wait. Otherwise, `clock` supplies the deadline for `who`.
-fn ends_by(seen: &Seen, host: &str, began: &str, who: &str) -> String {
+fn ends_by(seen: &Seen, host: &str, began: &str, who: (&str, &str)) -> String {
     let mark = seen.removed.get(host);
     match mark.and_then(|mark| mark["forgotten"].as_str()) {
         Some(why) => format!(
@@ -1364,13 +1364,16 @@ impl Party {
 }
 
 /// Who ends what PARTIES have at one campaign: TAKES, where a release is missing or LATE says so, and whoever keeps the host, where a file does not read.
-fn hands(takes: &str, parties: &[Party], late: bool) -> String {
+fn hands(takes: &str, parties: &[Party], late: bool) -> (String, &'static str) {
     let files = parties.iter().any(|party| party.files.is_some());
     let takes = (late || parties.iter().any(|party| party.files.is_none())).then_some(takes);
     match (takes, files) {
-        (None, _) => "Whoever keeps that host removes these files".into(),
-        (Some(takes), false) => takes.into(),
-        (Some(takes), true) => format!("{takes}, and whoever keeps that host removes these files"),
+        (None, _) => ("Whoever keeps that host removes these files".into(), SEES),
+        (Some(takes), false) => (takes.into(), HANDS),
+        (Some(takes), true) => (
+            format!("{takes}, and whoever keeps that host removes these files"),
+            BOTH,
+        ),
     }
 }
 
@@ -1667,7 +1670,7 @@ pub fn pairs(heads: &[(&Channel, &Head)], scratch: &Path) -> Vec<String> {
             };
             said.push(format!(
                 "{why}{place}. Both stand, so messages between the two are lost until the author of one ships a cure, or a `stop` takes the other back too. {}",
-                clock(&since_of(&heads[*at].1.kits[*kit]).max(since_of(&heads[*there].1.kits[*other])), "The two authors end it")
+                clock(&since_of(&heads[*at].1.kits[*kit]).max(since_of(&heads[*there].1.kits[*other])), ("The two authors end it", SEES))
             ));
         }
     }
@@ -1730,14 +1733,14 @@ pub fn met(
                     }
                     said.extend(each.into_iter().map(|(party, open)| {
                         let why: Vec<_> = open.iter().map(Party::whole).collect();
-                        let who = hands("Whoever holds that campaign lets it take the release that stands there", &open, false);
+                        let (who, act) = hands("Whoever holds that campaign lets it take the release that stands there", &open, false);
                         format!(
                             "{}: {is}, and no report proves that it and {name} at {} in {} hear each other since {began}: {}. {}",
                             channel.source,
                             shown(&party),
                             other.source,
                             shown(&why.join(". ")),
-                            ends_by(seen, &open[0].host, &began, &who)
+                            ends_by(seen, &open[0].host, &began, (&who, act))
                         )
                     }));
                 }
@@ -2496,18 +2499,20 @@ pub fn pass(
                  store starts none: {why}. {}",
                 match late {
                     false => format!("Whoever keeps that host renews its store by {}, and its fence ends then", direct.until),
-                    true => format!("Its time ended at {}, and the keeper of the channel names its hand", direct.until),
+                    true => format!("Whoever keeps that host renews its store. The time for that ended at {}, so {}", direct.until, takes(&direct.until, SEES)),
                 }
             ),
             (true, false) => format!(
                 "{kit} goes without {host}: {why}. Whoever keeps that host repairs it by {}, and it gets the release by itself then. Behind that \
-                 time the keeper of the channel acts",
-                direct.until
+                 time {}",
+                direct.until,
+                takes(&direct.until, SEES)
             ),
             (true, true) => format!(
-                "{kit} goes without {host}, whose time ended at {}: {why}. The keeper of the channel calls `forget` for a host that is gone, and \
-                 names its hand for one that reports. No release waits for it",
-                direct.until
+                "{kit} goes without {host}, whose time ended at {}: {why}. Whoever keeps that host repairs it, and it gets the release by itself then. The \
+                 time for that is over, so {}, or calls `forget` for a host that is gone. No release waits for it",
+                direct.until,
+                takes(&direct.until, SEES)
             ),
         });
         stays
@@ -2567,17 +2572,40 @@ fn shipped(direct: &head::Direct) -> Option<SystemTime> {
 }
 
 /// Until when WHO ends what has stood since SINCE, and who acts behind that.
-fn clock(since: &str, who: &str) -> String {
+fn clock(since: &str, (who, act): (&str, &str)) -> String {
     let end = parse_rfc3339(since).map(|since| since + WAITS);
     let time = end.map_or_else(|| "a time that is not known".into(), rfc3339);
+    let next = takes(&time, act);
     match end.is_some_and(|end| end > SystemTime::now()) {
-        true => format!(
-            "{who} by {time}, and behind that time the keeper of the channel names its hand"
-        ),
-        false => format!(
-            "The time for that ended at {time}, and the keeper of the channel names its hand"
-        ),
+        true => format!("{who} by {time}, and behind that time {next}"),
+        false => format!("{who}. The time for that ended at {time}, so {next}"),
     }
+}
+
+/// The message names the keeper responsible after `end`, that keeper's deadline and the `act`.
+fn takes(end: &str, act: &str) -> String {
+    let (role, by) = check(end);
+    format!("{role} acts {by}: it {act}")
+}
+
+const SEES: &str = "sees to this itself or by an agent that it starts with this line";
+const HANDS: &str =
+    "hands this line to the agent that holds that campaign, or starts one, and that agent decides";
+const BOTH: &str = "removes these files, and hands this line to the agent that holds that campaign, or starts one, and that agent decides on the release";
+
+/// `check` returns the keeper and the deadline of the next check. The keepers alternate at 24-hour intervals measured from `since`, starting with the
+/// keeper of the channel. If `since` fails RFC 3339 parsing, `check` returns the keeper of the channel and `"now"`.
+fn check(since: &str) -> (&'static str, String) {
+    let since = parse_rfc3339(since);
+    let days = since.and_then(|since| since.elapsed().ok());
+    let days = days.map_or(0, |time| time.as_secs() / WAITS.as_secs());
+    let role = match days % 2 {
+        0 => "the keeper of the channel",
+        _ => "the second keeper",
+    };
+    let next = since.map(|since| since + Duration::from_secs((days + 1) * WAITS.as_secs()));
+    let by = next.map_or("now".to_owned(), |next| format!("by {}", rfc3339(next)));
+    (role, by)
 }
 
 /// When what stands by ROW came into force: by its `activate`, or by the last `stop`.
@@ -2649,7 +2677,7 @@ fn watched(
             if row["used"]["release"] == n {
                 works.extend((row["used"]["count"].as_u64() > Some(0)).then_some(host));
                 behind.extend(row["used"]["failed"].as_str().map(|why| {
-                    format!("{is}, and its work FAILED at {host} for {campaign}: {why}. {}, and a `stop` with its number leads back", clock(&began, "Its author looks first"))
+                    format!("{is}, and its work FAILED at {host} for {campaign}: {why}. {}, and a `stop` with its number leads back", clock(&began, ("Its author looks first", SEES)))
                 }));
             }
             ends.extend((row["ended"] == n).then_some(host));
@@ -2683,17 +2711,9 @@ fn watched(
                         why.join(". ")
                     );
                 }
-                behind.push(format!(
-                    "{line}. {}",
-                    clock(
-                        &began,
-                        &hands(
-                            "Whoever holds that campaign lets it take the release",
-                            &mine,
-                            late
-                        )
-                    )
-                ));
+                let takes = "Whoever holds that campaign lets it take the release";
+                let (who, act) = hands(takes, &mine, late);
+                behind.push(format!("{line}. {}", clock(&began, (&who, act))));
             }
             let launchers = row["launchers"]
                 .as_array()
@@ -2704,7 +2724,7 @@ fn watched(
             behind.extend(launchers.map(|why| {
                 format!(
                     "{is}, and at {host} for {campaign}: {why}. {}",
-                    clock(&began, "Whoever keeps that host mends it")
+                    clock(&began, ("Whoever keeps that host mends it", SEES))
                 )
             }));
         }
@@ -2718,7 +2738,7 @@ fn watched(
                     seen,
                     &party.host,
                     &began,
-                    "Whoever keeps that host mends it",
+                    ("Whoever keeps that host mends it", SEES),
                 );
                 format!("{is}, and {}. {end}", party.line())
             }),
@@ -2746,7 +2766,7 @@ fn watched(
         count(&works)
     )];
     if young && !ends.is_empty() {
-        let who = clock(&began, "The program `used` of a join counts the work that ended well, and where there is none its author looks at one start");
+        let who = clock(&began, ("The program `used` of a join counts the work that ended well, and where there is none its author looks at one start", SEES));
         said.push(format!(
             "{is}, and a start has ended at {}, and nobody knows how. {who}",
             list(ends)
@@ -2756,7 +2776,7 @@ fn watched(
         said.push(format!(
             "{is}: no report since its `activate` from {}. {}",
             list(soon),
-            clock(&began, "Whoever keeps that host looks there")
+            clock(&began, ("Whoever keeps that host looks there", SEES))
         ));
     }
     said.extend(behind);

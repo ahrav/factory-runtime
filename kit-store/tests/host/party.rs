@@ -603,7 +603,7 @@ fn an_activation_names_each_party_of_which_no_report_says_that_it_hears() {
             );
             assert!(
                 mine.iter()
-                    .all(|line| line.contains("the keeper of the channel names its hand")),
+                    .all(|line| line.contains("the keeper of the channel acts by 20")),
                 "h{n} has no clock: {mine:?}"
             );
         }
