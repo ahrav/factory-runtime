@@ -56,6 +56,8 @@ mod lost;
 mod never;
 #[path = "host/once.rs"]
 mod once;
+#[path = "host/outlives.rs"]
+mod outlives;
 #[path = "host/owed.rs"]
 mod owed;
 #[path = "host/party.rs"]

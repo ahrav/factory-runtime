@@ -1,0 +1,534 @@
+//! What a campaign changed on a release outlives a `stop` of that release and one of the later release behind it (#591).
+
+use super::*;
+
+const LEAD: (&str, &str) = ("LEAD.md", "read this\n");
+
+/// Ships a release with these texts in `a`, `b` and `c`.
+fn ship(whole: &Whole, [a, b, c]: [&str; 3], more: &[&str]) {
+    whole.ship_on(
+        &[LEAD, ("ops/tick", TICK), ("a", a), ("b", b), ("c", c)],
+        more,
+    );
+}
+
+fn texts(whole: &Whole) -> [String; 3] {
+    ["a", "b", "c"].map(|name| whole.read(name))
+}
+
+fn edit(whole: &Whole, changes: &[(&str, &str)]) {
+    for (path, text) in changes {
+        fs::write(whole.at(path), text).unwrap();
+    }
+}
+
+/// Makes these changes of the campaign its own revision, which passes its checks. The answer is its digest.
+fn own(whole: &Whole, changes: &[(&str, &str)]) -> String {
+    edit(whole, changes);
+    whole.revise();
+    whole.host.pass();
+    whole.revision()
+}
+
+fn stop(whole: &Whole, release: &str) -> String {
+    whole.publish(&["stop", "camp", release, "it loses rows"])
+}
+
+/// The number of the newest release on trial. Each way back of a `stop` takes one too.
+fn newest(whole: &Whole) -> String {
+    let head = body(&whole.host.dir.join("channel/head.json"));
+    head["kits"]["camp"]["staged"]["release"]["generation"].to_string()
+}
+
+/// Release 1 stands with these changes of the campaign, and the campaign runs release 2 on trial, which changed `a`. The cleanup spares no tree
+/// for its age.
+fn on_trial(ahead: &[(&str, &str)]) -> Whole {
+    let whole = Whole::new();
+    whole.host.config(0, 0);
+    ship(&whole, ["1", "1", "1"], &[]);
+    whole.host.pass();
+    whole.publish(&["sign", "camp"]);
+    if !ahead.is_empty() {
+        own(&whole, ahead);
+    }
+    ship(&whole, ["2", "1", "1"], &[]);
+    whole.host.pass();
+    assert_eq!(whole.read("a"), "2");
+    whole
+}
+
+/// The first case of #591. Release 3 is joined to the change that the campaign made on release 2, or its publisher took it in. Rejects a
+/// way back to release 1 that takes the change away, and one that is refused because it would.
+#[test]
+fn a_change_made_on_a_trial_outlives_the_stops_of_that_trial_and_of_the_later_one() {
+    for acts in [
+        &["2", "pass", "3"][..],
+        &["2", "3"],
+        &["3", "2"],
+        &["3", "pass", "2"],
+        &["go-back"],
+    ] {
+        for takes in [false, true] {
+            let whole = on_trial(&[]);
+            let mine = own(&whole, &[("b", "mine")]);
+            match takes {
+                true => ship(&whole, ["3", "mine, and better", "1"], &[&mine]),
+                false => ship(&whole, ["3", "1", "1"], &[]),
+            }
+            whole.host.pass();
+            assert_eq!(whole.read("a"), "3");
+            for act in acts {
+                match *act {
+                    "pass" => drop(whole.host.pass()),
+                    "go-back" => drop(
+                        whole
+                            .host
+                            .top(&["go-back", "whole", "camp", "1", "a doubt"], 0),
+                    ),
+                    release => drop(stop(&whole, release)),
+                }
+            }
+            let said = whole.host.pass();
+            assert_eq!(
+                texts(&whole),
+                ["1", "mine", "1"],
+                "{acts:?}, {takes}: {said}"
+            );
+            assert!(said.contains("camp holds release 1 in this"), "{said}");
+            assert!(!said.contains("were not laid"), "{said}");
+        }
+    }
+}
+
+/// The second case of #591, as an edit, as a revision and in a release that took the revision in. Release 2 had changed the same file, so
+/// nothing joins the change to release 1. Rejects a way back that lays the text of release 1 over it, and a stop that leaves the campaign on
+/// release 3 without a word.
+#[test]
+fn a_change_that_the_way_back_cannot_take_along_stays_and_is_named() {
+    for case in ["an edit", "a revision", "taken in"] {
+        let whole = on_trial(&[]);
+        edit(&whole, &[("a", "mine")]);
+        let mine = if case == "an edit" {
+            String::new()
+        } else {
+            whole.revise()
+        };
+        whole.host.pass();
+        match case {
+            "taken in" => ship(&whole, ["mine", "1", "3"], &[&mine]),
+            _ => ship(&whole, ["2", "1", "3"], &[]),
+        }
+        whole.host.pass();
+        assert_eq!(texts(&whole), ["mine", "1", "3"], "{case}");
+        stop(&whole, "2");
+        whole.host.pass();
+        let word = stop(&whole, "3");
+        // The report has no change of the campaign where its text is the one of the release.
+        assert_eq!(
+            word.contains("whole/camp can stay with release 3: it "),
+            case != "taken in",
+            "{case}: {word}"
+        );
+        for _ in 0..2 {
+            let said = whole.host.pass();
+            assert_eq!(texts(&whole), ["mine", "1", "3"], "{case}: {said}");
+            assert!(
+                said.contains("release 1 ") || said.contains("Release 1 "),
+                "{said}"
+            );
+            assert!(said.contains("both changed a"), "{case}: {said}");
+        }
+        let place = whole.host.path("channel.json");
+        for said in [
+            whole.publish(&["advance"]),
+            whole.host.ok(&["fleet", &place]),
+        ] {
+            let line = said
+                .lines()
+                .find(|line| line.contains("whole/camp keeps release 3. "));
+            assert!(
+                line.is_some_and(|line| line.contains("both changed a")),
+                "{case}: {said}"
+            );
+        }
+    }
+}
+
+/// The campaign goes on with its files while it runs release 3. Rejects a way back that brings an earlier text of it, one that brings back what it
+/// took out again, and one that waits for a file which reads as release 1 has it.
+#[test]
+fn a_way_back_over_two_trials_takes_the_last_text_of_the_campaign() {
+    for (first, then, stops, left) in [
+        (
+            ("b", "mine"),
+            [("b", "again"), ("c", "mine")],
+            &["2", "3"][..],
+            ["1", "again", "mine"],
+        ),
+        (
+            ("b", "mine"),
+            [("b", "1"), ("c", "mine")],
+            &["2", "3"],
+            ["1", "1", "mine"],
+        ),
+        (
+            ("a", "mine"),
+            [("a", "1"), ("b", "mine")],
+            &["2", "3"],
+            ["1", "mine", "1"],
+        ),
+        // Release 2 is still on trial, so what the campaign changed on it is in the tree that comes back.
+        (
+            ("b", "mine"),
+            [("b", "1"), ("c", "mine")],
+            &["3"],
+            ["2", "1", "mine"],
+        ),
+    ] {
+        let whole = on_trial(&[]);
+        own(&whole, &[first]);
+        let third = if first.0 == "a" {
+            ["2", "1", "3"]
+        } else {
+            ["3", "1", "1"]
+        };
+        ship(&whole, third, &[]);
+        whole.host.pass();
+        own(&whole, &then);
+        for release in stops {
+            stop(&whole, release);
+        }
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), left, "{then:?}, {stops:?}: {said}");
+    }
+}
+
+/// A later release writes over what the campaign changed on release 2. In the first case release 3 had taken the change in, and release 2 had
+/// another text of the file than release 1. In the second one the change took out what the campaign had changed in release 1. Rejects a way back
+/// that waits for a text which stands nowhere any more, and one that brings back what the campaign took out.
+#[test]
+fn a_change_that_a_later_release_wrote_over_holds_no_way_back() {
+    for ahead in [false, true] {
+        let whole = on_trial(if ahead { &[("b", "mine")] } else { &[] });
+        let (change, third, fourth) = match ahead {
+            true => (("b", "1"), ["2", "3", "1"], ["2", "1", "4"]),
+            false => (("a", "mine"), ["mine", "1", "3"], ["4", "1", "1"]),
+        };
+        let mine = own(&whole, &[change]);
+        ship(&whole, third, &[&mine]);
+        whole.host.pass();
+        ship(&whole, fourth, &[]);
+        whole.host.pass();
+        assert_eq!(texts(&whole), fourth);
+        for release in ["2", "3", "4"] {
+            stop(&whole, release);
+        }
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "1", "1"], "{ahead}: {said}");
+    }
+}
+
+/// The campaign changed a file on release 2 and another one on release 3, and release 4 is on trial. Rejects a stop of 3 and 4 that loses the
+/// second change, or calls release 2 a failed one because its way back would.
+#[test]
+fn a_way_back_to_a_trial_takes_along_what_changed_on_the_one_in_between() {
+    let whole = on_trial(&[]);
+    own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    own(&whole, &[("c", "mine")]);
+    ship(&whole, ["4", "1", "1"], &[]);
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["4", "mine", "mine"]);
+    stop(&whole, "3");
+    stop(&whole, "4");
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["2", "mine", "mine"], "{said}");
+    assert!(
+        said.contains("whole/camp: release 2 is on trial here"),
+        "{said}"
+    );
+    stop(&whole, "2");
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "mine", "mine"], "{said}");
+}
+
+/// The host went back from release 3, and the campaign then took out what it had changed there. Rejects a later way back that counts the trial of
+/// release 3 once more, and so brings that change back.
+#[test]
+fn a_trial_that_the_host_has_left_adds_nothing_to_a_later_way_back() {
+    for later in [false, true] {
+        let whole = on_trial(&[]);
+        own(&whole, &[("b", "mine")]);
+        ship(&whole, ["3", "1", "1"], &[]);
+        whole.host.pass();
+        own(&whole, &[("c", "mine")]);
+        ship(&whole, ["4", "1", "1"], &[]);
+        whole.host.pass();
+        stop(&whole, "3");
+        stop(&whole, "4");
+        whole.host.pass();
+        own(&whole, &[("c", "1")]);
+        assert_eq!(texts(&whole), ["2", "mine", "1"]);
+        if later {
+            ship(&whole, ["5", "1", "1"], &[]);
+            whole.host.pass();
+            assert_eq!(texts(&whole), ["5", "mine", "1"]);
+            stop(&whole, &newest(&whole));
+        }
+        stop(&whole, "2");
+        let said = whole.host.pass();
+        assert_eq!(texts(&whole), ["1", "mine", "1"], "{later}: {said}");
+    }
+}
+
+/// The campaign refuses the way back from the stopped release 2 for good, takes its change out there, and a later release comes. Rejects a way back
+/// from that one which reads the change in the tree that release 2 had once.
+#[test]
+fn a_stopped_trial_that_the_campaign_went_on_with_counts_as_it_was_left() {
+    let whole = on_trial(&[]);
+    own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    stop(&whole, "3");
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["2", "mine", "1"]);
+    whole.test(
+        "ready",
+        "! grep -q 1 \"$TREE/a\" || { echo never again; exit 1; }",
+    );
+    stop(&whole, "2");
+    whole.host.pass();
+    edit(&whole, &[("b", "1"), ("c", "mine")]);
+    ship(&whole, ["4", "1", "1"], &[]);
+    whole.host.pass();
+    own(&whole, &[]);
+    assert_eq!(texts(&whole), ["4", "1", "mine"]);
+    whole.test("ready", "true");
+    stop(&whole, &newest(&whole));
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "mine"], "{said}");
+}
+
+/// The way back from the stopped release 2 fails its checks, so the campaign goes on there with its change, and a later release takes that change in.
+/// Rejects a way back from that one which loses the change, since a stop had ended release 2 by then.
+#[test]
+fn a_change_made_on_a_stopped_trial_that_stays_in_use_outlives_the_later_release() {
+    let whole = on_trial(&[]);
+    let mine = own(&whole, &[("b", "mine")]);
+    let closed = whole.host.path("closed");
+    let text = format!("[ ! -e {closed} ] || ! grep -q 1 \"$TREE/a\"");
+    script(&whole.host.dir.join("refuses"), &text);
+    whole.renew(&[("checks", json!({"reads": "refuses"}))]);
+    fs::write(&closed, "").unwrap();
+    stop(&whole, "2");
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["2", "mine", "1"]);
+    ship(&whole, ["4", "mine", "1"], &[&mine]);
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["4", "mine", "1"]);
+    fs::remove_file(&closed).unwrap();
+    stop(&whole, &newest(&whole));
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "mine", "1"], "{said}");
+}
+
+/// The campaign takes its change of release 1 out on release 2, whose tree then reads as it was shipped, and the host comes back there from release 3.
+/// Rejects a second way back that sees no change of the campaign in such a tree, and so brings the former one back.
+#[test]
+fn a_change_that_was_taken_out_stays_out_where_the_tree_reads_as_shipped() {
+    let whole = on_trial(&[("b", "mine")]);
+    own(&whole, &[("b", "1")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    stop(&whole, "3");
+    whole.host.pass();
+    assert_eq!(texts(&whole), ["2", "1", "1"]);
+    stop(&whole, "2");
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "1"], "{said}");
+}
+
+/// The build ahead of this one dropped the record of each trial ahead of a release that came to stand. Rejects a way back from that release which
+/// takes the change for a text of the publisher then.
+#[test]
+fn a_change_outlives_the_stops_where_no_record_tells_when_it_was_made() {
+    let whole = on_trial(&[]);
+    whole.test("used", "echo 9");
+    own(&whole, &[("b", "mine")]);
+    ship(&whole, ["3", "1", "1"], &[]);
+    whole.host.pass();
+    stop(&whole, "2");
+    assert!(whole
+        .publish(&["advance"])
+        .contains("camp release 3 stands"));
+    whole.host.pass();
+    change(&whole.host.dir.join("store/state.json"), |state| {
+        state["tried"] = json!({});
+    });
+    stop(&whole, "3");
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "mine", "1"], "{said}");
+}
+
+/// The campaign takes its change of release 1 out on release 2. Release 3 waits for it when release 4 arrives. Rejects a host that then takes the
+/// files as they stand for what its trial of release 2 began with, and so brings the change back.
+#[test]
+fn a_release_that_waits_leaves_the_beginning_of_the_trial_in_use_as_it_was() {
+    let whole = on_trial(&[("b", "mine")]);
+    own(&whole, &[("b", "1"), ("c", "mine")]);
+    whole.test(
+        "ready",
+        "! grep -q 3 \"$TREE/a\" || { echo a landing; exit 1; }",
+    );
+    for a in ["3", "4"] {
+        ship(&whole, [a, "1", "1"], &[]);
+        whole.host.pass();
+        assert_eq!(texts(&whole), ["2", "1", "mine"]);
+    }
+    for release in ["2", "3", "4"] {
+        stop(&whole, release);
+    }
+    let said = whole.host.pass();
+    assert_eq!(texts(&whole), ["1", "1", "mine"], "{said}");
+}
+
+/// Release 3 came while release 2 was on trial, and stands by now. Release 2 stood ahead of it, or was stopped. Rejects a stop of release 3 that
+/// loses what the campaign changed on release 2, a host that takes the way over release 1 and is held there, and a `go-back` without a number that
+/// leads to the stopped release, whose stop the head has forgotten.
+#[test]
+fn a_change_made_on_a_trial_outlives_the_stop_of_a_later_release_that_stands() {
+    for (stopped, file, left) in [
+        (false, "b", ["2", "mine", "1"]),
+        (false, "a", ["mine", "1", "1"]),
+        (true, "b", ["1", "mine", "1"]),
+    ] {
+        for end in ["joined", "taken in", "go-back", "go-back behind the stop"] {
+            if end.starts_with("go-back") && !stopped {
+                continue;
+            }
+            let whole = on_trial(&[]);
+            whole.test("used", "echo 9");
+            let mine = own(&whole, &[(file, "mine")]);
+            let holds = [&*mine];
+            let (a, b) = if file == "a" { ("2", "1") } else { ("3", "1") };
+            match end {
+                "taken in" if file == "a" => ship(&whole, ["mine", b, "3"], &holds),
+                "taken in" => ship(&whole, [a, "mine", "3"], &holds),
+                _ => ship(&whole, [a, b, "3"], &[]),
+            }
+            whole.host.pass();
+            if stopped {
+                stop(&whole, "2");
+            }
+            assert!(whole
+                .publish(&["advance"])
+                .contains("camp release 3 stands"));
+            whole.host.pass();
+            if end != "go-back" {
+                stop(&whole, "3");
+            }
+            if end.starts_with("go-back") {
+                let said = whole.host.top(&["go-back", "whole", "camp", "a doubt"], 0);
+                assert!(
+                    said.contains("goes back from release 3 to release 1"),
+                    "{said}"
+                );
+            }
+            let said = whole.host.pass();
+            assert_eq!(texts(&whole), left, "{stopped}, {end}: {said}");
+        }
+    }
+}
+
+/// Rejects a cleanup that drops the trees with a change of the campaign once release 3 stands, and one that keeps those of each trial.
+#[test]
+fn a_trial_ahead_of_a_release_that_stands_keeps_its_trees_for_a_change_alone() {
+    for changes in [&[][..], &[("b", "mine")]] {
+        let whole = on_trial(&[]);
+        whole.test("used", "echo 9");
+        if !changes.is_empty() {
+            own(&whole, changes);
+        }
+        ship(&whole, ["3", "1", "1"], &[]);
+        let kept = "release 2 ran here on trial, and a stop of a later one can lead back to it";
+        assert!(whole.host.pass().contains(kept));
+        assert!(whole
+            .publish(&["advance"])
+            .contains("camp release 3 stands"));
+        whole.host.pass();
+        let said = whole.host.pass();
+        assert_eq!(said.contains(kept), !changes.is_empty(), "{said}");
+    }
+}
+
+/// `SUMS` follows from the other files, and the campaign wrote it beside its change, which it took out again. Rejects a way back that takes the
+/// list for a change of its own, and so leaves a third one.
+#[test]
+fn a_way_back_over_two_trials_brings_the_list_of_the_release_back() {
+    let whole = Whole::new();
+    script(
+        &whole.host.dir.join("renew"),
+        "echo \"anew of $(cat a)\" > SUMS",
+    );
+    whole.renew(&[("renewed", json!(["SUMS"])), ("renew", "renew".into())]);
+    let ship = |a: &str| {
+        let files = [
+            LEAD,
+            ("ops/tick", TICK),
+            ("a", a),
+            ("b", "1"),
+            ("SUMS", "raw\n"),
+        ];
+        whole.ship_on(&files, &[]);
+        whole.host.pass();
+    };
+    ship("1");
+    whole.publish(&["sign", "camp"]);
+    ship("2");
+    own(&whole, &[("b", "mine"), ("SUMS", "of mine\n")]);
+    ship("3");
+    assert_eq!(whole.read("SUMS"), "anew of 3\n");
+    own(&whole, &[("b", "1"), ("SUMS", "of 3\n")]);
+    stop(&whole, "2");
+    stop(&whole, "3");
+    let said = whole.host.pass();
+    let all = ["a", "b", "SUMS"].map(|path| whole.read(path));
+    assert_eq!(all, ["1", "1", "raw\n"], "{said}");
+}
+
+/// A kit that starts by its links has no directory of the campaign. Its revision is a tree given by hand, and release 3 took it in.
+#[test]
+fn a_given_tree_of_a_kit_without_a_directory_outlives_two_stops() {
+    let host = Host::new();
+    host.config(0, 0);
+    let (channel, key) = (host.path("channel.json"), host.path("key"));
+    let made = |n: &str, b: &str| {
+        let tree = host.dir.join(format!("made-{n}-{b}"));
+        script(&tree.join("bin/tool"), &format!("echo release {n} \"$@\""));
+        fs::write(tree.join("b"), b).unwrap();
+        host.mark(&tree);
+        tree.to_str().unwrap().to_owned()
+    };
+    let ship = |n: &str, b: &str, holds: &[&str]| {
+        let tree = made(n, b);
+        let words = ["ship", &channel, &key, "tool", "v1", &tree, "says", "made"];
+        host.ok(&[&words[..], holds].concat());
+        host.pass();
+    };
+    ship("1", "1", &[]);
+    host.ok(&["sign", &channel, &key, "tool"]);
+    ship("2", "1", &[]);
+    host.top(&["revise", "made", "tool", &made("2", "mine")], 0);
+    host.pass();
+    let now = host.dir.join("work/kit");
+    let own = fs::read_link(&now).unwrap();
+    ship("3", "mine", &[own.file_name().unwrap().to_str().unwrap()]);
+    assert_eq!(host.start(), "release 3 x");
+    for release in ["2", "3"] {
+        host.ok(&["stop", &channel, &key, "tool", release, "it loses rows"]);
+    }
+    let said = host.pass();
+    assert_eq!(host.start(), "release 1 x", "{said}");
+    assert_eq!(fs::read_to_string(now.join("b")).unwrap(), "mine", "{said}");
+}

@@ -13,7 +13,7 @@ use crate::earlier::Earlier;
 use crate::facts::{self, Known};
 use crate::files::{self, At, Res};
 use crate::go;
-use crate::head::{self, Force, Named, Recall, Row, Stopped};
+use crate::head::{self, Back, Force, Named, Recall, Row, Stopped};
 use crate::host::{renew_own, retired, version, Config, Join, Top, HOST, SELF, VERSION};
 use crate::lay::{self, Lay, Own};
 use crate::rotate;
@@ -88,7 +88,7 @@ pub struct State {
     pub ran: BTreeMap<String, (u64, String)>,
     /// Behind `before`: each release on trial that a join ran when a later one arrived, by its number. A stop of the later
     /// one brings that tree back. The first digest is of the tree as it was then, the second of the one that its trial
-    /// began with.
+    /// began with. A way back that passes over this release takes along what differs between the two.
     #[serde(default)]
     pub tried: BTreeMap<String, BTreeMap<u64, (String, String)>>,
     /// The stopped release that each join left last, and the number of the way back from it.
@@ -739,11 +739,15 @@ fn wanted(
         state.stops.extend(why);
     }
     let Some(release) = release else {
-        // No stop leads behind a release that stands, so the trees of the trials ahead of it have no use from here on. Where a later
-        // one is here and waits for the campaign, its stop leads back by these.
+        // A stop of the release that stands leads behind the trials ahead of it, and by their trees it takes along what the campaign changed
+        // there. Where it changed nothing they have no use from here on. Where a later release is here and waits for the campaign, its stop leads
+        // back by them.
         let ends = stopped.is_none() && running.is_some() && base == runs && !row.halted(runs);
         if ends && approved(top, join, row, runs)? && !chose(state, runs) {
-            state.tried.remove(&part);
+            let same = |tried: &mut BTreeMap<_, (String, String)>| {
+                tried.values().all(|(left, began)| left == began)
+            };
+            state.tried.retain(|of, tried| *of != part || !same(tried));
         }
         return Ok(None);
     };
@@ -777,10 +781,15 @@ fn wanted(
             state.before.insert(part.clone(), digest);
             state.before_of.insert(part.clone(), runs);
             state.tried.remove(&part);
-        } else if !row.halted(runs) {
-            let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
-            let began = began.map_or_else(|| digest.clone(), |(_, began)| began.clone());
+        } else {
             let tried = state.tried.entry(part.clone()).or_default();
+            let began = state.ran.get(&part).filter(|(of, _)| *of == runs);
+            let began = began.map(|(_, began)| began);
+            // A release that waited here since then has noted its own beginning.
+            let began = began.or_else(|| tried.get(&runs).map(|(_, began)| began));
+            let began = began.unwrap_or(&digest).clone();
+            // A later number is that of a release which a way back has left, and the tree that runs has its changes of the campaign.
+            tried.retain(|release, _| *release < runs);
             tried.insert(runs, (digest, began));
         }
     }
@@ -817,7 +826,10 @@ fn recall(
         trial.is_some_and(|trial| trial.verdict == Verdict::Failed)
     };
     let sound = |n: &&u64| **n < from && halt(**n).is_none() && !failed(**n);
-    let tried = state.tried.get(&part).into_iter().flat_map(BTreeMap::keys);
+    // The head forgets the stops of the trials ahead of a release that came to stand.
+    let stood = row.stood(from) || halt(from).is_some_and(Back::stood);
+    let tried = state.tried.get(&part).filter(|_| !stood);
+    let tried = tried.into_iter().flat_map(BTreeMap::keys);
     let before = tried.filter(sound).max();
     let before = before.or(state.before_of.get(&part).filter(sound));
     let to = release.or(before.copied()).ok_or_else(|| {
@@ -1116,12 +1128,25 @@ fn take(
     let ran = ran.or_else(|| tried.get(&stopped?).map(|(_, began)| began));
     let ran = ran.and_then(|digest| kept(&store, &join.kit, digest));
     let mut own = None;
+    let mut passed = Vec::new();
     if let Some((generation, digest)) = in_use(top, join)? {
+        let mut changed = generation % STEP != 0;
+        if stopped.is_some() {
+            let of = base_of(top, &key_of(join), generation)?;
+            // The release that the host came back to reads as shipped where the campaign took out what it began with.
+            let began = ran.as_ref().filter(|_| stopped == Some(of));
+            changed |= began.is_some_and(|began| !began.ends_with(&digest));
+            // The trials that this way back passes over, the last one first.
+            let over = tried.iter().rev();
+            let over = over.filter(|(n, _)| release < **n && **n < of);
+            passed.extend(over.map(|(_, trees)| trees));
+            changed |= !passed.is_empty();
+        }
         let held = match stopped {
             Some(_) => before.as_ref() == Some(&digest),
             None => parcel.holds.contains(&digest),
         };
-        if generation % STEP != 0 && !held {
+        if changed && !held {
             // All that the join is judged by. Where one of them changes, the release is judged anew.
             let laid = lay::record(top, join)?.is_some_and(|held| held.digest == digest);
             let by = (&parcel.archive, &digest, &parcel.holds, &join.form, laid);
@@ -1205,7 +1230,11 @@ fn take(
                     }
                 };
                 let now = whole(&store, &join.kit, &digest)?;
-                let merged = lay::carry(top, join, &tree, &now, &[base])?;
+                let one = |digest| kept(&store, &join.kit, digest);
+                let passed = passed.iter();
+                let passed = passed.filter_map(|(left, began)| one(began).zip(one(left)));
+                let passed: Vec<_> = passed.collect();
+                let merged = lay::carry(top, join, &tree, &now, &[base], Some(&passed))?;
                 merged.map_err(|both| format!("and both changed {}", lay::list(&both)))
             }
         };
@@ -1373,7 +1402,7 @@ fn carried(
         return Ok(Err("which stands in no directory of the campaign".into()));
     }
     let now = whole(&store, &join.kit, digest)?;
-    let joined = lay::carry(top, join, tree, &now, &before)?;
+    let joined = lay::carry(top, join, tree, &now, &before, None)?;
     Ok(joined.map_err(|both| format!("and both changed {}", lay::list(&both))))
 }
 

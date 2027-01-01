@@ -2055,14 +2055,18 @@ pub fn complete(top: &Top, join: &Join, release: &Path, joined: bool, tree: &Pat
 /// the release does not state that it holds. BEFORE are the trees of the earlier revisions that it
 /// does. Path by path, a file that the campaign changed and the release left as it was stays the
 /// campaign's. The answer is whether TREE changed, or the files that both changed.
+///
+/// PASSED is for a way back to TREE: the trees that each trial between TREE and NOW began and ended with, the last one first. BEFORE is
+/// what the trial of NOW began with, and that one holds the campaign's changes of those trials already.
 pub fn carry(
     top: &Top,
     join: &Join,
     tree: &Path,
     now: &Path,
     before: &[PathBuf],
+    passed: Option<&[(PathBuf, PathBuf)]>,
 ) -> Res<Result<bool, Vec<String>>> {
-    let (new, own) = (whole(tree)?, whole(now)?);
+    let (new, mut own) = (whole(tree)?, whole(now)?);
     let held = record(top, join)?.unwrap_or_default();
     let open = Open::of(join, &held);
     let shut = |path: &str| join.tree.as_ref().is_some_and(|dir| open.shuts(dir, path));
@@ -2079,11 +2083,36 @@ pub fn carry(
         .collect::<Res<Vec<_>>>()?;
     // The release was made from the one that it is nearest to.
     bases.sort_by_key(differ);
-    let base = match bases.into_iter().next() {
+    let mut base = match bases.into_iter().next() {
         Some(base) => base,
         // It names none, so it was made from the release that the revision is of.
         None => origin(own.clone(), held.own.clone()),
     };
+    // Each file counts as the campaign left it last, and is held against what stood there ahead of its first change. A change that a later release
+    // of these wrote over goes along where TREE has the text that it was made in, and holds nothing up where it has another one.
+    let (mut texts, mut next) = (BTreeMap::new(), base.clone());
+    for (began, left) in passed.into_iter().flatten() {
+        let (was, had) = (whole(began)?, whole(left)?);
+        let mut changed = beside(&was, &had);
+        changed.retain(|path, was| {
+            let goes = base.get(path) == next.get(path) || new.get(path) == was.as_ref();
+            goes && !join.renewed.contains(path)
+        });
+        next = was;
+        let last = changed
+            .keys()
+            .filter(|path| own.get(*path) == base.get(*path));
+        let last: BTreeMap<_, _> = last.map(|p| (p.clone(), had.get(p).cloned())).collect();
+        texts.extend(last.keys().map(|path| (path.clone(), left)));
+        own = origin(own, last);
+        base = origin(base, changed);
+    }
+    if passed.is_some() {
+        // No trial here tells when the campaign changed these, so the text of the release that the directory holds counts.
+        let mut untold = held.own.clone();
+        untold.retain(|path, _| own.get(path) == base.get(path) && !join.renewed.contains(path));
+        base = origin(base, untold);
+    }
     let paths: BTreeSet<_> = own.keys().chain(base.keys()).collect();
     let (mut mine, mut both) = (Vec::new(), Vec::new());
     for path in paths {
@@ -2136,7 +2165,8 @@ pub fn carry(
                     clear(CWD, &to).at(path)?;
                 }
                 files::directory(to.parent().unwrap_or(tree))?;
-                let bytes = fs::read(now.join(path)).at(path)?;
+                let from = texts.get(path).map_or(now, |left| left);
+                let bytes = fs::read(from.join(path)).at(path)?;
                 files::write(&to, &bytes, if *program { 0o755 } else { 0o644 })?;
             }
         }
