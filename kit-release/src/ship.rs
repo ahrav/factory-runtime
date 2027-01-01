@@ -70,6 +70,7 @@ impl Road<'_> {
                 // The call that shipped it changed nothing, and it is on no host. It stays here like one that was taken back.
                 _ => {
                     self.tell("Its keeper took it back ahead of its shipment, and no host has it");
+                    self.state.rejected = self.candidate().release.commit.clone();
                     (self.state.now, self.state.passed) = (None, None);
                     self.state.held = true;
                     self.save()?;
@@ -451,6 +452,7 @@ impl Road<'_> {
         let state = &mut self.state;
         // The release at hand kept every other one away until here.
         (state.passed, state.held) = (None, true);
+        state.rejected.clone_from(&now.release.commit);
         if state.live != now.release {
             return self.forget(Some(now.release));
         }

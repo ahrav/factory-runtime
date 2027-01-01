@@ -131,6 +131,9 @@ pub struct State {
     /// A release was taken back, and nothing is begun until its issue is closed.
     #[serde(default)]
     pub held: bool,
+    /// The commit that was taken back last. It is built again only where `main` has nothing later.
+    #[serde(default)]
+    pub rejected: String,
     /// How many tried releases in a row gave way to a newer one.
     #[serde(default)]
     pub gave_way: u32,

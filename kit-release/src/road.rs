@@ -144,6 +144,13 @@ impl Road<'_> {
         let Some(commit) = commits.first_green(&line)? else {
             return Ok(());
         };
+        // The issue of a release that was taken back closes as its cure lands, and the checks of the cure still run then.
+        let place = |of: &str| line.iter().position(|commit| commit == of);
+        let rejected = place(&self.state.rejected);
+        if commit != *tip && rejected.is_some_and(|at| place(&commit) >= Some(at)) {
+            say("a release was taken back, and no later commit of `main` is green yet");
+            return Ok(());
+        }
         if !commits.changes_program(&live.commit, &commit)? {
             return match commit == *tip {
                 true => self.settle("`main` has the program again that every host has."),

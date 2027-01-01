@@ -94,6 +94,50 @@ fn a_bad_look_takes_the_release_back_and_nothing_begins_until_the_issue_is_close
 }
 
 #[test]
+fn a_release_that_was_taken_back_is_not_tried_again_ahead_of_its_cure() {
+    let world = ships();
+    let between = world.change("two");
+    world.change("three");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.ran();
+    // The cure lands, which closes the issue, and its checks run.
+    let cure = world.commit("kit-store/src/main.rs", "four");
+    world.checks(&cure, &[("checks", "")]);
+    world.remove("gh/open/7");
+    for _ in 0..2 {
+        world.well(&["pass"]);
+        assert_eq!(world.ran(), NONE);
+    }
+    // An earlier commit has the fault too, or a part of it.
+    let bad = world.state()["rejected"].as_str().unwrap().to_owned();
+    world.checks(&bad, &[("amd64", "success"), ("checks", "failure")]);
+    world.green(&between);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), NONE);
+    world.green(&cure);
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+    assert_eq!(world.state()["now"]["commit"], cure);
+}
+
+#[test]
+fn a_release_that_was_taken_back_is_tried_again_where_nothing_came_behind_it() {
+    let world = ships();
+    world.change("two");
+    world.well(&["pass"]);
+    world.write("look", "exit 20");
+    world.well(&["pass"]);
+    world.remove("look");
+    world.ran();
+    world.remove("gh/open/7");
+    world.well(&["pass"]);
+    assert_eq!(world.ran(), [&ALL[..], &OUT].concat());
+}
+
+#[test]
 fn a_look_that_says_nothing_takes_nothing_back() {
     let world = ships();
     world.change("two");
@@ -867,6 +911,7 @@ fn a_request_that_comes_while_the_publisher_is_asked_keeps_the_release_here() {
     }
     assert_eq!(world.ran(), [&ALL[..], &["ready"]].concat());
     assert_eq!(world.state()["held"], true);
+    assert_eq!(world.state()["rejected"], commit);
 }
 
 #[test]
