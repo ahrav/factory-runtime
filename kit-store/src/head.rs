@@ -12,6 +12,7 @@ use crate::host::{Config, Top, SELF};
 use crate::lapse;
 use crate::late;
 use crate::looked::{self, Passed};
+use crate::overtaken::{self, Over};
 use crate::pass::{older, PATIENCE, STEP};
 use crate::text::{parse_rfc3339, rfc3339, shown as plain};
 use crate::trial::{Trial, Verdict, STILL};
@@ -1767,7 +1768,7 @@ pub struct Seen {
     /// Each host whose report does not read, with the reason.
     pub lost: BTreeMap<String, String>,
     /// Each host under whose name something else lies than a whole report of it, with the reason. That is no word of the host and no silence.
-    strange: BTreeMap<String, String>,
+    pub strange: BTreeMap<String, String>,
     /// The last whole report of each host whose present one does not read, or has a join whose record does not. `unknown` stands for it
     /// where nothing says which kits the host has.
     pub last: BTreeMap<String, Value>,
@@ -2702,12 +2703,15 @@ pub fn advance(
     }
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
+        let ends = |kit: &str, row: &Row, staged: &Staged, frozen: Option<&Frozen>| {
+            overtaken::find((channel, &all, at), (kit, row), staged, frozen, scratch)
+        };
         let seen = all[at].as_ref().ok();
         let rest = seen.and_then(default_rest);
         if let Err(why) = step(
             channel,
             key,
-            judged,
+            (judged, ends),
             (seen, rest),
             &mut said,
             &mut faults,
@@ -2746,7 +2750,10 @@ fn heads<'a>(channels: &'a [Channel], all: &'a [Res<Seen>]) -> Vec<(&'a Channel,
 fn step(
     channel: &Channel,
     key: &Path,
-    judged: impl Fn(&str, &Staged) -> Stage,
+    (judged, ends): (
+        impl Fn(&str, &Staged) -> Stage,
+        impl Fn(&str, &Row, &Staged, Option<&Frozen>) -> Res<Option<Over>>,
+    ),
     (seen, rest): (Option<&Seen>, Option<u64>),
     said: &mut Vec<String>,
     faults: &mut Vec<String>,
@@ -2765,7 +2772,7 @@ fn step(
     let frozen = head.frozen.clone();
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
-    let mut waiting = BTreeMap::new();
+    let (mut waiting, mut overs) = (BTreeMap::new(), Vec::new());
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
@@ -2793,6 +2800,19 @@ fn step(
             };
             let moved = match judged {
                 Stage::Waits(waits) => {
+                    match ends(kit, row, &staged, frozen.as_ref()) {
+                        Ok(None) => {}
+                        Ok(Some(over)) => {
+                            said.push(format!("{name} {}", over.line(&staged)));
+                            row.end(release);
+                            overs.push(over);
+                            changed = true;
+                            continue;
+                        }
+                        Err(why) => faults.push(format!(
+                            "{name}: whether its trial can end is not known: {why}"
+                        )),
+                    }
                     let mine: BTreeSet<_> = waits.iter().filter_map(Wait::host).collect();
                     for host in mine {
                         *waiting.entry(host.to_owned()).or_insert(0) += 1;
@@ -2864,6 +2884,10 @@ fn step(
         sign(channel, key, &mut head, over, scratch)?;
         said.push(format!("{source}: head {} is signed", head.serial));
     }
+    let noted = overs
+        .into_iter()
+        .map(|over| over.note(channel, key, scratch));
+    faults.extend(noted.filter_map(|noted| Some(format!("{source}: {}", noted.err()?))));
     Ok(())
 }
 
@@ -3587,6 +3611,7 @@ fn halt(
     };
     let beside = row.trials().rev().find(beside);
     let beside = beside.map(|other| other.release.generation);
+    let beside = beside.or_else(|| overtaken::beside(channel, (kit, row), of, scratch));
     let last = row.back.replace(Back {
         generation,
         of,

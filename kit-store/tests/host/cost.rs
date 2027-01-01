@@ -73,7 +73,7 @@ pub fn hook(fleet: &Fleet, act: &str) {
 }
 
 /// The answer of the call WORDS and its starts of `aws`.
-fn counted(fleet: &Fleet, words: &[&str]) -> (Output, usize) {
+pub fn counted(fleet: &Fleet, words: &[&str]) -> (Output, usize) {
     let calls = fleet.host.dir.join("s3/calls");
     fs::write(&calls, "").unwrap();
     let out = fleet.cloud(words);
