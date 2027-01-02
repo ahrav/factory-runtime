@@ -197,4 +197,9 @@ fn a_commit_without_a_message_is_refused_as_before() {
     for words in [&["commit", "-q"][..], &["commit", "-q", "-v"]] {
         assert!(!made.git(Some("maker.model-1"), words).0);
     }
+    let strips = ["commit", "-q", "--cleanup=strip", "-m", "# one"];
+    assert!(!made.git(Some("maker.model-1"), &strips).0);
+    assert!(made.git(None, &["config", "commit.cleanup", "strip"]).0);
+    let strips = ["commit", "-q", "-m", "# one"];
+    assert!(!made.git(Some("maker.model-1"), &strips).0);
 }

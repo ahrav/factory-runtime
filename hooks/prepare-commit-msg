@@ -9,8 +9,11 @@
 for name in CHERRY_PICK_HEAD MERGE_HEAD SQUASH_MSG rebase-merge rebase-apply; do
     if [ -e "$(git rev-parse --git-path "$name")" ]; then exit 0; fi
 done
-# Git tells a hook of an amend only where it takes the earlier message. This hook's parent is the call of git, one argument a line here.
-if [ -r "/proc/$PPID/cmdline" ]; then tr '\n\0' ' \n' < "/proc/$PPID/cmdline"; else ps -o args= -p "$PPID" | tr ' ' '\n'; fi |
-    grep -qx -e --amend && exit 0
-grep -q '[^[:space:]]' "$1" || exit 0
+# This hook's parent is the call of git, one argument a line here. Git tells a hook of an amend only where it takes the earlier message.
+if [ -r "/proc/$PPID/cmdline" ]; then call=$(tr '\n\0' ' \n' < "/proc/$PPID/cmdline"); else call=$(ps -o args= -p "$PPID" | tr ' ' '\n'); fi
+if printf '%s\n' "$call" | grep -qx -e --amend; then exit 0; fi
+# Git refuses an empty message, and the line of this hook would fill one. Lines that begin with a number sign are text unless the call strips them.
+mode=$(printf '%s\n' "$call" | sed -n -e 's/^--cleanup=//p' -e '/^--cleanup$/{n;p;}' | tail -n 1)
+strip=; [ "${mode:-$(git config commit.cleanup)}" != strip ] || strip=--strip-comments
+git stripspace $strip < "$1" | grep -q . || exit 0
 git interpret-trailers --in-place --no-divider --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"
