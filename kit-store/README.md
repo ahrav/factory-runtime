@@ -283,7 +283,8 @@ The trial stays while one of these holds, and a `stop` with its number ends it b
 - No release of the kit stands, the channel has the tree of that one no more, or that one has another contract. A `stop` of the later release leads to
   this one alone then.
 - It came by `--urgent`, so it cures what stands.
-- Another channel of the call has a release of the kit on trial, or does not read. So a kit in two channels keeps each of its trials.
+- Another channel of the call has the kit, or does not read. So a kit in two channels keeps each of its trials, and a `stop` of both by a number still
+  finds the trial that the number means here.
 
 **A change can lie two releases back.** A report names the last release alone that the campaign ran ahead of the present one. So it does not show a revision
 that the next release took in and named none of, once one more release is in use, and the trial ends. The host keeps the trees of the ended trial all the

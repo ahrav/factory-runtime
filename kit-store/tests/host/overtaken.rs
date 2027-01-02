@@ -567,6 +567,34 @@ fn no_trial_of_a_kit_ends_by_this_while_two_channels_try_it() {
     assert!(!advance(&files).contains(ENDS));
 }
 
+/// The first channel has releases 2 and 3 on trial. The other one has the kit, with no trial at first and then with a release 2 of its own. Rejects an end in the
+/// first one: a `stop` of both by the number 2 would then stop the release of the other one alone.
+#[test]
+fn a_trial_stays_where_another_channel_has_the_kit_so_its_number_keeps_its_meaning() {
+    let (fleet, files) = gate::two_channels();
+    let key = fleet.host.path("key");
+    let [first, other] = ["channel.json", "other.json"].map(|name| fleet.host.path(name));
+    let ship = |to: &str, name: &str, host: &str| {
+        let tree = fleet.tree(name, &format!("echo release {name}"));
+        let words = ["ship", to, &key, "tool", "v1", &tree, "says"];
+        let stages = ["--stages", &format!("{host} / *"), "--uses", "5"];
+        fleet.host.ok(&[&words[..], &stages].concat());
+    };
+    for name in ["2", "3"] {
+        ship(&first, name, "h1");
+        fleet.pass(1);
+    }
+    let tried = || ["channel", "other"].map(|channel| on_trial(&fleet.row(channel, "tool")));
+    let advance = |files: &str| fleet.host.ok(&["advance", files, &key]);
+    assert!(!advance(&files).contains(ENDS));
+    assert_eq!(tried(), [vec![2, 3], vec![]]);
+    ship(&other, "another", "h2");
+    let words = ["stop", &files, &key, "tool", "2", "a doubt"];
+    let out = fleet.host.command().args(words).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(tried(), [vec![2, 3], vec![2]]);
+}
+
 /// The campaign has release 2 in use while release 3 waits for its go. Behind the go release 2 ends, and a stop of release 3 brings back the files that a stop of
 /// both would bring back. Rejects an end while the campaign runs release 2.
 #[test]
