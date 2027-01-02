@@ -65,6 +65,16 @@ fn names(dir: &Path) -> io::Result<Vec<String>> {
         .collect()
 }
 
+/// `holds_trees` returns `true` if `root/trash` contains any entry, if `root/releases` or a directory of `root/registry` contains a digest-named
+/// entry, or if listing one of these directories fails.
+pub fn holds_trees(root: &Path) -> bool {
+    let any = |dir: &str, is: &dyn Fn(&str) -> bool| {
+        names(&root.join(dir)).map_or(true, |all| all.iter().any(|name| is(name)))
+    };
+    let of_kit = |kit: &str| any(&format!("registry/{kit}"), &is_digest);
+    any("releases", &is_digest) || any(TRASH, &|_| true) || any("registry", &of_kit)
+}
+
 // Every digest that a record of the store names, with what it is there. The cleanup relies on the whole of this set,
 // so one record that does not read is an error for all.
 fn named(root: &Path) -> io::Result<BTreeMap<String, &'static str>> {
@@ -565,6 +575,35 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!((tree.exists(), left.exists()), (false, false));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Rejects a look that passes over a replaced tree or a directory that fails to list, and one that an unfinished copy holds up.
+    #[test]
+    fn a_store_holds_a_tree_unless_each_of_its_directories_says_otherwise() {
+        let root = staging(&std::env::temp_dir().canonicalize().unwrap().join("clean")).unwrap();
+        fs::create_dir_all(&root).unwrap();
+        assert!(!holds_trees(&root));
+        let digest = "5".repeat(64);
+        for dir in ["releases", "registry/tool"] {
+            let copy = staging(&root.join(dir).join(&digest)).unwrap();
+            fs::create_dir_all(copy).unwrap();
+        }
+        assert!(!holds_trees(&root));
+        for tree in [
+            format!("releases/{digest}"),
+            format!("trash/releases.{digest}"),
+            format!("registry/tool/{digest}"),
+        ] {
+            fs::create_dir_all(root.join(&tree)).unwrap();
+            assert!(holds_trees(&root), "{tree}");
+            fs::remove_dir(root.join(&tree)).unwrap();
+        }
+        for dir in ["releases", "trash", "registry/tool", "registry"] {
+            fs::set_permissions(root.join(dir), Permissions::from_mode(0o0)).unwrap();
+            assert!(holds_trees(&root), "{dir}");
+            fs::set_permissions(root.join(dir), Permissions::from_mode(0o700)).unwrap();
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }
