@@ -1380,6 +1380,19 @@ sample editor: runs release N. release N+2 does not fit: it lacks the checks sta
 fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
 
+**A process that started ahead of a lay runs its former program on,** and a unit that reads active does not show it. At each pass the store
+compares the program of each such process with the file of the release that lies there, by their sums. `status` and the report name the file,
+how many processes run a former form of it, and since when the first one does. `former` in the row of the directory has the same as data:
+
+```text
+editor: processes still run a former form of a file of the kit, and each one keeps it until it starts anew: bin/seats in 1 since TIME
+```
+
+The line is no fault of the release, and the store ends and starts no process for it: a long job may end on the program that it began with. A
+campaign that hands a service over reads the line behind the lay. No line says less than it seems to: the store sees a built program that was
+started by its own path in the campaign's directory, by the store's login. A script that a shell or `node` runs, a program that was copied
+elsewhere first, and one in a box with other paths do not show.
+
 ### A release that nobody answers lapses
 
 A release can wait for one line of the campaign alone: its go, or a line `rest: KIT N` for a file of `pins` or one whose old sum a program of

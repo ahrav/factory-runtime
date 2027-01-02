@@ -2595,8 +2595,17 @@ pub fn report(top: &Top, state: &State) -> Res<serde_json::Value> {
         }
     }
     for laid in &joins {
-        directories.extend(laid.join.as_ref().and_then(|j| lay::row(top, j)));
+        let former = laid.join.as_ref().and_then(|j| lay::former(top, j));
+        directories.extend(laid.join.as_ref().and_then(|j| {
+            let mut row = lay::row(top, j)?;
+            row["former"] = serde_json::json!(former);
+            Some(row)
+        }));
         if let Some(said) = laid.join.as_ref().and_then(|j| lay::sentence(top, j)) {
+            let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
+            lines.push(format!("{campaign}: {said}"));
+        }
+        if let Some(said) = former.as_deref().and_then(lay::former_said) {
             let campaign = laid.join.as_ref().map_or("", |j| &j.campaign);
             lines.push(format!("{campaign}: {said}"));
         }

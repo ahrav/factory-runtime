@@ -34,6 +34,8 @@ mod edge;
 mod enroll;
 #[path = "host/facts.rs"]
 mod facts;
+#[path = "host/former.rs"]
+mod former;
 #[path = "host/gate.rs"]
 mod gate;
 #[path = "host/hosted.rs"]

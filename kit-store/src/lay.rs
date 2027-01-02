@@ -19,6 +19,7 @@ use crate::go::{self, Asks};
 use crate::host::{Join, Top};
 use crate::lapse::{self, Owes};
 use crate::pass::{self, key_of, named, older, told, STEP};
+use crate::procs;
 use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::waits;
@@ -2754,6 +2755,88 @@ pub fn opens_to(opens: &serde_json::Value, path: &str) -> bool {
         (_, true) => !holds(&opens["but"]),
         _ => opens == "all",
     }
+}
+
+/// A file of the kit of which processes still run a former form.
+#[derive(Debug, Serialize)]
+pub struct Former {
+    path: String,
+    processes: usize,
+    /// The start of the first of them.
+    since: String,
+}
+
+/// The files of the release whose bytes differ from what a process of this login started from them. A unit that reads
+/// active does not show which program it runs. Sums decide, since a file can get a new place with the same bytes. None: no
+/// release is laid, or the record does not read.
+pub fn former(top: &Top, join: &Join) -> Option<Vec<Former>> {
+    let dir = fs::canonicalize(join.tree.as_ref()?).ok()?;
+    let held = record(top, join).ok()??;
+    let open = Open::of(join, &held);
+    let (mut sums, mut now) = (BTreeMap::new(), BTreeMap::new());
+    let mut found = BTreeMap::<String, (usize, SystemTime)>::new();
+    for (pid, file) in procs::nameless() {
+        let path = file.strip_prefix(&dir).ok().and_then(Path::to_str);
+        let Some(path) = path.filter(|path| held.files.contains_key(*path) && open.holds(path))
+        else {
+            continue;
+        };
+        let known = held.closed.contains(path);
+        let Some(live) = procs::live(pid) else {
+            continue;
+        };
+        let Ok(program) = File::open(format!("/proc/{pid}/exe")) else {
+            continue;
+        };
+        let Ok(meta) = program.metadata() else {
+            continue;
+        };
+        if closed(meta.mode()) && !known {
+            continue;
+        }
+        let runs = sums
+            .entry((meta.dev(), meta.ino()))
+            .or_insert_with(|| sha256(program).ok().map(|(_, sum)| sum));
+        let lies = now.entry(path.to_owned()).or_insert_with(|| {
+            let spot = Spot::of(&dir, path, false).ok()?;
+            spot.seen(known).map(|entry| entry.0)
+        });
+        // The number can be another process's by now.
+        let still = procs::live(pid).is_some_and(|again| again.ticks == live.ticks);
+        if still && runs.is_some() && lies.is_some() && runs != lies {
+            let row = found.entry(path.to_owned()).or_insert((0, live.began));
+            *row = (row.0 + 1, row.1.min(live.began));
+        }
+    }
+    let rows = found.into_iter().map(|(path, (processes, since))| Former {
+        path,
+        processes,
+        since: rfc3339(since - beyond_minute(since)),
+    });
+    Some(rows.collect())
+}
+
+/// What AT has beyond its full minute. The begin of the boot by the clock moves by a second now and then, and a report goes
+/// out anew for each changed line.
+fn beyond_minute(at: SystemTime) -> Duration {
+    let since = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_nanos((since.as_nanos() % 60_000_000_000) as u64)
+}
+
+/// The sentence on FORMER, or nothing where no process runs a former form.
+pub fn former_said(former: &[Former]) -> Option<String> {
+    let rows: Vec<_> = former
+        .iter()
+        .map(|row| format!("{} in {} since {}", row.path, row.processes, row.since))
+        .collect();
+    (!rows.is_empty()).then(|| {
+        format!(
+            "processes still run a former form of a file of the kit, and each one keeps it until it starts anew: {}",
+            rows.join(", ")
+        )
+    })
 }
 
 /// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.

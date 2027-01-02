@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A process that lives, by the number that this host has for it.
@@ -37,6 +38,19 @@ pub fn live(pid: u32) -> Option<Live> {
 /// The start of this process and the boot that it counts from. A program that takes its place by `exec` keeps both.
 pub fn own() -> Option<(u64, String)> {
     Some((stat("self")?.1, boot()?))
+}
+
+/// Each process of this login whose program file lost its name since the start, with the path that the file had. A lay puts
+/// each file in place by a rename, so a process from ahead of it is among these.
+pub fn nameless() -> Vec<(u32, PathBuf)> {
+    let all = fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let file = fs::read_link(entry.path().join("exe")).ok()?;
+        let path = file.to_str()?.strip_suffix(" (deleted)")?;
+        Some((pid, path.into()))
+    })
+    .collect()
 }
 
 /// The id of the boot of this host, which no clock changes.
