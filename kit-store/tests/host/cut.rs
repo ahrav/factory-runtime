@@ -970,6 +970,15 @@ fn a_program_that_is_closed_and_has_no_other_name_holds_a_leave_up_and_a_directo
         assert_eq!(tool.symlink_metadata().unwrap().ino(), before);
         assert_eq!(starts(&host.dir.join("work/also")), "own x");
     }
+    // Neither name is there, and the answer says so of the place.
+    let host = three_ways_in();
+    let tool = host.dir.join("work/tool");
+    for name in ["tool", "tool.own"] {
+        fs::remove_file(tool.with_file_name(name)).unwrap();
+    }
+    let said = host.top(&LEAVE, 0);
+    let line = format!("{} was changed by hand", tool.display());
+    assert!(said.contains(&line), "{said}");
 }
 
 /// Rejects a `leave` that ends well and does not say where the program of a changed launcher is.
