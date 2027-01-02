@@ -8,6 +8,7 @@ use crate::direct;
 use crate::durable::sha256;
 use crate::files::{self, At, Res};
 use crate::head::{self, Head, Named, Plan, Row, Staged, ALL};
+use crate::lay::OWN_READY;
 use crate::looked::{self, Passed};
 use crate::pass::QUIET;
 use crate::text::{check_id, parse_rfc3339, rfc3339};
@@ -20,7 +21,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -2023,7 +2024,11 @@ fn closed(dir: &Path, below: &str, shut: &mut Vec<String>) -> std::io::Result<()
     Ok(())
 }
 
-/// The digest of TREE, a path without a link, where it holds neither the key nor, unless OPEN says so, an entry that is closed to other logins.
+/// What a kit's own list of the oldest plugins is called. The test `.kit/ready` of its tree reads it, and the store does not.
+const OLDEST: &str = "oldest-plugins.tsv";
+
+/// The digest of TREE, a path without a link, where it holds neither the key nor, unless OPEN says so, an entry that is closed to other logins. A tree
+/// with a list of the oldest plugins and no test that asks for them would go in at each host, so it does not ship.
 pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
     if fs::canonicalize(key).at(key.display())?.starts_with(tree) {
         return Err(format!(
@@ -2034,6 +2039,15 @@ pub fn may_ship(tree: &Path, key: &Path, open: bool) -> Res<String> {
     if holds_key(tree, key)? {
         return Err(format!(
             "{}: a file of the tree is the private key",
+            tree.display()
+        ));
+    }
+    let stands = |name| files::stands(&tree.join(name));
+    let asks = tree.join(OWN_READY).metadata();
+    if stands(OLDEST) && !asks.is_ok_and(|test| test.is_file() && test.mode() & 0o111 != 0) {
+        return Err(format!(
+            "{}: {OLDEST} names the plugins that the kit needs, and no program {OWN_READY} asks for them, so a host would lay it beside older ones. \
+             Put the test that the kit's source has for it there",
             tree.display()
         ));
     }
