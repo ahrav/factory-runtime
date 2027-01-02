@@ -393,6 +393,12 @@ impl<'a> Join<'a> {
         has.is_some_and(|has| has % STEP != 0)
     }
 
+    /// Whether it ran a revision of its own ahead of the present release, which can have taken that one in and name none.
+    pub fn had_own(&self) -> bool {
+        let before = self.campaign.and_then(|row| row["previous"].as_u64());
+        before.is_some_and(|before| before % STEP != 0)
+    }
+
     fn says(&self, words: &str) -> bool {
         self.line.is_some_and(|line| line.contains(words))
     }

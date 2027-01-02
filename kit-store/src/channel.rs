@@ -1725,6 +1725,18 @@ impl Channel {
             .is_some_and(|file| file.with_file_name(".began").exists())
     }
 
+    /// Each host with a copy here, and the time from which on every look leaves one. None: nothing tells which hosts an earlier look read.
+    pub fn copies(&self) -> Option<(Vec<String>, SystemTime)> {
+        let began = self.kept("all")?.with_file_name(".began");
+        // A head says a time to the millisecond, and the call that made this file can have written one in the same.
+        let since = parse_rfc3339(&rfc3339(began.metadata().ok()?.modified().ok()?))?;
+        let all = fs::read_dir(files::directory_of(&began)).ok()?;
+        let names = all.map(|file| Some(file.ok()?.file_name().to_string_lossy().into_owned()));
+        let names = names.collect::<Option<Vec<_>>>()?;
+        let hosts = names.iter().filter_map(|name| name.strip_suffix(".json"));
+        Some((hosts.map(str::to_owned).collect(), since))
+    }
+
     pub fn keeps_all(&self) -> Res<()> {
         match self.kept("all") {
             Some(file) if !self.has_all() => files::save(&file.with_file_name(".began"), &true),

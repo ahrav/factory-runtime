@@ -1773,7 +1773,7 @@ pub struct Seen {
     /// where nothing says which kits the host has.
     pub last: BTreeMap<String, Value>,
     /// The whole reports of this look, each under the name of its object. `keep` lays them.
-    whole: BTreeMap<String, Value>,
+    pub whole: BTreeMap<String, Value>,
     /// `judge` uses these parcels to match releases across channels. The error says why a record does not read.
     parcels: BTreeMap<(String, u64), Res<Parcel>>,
     pub removed: BTreeMap<String, Value>,

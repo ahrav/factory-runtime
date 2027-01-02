@@ -279,6 +279,17 @@ fn an_overtaken_trial_stays_while_a_host_or_the_head_has_a_word_against_its_end(
     stays("no tree of what stands", &two, &|| {
         fs::remove_file(fleet.host.archive("tool", 1)).unwrap();
     });
+    for version in ["0.3.298", "0.3.300", "0.3.0301", "0.3.301-made", "9", ""] {
+        let word = says("version", version.into());
+        stays(&format!("a store {version}"), &two, &word);
+    }
+    stays("no version", &two, &says("version", Value::Null));
+    for version in ["0.3.301", "0.3.1000", "0.4.0"] {
+        says("version", version.into())();
+        assert!(fleet.advance().contains(ENDS), "{version}");
+        fleet.copy("kept", "channel");
+        fleet.lay_heads(&before);
+    }
     // With none of these words it ends.
     assert!(fleet.advance().contains(ENDS));
     assert_eq!(fleet.tried(), [3]);
@@ -325,6 +336,76 @@ fn a_trial_at_every_host_ends_once_each_of_them_has_the_later_one_in_use() {
     fleet.publish("forget", &["h1", "a made end"]);
     assert!(fleet.advance().contains(ENDS));
     assert_eq!(fleet.tried(), [3]);
+}
+
+/// Release 2 and release 3 are on trial at each host, and each has release 3 in use. The report of h5 goes from the channel, and its store comes back from the time of
+/// release 2. Rejects an end that leaves h5 out of the count since the channel lists it no more, one that takes the publisher for somebody who knew each host where
+/// its copies are gone or younger than the stage, and a trial that stays for a host that `forget` took out.
+#[test]
+fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
+    let fleet = Fleet::new();
+    for n in [2, 3] {
+        fleet.ship(n, "h1 / *");
+        fleet.pass(1);
+        fleet.work(1, 5);
+        fleet.pass(1);
+        assert!(fleet.advance().contains("goes on to *"));
+        if n == 3 {
+            fleet.copy("store-5", "away");
+        }
+        fleet.round();
+    }
+    assert_eq!((fleet.runs(), fleet.tried()), ([3; 5], vec![2, 3]));
+    let report = fleet.host.dir.join("channel/hosts/h5.json");
+    let copies = fleet.host.dir.join("channel.json.reports");
+    let last = copies.join("h5.json");
+    let whole = fs::read(&report).unwrap();
+    fs::remove_file(&report).unwrap();
+    let heads = fleet.heads();
+    fleet.copy("channel", "kept");
+    fleet.copy("channel.json.reports", "copies");
+    fleet.copy("store-5", "now");
+    let stays = |what: &str| {
+        let said = fleet.advance();
+        assert!(!said.contains(ENDS), "{what}: {said}");
+        assert_eq!(fleet.tried(), [2, 3], "{what}: {said}");
+    };
+    stays("a report that is gone");
+    fs::write(&last, "{").unwrap();
+    stays("a copy that does not read");
+    fs::remove_dir_all(&copies).unwrap();
+    stays("no copies");
+    stays("copies that are younger than the stage");
+    fleet.copy("copies", "channel.json.reports");
+    // The way back that the trial is there for.
+    fleet.publish("stop", &["tool", "3", "a doubt"]);
+    fleet.copy("away", "store-5");
+    fleet.round();
+    assert_eq!(fleet.runs(), [2; 5]);
+    let back = || {
+        fleet.copy("kept", "channel");
+        fleet.copy("copies", "channel.json.reports");
+        fleet.copy("now", "store-5");
+        fleet.lay_heads(&heads);
+    };
+    let ends = |what: &str, change: &dyn Fn()| {
+        back();
+        change();
+        let said = fleet.advance();
+        assert!(said.contains(ENDS), "{what}: {said}");
+    };
+    ends("a host that was removed", &|| {
+        let mark = json!({"host": "h5", "at": ago(5).trim(), "removed": ago(5).trim()});
+        fs::write(&last, mark.to_string()).unwrap();
+    });
+    ends("a host without the kit", &|| {
+        change(&last, |last| {
+            (last["kits"], last["campaigns"]) = (json!(["page"]), json!([]));
+        })
+    });
+    ends("a report that is there again", &|| {
+        fs::write(&report, &whole).unwrap()
+    });
 }
 
 /// The hosts of release 2 have two later ones in use, one each. Rejects an end by a release that one of them may not take.
@@ -547,6 +628,7 @@ fn in_a_bucket(used: bool, between: u64) -> (Fleet, String) {
         };
         let last = 3 + between;
         (report["at"], report["head"]) = (ago(1).trim().into(), 1.into());
+        report["version"] = "0.3.301".into();
         report["faults"] = json!({});
         report["trials"] = [2, 2, 2, last, last, last].map(trial).to_vec().into();
     });
@@ -723,12 +805,13 @@ fn a_stop_looks_for_the_ended_release_behind_numbers_that_no_head_names() {
 }
 
 /// The campaign changed `b` while it ran release 2, and no report shows that by the time when the trial of release 2 ends: the last one is from ahead of the look
-/// that found it, or release 3 came with the change and names no revision. The host keeps both trees of the ended trial by its own record, and the `stop` of release
-/// 3 takes the change along to release 1. Where release 2 had another text in `b` than release 1, the campaign stays and the file is named. Rejects an end
-/// that takes one of these trees from the host, and a way back that loses the change.
+/// that found it, or the change came with release 3, which names no revision, and release 4 is in use now. The host keeps both trees of the ended trial by its
+/// own record, and the `stop` of the last release takes the change along to release 1. Where release 2 had another text in `b` than release 1, the campaign stays
+/// and the file is named. Rejects an end that takes one of these trees from the host, a way back that loses the change, and an end while the report has the
+/// revision of release 2 as the one ahead of release 3, or while the store of the host is one that loses the change.
 #[test]
 fn a_change_that_no_report_shows_outlives_the_end_of_its_trial_and_a_stop_of_the_later_one() {
-    for (way, second) in ["open", "joined", "taken in"]
+    for (way, second) in ["open", "joined", "taken in", "one more"]
         .into_iter()
         .flat_map(|way| [(way, "1"), (way, "2")])
     {
@@ -747,15 +830,41 @@ fn a_change_that_no_report_shows_outlives_the_end_of_its_trial_and_a_stop_of_the
             whole.revise();
             whole.host.pass();
         }
-        ship("3", if way == "taken in" { "mine" } else { second });
+        let taken = ["taken in", "one more"].contains(&way);
+        ship("3", if taken { "mine" } else { second });
         let report = whole.host.dir.join("channel/hosts/made-host.json");
-        if way != "taken in" {
+        if !taken {
             assert!(!whole.publish(&["advance"]).contains("ends its"));
         }
         change(&report, |report| {
             report["directories"][0]["changed"] = json!([]);
             report["directories"][0]["generation"] = 3000.into();
         });
+        let keeps = |all: &[u64]| {
+            let said = whole.publish(&["advance"]);
+            assert_eq!(whole.staged(), all, "{way}: {said}");
+        };
+        let mut all = vec![2, 3];
+        if way != "open" {
+            // The revision that it had ahead of release 3 is in the report. Behind one more release it is there no more.
+            assert_eq!(json_at(&report)["campaigns"][0]["previous"], 2001);
+            keeps(&all);
+            if way == "one more" {
+                ship("4", "mine");
+                all.push(4);
+                assert_eq!(json_at(&report)["campaigns"][0]["previous"], 3000);
+            } else {
+                change(&report, |report| {
+                    report["campaigns"][0]["previous"] = 2000.into();
+                });
+            }
+        }
+        let last = all.last().unwrap().to_string();
+        // An earlier store would lose the change, or stay with release 3 for it.
+        let now = json_at(&report)["version"].clone();
+        change(&report, |report| report["version"] = "0.3.298".into());
+        keeps(&all);
+        change(&report, |report| report["version"] = now.clone());
         let said = whole.publish(&["advance"]);
         assert!(
             said.contains("camp release 2 ends its trial"),
@@ -770,10 +879,10 @@ fn a_change_that_no_report_shows_outlives_the_end_of_its_trial_and_a_stop_of_the
             assert!(place.join(tree).exists(), "{way}: {tree}");
         }
         assert_eq!(trees[0] != trees[1], way != "open");
-        whole.publish(&["stop", "camp", "3", "it loses rows"]);
+        whole.publish(&["stop", "camp", &last, "it loses rows"]);
         whole.host.pass();
         let said = whole.host.pass();
-        let first = if second == "1" { "1" } else { "3" };
+        let first = if second == "1" { "1" } else { &last };
         let has = [whole.read("a"), whole.read("b")];
         assert_eq!(has, [first, "mine"], "{way}, {second}: {said}");
         assert_eq!(said.contains("both changed b"), second == "2", "{said}");

@@ -6,9 +6,11 @@ use crate::back;
 use crate::channel::{Channel, Miss, Parcel, When};
 use crate::files::Res;
 use crate::head::{age, host_of, names, Frozen, Row, Seen, Staged, ALL};
+use crate::host::{numbers, VERSION};
 use crate::lay;
 use crate::owed::Join;
 use crate::pass::QUIET;
+use crate::text::parse_rfc3339;
 use crate::trial::{Trial, Verdict};
 use crate::waits::Kind;
 use serde_json::Value;
@@ -16,6 +18,9 @@ use std::path::Path;
 
 /// The number of the later release follows. A call that is cut off behind the note leaves the trial open, and the words are true of that one too.
 const BY: &str = "At each host of its trial it was overtaken by release ";
+
+/// The first store whose way back takes along what a campaign changed on a trial that it passes over.
+const CARRIES: [u64; 3] = [0, 3, 301];
 
 /// The most records that a `stop` reads for them.
 const LOOKS: usize = 8;
@@ -104,6 +109,7 @@ fn find(
         return Ok(None);
     }
     let later = all[at].as_ref().ok();
+    let later = later.filter(|seen| !misses(channel, seen, kit, staged));
     let Some(later) = later.and_then(|seen| by(seen, (kit, row), staged)) else {
         return Ok(None);
     };
@@ -154,6 +160,23 @@ fn trials(report: &Value, kit: &str) -> Vec<Trial> {
     all.into_iter().filter(|trial| trial.kit == kit).collect()
 }
 
+/// Whether a host with KIT can be at the stage `*` of STAGED that SEEN does not list, since its report is in the channel no more. The publisher's copies name each
+/// host that a look found since that stage began, where they are older than it. The mark of a host that was removed or forgotten has no kits.
+fn misses(channel: &Channel, seen: &Seen, kit: &str, staged: &Staged) -> bool {
+    if !staged.hosts.contains(ALL) {
+        return false;
+    }
+    let since = parse_rfc3339(&staged.since);
+    let Some((known, _)) = channel.copies().filter(|known| Some(known.1) <= since) else {
+        return true;
+    };
+    // A report that does not read is in `last` where the host has a copy.
+    let listed = |host: &String| seen.whole.contains_key(host) || seen.last.contains_key(host);
+    let has = |last: Value| seen.has(&last, kit) != Some(false);
+    let mut gone = known.iter().filter(|host| !listed(host));
+    gone.any(|host| channel.last(host).is_none_or(has))
+}
+
 /// The last release on trial in ROW that each host of STAGED may take and has in use, or runs a still later one in its place.
 fn by(seen: &Seen, (kit, row): (&str, &Row), staged: &Staged) -> Option<u64> {
     let own = staged.release.generation;
@@ -197,7 +220,7 @@ fn by(seen: &Seen, (kit, row): (&str, &Row), staged: &Staged) -> Option<u64> {
     over.map(|later| later.release.generation)
 }
 
-/// Whether each campaign of REPORT with the kit has LEAST in use, or a later release that is on trial in ROW, and no change of its own. What a campaign
+/// Whether each campaign of REPORT with the kit has LEAST in use, or a later release that is on trial in ROW, and no change of its own now or just ahead of it. What a campaign
 /// changed while it ran the earlier release can keep the files of the one that stands out, and only the way back to the earlier one is open then. A report
 /// names no campaign beside a trial, and one campaign has one release in use, so the two counts are the same where each has one.
 fn runs(report: &Value, (kit, row): (&str, &Row), least: u64) -> bool {
@@ -215,12 +238,19 @@ fn runs(report: &Value, (kit, row): (&str, &Row), least: u64) -> bool {
     let changed = campaigns.iter().any(|campaign| {
         let join = Join::of(report, campaign, kit);
         join.own()
+            || join.had_own()
             || join
                 .directory
                 .is_some_and(|row| lay::count(row, "changed") > 0)
     });
     let fresh = age(report).is_some_and(|age| age < QUIET);
+    // An earlier store can lose a change that no report shows.
+    let version = report["version"].as_str().unwrap_or_default();
+    let read = numbers(version);
+    let carries =
+        version == VERSION || read >= CARRIES && read.map(|n| n.to_string()).join(".") == version;
     fresh
+        && carries
         && !changed
         && !report["faults"]["joins"].is_array()
         && !campaigns.is_empty()
