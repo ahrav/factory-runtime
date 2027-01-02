@@ -55,20 +55,21 @@ fn former(whole: &Whole) -> Value {
 #[test]
 fn a_process_from_ahead_of_the_lay_is_named_until_it_ends() {
     let whole = Whole::new();
-    ship(&whole, "1", b"");
+    ship(&whole, "1", b"a");
     let mut first = Runs::of(&whole);
     assert_eq!(former(&whole), json!([]));
 
     // The same bytes at a new place.
     fs::copy(whole.at("bin/reader"), whole.at("bin/again")).unwrap();
     fs::rename(whole.at("bin/again"), whole.at("bin/reader")).unwrap();
-    ship(&whole, "2", b"");
+    ship(&whole, "2", b"a");
     let link = fs::read_link(format!("/proc/{}/exe", first.0.id())).unwrap();
     assert!(link.to_str().unwrap().ends_with(" (deleted)"), "{link:?}");
     assert_eq!(former(&whole), json!([]));
     assert!(!whole.host.top(&["status"], 0).contains(SAID));
 
-    ship(&whole, "3", b"\n");
+    // As many bytes as before, and the last one is another.
+    ship(&whole, "3", b"b");
     let mut second = Runs::of(&whole);
     let rows = former(&whole);
     assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
@@ -88,20 +89,40 @@ fn a_process_from_ahead_of_the_lay_is_named_until_it_ends() {
         "{said}"
     );
 
+    // Another number of bytes. The first process runs the program of two releases ago.
+    ship(&whole, "4", b"more");
+    assert_eq!(former(&whole)[0]["processes"], 2);
+    drop(second);
+    assert_eq!(former(&whole)[0]["processes"], 1);
     drop(first);
     assert_eq!(former(&whole), json!([]));
 }
 
-/// Rejects a look into a program that the campaign closed to others.
+/// Puts BYTES with MODE at a new place under the name of the program.
+fn place(whole: &Whole, bytes: &[u8], mode: u32) {
+    let new = whole.at("bin/new");
+    fs::write(&new, bytes).unwrap();
+    fs::set_permissions(&new, Permissions::from_mode(mode)).unwrap();
+    fs::rename(&new, whole.at("bin/reader")).unwrap();
+}
+
+/// Rejects a look into a program that is closed to others, as it runs or as it lies there. The one that lies closed has the bytes of the
+/// process once and others once, and the store can tell neither.
 #[test]
-fn a_program_that_is_closed_to_others_stays_unread() {
+fn a_program_that_is_closed_to_others_gives_no_line() {
     let whole = Whole::new();
     ship(&whole, "1", b"");
-    fs::set_permissions(whole.at("bin/reader"), Permissions::from_mode(0o750)).unwrap();
-    let _first = Runs::of(&whole);
-    let open = whole.at("bin/open");
-    fs::write(&open, [&fs::read("/bin/cat").unwrap()[..], b"\n"].concat()).unwrap();
-    fs::set_permissions(&open, Permissions::from_mode(0o755)).unwrap();
-    fs::rename(&open, whole.at("bin/reader")).unwrap();
+    let same = fs::read(whole.at("bin/reader")).unwrap();
+    let other = [&same[..], b"\n"].concat();
+    let open = Runs::of(&whole);
+    place(&whole, &same, 0o750);
+    assert_eq!(former(&whole), json!([]));
+    place(&whole, &other, 0o750);
+    assert_eq!(former(&whole), json!([]));
+    drop(open);
+
+    place(&whole, &same, 0o750);
+    let _closed = Runs::of(&whole);
+    place(&whole, &other, 0o755);
     assert_eq!(former(&whole), json!([]));
 }

@@ -1381,17 +1381,24 @@ fault since TIME in channel: editor: aws ended with exit status: 254: ...
 ```
 
 **A process that started ahead of a lay runs its former program on,** and a unit that reads active does not show it. At each pass the store
-compares the program of each such process with the file of the release that lies there, by their sums. `status` and the report name the file,
-how many processes run a former form of it, and since when the first one does. `former` in the row of the directory has the same as data:
+compares the program of each such process with the file of the release that lies there, by the number of their bytes and, where that is the
+same, by their sums. `status` and the report name the file, how many processes run a former form of it, and since when the first one does.
+`former` in the row of the directory has the same as data:
 
 ```text
 editor: processes still run a former form of a file of the kit, and each one keeps it until it starts anew: bin/seats in 1 since TIME
 ```
 
 The line is no fault of the release, and the store ends and starts no process for it: a long job may end on the program that it began with. A
-campaign that hands a service over reads the line behind the lay. No line says less than it seems to: the store sees a built program that was
-started by its own path in the campaign's directory, by the store's login. A script that a shell or `node` runs, a program that was copied
-elsewhere first, and one in a box with other paths do not show.
+campaign that hands a service over reads the line behind the lay.
+
+**Where no line stands, a former program can still run.** The store compares a built program that its own login started by its path in the
+campaign's directory, while a file of the release that it may open lies at that path. These do not show:
+
+- a script that a shell or `node` runs;
+- a program that was copied elsewhere first, or that runs in a box with other paths;
+- a program that is closed to others, as it runs or as it lies there;
+- one whose file is gone from the directory, or whose path is no UTF-8.
 
 ### A release that nobody answers lapses
 

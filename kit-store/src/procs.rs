@@ -40,15 +40,19 @@ pub fn own() -> Option<(u64, String)> {
     Some((stat("self")?.1, boot()?))
 }
 
-/// Each process of this login whose program file lost its name since the start, with the path that the file had. A lay puts
-/// each file in place by a rename, so a process from ahead of it is among these.
+/// The path that the program file of PID had, where the file has lost its name since the start.
+pub fn nameless_program(pid: u32) -> Option<PathBuf> {
+    let file = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    Some(file.to_str()?.strip_suffix(" (deleted)")?.into())
+}
+
+/// Each process of this login with such a program file, and that path. A lay puts each file in place by a rename, so a process
+/// from ahead of it is among these.
 pub fn nameless() -> Vec<(u32, PathBuf)> {
     let all = fs::read_dir("/proc").into_iter().flatten().flatten();
     all.filter_map(|entry| {
         let pid = entry.file_name().to_str()?.parse().ok()?;
-        let file = fs::read_link(entry.path().join("exe")).ok()?;
-        let path = file.to_str()?.strip_suffix(" (deleted)")?;
-        Some((pid, path.into()))
+        Some((pid, nameless_program(pid)?))
     })
     .collect()
 }

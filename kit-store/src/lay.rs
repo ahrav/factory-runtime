@@ -2766,9 +2766,33 @@ pub struct Former {
     since: String,
 }
 
+/// A file of the release as it lies in the campaign's directory.
+struct Lies {
+    file: File,
+    place: (u64, u64),
+    bytes: u64,
+    sum: Option<Option<String>>,
+}
+
+impl Lies {
+    /// None: the store may not open it, or it is gone.
+    fn of(dir: &Path, path: &str, known: bool) -> Option<Lies> {
+        let spot = Spot::of(dir, path, false).ok()?;
+        let file = open_to_read(&spot.held, spot.name, known).ok()?;
+        let meta = file.metadata().ok()?;
+        Some(Lies {
+            place: (meta.dev(), meta.ino()),
+            bytes: meta.len(),
+            sum: None,
+            file,
+        })
+    }
+}
+
 /// The files of the release whose bytes differ from what a process of this login started from them. A unit that reads
-/// active does not show which program it runs. Sums decide, since a file can get a new place with the same bytes. None: no
-/// release is laid, or the record does not read.
+/// active does not show which program it runs. A file can get a new place with the same bytes, so the bytes decide: by
+/// their number, and by their sum where that is the same. The sum of every program at each pass could be gigabytes to read.
+/// A program that cannot be compared gives no row. None: no release is laid, or the record does not read.
 pub fn former(top: &Top, join: &Join) -> Option<Vec<Former>> {
     let dir = fs::canonicalize(join.tree.as_ref()?).ok()?;
     let held = record(top, join).ok()??;
@@ -2782,28 +2806,35 @@ pub fn former(top: &Top, join: &Join) -> Option<Vec<Former>> {
             continue;
         };
         let known = held.closed.contains(path);
-        let Some(live) = procs::live(pid) else {
-            continue;
-        };
-        let Ok(program) = File::open(format!("/proc/{pid}/exe")) else {
-            continue;
-        };
-        let Ok(meta) = program.metadata() else {
+        let program = format!("/proc/{pid}/exe");
+        let (Some(live), Ok(meta)) = (procs::live(pid), fs::metadata(&program)) else {
             continue;
         };
         if closed(meta.mode()) && !known {
             continue;
         }
-        let runs = sums
-            .entry((meta.dev(), meta.ino()))
-            .or_insert_with(|| sha256(program).ok().map(|(_, sum)| sum));
-        let lies = now.entry(path.to_owned()).or_insert_with(|| {
-            let spot = Spot::of(&dir, path, false).ok()?;
-            spot.seen(known).map(|entry| entry.0)
-        });
-        // The number can be another process's by now.
-        let still = procs::live(pid).is_some_and(|again| again.ticks == live.ticks);
-        if still && runs.is_some() && lies.is_some() && runs != lies {
+        let lies = now
+            .entry(path.to_owned())
+            .or_insert_with(|| Lies::of(&dir, path, known));
+        let Some(lies) = lies else {
+            continue;
+        };
+        let place = (meta.dev(), meta.ino());
+        let differs = if place == lies.place {
+            false
+        } else if meta.len() != lies.bytes {
+            true
+        } else {
+            let runs = sums
+                .entry(place)
+                .or_insert_with(|| sum_of(&File::open(&program).ok()?));
+            let lie = lies.sum.get_or_insert_with(|| sum_of(&lies.file));
+            runs.is_some() && lie.is_some() && runs != lie
+        };
+        // The number can be another process's by now, and an `exec` gives the same process another program.
+        let still = procs::live(pid).is_some_and(|again| again.ticks == live.ticks)
+            && procs::nameless_program(pid).as_ref() == Some(&file);
+        if differs && still {
             let row = found.entry(path.to_owned()).or_insert((0, live.began));
             *row = (row.0 + 1, row.1.min(live.began));
         }
@@ -2814,6 +2845,10 @@ pub fn former(top: &Top, join: &Join) -> Option<Vec<Former>> {
         since: rfc3339(since - beyond_minute(since)),
     });
     Some(rows.collect())
+}
+
+fn sum_of(file: &File) -> Option<String> {
+    sha256(file).ok().map(|(_, sum)| sum)
 }
 
 /// What AT has beyond its full minute. The begin of the boot by the clock moves by a second now and then, and a report goes
