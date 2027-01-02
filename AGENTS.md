@@ -42,7 +42,8 @@ paragraph.
 
 `kit-store/tests/no_python.rs` holds the rule for the tree, and `cargo test` runs it. In
 each clone, `git config core.hooksPath hooks` enables `hooks/pre-commit`,
-which refuses a commit that adds a Python file.
+which refuses a commit that adds a Python file. The same line enables `hooks/prepare-commit-msg`, which names the
+model that commits (`docs/agents/work-record.md`, "Author").
 
 ## Ownership and autonomy
 

@@ -7,8 +7,9 @@ may not read or enter. The refusal names the first five entries, their number an
   its files. A publisher closes a file that must stay with him, and that mark was lost in the copy.
 - **`ship` has the same rule.** A file that goes out by `ship` lies open at the same hosts, with `--urgent` at all of them at once, and
   no later call takes it back from a host. The refusal costs the caller one `chmod` or one word.
-- **An approved tree that the gate hands in has the same rule and no option.** Nobody looks at that tree again. The pass fails until the
-  agent that made the tree opens the mode or approves another tree, and the approval holds meanwhile, since the digest counts names, bytes and programs alone.
+- **An approved tree that the gate hands in has the same rule and no option.** Nobody looks at that tree again. The passes fail for
+  [a day at most](579-the-waits-that-were-left.md), until the agent that made the tree opens the mode or approves another tree. Behind the day each pass
+  names the refusal and is good. The approval holds meanwhile, since the digest counts names, bytes and programs alone.
 - **The mode of `TREE` itself and of what lies above it does not count.** The call names that directory, which is the word that it leaves.
   `mktemp -d` makes it at 700, and most homes are closed.
 - **An approved tree that is tried again keeps its last try** while an entry of it is closed. Where the file has another path of the same

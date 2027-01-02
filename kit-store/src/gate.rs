@@ -38,6 +38,11 @@ const AGAIN: Duration = Duration::from_secs(3600);
 const LONG: Duration = Duration::from_secs(3600);
 /// A candidate that lacks its join for so long is refused, so a wrong name fails the pass for a day at most.
 const UNJOINED: Duration = Duration::from_secs(24 * 3600);
+/// For 24 hours after the first refusal, a closed entry in an approved tree counts as a pass fault. Later passes report that refusal as a diagnostic.
+const CLOSED: Duration = Duration::from_secs(24 * 3600);
+const OPENS: &str = "The agent that made the tree opens it within a day of that time, or approves a tree without that entry, and the next pass takes it. \
+                     Behind that day no pass fails for it, and the keeper of the channel hands this line to the agent that holds the campaign, or starts one, \
+                     and that agent decides. Where the keeper is absent, the second keeper does so";
 const FROZEN: &str = "it is frozen";
 /// `judge` prefixes `AHEAD` with the name of the earlier candidate held for the same kit.
 const AHEAD: &str = " of the same kit is ahead of it";
@@ -226,6 +231,17 @@ pub struct Check {
     pub within: Duration,
 }
 
+/// Returns the closed entries of `tree` where its digest is `digest`, or where `bundle::digest` fails with `PermissionDenied`.
+fn shut(tree: &Path, digest: &str) -> Option<String> {
+    let tree = fs::canonicalize(tree).unwrap_or(tree.to_owned());
+    let closed = channel::shut(&tree).ok()??;
+    let mine = match bundle::digest(&tree) {
+        Ok(own) => own == digest,
+        Err(why) => why.kind() == ErrorKind::PermissionDenied,
+    };
+    mine.then_some(closed)
+}
+
 fn version(file: &Path) -> Option<String> {
     Some(files::version(&file.metadata().ok()?))
 }
@@ -412,10 +428,16 @@ fn locked(
             };
             if last.outcome == Word::Refused && own() {
                 // Nobody handed this tree in, so nobody reads its outcome.
-                faults.push(format!(
+                let line = format!(
                     "{name}: the approved tree was refused at {}: {}",
                     last.since, last.why
-                ));
+                );
+                // `owe` saves the refusal of a tree with a closed entry without `TREE`.
+                let closed = !files::stands(&dir.join(TREE));
+                match closed && older(&last.since, CLOSED) {
+                    true => said.push(line),
+                    false => faults.push(line),
+                }
             }
             continue;
         }
@@ -589,7 +611,10 @@ impl Gate<'_> {
             }
             let done = trees.into_iter().any(|tree| {
                 let owed = self.owe(inbox, (&kit, of, tree), &lines, first, &approvals);
-                owed.map_err(|why| whys.insert(why)).is_ok()
+                owed.unwrap_or_else(|why| {
+                    whys.insert(why);
+                    false
+                })
             });
             faults.extend(
                 whys.iter()
@@ -600,6 +625,8 @@ impl Gate<'_> {
         approvals
     }
 
+    /// After `hand_in` fails, `owe` returns `Ok(false)` if `TREE` is absent, `shut(tree, digest)` returns `Some`, and both saves succeed. The
+    /// saved refusal allows the next pass to retry `hand_in`.
     fn owe(
         &self,
         inbox: &Path,
@@ -607,7 +634,7 @@ impl Gate<'_> {
         lines: &[owed::Line],
         first: &str,
         all: &Approvals,
-    ) -> Res<()> {
+    ) -> Res<bool> {
         let tree = Path::new(tree);
         let at = lines
             .iter()
@@ -616,7 +643,7 @@ impl Gate<'_> {
         let at = at.ok_or("the file does not date it")?;
         if at > rfc3339(SystemTime::now()) {
             // The clock that dated it is ahead. A release by hand before that time would read as an earlier one.
-            return Ok(());
+            return Ok(true);
         }
         let last = self.channels.iter().zip(&self.seen).find_map(|(c, seen)| {
             let head = seen.as_ref().ok()?.head.as_ref()?;
@@ -647,13 +674,34 @@ impl Gate<'_> {
         let place = inbox.join(name_of(kit, &candidate.at, &candidate.digest));
         // It is owed again where a host of another channel joined, and a refusal can have lost its cause.
         let old = files::optional::<Outcome>(&place.join(OUTCOME))?;
-        match old {
+        let kept = files::stands(&place.join(TREE));
+        match &old {
             Some(old) if old.outcome == Word::Shipped => {}
-            Some(old) if old.outcome == Word::Refused && older(&old.since, AGAIN) => {}
-            _ if place.join(CANDIDATE).exists() => return Ok(()),
+            Some(old) if old.outcome == Word::Refused && (!kept || older(&old.since, AGAIN)) => {}
+            _ if place.join(CANDIDATE).exists() => return Ok(true),
             _ => {}
         }
-        hand_in(inbox, tree, candidate).map(|_| ())
+        let Err(why) = hand_in(inbox, tree, candidate.clone()) else {
+            return Ok(true);
+        };
+        // A candidate with `TREE` in the inbox keeps the outcome of its last try.
+        let Some(closed) = shut(tree, digest).filter(|_| !kept) else {
+            return Err(why);
+        };
+        let first = old.filter(|old| old.outcome == Word::Refused);
+        let outcome = Outcome {
+            outcome: Word::Refused,
+            why: format!("{closed}. {OPENS}"),
+            kind: None,
+            since: first.map_or_else(|| rfc3339(SystemTime::now()), |first| first.since),
+            releases: BTreeMap::new(),
+            asked: None,
+            unjoined: None,
+        };
+        files::directory(&place)?;
+        files::save(&place.join(OUTCOME), &outcome)?;
+        files::save(&place.join(CANDIDATE), &candidate)?;
+        Ok(false)
     }
 
     /// Whether CANDIDATE is an owed tree that the file of expected campaigns still approves.
