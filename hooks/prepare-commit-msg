@@ -1,0 +1,8 @@
+#!/bin/sh
+# Names the model that commits, by a line `Written-by: MODEL`, where the session tells it in PI_MODEL. The publisher of kit-store reads
+# these lines: a release goes out by itself only where a reader of another maker than the authors' has read each change. A message that
+# has such a line keeps it, so an author who commits the work of another model writes that one's name. A commit by a person, and one
+# from a shell without that word, gets none.
+[ -n "${PI_MODEL:-}" ] || exit 0
+case ${2:-} in merge | squash) exit 0 ;; esac
+git interpret-trailers --in-place --if-exists doNothing --trailer "Written-by: $PI_MODEL" "$1"

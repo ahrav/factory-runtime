@@ -21,3 +21,12 @@ Each ticket holds a part `Risk` with four lines, written ahead of any code, and 
 - For a critical check the body shows that a plausible broken build fails it.
 - A change of a record that hosts keep is tried on a store of the build before, and back.
 - A measured figure enters the body as text.
+
+## Author
+
+Each commit has a line `Written-by: MODEL` at its end, with the model that wrote it, as its provider names it. `hooks/prepare-commit-msg`
+writes the model of the session that commits. A session that commits the work of another model writes that one's name itself, one line for
+each model. A merge that git makes by itself needs no line. One that an author resolved by hand does.
+
+The publisher of `kit-store` reads these lines. A change goes out by itself only where a reader of another maker than its authors' has read
+the last head of its pull request whole. Where a commit names nobody, the release waits for a reader of the built programs.
