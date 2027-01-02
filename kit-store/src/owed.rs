@@ -23,7 +23,8 @@ const AHEAD: Duration = Duration::from_secs(300);
 
 /// The contract and the checks of a tree come from the last release. The first tree gets them from its helper.
 pub const FIRST: &str = "no release of this kit was shipped, so nothing here says its contract and its checks. Its helper knows them and \
-                         hands this first tree in with `hand-in`, which needs no key";
+                         hands this first tree in with `hand-in`, which needs no key, within a day of its approval. Behind that day the keeper of the channel \
+                         starts an agent that does it, or the second keeper where that one is absent";
 
 const FIELDS: &str = "HOST, CAMPAIGN, SINCE, KIT, APPROVED, APPROVED_AT and, for a campaign that has ended, WHEN AND WHY";
 
