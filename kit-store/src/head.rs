@@ -12,7 +12,7 @@ use crate::host::{Config, Top, SELF};
 use crate::lapse;
 use crate::late;
 use crate::looked::{self, Passed};
-use crate::overtaken::{self, Over};
+use crate::overtaken;
 use crate::pass::{older, PATIENCE, STEP};
 use crate::text::{parse_rfc3339, rfc3339, shown as plain};
 use crate::trial::{Trial, Verdict, STILL};
@@ -2704,7 +2704,8 @@ pub fn advance(
     for (at, channel) in channels.iter().enumerate() {
         let judged = |kit: &str, staged: &Staged| judge(&all, at, kit, staged);
         let ends = |kit: &str, row: &Row, staged: &Staged, frozen: Option<&Frozen>| {
-            overtaken::find((channel, &all, at), (kit, row), staged, frozen, scratch)
+            let place = (channel, key, &all[..], at);
+            overtaken::ends(place, (kit, row), staged, frozen, scratch)
         };
         let seen = all[at].as_ref().ok();
         let rest = seen.and_then(default_rest);
@@ -2752,7 +2753,7 @@ fn step(
     key: &Path,
     (judged, ends): (
         impl Fn(&str, &Staged) -> Stage,
-        impl Fn(&str, &Row, &Staged, Option<&Frozen>) -> Res<Option<Over>>,
+        impl Fn(&str, &Row, &Staged, Option<&Frozen>) -> Res<Option<String>>,
     ),
     (seen, rest): (Option<&Seen>, Option<u64>),
     said: &mut Vec<String>,
@@ -2772,7 +2773,7 @@ fn step(
     let frozen = head.frozen.clone();
     let mut changed = false;
     let (mut ended, mut freed) = (BTreeSet::new(), BTreeMap::new());
-    let (mut waiting, mut overs) = (BTreeMap::new(), Vec::new());
+    let mut waiting = BTreeMap::new();
     for (kit, row) in &mut head.kits {
         // A harm of the release that stands holds no cure that has passed here. That one ends the harm, so no hand has to end this freeze.
         let holds = |frozen: &&Frozen| frozen.covers(kit) && !frozen.by_harm(kit);
@@ -2802,15 +2803,14 @@ fn step(
                 Stage::Waits(waits) => {
                     match ends(kit, row, &staged, frozen.as_ref()) {
                         Ok(None) => {}
-                        Ok(Some(over)) => {
-                            said.push(format!("{name} {}", over.line(&staged)));
+                        Ok(Some(word)) => {
+                            said.push(format!("{name} {word}"));
                             row.end(release);
-                            overs.push(over);
                             changed = true;
                             continue;
                         }
                         Err(why) => faults.push(format!(
-                            "{name}: whether its trial can end is not known: {why}"
+                            "{name}: its trial does not end now, and the next `advance` looks again: {why}"
                         )),
                     }
                     let mine: BTreeSet<_> = waits.iter().filter_map(Wait::host).collect();
@@ -2884,10 +2884,6 @@ fn step(
         sign(channel, key, &mut head, over, scratch)?;
         said.push(format!("{source}: head {} is signed", head.serial));
     }
-    let noted = overs
-        .into_iter()
-        .map(|over| over.note(channel, key, scratch));
-    faults.extend(noted.filter_map(|noted| Some(format!("{source}: {}", noted.err()?))));
     Ok(())
 }
 
@@ -3611,7 +3607,10 @@ fn halt(
     };
     let beside = row.trials().rev().find(beside);
     let beside = beside.map(|other| other.release.generation);
-    let beside = beside.or_else(|| overtaken::beside(channel, (kit, row), of, scratch));
+    // A release that stood was in use without the earlier one at each later stage.
+    let trial = !why.starts_with(STOOD);
+    let ended = || overtaken::beside(channel, (kit, row), of, scratch);
+    let beside = beside.or_else(|| trial.then(ended).flatten());
     let last = row.back.replace(Back {
         generation,
         of,

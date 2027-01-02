@@ -1,9 +1,9 @@
 //! A trial that a later one of its kit has overtaken: each host of its stage runs the later release, so none gives a word on it before the later one
-//! ends. `advance` ends such a trial, and the head loses its row. The signed record of the release then says which one came in its place, as the last
+//! ends. `advance` ends such a trial, and the head loses its row. The signed record of the release says ahead of that which one overtook it, as the last
 //! words of `from`. Each build reads that text and keeps it.
 
 use crate::back;
-use crate::channel::{Channel, Parcel, When};
+use crate::channel::{Channel, Miss, Parcel, When};
 use crate::files::Res;
 use crate::head::{age, host_of, names, Frozen, Row, Seen, Staged, ALL};
 use crate::lay;
@@ -14,11 +14,20 @@ use crate::waits::Kind;
 use serde_json::Value;
 use std::path::Path;
 
-/// The number of the later release follows.
-const ENDED: &str = "Its trial ended, since each of its hosts ran release ";
+/// The number of the later release follows. A call that is cut off behind the note leaves the trial open, and the words are true of that one too.
+const BY: &str = "At each host of its trial it was overtaken by release ";
+
+/// The most records that a `stop` reads for them.
+const LOOKS: usize = 8;
+
+/// The text FROM of a record ahead of these words, and the number behind them.
+fn noted(from: &str) -> Option<(&str, u64)> {
+    let (text, later) = from.rsplit_once(BY)?;
+    Some((text, later.parse().ok()?))
+}
 
 /// A trial that can end.
-pub struct Over {
+struct Over {
     /// The release that has overtaken it.
     later: u64,
     /// The record of its release, and the version of that.
@@ -28,7 +37,7 @@ pub struct Over {
 
 impl Over {
     /// What `advance` says of the end of STAGED.
-    pub fn line(&self, staged: &Staged) -> String {
+    fn line(&self, staged: &Staged) -> String {
         format!(
             "ends its trial: release {} or a later one is in use at each host of it: {}. A `stop` of that one passes over this release",
             self.later,
@@ -36,30 +45,50 @@ impl Over {
         )
     }
 
-    /// Notes the end in the record of the release. The head is in force by then, and no host goes by these words.
-    pub fn note(mut self, channel: &Channel, key: &Path, scratch: &Path) -> Res<()> {
-        let release = &self.own.release;
-        let name = format!("{}/releases/{}.json", release.kit, release.generation);
-        let from = self.own.from.trim_end_matches('.');
-        let from = (!from.is_empty()).then(|| format!("{from}. "));
-        self.own.from = format!("{}{ENDED}{}", from.unwrap_or_default(), self.later);
-        let file = scratch.join("overtaken");
-        let put = || channel.put(&file, &name, When::Still(self.version));
-        let why = match channel.seal(key, &self.own, &file).and_then(|()| put()) {
-            Ok(true) => return Ok(()),
-            Ok(false) => "another call changed it meanwhile".to_owned(),
-            Err(why) => why,
+    /// Writes into the record of the release what overtook it. The head goes out behind that, so a call that is cut off in between is made good by the
+    /// next one, which finds the words there.
+    fn note(&self, channel: &Channel, key: &Path, scratch: &Path) -> Res<()> {
+        let mut own = self.own.clone();
+        let text = match noted(&own.from) {
+            Some((_, later)) if later == self.later => return Ok(()),
+            Some((text, _)) => text,
+            None => &own.from,
         };
-        Err(format!(
-            "{name} does not say that the trial ended behind release {}: {why}",
-            self.later
-        ))
+        let text = text.trim_end_matches(['.', ' ']);
+        let text = (!text.is_empty()).then(|| format!("{text}. "));
+        own.from = format!("{}{BY}{}", text.unwrap_or_default(), self.later);
+        let name = format!(
+            "{}/releases/{}.json",
+            own.release.kit, own.release.generation
+        );
+        let file = scratch.join("overtaken");
+        channel.seal(key, &own, &file)?;
+        match channel.put(&file, &name, When::Still(self.version.clone()))? {
+            true => Ok(()),
+            false => Err(format!("another call changed {name} meanwhile")),
+        }
     }
+}
+
+/// Notes the end of the trial STAGED of ROW in the record of its release, where CHANNEL lets it end. The answer is what `advance` says of that, and the
+/// caller takes the trial out of the head. None: it stays.
+pub fn ends(
+    (channel, key, all, at): (&Channel, &Path, &[Res<Seen>], usize),
+    kit: (&str, &Row),
+    staged: &Staged,
+    frozen: Option<&Frozen>,
+    scratch: &Path,
+) -> Res<Option<String>> {
+    let Some(over) = find((channel, all, at), kit, staged, frozen, scratch)? else {
+        return Ok(None);
+    };
+    over.note(channel, key, scratch)?;
+    Ok(Some(over.line(staged)))
 }
 
 /// Whether the trial STAGED of ROW can end in CHANNEL, which is the one AT of ALL. None: a host can still need it, something is known against it or a
 /// later one, or a `stop` of the later one leads to it and to nothing as good.
-pub fn find(
+fn find(
     (channel, all, at): (&Channel, &[Res<Seen>], usize),
     (kit, row): (&str, &Row),
     staged: &Staged,
@@ -198,21 +227,29 @@ fn runs(report: &Value, (kit, row): (&str, &Row), least: u64) -> bool {
         && used.count() == campaigns.len()
 }
 
-/// The release that RELEASE overtook. It ran at the same hosts, so it can be the cause of what RELEASE did there. This reads one record at most: that of
-/// the last release ahead of RELEASE which the head does not name.
+/// The last release that RELEASE overtook. It ran at the same hosts, so it can be the cause of what RELEASE did there. The head names it no more, so this
+/// looks at the numbers that the head does not name, the last one first.
 pub fn beside(
     channel: &Channel,
     (kit, row): (&str, &Row),
     release: u64,
     scratch: &Path,
 ) -> Option<u64> {
-    let named = |n: u64| {
+    let named = |n: &u64| {
         let mut stops = row.halts();
-        row.trial(n).is_some() || stops.any(|stop| stop.of == n || stop.generation == n)
+        row.trial(*n).is_some() || stops.any(|stop| stop.of == *n || stop.generation == *n)
     };
-    let last = (row.stands_at() + 1..release).rev().find(|n| !named(*n))?;
-    let read = channel.parcel(kit, &format!("releases/{last}"), scratch);
-    let (parcel, _) = read.ok()??;
-    let later = parcel.from.rsplit_once(ENDED)?.1;
-    (later.parse() == Ok(release)).then_some(last)
+    let open = (row.stands_at() + 1..release).rev().filter(|n| !named(n));
+    for n in open.take(LOOKS) {
+        let parcel = match channel.told(kit, &format!("releases/{n}"), scratch) {
+            // The `stop` waits for no channel that does not answer here.
+            Err(Miss::Road(_)) => return None,
+            read => read.ok().flatten(),
+        };
+        let later = parcel.and_then(|(parcel, _)| Some(noted(&parcel.from)?.1));
+        if later == Some(release) {
+            return Some(n);
+        }
+    }
+    None
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 const ENDS: &str = "tool release 2 ends its trial: release ";
-const BEHIND: &str = "Its trial ended, since each of its hosts ran release ";
+const BEHIND: &str = "At each host of its trial it was overtaken by release ";
 
 impl Fleet {
     fn tried(&self) -> Vec<u64> {
@@ -15,6 +15,32 @@ impl Fleet {
         let record = format!("channel/tool/releases/{n}.json");
         let record = body(&self.host.dir.join(record));
         record["from"].as_str().unwrap().to_owned()
+    }
+
+    fn heads(&self) -> Vec<(Vec<u8>, PathBuf)> {
+        self.heads_in(&self.host.dir.join("channel"))
+    }
+
+    fn lay_heads(&self, heads: &[(Vec<u8>, PathBuf)]) {
+        self.lay_heads_in(&self.host.dir.join("channel"), heads);
+    }
+
+    /// The head in CHANNEL and each copy of one that the publisher keeps.
+    fn heads_in(&self, channel: &Path) -> Vec<(Vec<u8>, PathBuf)> {
+        let all = fs::read_dir(&self.host.dir).unwrap().flatten();
+        let all = all.map(|file| file.path());
+        let all = all.filter(|file| file.to_string_lossy().contains("/key.head"));
+        let all = all.chain([channel.join("head.json")]);
+        all.map(|file| (fs::read(&file).unwrap(), file)).collect()
+    }
+
+    /// Puts HEADS in the place of those that are there.
+    fn lay_heads_in(&self, channel: &Path, heads: &[(Vec<u8>, PathBuf)]) {
+        let now = self.heads_in(channel);
+        now.iter()
+            .for_each(|(_, file)| fs::remove_file(file).unwrap());
+        let lay = |(text, file): &(Vec<u8>, PathBuf)| fs::write(file, text).unwrap();
+        heads.iter().for_each(lay);
     }
 
     /// Changes the head of the channel, whose publisher then goes on from it.
@@ -84,6 +110,9 @@ fn an_overtaken_trial_ends_and_a_stop_of_the_later_one_leads_to_what_stands() {
     fleet.ship(6, "h1 / *");
     fleet.round();
     assert_eq!((fleet.runs(), fleet.tried()), ([6, 1, 1, 1, 1], vec![6]));
+    // Release 6 was tried without them.
+    fleet.publish("stop", &["tool", "6", "a doubt"]);
+    assert_eq!(fleet.row("channel", "tool")["back"]["beside"], Value::Null);
 }
 
 /// The later release passes in the place of both and stands. Rejects an end that takes the later trial along, and one that a later release of the plan
@@ -102,6 +131,8 @@ fn the_later_release_stands_by_its_own_stages_and_the_ended_ones_stay_away() {
         said.contains("Release 1, which stood ahead of it"),
         "{said}"
     );
+    // Four hosts ran release 3 and never had release 2.
+    assert_eq!(fleet.row("channel", "tool")["back"]["beside"], Value::Null);
     fleet.round();
     assert_eq!(fleet.runs(), [1; 5]);
 }
@@ -113,15 +144,7 @@ fn an_overtaken_trial_stays_while_a_host_or_the_head_has_a_word_against_its_end(
     let fleet = one_behind_the_other(3);
     let report = fleet.host.dir.join("channel/hosts/h1.json");
     fleet.copy("channel", "kept");
-    let keys = fleet.host.dir.clone();
-    let heads = || {
-        let all = fs::read_dir(&keys).unwrap().flatten();
-        let all = all.map(|file| file.path());
-        let all = all.filter(|file| file.to_string_lossy().contains("/key.head"));
-        all.map(|file| (fs::read(&file).unwrap(), file))
-            .collect::<Vec<_>>()
-    };
-    let before = heads();
+    let before = fleet.heads();
     let stays = |what: &str, left: &[u64], change: &dyn Fn()| {
         change();
         let out = fleet.call("advance", &[]);
@@ -129,12 +152,7 @@ fn an_overtaken_trial_stays_while_a_host_or_the_head_has_a_word_against_its_end(
         assert_eq!(fleet.tried(), left, "{what}: {said}");
         assert!(!said.contains(ENDS), "{what}: {said}");
         fleet.copy("kept", "channel");
-        heads()
-            .iter()
-            .for_each(|(_, file)| fs::remove_file(file).unwrap());
-        before
-            .iter()
-            .for_each(|(text, file)| fs::write(file, text).unwrap());
+        fleet.lay_heads(&before);
     };
     let trial = |of: u64, part: &'static str, value: Value| {
         let report = report.clone();
@@ -503,48 +521,261 @@ fn an_overtaken_program_of_the_store_ends_its_trial() {
     assert_eq!(program(&host), first);
 }
 
+/// A made bucket in which release 2 of the tool is on trial beside the later one. BETWEEN records that no head names lie between the two. The three campaigns of the
+/// host have the later one in use, or none has. The second value is the file of the channel.
+fn in_a_bucket(used: bool, between: u64) -> (Fleet, String) {
+    let (fleet, file) = cost::grown(1, 1);
+    let key = fleet.host.path("key");
+    let channel = fleet.host.dir.join("s3/made/channel");
+    let ship = |name: &str| {
+        let tree = fleet.tool(name);
+        calls(&fleet, &["ship", &file, &key, "tool", "v1", &tree, "says"]);
+    };
+    ship("two");
+    let mut left = body(&channel.join("tool/releases/2.json"));
+    for n in 3..3 + between {
+        left["release"]["generation"] = n.into();
+        let place = format!("s3/made/channel/tool/releases/{n}.json");
+        sign_at(&fleet.host, &place, &left);
+    }
+    ship("three");
+    change(&channel.join("hosts/h1.json"), |report| {
+        let trial = |n: u64| {
+            let since = (n > 2 && used).then(|| ago(1).trim().to_owned());
+            json!({"kit": "tool", "release": n, "verdict": "waits", "why": "a made wait",
+                "kind": "time", "begun": ago(1).trim(), "at": ago(0).trim(), "since": since})
+        };
+        let last = 3 + between;
+        (report["at"], report["head"]) = (ago(1).trim().into(), 1.into());
+        report["faults"] = json!({});
+        report["trials"] = [2, 2, 2, last, last, last].map(trial).to_vec().into();
+    });
+    (fleet, file)
+}
+
+/// The starts of `aws` of the call WORDS, which ends well.
+fn calls(fleet: &Fleet, words: &[&str]) -> usize {
+    let (out, calls) = cost::counted(fleet, words);
+    assert!(out.status.success(), "{words:?}: {out:?}");
+    calls
+}
+
 /// The same in a bucket, by the starts of `aws`. Rejects an end whose note the bucket does not take, and a call that reads more than a few records for it.
 #[test]
 fn the_end_of_a_trial_in_a_bucket_takes_five_calls_and_a_stop_behind_it_one() {
     let costs = [false, true].map(|ends| {
-        let (fleet, file) = cost::grown(1, 1);
+        let (fleet, file) = in_a_bucket(ends, 0);
         let key = fleet.host.path("key");
-        let call = |words: &[&str]| {
-            let (out, calls) = cost::counted(&fleet, words);
-            assert!(out.status.success(), "{words:?}: {out:?}");
-            (text(&out.stdout), calls)
-        };
-        for name in ["two", "three"] {
-            let tree = fleet.tool(name);
-            call(&["ship", &file, &key, "tool", "v1", &tree, "says"]);
-        }
         let channel = fleet.host.dir.join("s3/made/channel");
-        // The three campaigns of the host have release 3 in use, or none has.
-        change(&channel.join("hosts/h1.json"), |report| {
-            let trial = |n: u64| {
-                let since = (n == 3 && ends).then(|| ago(1).trim().to_owned());
-                json!({"kit": "tool", "release": n, "verdict": "waits", "why": "a made wait",
-                    "kind": "time", "begun": ago(1).trim(), "at": ago(0).trim(), "since": since})
-            };
-            (report["at"], report["head"]) = (ago(1).trim().into(), 1.into());
-            report["faults"] = json!({});
-            report["trials"] = [2, 2, 2, 3, 3, 3].map(trial).to_vec().into();
-        });
-        let (said, advance) = call(&["advance", &file, &key]);
+        let advance = calls(&fleet, &["advance", &file, &key]);
         let row = &body(&channel.join("head.json"))["kits"]["tool"];
-        assert_eq!(
-            on_trial(row),
-            if ends { vec![3] } else { vec![2, 3] },
-            "{said}"
-        );
+        assert_eq!(on_trial(row), if ends { vec![3] } else { vec![2, 3] });
         let from = body(&channel.join("tool/releases/2.json"))["from"].clone();
         let noted = from.as_str().unwrap().ends_with(&format!("{BEHIND}3"));
         assert_eq!(noted, ends, "{from}");
-        let (_, stop) = call(&["stop", &file, &key, "tool", "3", "a doubt"]);
+        let stop = calls(&fleet, &["stop", &file, &key, "tool", "3", "a doubt"]);
         let head = body(&channel.join("head.json"));
         assert_eq!(head["kits"]["tool"]["back"]["beside"], 2);
         [advance, stop]
     });
     let [[idle, by_row], [ends, by_record]] = costs;
     assert_eq!([ends - idle, by_record - by_row], [5, 1], "{costs:?}");
+}
+
+/// The bucket gives no answer on one of the two records between the releases. Rejects a `stop` that fails for that, and one that goes on to the next record: each
+/// read of a channel that does not answer takes its whole time.
+#[test]
+fn a_stop_asks_no_further_where_the_channel_gives_no_answer() {
+    let (fleet, file) = in_a_bucket(true, 2);
+    let key = fleet.host.path("key");
+    calls(&fleet, &["advance", &file, &key]);
+    let lost = "case \"$*\" in *releases/4.json*) echo 'Read timeout on endpoint URL' >&2; exit 255 ;; esac";
+    for (act, beside) in [(lost, Value::Null), ("", 2.into())] {
+        let live = fleet.host.dir.join("s3/made/channel");
+        let heads = fleet.heads_in(&live);
+        cost::hook(&fleet, act);
+        calls(&fleet, &["stop", &file, &key, "tool", "5", "a doubt"]);
+        let asked = fs::read_to_string(fleet.host.dir.join("s3/calls")).unwrap();
+        assert!(asked.contains("releases/4.json"), "{asked}");
+        assert_eq!(asked.contains("releases/3.json"), act.is_empty(), "{asked}");
+        let head = body(&live.join("head.json"));
+        assert_eq!(head["kits"]["tool"]["back"]["beside"], beside);
+        fleet.lay_heads_in(&live, &heads);
+    }
+}
+
+/// The stops in the row of the tool, each with its way back, its reason and the release beside it.
+fn stops(fleet: &Fleet) -> Vec<Value> {
+    let row = fleet.row("channel", "tool");
+    let all = row["stops"].as_array().into_iter().flatten();
+    let all = all.chain([&row["back"]]).filter(|stop| !stop.is_null());
+    all.map(|stop| ["of", "generation", "why", "beside"].map(|part| stop[part].clone()))
+        .map(Value::from_iter)
+        .collect()
+}
+
+/// A call is cut off behind the note and ahead of the head. Rejects an `advance` that leaves the trial open behind that, one that writes the note once more, one
+/// that leaves an earlier number in it, and a `stop` with another word or another end than without the note.
+#[test]
+fn a_note_without_its_head_is_made_good_by_the_next_call_and_changes_no_stop() {
+    let fleet = one_behind_the_other(4);
+    let place = |n: u64| format!("channel/tool/releases/{n}.json");
+    let mut record = body(&fleet.host.dir.join(place(2)));
+    record["from"] = "commit 1a2b3c.".into();
+    sign_at(&fleet.host, &place(2), &record);
+    let heads = fleet.heads();
+    fleet.copy("channel", "kept");
+    assert!(fleet.advance().contains(ENDS));
+    let note = |later: u64| format!("commit 1a2b3c. {BEHIND}{later}");
+    assert_eq!(
+        [fleet.from(2), fleet.from(3)],
+        [note(4), format!("{BEHIND}4")]
+    );
+    fleet.lay_heads(&heads);
+    fleet.copy("channel", "noted");
+    let from = |state: &str| {
+        fleet.copy(state, "channel");
+        fleet.lay_heads(&heads);
+        assert_eq!(fleet.tried(), [2, 3, 4]);
+    };
+    for acts in [
+        &["4"][..],
+        &["4", "3", "2"],
+        &["3", "4"],
+        &["2", "4", "3"],
+        &["2", "3", "4"],
+    ] {
+        let ends = ["kept", "noted"].map(|state| {
+            from(state);
+            for n in acts {
+                fleet.publish("stop", &["tool", n, "it loses rows"]);
+            }
+            (fleet.tried(), stops(&fleet))
+        });
+        assert_eq!(ends[0], ends[1], "{acts:?}");
+        assert_eq!(ends[0].1.len(), acts.len());
+    }
+    from("noted");
+    let node = |n: u64| {
+        let record = fs::metadata(fleet.host.dir.join(place(n))).unwrap();
+        std::os::unix::fs::MetadataExt::ino(&record)
+    };
+    let nodes = [2, 3].map(node);
+    let said = fleet.advance();
+    assert!(said.contains("tool release 3 ends its trial"), "{said}");
+    assert!(said.contains(ENDS), "{said}");
+    assert_eq!((fleet.tried(), [2, 3].map(node)), (vec![4], nodes));
+    // One more release came between the two calls.
+    from("noted");
+    fleet.ship(5, "h1 / *");
+    fleet.pass(1);
+    fleet.advance();
+    assert_eq!((fleet.tried(), fleet.from(2)), (vec![5], note(5)));
+    fleet.publish("stop", &["tool", "5", "it loses rows"]);
+    assert_eq!(stops(&fleet)[0][3], 4);
+}
+
+/// The channel does not take the note. Rejects an end without it, since no later call would write it.
+#[test]
+fn a_trial_whose_note_is_not_taken_stays_until_it_is() {
+    let fleet = one_behind_the_other(3);
+    let records = fleet.host.dir.join("channel/tool/releases");
+    let mode = |mode: u32| fs::set_permissions(&records, Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    let out = fleet.call("advance", &[]);
+    mode(0o755);
+    let said = text(&out.stderr);
+    let word = "tool release 2: its trial does not end now, and the next `advance` looks again: ";
+    assert!(
+        out.status.code() == Some(1) && said.contains(word),
+        "{out:?}"
+    );
+    assert!(!text(&out.stdout).contains(ENDS), "{out:?}");
+    assert_eq!((fleet.tried(), fleet.from(2)), (vec![2, 3], String::new()));
+    assert!(fleet.advance().contains(ENDS));
+    assert_eq!(
+        (fleet.tried(), fleet.from(2)),
+        (vec![3], format!("{BEHIND}3"))
+    );
+}
+
+/// Calls of `ship` that were cut off ahead of the head left records between the two releases, and one of these does not read. Rejects a `stop` that asks the last
+/// one alone, one that ends at a broken one, and one that asks each of them: a `stop` is not to wait for many reads.
+#[test]
+fn a_stop_looks_for_the_ended_release_behind_numbers_that_no_head_names() {
+    for (between, beside) in [(7, json!(2)), (8, Value::Null)] {
+        let fleet = one_behind_the_other(2);
+        let record = |n: u64| format!("channel/tool/releases/{n}.json");
+        let mut left = body(&fleet.host.dir.join(record(2)));
+        for n in 3..3 + between {
+            left["release"]["generation"] = n.into();
+            sign_at(&fleet.host, &record(n), &left);
+        }
+        let last = 3 + between;
+        fleet.ship(last as u32, "h1 / *");
+        fleet.pass(1);
+        assert!(fleet.advance().contains(ENDS));
+        assert_eq!(fleet.tried(), [last]);
+        fs::write(fleet.host.dir.join(record(5)), "{").unwrap();
+        fleet.publish("stop", &["tool", "it loses rows"]);
+        assert_eq!(fleet.row("channel", "tool")["back"]["beside"], beside);
+    }
+}
+
+/// The campaign changed `b` while it ran release 2, and no report shows that by the time when the trial of release 2 ends: the last one is from ahead of the look
+/// that found it, or release 3 came with the change and names no revision. The host keeps both trees of the ended trial by its own record, and the `stop` of release
+/// 3 takes the change along to release 1. Where release 2 had another text in `b` than release 1, the campaign stays and the file is named. Rejects an end
+/// that takes one of these trees from the host, and a way back that loses the change.
+#[test]
+fn a_change_that_no_report_shows_outlives_the_end_of_its_trial_and_a_stop_of_the_later_one() {
+    for (way, second) in ["open", "joined", "taken in"]
+        .into_iter()
+        .flat_map(|way| [(way, "1"), (way, "2")])
+    {
+        let whole = Whole::new();
+        whole.host.config(0, 0);
+        let ship = |a: &str, b: &str| {
+            let files = [("LEAD.md", "read this\n"), ("ops/tick", TICK)];
+            whole.ship_on(&[&files[..], &[("a", a), ("b", b)]].concat(), &[]);
+            whole.host.pass();
+        };
+        ship("1", "1");
+        whole.publish(&["sign", "camp"]);
+        ship("2", second);
+        fs::write(whole.at("b"), "mine").unwrap();
+        if way != "open" {
+            whole.revise();
+            whole.host.pass();
+        }
+        ship("3", if way == "taken in" { "mine" } else { second });
+        let report = whole.host.dir.join("channel/hosts/made-host.json");
+        if way != "taken in" {
+            assert!(!whole.publish(&["advance"]).contains("ends its"));
+        }
+        change(&report, |report| {
+            report["directories"][0]["changed"] = json!([]);
+            report["directories"][0]["generation"] = 3000.into();
+        });
+        let said = whole.publish(&["advance"]);
+        assert!(
+            said.contains("camp release 2 ends its trial"),
+            "{way}: {said}"
+        );
+        (0..2).for_each(|_| drop(whole.host.pass()));
+        let tried = json_at(&whole.host.dir.join("store/state.json"))["tried"]["whole/camp"].take();
+        let trees = tried["2"].as_array().unwrap();
+        for tree in trees {
+            let tree = tree.as_str().unwrap();
+            let place = whole.host.dir.join("store/store/whole.camp/registry/camp");
+            assert!(place.join(tree).exists(), "{way}: {tree}");
+        }
+        assert_eq!(trees[0] != trees[1], way != "open");
+        whole.publish(&["stop", "camp", "3", "it loses rows"]);
+        whole.host.pass();
+        let said = whole.host.pass();
+        let first = if second == "1" { "1" } else { "3" };
+        let has = [whole.read("a"), whole.read("b")];
+        assert_eq!(has, [first, "mine"], "{way}, {second}: {said}");
+        assert_eq!(said.contains("both changed b"), second == "2", "{said}");
+    }
 }
