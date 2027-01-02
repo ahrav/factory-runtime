@@ -255,9 +255,13 @@ stands or is stopped by what its hosts say of it alone:
   place of its own trial at once.
 
 **A trial ends by itself once a later release has overtaken it at each host of its stage.** None of these hosts gives a word on it then, and it takes room
-in the head. The next `advance` takes it out and names the later one. The signed record of the release then says so behind the words on where its tree is
-from. Nothing changes at a host, and it is no `stop`: a candidate that waits at the gate goes on. A `stop` of the later release leads each host past the
-ended one, as a rule to the release that stands, and says that the later one was not tried without it. Ship the tree again to try it once more.
+in the head. The next `advance` takes it out and names the later one. It writes that one into the signed record of the release first, behind the words on
+where its tree is from. So a call that is cut off in between is made good by the next one. Where the channel does not take the note, the trial stays, and
+`advance` names it with the reason. Nothing changes at a host, and it is no `stop`: a candidate that waits at the gate goes on.
+
+A `stop` of the later release leads each host past the ended one, as a rule to the release that stands. It says that the later one was not tried without the
+ended one, where at most seven numbers that the head does not name lie between the two. Once the later one has stood, it was in use without the earlier one, and
+a `stop` says nothing of it. Ship the tree again to try it once more.
 
 The trial stays while one of these holds, and a `stop` with its number ends it by hand then:
 
@@ -265,13 +269,18 @@ The trial stays while one of these holds, and a `stop` with its number ends it b
   join does not read. At `*` that is each host with the kit. A host that was removed or forgotten does not count.
 - A host says that this release or a later one on trial failed, or that its checks ran out of time. Or the later one waits there for a hand, for the host or
   for the channel, which can be the first word of a fault.
-- A campaign there has a change of its own, or a later release holds one. Behind the later release the files of the one that stands can then stay out, or
-  the change is lost. The way back to this release keeps it.
+- A campaign there has a change of its own, or a later release holds one. Where this release had another text of that file than the one that stands, a `stop`
+  of the later release would leave the campaign on it until a hand joins the two. The way back to this release takes the change along. A report does not say
+  which of the two it is, and a host ahead of 0.3.301 can lose the change.
 - The kit is frozen, or the release that stands does harm.
 - No release of the kit stands, the channel has the tree of that one no more, or that one has another contract. A `stop` of the later release leads to
   this one alone then.
 - It came by `--urgent`, so it cures what stands.
 - Another channel of the call has a release of the kit on trial, or does not read. So a kit in two channels keeps each of its trials.
+
+**A later release can have taken a change of the campaign in and name no revision.** No report shows that change, so the trial ends. The host keeps the trees
+of the ended trial all the same, and a `stop` of the later release [takes the change along or names the file](#stop-a-release-that-stands), as behind a `stop`
+of both.
 
 `stop` needs the number of the release where more than one was shipped since the last one stood. A host with a build ahead of 0.3.8 reads
 the newest release on trial alone, and a stop leads it back to the release that stands.
