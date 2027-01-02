@@ -449,14 +449,29 @@ one replaced. Keep these files together. `KEY.trees.*` only saves reads, so leav
 where `advance` has not signed for three hours, and names the hours left where a head ends within twelve.
 
 **The head has a limit of 65,536 bytes,** and a host reads no longer one. So `ship` refuses a release where the head would then
-lack room for a stop of each release on trial and one freeze, each with the longest reason. It says so ahead of its upload to that
+lack room for a stop of each release on trial and one freeze, each with 80 bytes of its reason. It says so ahead of its upload to that
 channel. The reason of a stop and of a freeze takes at most 500 bytes of the head and is cut there; a quotation mark takes four of them, and a
-letter with an accent two. A head that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut
-shorter, those of the earlier stops first.
+letter with an accent two. Where the head is full, each reason in it is cut to 80 bytes, those of the earlier stops first. A head
+that an earlier build filled further still takes a stop and a freeze: the reasons in it are cut to nothing then.
 
-**`advance` says it ahead of that,** once three quarters of the room are taken with those stops and that freeze. The line is for the keeper of the
+A stop takes the place of its trial and is no longer than that, so the head holds as many trials as have room beside one freeze. A trial whose offer lapsed
+goes on to one more host, and where the head has no room for that name, it waits and `advance` says so.
+
+**`advance` says it ahead of that,** once three quarters of the room are taken, with that freeze in it. The line is for the keeper of the
 channel. It has the hosts that most of the trials wait for, each with their number, since one silent host can hold up many. `forget` takes such a host
 out of the count, and `stop` ends a trial. One that is [overtaken at each host](#several-releases-on-trial) ends by itself.
+
+**`fleet CHANNEL.json --json` has the same as `room`, beside `head`,** for a program that ships by itself and waits until there is room. A channel without a head
+has `null` there. One whose head does not read as a signed one has `fault` with the reason, and neither `head` nor `room`.
+
+| Part of `room` | What it holds |
+|---|---|
+| `bytes` | the length of the signed head |
+| `needs` | the length that it can come to with a stop of each release on trial and one freeze, each with 80 bytes of its reason. It can be below `bytes`, where long reasons stand in the head |
+| `limit` | the most bytes that a host reads. `ship` refuses a release where `needs` would pass it |
+| `trials` | the number of releases on trial |
+
+A new release adds its own trial to `needs`: some 300 bytes, and the name of each host in its stages.
 
 ```sh
 kit-store freeze CHANNEL.json KEY "a bad week" [KIT ...]   # no host takes anything new of these kits, or of any kit
@@ -1501,7 +1516,7 @@ a build ahead of 0.3.24 the publisher takes the kind from the sentence where tha
 
 `kit-store owed EXPECTED CHANNEL.json` compares a list of the campaigns that should run with the head and the reports, and
 changes nothing. It prints one line for each campaign and kit, with the state, its start and the reason. `--json` gives the
-rows as data, and `fleet CHANNEL.json --json` the head, each trial and each report.
+rows as data, and `fleet CHANNEL.json --json` the head with its `room`, each trial and each report.
 
 `EXPECTED` has one line for each campaign and kit, with a tab between the fields and `-` for one that is not known. A line that
 starts with `#` is a comment.

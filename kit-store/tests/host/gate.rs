@@ -299,8 +299,8 @@ fn a_kit_that_waits_holds_up_no_other_kit_and_goes_on_by_itself() {
 fn a_candidate_waits_for_room_in_the_head() {
     let fleet = Fleet::new();
     let mut spare = fleet.head();
-    let crowd = |rows| limits::crowded(&fleet, rows, &"w".repeat(200), false);
-    // The longest stop and freeze with the spare bytes take more than what is left.
+    let crowd = |rows| limits::crowded(&fleet, rows, &"w".repeat(80), false);
+    // One freeze with the spare bytes takes more than what is left.
     (100..).find(|rows| limits::sealed(&fleet, &crowd(*rows)) > 65_000);
     let tree = fleet.host.dir.join("crowd");
     script(&tree.join("bin/tool"), "echo release 2");

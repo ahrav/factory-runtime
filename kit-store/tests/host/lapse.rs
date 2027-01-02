@@ -232,6 +232,35 @@ fn a_lapse_at_the_first_host_sends_the_trial_to_one_more_host_alone() {
     assert_eq!(fleet.page("one"), "second");
 }
 
+/// A full head has no room for the name of the next host. Rejects an `advance` that takes it from the stops, and one that keeps the trial there once
+/// the head has room again.
+#[test]
+fn a_lapse_goes_on_to_no_host_whose_name_has_no_room_in_the_head() {
+    let (fleet, _) = first_asks_for_a_go();
+    let second = fleet.draft("second", "second");
+    fleet.ship_draft(&second, &["--stages", "h1 / *", "--rest", "60"]);
+    fleet.pass(1);
+    lapses(&fleet);
+    let head = fleet.host.dir.join("channel/head.json");
+    let mut own = body(&head);
+    let full = limits::crowded(&fleet, 385, "", false);
+    sign_head(&fleet.host, &full);
+    let said = fleet.advance();
+    let waits = "page release 2 waits: the channel's head has no room for the name of h2, where it goes next";
+    assert!(said.contains(waits), "{said}");
+    assert_eq!(
+        body(&head)["kits"]["page"]["staged"]["hosts"],
+        json!(["h1"])
+    );
+    own["serial"] = (body(&head)["serial"].as_u64().unwrap() + 1).into();
+    sign_head(&fleet.host, &own);
+    let said = fleet.advance();
+    assert!(
+        said.contains("page release 2 goes on to h2 alone"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_lapse_with_no_other_host_left_keeps_the_trial_open_and_calls_nobody() {
     let (fleet, go) = first_asks_for_a_go();
