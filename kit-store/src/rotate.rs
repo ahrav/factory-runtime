@@ -71,24 +71,27 @@ fn next(channel: &Channel, file: &Path) -> Res<String> {
     Ok(named.new)
 }
 
-/// What the channel says on the successor of its key, with the version that was read. The outer error is a
-/// channel that does not answer, the inner one an object that counts for nothing.
-fn look(channel: &Channel, scratch: &Path) -> Res<Option<(Res<String>, String)>> {
+/// `look` returns `Ok(None)` when the rotation object is absent. For a present object, `Seen` pairs the successor-key result with the object's
+/// version and optional timestamp. An outer `Err` reports a channel read failure; an inner `Err` reports an invalid rotation object.
+fn look(channel: &Channel, scratch: &Path) -> Res<Option<Seen>> {
     let file = scratch.join("rotation");
-    let version = channel.get(&object(&channel.key), &file, MAX_ENVELOPE)?;
-    Ok(version.map(|version| (next(channel, &file), version)))
+    let seen = channel.get_at(&object(&channel.key), &file, MAX_ENVELOPE)?;
+    Ok(seen.map(|(version, at)| (next(channel, &file), version, at)))
 }
+
+type Seen = (Res<String>, String, Option<String>);
 
 /// An error where the key of CHANNEL has a successor there. What it signs then, no host takes, and it would lie in
 /// the place of what the successor signed.
 pub fn stands(channel: &Channel, key: Option<&Path>, scratch: &Path) -> Res<()> {
     match look(channel, scratch)? {
-        Some((Ok(new), _)) => Err(unfinished(channel, key, &new)),
+        Some((Ok(new), _, at)) => Err(unfinished(channel, key, (&new, at))),
         _ => Ok(()),
     }
 }
 
-fn unfinished(channel: &Channel, key: Option<&Path>, new: &str) -> String {
+fn unfinished(channel: &Channel, key: Option<&Path>, (new, at): (&str, Option<String>)) -> String {
+    let since = at.map_or(String::new(), |at| format!(" since {at}"));
     let quoted = |file: &Path| channel::in_shell(&file.to_string_lossy());
     let file = channel.file.as_deref();
     let file = file.map_or("CHANNEL.json".to_owned(), quoted);
@@ -98,7 +101,7 @@ fn unfinished(channel: &Channel, key: Option<&Path>, new: &str) -> String {
     };
     let key = key.map_or("KEY".to_owned(), quoted);
     format!(
-        "the channel leads from this key to {}, and {file} names the old one. No call with the old key signs there, a `stop` neither. Where the \
+        "the channel leads from this key to {}{since}, and {file} names the old one. No call with the old key signs there, a `stop` neither. Where the \
          `rotate` was cut off, the same call finishes it: `kit-store rotate {file} {key} {next}`, with the --gone and the --why that it had.{began} The \
          session that began it makes that call at once. Behind an hour the keeper of the channel makes it, or the second keeper where that one is \
          absent, and then starts the timers with the new key. Where the `rotate` has ended, this is an old copy of the file. Where the publisher \
@@ -126,8 +129,8 @@ pub fn follow(top: &Top, config: &mut Config) -> Res<Option<String>> {
     loop {
         let new = match look(&config.channel, &top.scratch())? {
             None => return Ok(None),
-            Some((Err(why), _)) => return Ok(Some(why)),
-            Some((Ok(new), _)) => new,
+            Some((Err(why), ..)) => return Ok(Some(why)),
+            Some((Ok(new), ..)) => new,
         };
         left.insert(config.channel.key.clone());
         if left.contains(&new) {
@@ -326,12 +329,12 @@ struct Ready {
 // Reads alone. The reports are unsigned, so this keeps the publisher from an oversight, and from no liar.
 fn ready(way: &Way, wanted: &Wanted<'_>, scratch: &Path) -> Res<Ready> {
     let (mut holds, mut notes) = (Vec::new(), Vec::new());
-    if let Some((Ok(_), _)) = look(&way.new, scratch)? {
+    if let Some((Ok(_), ..)) = look(&way.new, scratch)? {
         holds
             .push("it has left the new key once already. Make another with `kit-store key`".into());
     }
     let mut leads = String::new();
-    if let Some((Ok(next), _)) = look(&way.old, scratch)? {
+    if let Some((Ok(next), ..)) = look(&way.old, scratch)? {
         let other = short(&next);
         if next != way.new.key && wanted.key.is_none() {
             leads = format!(
@@ -506,12 +509,12 @@ fn change(
     kits.retain(|kit| !PLACES.contains(&kit.as_str()));
     if let Some(vouch) = vouch {
         let seen = look(&way.old, scratch)?;
-        if !matches!(seen, Some((Ok(_), _))) {
+        if !matches!(seen, Some((Ok(_), ..))) {
             let file = scratch.join("rotation.new");
             files::save(&file, &vouch)?;
             let when = match seen {
                 None => When::Absent,
-                Some((_, version)) => When::Still(version),
+                Some((_, version, _)) => When::Still(version),
             };
             lay(&way.new, &file, &object(&way.old.key), when)?;
         }

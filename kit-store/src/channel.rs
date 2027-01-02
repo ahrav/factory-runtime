@@ -380,6 +380,18 @@ impl Channel {
     /// Copies the object NAME to the file TO, at most LIMIT bytes and one more of it. The answer names
     /// the version it read, and is None where the channel has no such object.
     pub fn get(&self, name: &str, to: &Path, limit: u64) -> Res<Option<String>> {
+        let seen = self.get_at(name, to, limit)?;
+        Ok(seen.map(|(version, _)| version))
+    }
+
+    /// `get_at` pairs the version from `get` with the object's modification time in `YYYY-MM-DDTHH:MM:SS.mmmZ` form, or `None` if the time is
+    /// unavailable or unrecognized.
+    pub fn get_at(
+        &self,
+        name: &str,
+        to: &Path,
+        limit: u64,
+    ) -> Res<Option<(String, Option<String>)>> {
         let Some((bucket, prefix)) = self.bucket() else {
             let from = Path::new(&self.source).join(name);
             let file = match File::open(&from) {
@@ -390,10 +402,13 @@ impl Channel {
                 }
                 Err(e) => return Err(format!("{}: {e}", from.display())),
             };
-            let version = files::version(&file.metadata().at(from.display())?);
+            let seen = file.metadata().at(from.display())?;
             let mut out = File::create(to).at(to.display())?;
             std::io::copy(&mut file.take(limit + 1), &mut out).at(to.display())?;
-            return Ok(Some(version));
+            return Ok(Some((
+                files::version(&seen),
+                seen.modified().ok().map(rfc3339),
+            )));
         };
         let key = format!("{prefix}/{name}");
         let range = format!("bytes=0-{limit}");
@@ -413,9 +428,12 @@ impl Channel {
         };
         let said: serde_json::Value = serde_json::from_slice(&said).at(name)?;
         let tag = said["ETag"].as_str();
-        Ok(Some(
-            tag.ok_or_else(|| format!("{name}: no version"))?.into(),
-        ))
+        let tag = tag.ok_or_else(|| format!("{name}: no version"))?;
+        let at = said["LastModified"].as_str();
+        let at = at.and_then(|at| at.strip_suffix("+00:00"));
+        let at = at.map(|at| format!("{at}.000Z"));
+        let at = at.filter(|at| parse_rfc3339(at).is_some());
+        Ok(Some((tag.into(), at)))
     }
 
     /// Copies FROM to the object NAME, where WHEN holds. The answer is false where it does not, and

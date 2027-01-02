@@ -929,8 +929,9 @@ the new key. They take nothing until the head is signed with it, and run on with
 call goes on from there.
 
 - **`advance` names the exact call,** with the files of the channel and of both keys and the time when its last try began, and so does each other call
-  with the old key. It finds the new key's file beside the old one, and says `NEW-KEY` where that lies elsewhere. `fleet` has the same line without the files
-  of the keys, since the timers rest at that time.
+  with the old key. It finds the new key's file beside the old one, and says `NEW-KEY` where that lies elsewhere. `fleet` has the line without the files
+  of the keys and without that time, since the timers rest then. Both say since when the channel leads to the new key, by the time of the object in
+  `keys/`. A bucket whose `aws` gives its times in another form than `2026-12-26T20:45:00+00:00` leaves that time out.
 - **The session that began the `rotate` runs it again at once.** Behind an hour the [keeper of the channel](#the-two-keepers-of-a-channel) does, or the second
   keeper where that one is absent, and goes on with step 5. Whoever has to `stop` a release before that makes this call first.
 - **A call with `--gone` takes the same `--gone` and `--why` again,** and its two results. Without them it changes nothing and names the hosts. So it does

@@ -213,6 +213,8 @@ fn a_rotate_that_was_cut_off_names_its_call_and_who_makes_it() {
         assert!(quiet());
         for (key, next) in [(&first, &second), (&second, &third)] {
             changes(key, next);
+            let old = fleet.old_key();
+            dated(&host.dir.join(format!("channel/keys/{old}.json")));
             let out = try_advance(key).unwrap();
             let said = text(&out.stderr);
             assert!(!out.status.success(), "{said}");
@@ -221,6 +223,10 @@ fn a_rotate_that_was_cut_off_names_its_call_and_who_makes_it() {
             let fleet_says = fleet.says();
             let open = format!("`kit-store rotate '{file}' KEY NEW-KEY`");
             assert!(said.contains(roles), "{said}");
+            assert!(
+                said.contains(DATED) && fleet_says.contains(DATED),
+                "{fleet_says}"
+            );
             assert!(
                 fleet_says.contains(&open) && fleet_says.contains(roles),
                 "{fleet_says}"
@@ -244,4 +250,59 @@ fn a_rotate_that_was_cut_off_names_its_call_and_who_makes_it() {
             "{said}"
         );
     }
+}
+
+#[test]
+fn fleet_dates_a_cut_off_rotate_by_its_object_in_a_bucket_with_one_read() {
+    let (fleet, root) = limits::bucket(1000);
+    let [file, key, next] = ["channel.json", "key", "next"].map(|name| fleet.host.path(name));
+    let ok = |words: &[&str]| {
+        let out = fleet.cloud(words);
+        assert!(out.status.success(), "{words:?}: {out:?}");
+        text(&out.stdout)
+    };
+    ok(&[
+        "ship",
+        &file,
+        &key,
+        "tool",
+        "v1",
+        &fleet.tool("one"),
+        "says",
+    ]);
+    ok(&["sign", &file, &key, "tool"]);
+    ok(&["key", &next]);
+    let before = fs::read(&file).unwrap();
+    ok(&["rotate", &file, &key, &next]);
+    fs::write(&file, before).unwrap();
+    let old = fleet.old_key();
+    dated(&root.join(format!("made/channel/keys/{old}.json")));
+    let bin = fleet.host.dir.join("bin");
+    fs::rename(bin.join("aws"), bin.join("real")).unwrap();
+    cost::hook(&fleet, "");
+    let calls = root.join("calls");
+    fs::write(&calls, "").unwrap();
+    let said = ok(&["fleet", &file]);
+    assert!(said.contains(DATED), "{said}");
+    let calls = fs::read_to_string(calls).unwrap();
+    assert_eq!(calls.matches("channel/keys/").count(), 1, "{calls}");
+
+    let other =
+        "sed 's/\"LastModified\": \"[^\"]*\"/\"LastModified\": \"Wed, 30 Dec 2026 07:08:09 GMT\"/'";
+    let act = format!("case \"$*\" in */keys/*) \"${{0%/*}}/real\" \"$@\" | {other}; exit ;; esac");
+    cost::hook(&fleet, &act);
+    let said = ok(&["fleet", &file]);
+    assert!(
+        said.contains("leads from this key to") && !said.contains(" since "),
+        "{said}"
+    );
+}
+
+const DATED: &str = " since 2026-12-30T07:08:09.000Z, and '";
+
+/// Gives the file at PATH the time in DATED.
+fn dated(path: &Path) {
+    let mut touch = Command::new("touch");
+    let done = touch.args(["-d", "2026-12-30T07:08:09Z"]).arg(path);
+    assert!(done.status().unwrap().success());
 }

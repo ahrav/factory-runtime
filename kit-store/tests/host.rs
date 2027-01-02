@@ -3744,7 +3744,7 @@ if [ "$verb" = get-object ]; then
   [ -s "$o" ] || { echo InvalidRange >&2; exit 254; }
   [ ! -e "$root/away" ] || case $k in *"$(cat "$root/away")") echo Timeout >&2; exit 255 ;; esac
   case $k in *"$MADE_RACE") late=1 ;; *) late= ;; esac
-  cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s"}' "$(version | sed 's/"/\\"/g')" || version
+  cp "$o" "$at"; [ $form = json ] && printf '{"ETag": "%s", "LastModified": "%s"}' "$(version | sed 's/"/\\"/g')" "$(date -u -r "$o" +%FT%T+00:00)" || version
   [ -z "$late" ] || echo >> "$o"; exit
 fi
 body=$root/body-$$; cp "$f" "$body"
