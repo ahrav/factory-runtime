@@ -1646,22 +1646,33 @@ pub fn lay(
         let to = (tree, number, "");
         let most = (&*top.scratch(), READY, LINES);
         for test in &tests {
-            let said = match ask_with(test, dir, to, diff, most, &more)? {
+            let ask = || ask_with(test, dir, to, diff, most, &more);
+            let named = |said: &str| {
+                let lock = said.lines().last()?.strip_prefix(HOLD)?;
+                (Some(test) == brought.as_ref()).then(|| dir.join(lock))
+            };
+            let mut said = match ask()? {
                 Err(why) => return Ok(Some(why)),
                 Ok(said) => said,
             };
-            let lock = said.lines().last().and_then(|last| last.strip_prefix(HOLD));
-            let Some(lock) = lock.filter(|_| hold.is_none() && Some(test) == brought.as_ref())
-            else {
-                continue;
-            };
-            match held_alone(Path::new(lock))? {
-                Err(why) => return Ok(Some(why)),
-                Ok(file) => hold = Some(file),
+            if let Some(lock) = named(&said).filter(|_| hold.is_none()) {
+                match held_alone(&lock)? {
+                    Err(why) => return Ok(Some(why)),
+                    Ok(file) => hold = Some((lock, file)),
+                }
+                // What the test saw can have changed ahead of the lock.
+                said = match ask()? {
+                    Err(why) => return Ok(Some(why)),
+                    Ok(said) => said,
+                };
             }
-            // What the test saw can have changed ahead of the lock.
-            if let Err(why) = ask_with(test, dir, to, diff, most, &more)? {
-                return Ok(Some(why));
+            if let (Some(lock), Some((held, _))) = (named(&said), &hold) {
+                if lock != *held {
+                    let (lock, held) = (lock.display(), held.display());
+                    return Ok(Some(format!(
+                        "the release's own test names the lock {lock} now, and {held} ahead of it"
+                    )));
+                }
             }
         }
         Ok(said())

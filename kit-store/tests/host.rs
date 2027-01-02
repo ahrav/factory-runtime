@@ -3395,11 +3395,25 @@ fn a_release_is_laid_under_the_lock_that_its_own_test_names() {
     let said = whole.host.pass();
     assert!(said.contains("it went again"), "{said}");
     assert_eq!(whole.read("LEAD.md"), "read two\n");
+    // The test names its lock from the campaign's directory, and the same one in both answers.
+    whole.test("after", "true");
+    let turns = "if [ -e turned ]; then echo hold: ops/b; else : > turned; echo hold: ops/a; fi";
+    fs::write(whole.at("ops/a"), "").unwrap();
+    fs::write(whole.at("ops/b"), "").unwrap();
+    needs(turns, "read three\n");
+    let said = whole.host.pass();
+    assert!(
+        said.contains("names the lock") && said.contains("ops/b now"),
+        "{said}"
+    );
+    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    let said = whole.host.pass();
+    assert_eq!(whole.read("LEAD.md"), "read three\n", "{said}");
     // A lock that is not there holds nothing, so nothing is laid.
     needs("echo hold: gone/lock", "read four\n");
     let said = whole.host.pass();
     assert!(said.contains("gone/lock"), "{said}");
-    assert_eq!(whole.read("LEAD.md"), "read two\n");
+    assert_eq!(whole.read("LEAD.md"), "read three\n");
 }
 
 /// Rejects a kit that names its oldest plugins and brings no test that asks for them.
