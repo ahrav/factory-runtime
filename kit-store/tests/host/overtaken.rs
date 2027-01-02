@@ -390,6 +390,11 @@ fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
     stays("no copies");
     stays("copies that are younger than the stage");
     fleet.copy("copies", "channel.json.reports");
+    change(&last, |last| {
+        (last["kits"], last["campaigns"]) = (json!(["page"]), json!([]));
+    });
+    stays("a copy that names no such kit");
+    fleet.copy("copies", "channel.json.reports");
     // The way back that the trial is there for.
     fleet.publish("stop", &["tool", "3", "a doubt"]);
     fleet.copy("away", "store-5");
@@ -411,14 +416,86 @@ fn a_host_whose_report_is_gone_from_the_channel_keeps_a_trial_at_every_host() {
         let mark = json!({"host": "h5", "at": ago(5).trim(), "removed": ago(5).trim()});
         fs::write(&last, mark.to_string()).unwrap();
     });
-    ends("a host without the kit", &|| {
-        change(&last, |last| {
-            (last["kits"], last["campaigns"]) = (json!(["page"]), json!([]));
-        })
-    });
     ends("a report that is there again", &|| {
         fs::write(&report, &whole).unwrap()
     });
+}
+
+/// The publisher retains the `kit-store`-only report of rebuilt h5 after the test removes `channel/hosts/h5.json`. Rejects an end that trusts commentlint: allow(JUDGE)
+/// the retained copy: the former store of h5 can come back with release 2, and a `stop` of release 3 then leads each host to release 2. commentlint: allow(JUDGE)
+/// Where the report stays in the channel, the trial ends, and each host, the restored h5 among them, comes to the release that stands. commentlint: allow(JUDGE)
+#[test]
+fn a_store_that_was_built_anew_under_a_name_keeps_the_way_back_of_the_former_store() {
+    let fleet = Fleet::new();
+    for n in [2, 3] {
+        fleet.ship(n, "h1 / *");
+        fleet.pass(1);
+        fleet.work(1, 5);
+        fleet.pass(1);
+        assert!(fleet.advance().contains("goes on to *"));
+        if n == 3 {
+            fleet.copy("store-5", "away");
+        }
+        fleet.round();
+    }
+    assert_eq!((fleet.runs(), fleet.tried()), ([3; 5], vec![2, 3]));
+    for n in 1..=5 {
+        fleet.copy(&format!("store-{n}"), &format!("base-{n}"));
+    }
+    let heads = fleet.heads();
+    fleet.copy("channel", "kept");
+    fleet.copy("channel.json.reports", "copies");
+    let (report, copy) = (
+        fleet.host.dir.join("channel/hosts/h5.json"),
+        fleet.host.dir.join("channel.json.reports/h5.json"),
+    );
+    let back = || {
+        fleet.copy("kept", "channel");
+        fleet.copy("copies", "channel.json.reports");
+        for n in 1..=5 {
+            fleet.copy(&format!("base-{n}"), &format!("store-{n}"));
+        }
+        fleet.lay_heads(&heads);
+    };
+    // The publisher keeps the report of the rebuilt store.
+    let fresh = |fleet: &Fleet| {
+        let store = fleet.host.dir.join("store-5");
+        let _ = Command::new("chmod")
+            .args(["-Rf", "u+rwX"])
+            .arg(&store)
+            .status();
+        let _ = Command::new("rm").args(["-rf"]).arg(&store).status();
+        let out = fleet.on(5, &["setup", &fleet.host.path("channel.json")]);
+        assert!(out.status.success(), "{out:?}");
+        fleet.pass(5);
+        let inbox = fleet.host.dir.join("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        fleet.host.ok(&[
+            "gate",
+            &fleet.host.path("inbox"),
+            &fleet.host.path("channel.json"),
+            &fleet.host.path("key"),
+        ]);
+        assert_eq!(json_at(&copy)["kits"], json!(["kit-store"]), "{copy:?}");
+    };
+    fresh(&fleet);
+    fs::remove_file(&report).unwrap();
+    let said = fleet.advance();
+    assert!(!said.contains(ENDS), "{said}");
+    assert_eq!(fleet.tried(), [2, 3], "{said}");
+    fleet.copy("away", "store-5");
+    fleet.publish("stop", &["tool", "3", "a doubt"]);
+    fleet.round();
+    assert_eq!(fleet.runs(), [2; 5]);
+    back();
+    fresh(&fleet);
+    let said = fleet.advance();
+    assert!(said.contains(ENDS), "{said}");
+    assert_eq!(fleet.tried(), [3]);
+    fleet.copy("away", "store-5");
+    fleet.publish("stop", &["tool", "3", "a doubt"]);
+    fleet.round();
+    assert_eq!(fleet.runs(), [1; 5]);
 }
 
 /// The hosts of release 2 have two later ones in use, one each. Rejects an end by a release that one of them may not take.

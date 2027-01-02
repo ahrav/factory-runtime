@@ -109,7 +109,7 @@ fn find(
         return Ok(None);
     }
     let later = all[at].as_ref().ok();
-    let later = later.filter(|seen| !misses(channel, seen, kit, staged));
+    let later = later.filter(|seen| !misses(channel, seen, staged));
     let Some(later) = later.and_then(|seen| by(seen, (kit, row), staged)) else {
         return Ok(None);
     };
@@ -160,9 +160,10 @@ fn trials(report: &Value, kit: &str) -> Vec<Trial> {
     all.into_iter().filter(|trial| trial.kit == kit).collect()
 }
 
-/// Whether a host with KIT can be at the stage `*` of STAGED that SEEN does not list, since its report is in the channel no more. The publisher's copies name each
-/// host that a look found since that stage began, where they are older than it. The mark of a host that was removed or forgotten has no kits.
-fn misses(channel: &Channel, seen: &Seen, kit: &str, staged: &Staged) -> bool {
+/// Whether a host can be at the stage `*` of STAGED that SEEN does not list, since its report is in the channel no more. The publisher's copies name each
+/// host that a look found since that stage began, where they are older than it. The copy of a host that was removed or forgotten says so. Any other one keeps
+/// the trial: a store built anew under the name reports no kit of the former one, and the former store can come back with the ended release.
+fn misses(channel: &Channel, seen: &Seen, staged: &Staged) -> bool {
     if !staged.hosts.contains(ALL) {
         return false;
     }
@@ -172,9 +173,9 @@ fn misses(channel: &Channel, seen: &Seen, kit: &str, staged: &Staged) -> bool {
     };
     // A report that does not read is in `last` where the host has a copy.
     let listed = |host: &String| seen.whole.contains_key(host) || seen.last.contains_key(host);
-    let has = |last: Value| seen.has(&last, kit) != Some(false);
+    let mark = |last: Value| !last["removed"].is_string();
     let mut gone = known.iter().filter(|host| !listed(host));
-    gone.any(|host| channel.last(host).is_none_or(has))
+    gone.any(|host| channel.last(host).is_none_or(mark))
 }
 
 /// The last release on trial in ROW that each host of STAGED may take and has in use, or runs a still later one in its place.
