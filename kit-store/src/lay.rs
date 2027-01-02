@@ -19,6 +19,7 @@ use crate::go::{self, Asks};
 use crate::host::{Join, Top};
 use crate::lapse::{self, Owes};
 use crate::pass::{self, key_of, named, older, told, STEP};
+use crate::procs;
 use crate::search;
 use crate::text::{parse_rfc3339, rfc3339};
 use crate::waits;
@@ -2674,7 +2675,7 @@ fn shorten(report: &mut serde_json::Value) {
         }
     }
     for row in report["directories"].as_array_mut().into_iter().flatten() {
-        for list in ["changed", "left_out"] {
+        for list in ["changed", "left_out", "former"] {
             let count = row[list].as_array().map_or(0, Vec::len);
             if count > NAMES {
                 row["cut"][list] = count.into();
@@ -2754,6 +2755,123 @@ pub fn opens_to(opens: &serde_json::Value, path: &str) -> bool {
         (_, true) => !holds(&opens["but"]),
         _ => opens == "all",
     }
+}
+
+/// A file of the kit of which processes still run a former form.
+#[derive(Debug, Serialize)]
+pub struct Former {
+    path: String,
+    processes: usize,
+    /// The start of the first of them.
+    since: String,
+}
+
+/// A file of the release as it lies in the campaign's directory.
+struct Lies {
+    file: File,
+    place: (u64, u64),
+    bytes: u64,
+    sum: Option<Option<String>>,
+}
+
+impl Lies {
+    /// None: the store may not open it, or it is gone.
+    fn of(dir: &Path, path: &str, known: bool) -> Option<Lies> {
+        let spot = Spot::of(dir, path, false).ok()?;
+        let file = open_to_read(&spot.held, spot.name, known).ok()?;
+        let meta = file.metadata().ok()?;
+        Some(Lies {
+            place: (meta.dev(), meta.ino()),
+            bytes: meta.len(),
+            sum: None,
+            file,
+        })
+    }
+}
+
+/// The files of the release whose bytes differ from what a process of this login started from them. A unit that reads
+/// active does not show which program it runs. A file can get a new place with the same bytes, so the bytes decide: by
+/// their number, and by their sum where that is the same. The sum of every program at each pass could be gigabytes to read.
+/// A program that cannot be compared gives no row. None: no release is laid, or the record does not read.
+pub fn former(top: &Top, join: &Join) -> Option<Vec<Former>> {
+    let dir = fs::canonicalize(join.tree.as_ref()?).ok()?;
+    let held = record(top, join).ok()??;
+    let open = Open::of(join, &held);
+    let (mut sums, mut now) = (BTreeMap::new(), BTreeMap::new());
+    let mut found = BTreeMap::<String, (usize, SystemTime)>::new();
+    for (pid, file) in procs::nameless() {
+        let path = file.strip_prefix(&dir).ok().and_then(Path::to_str);
+        let Some(path) = path.filter(|path| held.files.contains_key(*path) && open.holds(path))
+        else {
+            continue;
+        };
+        let known = held.closed.contains(path);
+        let program = format!("/proc/{pid}/exe");
+        let (Some(live), Ok(meta)) = (procs::live(pid), fs::metadata(&program)) else {
+            continue;
+        };
+        if closed(meta.mode()) && !known {
+            continue;
+        }
+        let lies = now
+            .entry(path.to_owned())
+            .or_insert_with(|| Lies::of(&dir, path, known));
+        let Some(lies) = lies else {
+            continue;
+        };
+        let place = (meta.dev(), meta.ino());
+        let differs = if place == lies.place {
+            false
+        } else if meta.len() != lies.bytes {
+            true
+        } else {
+            let runs = sums
+                .entry(place)
+                .or_insert_with(|| sum_of(&File::open(&program).ok()?));
+            let lie = lies.sum.get_or_insert_with(|| sum_of(&lies.file));
+            runs.is_some() && lie.is_some() && runs != lie
+        };
+        // The number can be another process's by now, and an `exec` gives the same process another program.
+        let still = procs::live(pid).is_some_and(|again| again.ticks == live.ticks)
+            && procs::nameless_program(pid).as_ref() == Some(&file);
+        if differs && still {
+            let row = found.entry(path.to_owned()).or_insert((0, live.began));
+            *row = (row.0 + 1, row.1.min(live.began));
+        }
+    }
+    let rows = found.into_iter().map(|(path, (processes, since))| Former {
+        path,
+        processes,
+        since: rfc3339(since - beyond_minute(since)),
+    });
+    Some(rows.collect())
+}
+
+fn sum_of(file: &File) -> Option<String> {
+    sha256(file).ok().map(|(_, sum)| sum)
+}
+
+/// What AT has beyond its full minute. The begin of the boot by the clock moves by a second now and then, and a report goes
+/// out anew for each changed line.
+fn beyond_minute(at: SystemTime) -> Duration {
+    let since = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    Duration::from_nanos((since.as_nanos() % 60_000_000_000) as u64)
+}
+
+/// The sentence on FORMER, or nothing where no process runs a former form.
+pub fn former_said(former: &[Former]) -> Option<String> {
+    let rows: Vec<_> = former
+        .iter()
+        .map(|row| format!("{} in {} since {}", row.path, row.processes, row.since))
+        .collect();
+    (!rows.is_empty()).then(|| {
+        format!(
+            "processes still run a former form of a file of the kit, and each one keeps it until it starts anew: {}",
+            rows.join(", ")
+        )
+    })
 }
 
 /// What the directory holds, as data. `refusal` with `waits` true is a lay that waits for its moment.
@@ -2953,6 +3071,24 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rejects a report that the publisher cannot read because many programs run on in a former form.
+    #[test]
+    fn a_long_list_of_former_programs_is_cut_and_keeps_its_count() {
+        let row = |n| Former {
+            path: format!("bin/{n}{}", "p".repeat(200)),
+            processes: 1,
+            since: "2026-12-28T00:00:00.000Z".into(),
+        };
+        let rows: Vec<_> = (0..2000).map(row).collect();
+        let mut report = serde_json::json!({"lines": [former_said(&rows)], "trials": [], "directories": [{"opens": "all", "former": rows}]});
+        bound(&mut report, 256 * 1024).unwrap();
+        let bytes = serde_json::to_vec_pretty(&report).unwrap().len();
+        assert!(bytes < 256 * 1024, "{bytes}");
+        let row = &report["directories"][0];
+        assert_eq!(row["former"].as_array().unwrap().len(), NAMES);
+        assert_eq!(count(row, "former"), 2000);
+    }
 
     #[test]
     fn a_report_past_its_bound_gives_up_the_kinds_and_keeps_the_sentences() {
