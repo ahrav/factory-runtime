@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -42,8 +43,13 @@ pub fn own() -> Option<(u64, String)> {
 
 /// The path that the program file of PID had, where the file has lost its name since the start.
 pub fn nameless_program(pid: u32) -> Option<PathBuf> {
-    let file = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    Some(file.to_str()?.strip_suffix(" (deleted)")?.into())
+    let program = format!("/proc/{pid}/exe");
+    let file = fs::read_link(&program).ok()?;
+    let name = file.to_str()?.strip_suffix(" (deleted)")?;
+    // A file can have these words as the end of its own name, and then it stands at the whole of it.
+    let place = |meta: fs::Metadata| (meta.dev(), meta.ino());
+    let here = fs::symlink_metadata(&file).ok().map(place);
+    (here.is_none() || here != fs::metadata(&program).ok().map(place)).then(|| name.into())
 }
 
 /// Each process of this login with such a program file, and that path. A lay puts each file in place by a rename, so a process

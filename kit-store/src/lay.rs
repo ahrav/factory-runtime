@@ -2675,7 +2675,7 @@ fn shorten(report: &mut serde_json::Value) {
         }
     }
     for row in report["directories"].as_array_mut().into_iter().flatten() {
-        for list in ["changed", "left_out"] {
+        for list in ["changed", "left_out", "former"] {
             let count = row[list].as_array().map_or(0, Vec::len);
             if count > NAMES {
                 row["cut"][list] = count.into();
@@ -3071,6 +3071,24 @@ pub fn sentence(top: &Top, join: &Join) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rejects a report that the publisher cannot read because many programs run on in a former form.
+    #[test]
+    fn a_long_list_of_former_programs_is_cut_and_keeps_its_count() {
+        let row = |n| Former {
+            path: format!("bin/{n}{}", "p".repeat(200)),
+            processes: 1,
+            since: "2026-12-28T00:00:00.000Z".into(),
+        };
+        let rows: Vec<_> = (0..2000).map(row).collect();
+        let mut report = serde_json::json!({"lines": [former_said(&rows)], "trials": [], "directories": [{"opens": "all", "former": rows}]});
+        bound(&mut report, 256 * 1024).unwrap();
+        let bytes = serde_json::to_vec_pretty(&report).unwrap().len();
+        assert!(bytes < 256 * 1024, "{bytes}");
+        let row = &report["directories"][0];
+        assert_eq!(row["former"].as_array().unwrap().len(), NAMES);
+        assert_eq!(count(row, "former"), 2000);
+    }
 
     #[test]
     fn a_report_past_its_bound_gives_up_the_kinds_and_keeps_the_sentences() {

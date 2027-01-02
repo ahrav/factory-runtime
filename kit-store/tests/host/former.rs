@@ -98,11 +98,21 @@ fn a_process_from_ahead_of_the_lay_is_named_until_it_ends() {
     assert_eq!(former(&whole), json!([]));
 }
 
+/// Writes BYTES with MODE to PATH by a process of its own. A program that this one has open to write does not start, and a child that
+/// another test begins in that moment holds it open for a while.
+fn write(path: &Path, bytes: &[u8], mode: u32) {
+    let text = path.with_extension("bytes");
+    fs::write(&text, bytes).unwrap();
+    fs::set_permissions(&text, Permissions::from_mode(mode)).unwrap();
+    let copied = Command::new("cp").arg("-p").args([&*text, path]).status();
+    assert!(copied.unwrap().success());
+    fs::remove_file(&text).unwrap();
+}
+
 /// Puts BYTES with MODE at a new place under the name of the program.
 fn place(whole: &Whole, bytes: &[u8], mode: u32) {
     let new = whole.at("bin/new");
-    fs::write(&new, bytes).unwrap();
-    fs::set_permissions(&new, Permissions::from_mode(mode)).unwrap();
+    write(&new, bytes, mode);
     fs::rename(&new, whole.at("bin/reader")).unwrap();
 }
 
@@ -125,4 +135,23 @@ fn a_program_that_is_closed_to_others_gives_no_line() {
     let _closed = Runs::of(&whole);
     place(&whole, &other, 0o755);
     assert_eq!(former(&whole), json!([]));
+}
+
+/// Rejects a process of a file whose own name ends in the words that the kernel puts behind a file that is gone.
+#[test]
+fn a_file_that_is_named_like_a_gone_one_is_no_former_form() {
+    let whole = Whole::new();
+    ship(&whole, "1", b"");
+    let odd = whole.at("bin/reader (deleted)");
+    write(
+        &odd,
+        &[&fs::read("/bin/cat").unwrap()[..], b"\n"].concat(),
+        0o755,
+    );
+    let mut command = Command::new(&odd);
+    let mut runs = Runs(command.stdin(Stdio::piped()).spawn().unwrap());
+    let link = fs::read_link(format!("/proc/{}/exe", runs.0.id())).unwrap();
+    assert_eq!(link.file_name(), odd.file_name());
+    assert_eq!(former(&whole), json!([]));
+    assert!(runs.lives());
 }

@@ -1397,7 +1397,7 @@ campaign's directory, while a file of the release that it may open lies at that 
 
 - a script that a shell or `node` runs;
 - a program that was copied elsewhere first, or that runs in a box with other paths;
-- a program that is closed to others, as it runs or as it lies there;
+- a program that is closed to others and that the store may not open, as it runs or as it lies there;
 - one whose file is gone from the directory, or whose path is no UTF-8.
 
 ### A release that nobody answers lapses
